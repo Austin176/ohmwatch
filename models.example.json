@@ -1,0 +1,36 @@
+{
+  "models": [
+    {
+      "id": "deepseek-v3",
+      "vendor": "DeepSeek",
+      "protocol": "openai-compatible",
+      "model": "deepseek-chat",
+      "baseUrl": "https://api.deepseek.com/v1",
+      "apiKeyEnv": "DEEPSEEK_API_KEY"
+    },
+    {
+      "id": "qwen-plus",
+      "vendor": "Alibaba-Qwen",
+      "protocol": "openai-compatible",
+      "model": "qwen-plus",
+      "baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "apiKeyEnv": "DASHSCOPE_API_KEY"
+    },
+    {
+      "id": "gemini-flash",
+      "vendor": "Google-Gemini",
+      "protocol": "gemini",
+      "model": "gemini-2.5-flash",
+      "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+      "apiKeyEnv": "GEMINI_API_KEY"
+    },
+    {
+      "id": "claude-sonnet",
+      "vendor": "Anthropic",
+      "protocol": "anthropic",
+      "model": "claude-3-5-sonnet-latest",
+      "baseUrl": "https://api.anthropic.com/v1",
+      "apiKeyEnv": "ANTHROPIC_API_KEY"
+    }
+  ]
+}

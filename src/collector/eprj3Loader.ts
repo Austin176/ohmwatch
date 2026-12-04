@@ -1,0 +1,213 @@
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import {
+  closeSession,
+  invokeCode,
+  openProjectSession,
+  validateSourceFile,
+  type FormatValidateResult,
+} from '../cli/lceda.ts';
+import { collectProjectSnapshot, type ProjectSnapshot } from './lcedaCollector.ts';
+
+export interface Eprj3ManifestInfo {
+  rootDir: string;
+  eprj3File: string;
+  projectName: string;
+  schematicFiles: string[];
+  pcbFiles: string[];
+  formatChecks: FormatValidateResult[];
+  unannotatedParts: string[];
+}
+
+/**
+ * Directly parses .esch2 record streams on disk (100% pure read-only) to find
+ * SCH_PAGE components whose Designator attribute is null, empty, or ends with '?'.
+ */
+export function scanUnannotatedFromEsch2(esch2Files: string[]): string[] {
+  const result: string[] = [];
+  for (const file of esch2Files) {
+    const lines = readFileSync(file, 'utf-8').split(/\r?\n/);
+    let inSchPage = false;
+    const comps = new Map<string, { partId: string; addIntoBom: string; designator: string | null }>();
+
+    for (const rawLine of lines) {
+      const sep = rawLine.indexOf('||');
+      if (sep === -1) continue;
+      const headStr = rawLine.slice(0, sep);
+      let bodyStr = rawLine.slice(sep + 2).trim();
+      if (bodyStr.endsWith('|')) bodyStr = bodyStr.slice(0, -1);
+
+      try {
+        const head = JSON.parse(headStr) as { type?: string; id?: string };
+        const body = JSON.parse(bodyStr) as Record<string, unknown>;
+
+        if (head.type === 'DOCHEAD') {
+          inSchPage = body.docType === 'SCH_PAGE';
+          continue;
+        }
+        if (!inSchPage) continue;
+
+        if (head.type === 'COMPONENT' && head.id) {
+          const partId = String(body.partId || '');
+          if (/^pid|drawing-symbol|frame/i.test(partId)) continue;
+          comps.set(head.id, { partId: partId.replace(/\.\d+$/, ''), addIntoBom: '', designator: null });
+        } else if (head.type === 'ATTR') {
+          const parentId = String(body.parentId || '');
+          const rec = comps.get(parentId);
+          if (!rec) continue;
+          if (body.key === 'Add into BOM') {
+            rec.addIntoBom = String(body.value ?? '');
+          } else if (body.key === 'Designator') {
+            rec.designator = body.value === null || body.value === undefined ? null : String(body.value).trim();
+          }
+        }
+      } catch {
+        // Ignore malformed lines; format validate reports them separately
+      }
+    }
+
+    for (const rec of comps.values()) {
+      if (rec.addIntoBom === 'no') continue;
+      if (!rec.designator || rec.designator.includes('?')) {
+        result.push(`${rec.designator || '?'}[${rec.partId}]`);
+      }
+    }
+  }
+  return result;
+}
+
+function collectFilesByExt(dir: string, exts: string[]): string[] {
+  if (!existsSync(dir)) return [];
+  const out: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...collectFilesByExt(full, exts));
+    } else if (exts.some((ext) => entry.name.toLowerCase().endsWith(ext))) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+export function resolveEprj3Target(inputPath: string): { rootDir: string; eprj3File: string } {
+  const abs = resolve(inputPath);
+  if (!existsSync(abs)) {
+    throw new Error(`Project path does not exist: ${abs}`);
+  }
+  const st = statSync(abs);
+  if (st.isFile()) {
+    if (!abs.toLowerCase().endsWith('.eprj3')) {
+      throw new Error(`Expected a .eprj3 file or project directory, got: ${abs}`);
+    }
+    return { rootDir: dirname(abs), eprj3File: abs };
+  }
+
+  const eprj3Candidates = readdirSync(abs).filter((n) => n.toLowerCase().endsWith('.eprj3'));
+  if (eprj3Candidates.length === 0) {
+    throw new Error(`No .eprj3 manifest file found inside directory: ${abs}`);
+  }
+  return { rootDir: abs, eprj3File: join(abs, eprj3Candidates[0]) };
+}
+
+export async function inspectEprj3OnDisk(
+  inputPath: string,
+  runFormatValidate = true,
+): Promise<Eprj3ManifestInfo> {
+  const { rootDir, eprj3File } = resolveEprj3Target(inputPath);
+  const rawJson = JSON.parse(readFileSync(eprj3File, 'utf-8')) as { name?: string };
+  const schematicFiles = collectFilesByExt(join(rootDir, 'sch'), ['.esch2']);
+  const pcbFiles = collectFilesByExt(join(rootDir, 'pcb'), ['.epcb2']);
+
+  const formatChecks: FormatValidateResult[] = [];
+  if (runFormatValidate) {
+    for (const f of [...schematicFiles, ...pcbFiles]) {
+      formatChecks.push(await validateSourceFile(f));
+    }
+  }
+
+  const unannotatedParts = scanUnannotatedFromEsch2(schematicFiles);
+
+  return {
+    rootDir,
+    eprj3File,
+    projectName: rawJson.name || basename(rootDir),
+    schematicFiles,
+    pcbFiles,
+    formatChecks,
+    unannotatedParts,
+  };
+}
+
+/**
+ * Opens a .eprj3 project inside an isolated temporary staging directory (defaulting to
+ * `<cwd>/.ohmwatch-tmp`) using `lceda-pro open --headless true`, collects the full
+ * ProjectSnapshot, and destroys the headless session + staging directory afterwards.
+ *
+ * Guarantees 100% zero side effects on the user's original .eprj3 project files.
+ */
+export async function collectSnapshotFromEprj3(
+  inputPath: string,
+  options?: { stagingBaseDir?: string; validateFormat?: boolean },
+): Promise<{ snapshot: ProjectSnapshot; manifest: Eprj3ManifestInfo }> {
+  const manifest = await inspectEprj3OnDisk(inputPath, options?.validateFormat ?? true);
+  const baseTmp = resolve(options?.stagingBaseDir || process.env.OHMWATCH_TMP_DIR || join(process.cwd(), '.ohmwatch-tmp'));
+  mkdirSync(baseTmp, { recursive: true });
+
+  const stageDir = join(
+    baseTmp,
+    `stage-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    basename(manifest.rootDir),
+  );
+  mkdirSync(dirname(stageDir), { recursive: true });
+  cpSync(manifest.rootDir, stageDir, { recursive: true });
+
+  const stagedEprj3File = join(stageDir, basename(manifest.eprj3File));
+  let sessionId: string | undefined;
+
+  try {
+    const opened = await openProjectSession(stagedEprj3File, true);
+    sessionId = opened.sessionId;
+
+    // Poll until asynchronous .eprj3 loading finishes inside the headless renderer, then open sheet 1
+    await invokeCode(
+      sessionId,
+      `
+        const sleep = (ms) => new Promise(r => eda.sys_Timer.setTimeoutTimer('ow-' + Math.random(), ms, r));
+        let proj = null;
+        for (let i = 0; i < 40; i++) {
+          proj = await eda.dmt_Project.getCurrentProjectInfo().catch(() => null);
+          if (proj && proj.uuid) break;
+          await sleep(250);
+        }
+        if (!proj || !proj.uuid) {
+          throw new Error('Timed out waiting for headless .eprj3 project load');
+        }
+        await eda.dmt_Project.waitForReady().catch(() => false);
+        const boards = (await eda.dmt_Board.getAllBoardsInfo().catch(() => [])) || [];
+        const schUuid = boards[0]?.schematic?.uuid;
+        if (schUuid) {
+          const schInfo = await eda.dmt_Schematic.getSchematicInfo(schUuid).catch(() => null);
+          const pageUuid = schInfo?.page?.[0]?.uuid;
+          if (pageUuid) {
+            const tabId = await eda.dmt_EditorControl.openDocument(pageUuid).catch(() => null);
+            if (tabId && eda.dmt_EditorControl.waitForDocumentReady) {
+              await eda.dmt_EditorControl.waitForDocumentReady(tabId).catch(() => false);
+            }
+          }
+        }
+        return proj.uuid;
+      `,
+      30_000,
+    );
+
+    const snapshot = await collectProjectSnapshot(sessionId);
+    snapshot.unannotatedFromSource = manifest.unannotatedParts;
+    return { snapshot, manifest };
+  } finally {
+    if (sessionId) {
+      await closeSession(sessionId, true);
+    }
+    rmSync(dirname(stageDir), { recursive: true, force: true });
+  }
+}
