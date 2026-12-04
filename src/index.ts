@@ -1,5 +1,14 @@
-import { invokeCode, listSessions, resolveLcedaBinary } from './cli/lceda.ts';
-import { runDeterministicAudit, type ProjectSnapshot } from './analyzer/rules.ts';
+import { writeFileSync } from 'node:fs';
+import { listSessions, resolveLcedaBinary } from './cli/lceda.ts';
+import { collectProjectSnapshot } from './collector/lcedaCollector.ts';
+import { runDeterministicAudit, type Severity } from './analyzer/rules.ts';
+
+const SEVERITY_ORDER: Record<Severity, number> = {
+  critical: 0,
+  high: 1,
+  medium: 2,
+  low: 3,
+};
 
 async function cmdDoctor(): Promise<void> {
   const bin = resolveLcedaBinary();
@@ -11,63 +20,82 @@ async function cmdDoctor(): Promise<void> {
   }
 }
 
-async function cmdScan(): Promise<void> {
+async function cmdScan(args: string[]): Promise<void> {
+  const outIdx = args.indexOf('--out');
+  const outPath = outIdx !== -1 ? args[outIdx + 1] : undefined;
+  const asJson = args.includes('--json');
+
   const sessions = await listSessions();
   if (sessions.length === 0) {
     throw new Error('未检测到运行中的嘉立创EDA专业版会话，请先打开客户端。');
   }
   const session = sessions[0];
-  console.log(`[OhmWatch] Connecting to session ${session.sessionId} (${session.title})...`);
+  if (!asJson) {
+    console.log(`[OhmWatch] Connecting to session ${session.sessionId} (${session.title})...`);
+  }
 
-  const snapshot = await invokeCode<ProjectSnapshot>(
-    session.sessionId,
-    `
-      const proj = await eda.dmt_Project.getCurrentProjectInfo();
-      const compsRaw = await eda.sch_PrimitiveComponent.getAll() || [];
-      const components = [];
-      for (const c of compsRaw) {
-        const pinsRaw = (typeof c.getAllPins === 'function') ? (await c.getAllPins() || []) : [];
-        components.push({
-          designator: c.getState_Designator?.() || '?',
-          name: c.getState_Name?.() || '',
-          lcscId: c.getState_SupplierId?.() || '',
-          pins: pinsRaw.map(p => ({
-            number: String(p.getState_PinNumber?.() || ''),
-            name: String(p.getState_PinName?.() || ''),
-            net: String(p.getState_Net?.() || '')
-          }))
-        });
-      }
-      const schDrcPassed = await eda.sch_Drc.check(false, false, false);
-      return {
-        projectName: proj?.friendlyName || 'Untitled',
-        projectUuid: proj?.uuid,
-        components,
-        nets: [],
-        schDrcPassed
-      };
-    `,
+  const snapshot = await collectProjectSnapshot(session.sessionId);
+  const findings = runDeterministicAudit(snapshot).sort(
+    (a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity],
   );
 
-  const findings = runDeterministicAudit(snapshot);
-  console.log(`\n[OhmWatch] Project: ${snapshot.projectName} | Components: ${snapshot.components.length} | SCH DRC: ${snapshot.schDrcPassed ? 'PASS' : 'FAIL'}`);
-  console.log(`[OhmWatch] Findings: ${findings.length}`);
+  const report = {
+    tool: 'OhmWatch',
+    version: '0.2.0',
+    project: {
+      name: snapshot.projectName,
+      uuid: snapshot.projectUuid,
+      boardName: snapshot.boardName,
+      capturedAt: snapshot.capturedAt,
+      componentCount: snapshot.components.length,
+      netCount: snapshot.nets.length,
+      schDrcPassed: snapshot.schDrcPassed,
+      pcbDrcCount: snapshot.pcbDrcItems.length,
+    },
+    summary: {
+      total: findings.length,
+      critical: findings.filter((f) => f.severity === 'critical').length,
+      high: findings.filter((f) => f.severity === 'high').length,
+      medium: findings.filter((f) => f.severity === 'medium').length,
+      low: findings.filter((f) => f.severity === 'low').length,
+      autoFixable: findings.filter((f) => f.autoFixable).length,
+    },
+    findings,
+  };
+
+  if (outPath) {
+    writeFileSync(outPath, JSON.stringify(report, null, 2), 'utf-8');
+  }
+
+  if (asJson) {
+    console.log(JSON.stringify(report, null, 2));
+    return;
+  }
+
+  console.log(
+    `\n[OhmWatch] Project: ${report.project.name} | Components: ${report.project.componentCount} | Nets: ${report.project.netCount} | SCH DRC: ${report.project.schDrcPassed ? 'PASS' : 'FAIL'}`,
+  );
+  console.log(
+    `[OhmWatch] Summary: total=${report.summary.total} (critical=${report.summary.critical}, high=${report.summary.high}, medium=${report.summary.medium}, low=${report.summary.low}, autoFixable=${report.summary.autoFixable})`,
+  );
+
   for (const f of findings) {
-    console.log(`  [${f.severity.toUpperCase()}] ${f.ruleId} - ${f.title}`);
-    console.log(`    Devices: ${f.designators.join(', ')}`);
+    console.log(`\n  [${f.severity.toUpperCase()}] ${f.ruleId} (${f.category}) - ${f.title}`);
+    if (f.designators.length > 0) console.log(`    Devices: ${f.designators.join(', ')}`);
+    if (f.nets.length > 0) console.log(`    Nets/Pins: ${f.nets.join(', ')}`);
     console.log(`    Evidence: ${f.evidence}`);
     console.log(`    Suggestion: ${f.suggestion}`);
   }
 }
 
 async function main(): Promise<void> {
-  const cmd = process.argv[2] || 'doctor';
+  const [cmd = 'doctor', ...rest] = process.argv.slice(2);
   if (cmd === 'doctor') {
     await cmdDoctor();
   } else if (cmd === 'scan') {
-    await cmdScan();
+    await cmdScan(rest);
   } else {
-    console.log('Usage: node src/index.ts <doctor|scan>');
+    console.log('Usage: node src/index.ts <doctor|scan> [--json] [--out <report.json>]');
   }
 }
 
