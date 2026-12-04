@@ -1,5 +1,6 @@
 import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import type { AuditFinding, Severity } from './rules.ts';
+import { matchDatasheetProfile } from '../datasheet/specs.ts';
 import {
   defaultHttpTransport,
   type LlmModelConfig,
@@ -49,17 +50,22 @@ export function buildSemanticPrompt(
 ): string {
   const compactPayload = {
     projectName: snapshot.projectName,
-    components: snapshot.components.map((c) => ({
-      designator: c.designator,
-      partNumber: c.partNumber,
-      lcscId: c.lcscId,
-      footprint: c.footprint,
-      supplyVoltage: c.supplyVoltage,
-      ratedVoltage: c.ratedVoltage,
-      value: c.value,
-      description: c.description?.slice(0, 160),
-      pins: c.pins.map((p) => `${p.name}(#${p.number})->${p.net || 'OPEN'}`),
-    })),
+    components: snapshot.components.map((c) => {
+      const dsProfile = matchDatasheetProfile(c);
+      return {
+        designator: c.designator,
+        partNumber: c.partNumber,
+        lcscId: c.lcscId,
+        footprint: c.footprint,
+        supplyVoltage: c.supplyVoltage,
+        ratedVoltage: c.ratedVoltage,
+        value: c.value,
+        datasheetUrl: c.datasheetUrl,
+        datasheetNotes: dsProfile?.summary,
+        description: c.description?.slice(0, 160),
+        pins: c.pins.map((p) => `${p.name}(#${p.number})->${p.net || 'OPEN'}`),
+      };
+    }),
     nets: snapshot.nets.map((n) => ({
       name: n.name,
       connections: n.pins.map((p) => `${p.designator}.${p.pinName}(#${p.pinNumber})`),

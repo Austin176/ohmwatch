@@ -13,8 +13,10 @@ import {
   saveBenchmarkArtifacts,
 } from './bench/runner.ts';
 import { runAutoFixClosedLoop } from './fixer/autoFixer.ts';
+import { startMcpStdioServer } from './mcp/server.ts';
+import { renderFixMarkdown, renderScanMarkdown } from './report/markdown.ts';
 
-export const TOOL_VERSION = '0.4.0';
+export const TOOL_VERSION = '0.5.0';
 
 const SEVERITY_ORDER: Record<Severity, number> = {
   critical: 0,
@@ -66,6 +68,7 @@ async function cmdDoctor(): Promise<void> {
 async function cmdScan(args: string[]): Promise<void> {
   const projectPath = getArgValue(args, '--project');
   const outPath = getArgValue(args, '--out');
+  const outMdPath = getArgValue(args, '--out-md');
   const asJson = args.includes('--json');
   const enableAi = args.includes('--ai');
 
@@ -153,6 +156,9 @@ async function cmdScan(args: string[]): Promise<void> {
   if (outPath) {
     writeFileSync(outPath, JSON.stringify(report, null, 2), 'utf-8');
   }
+  if (outMdPath) {
+    writeFileSync(outMdPath, renderScanMarkdown(report), 'utf-8');
+  }
 
   if (asJson) {
     console.log(JSON.stringify(report, null, 2));
@@ -226,6 +232,7 @@ async function cmdFix(args: string[]): Promise<void> {
   }
   const outProjectDir = getArgValue(args, '--out-project');
   const outJsonPath = getArgValue(args, '--out');
+  const outMdPath = getArgValue(args, '--out-md');
   const inPlace = args.includes('--in-place');
   const asJson = args.includes('--json');
 
@@ -242,6 +249,9 @@ async function cmdFix(args: string[]): Promise<void> {
   if (outJsonPath) {
     writeFileSync(outJsonPath, JSON.stringify(res, null, 2), 'utf-8');
   }
+  if (outMdPath) {
+    writeFileSync(outMdPath, renderFixMarkdown(res), 'utf-8');
+  }
 
   if (asJson) {
     console.log(JSON.stringify(res, null, 2));
@@ -254,7 +264,7 @@ async function cmdFix(args: string[]): Promise<void> {
     console.log(`  + [${act.ruleId}] ${act.action}: ${act.details}`);
   }
   console.log(
-    `[OhmWatch] Re-Verification Summary: findings ${res.beforeCount} -> ${res.afterCount} | resolvedRules=[${res.resolvedRuleIds.join(', ') || 'none'}]`,
+    `[OhmWatch] Re-Verification Summary: findings ${res.beforeCount} -> ${res.afterCount} | pcbViolations ${res.beforePcbViolations} -> ${res.afterPcbViolations} | resolvedRules=[${res.resolvedRuleIds.join(', ') || 'none'}]`,
   );
   if (res.afterFindings.length > 0) {
     console.log(`[OhmWatch] Remaining Findings Requiring Engineer Decision (${res.afterFindings.length}):`);
@@ -274,13 +284,16 @@ async function main(): Promise<void> {
     await cmdFix(rest);
   } else if (cmd === 'bench') {
     await cmdBench(rest);
+  } else if (cmd === 'mcp') {
+    await startMcpStdioServer(TOOL_VERSION);
   } else {
     console.log(
       'Usage:\n' +
         '  node src/index.ts doctor\n' +
-        '  node src/index.ts scan [--project <dir_or_eprj3>] [--ai] [--provider <qwen|deepseek|openai|gemini|anthropic|ollama>] [--model <name>] [--json] [--out <file>]\n' +
-        '  node src/index.ts fix --project <dir_or_eprj3> [--out-project <dir>] [--in-place] [--json] [--out <file>]\n' +
-        '  node src/index.ts bench [--config <.ohmwatch.models.json>] [--examples <examples>] [--out-dir <reports>]',
+        '  node src/index.ts scan [--project <dir_or_eprj3>] [--ai] [--provider <qwen|deepseek|openai|gemini|anthropic|ollama>] [--model <name>] [--json] [--out <file.json>] [--out-md <file.md>]\n' +
+        '  node src/index.ts fix --project <dir_or_eprj3> [--out-project <dir>] [--in-place] [--json] [--out <file.json>] [--out-md <file.md>]\n' +
+        '  node src/index.ts bench [--config <.ohmwatch.models.json>] [--examples <examples>] [--out-dir <reports>]\n' +
+        '  node src/index.ts mcp',
     );
   }
 }

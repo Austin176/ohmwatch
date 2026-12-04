@@ -20,6 +20,8 @@ export interface AutoFixClosedLoopReport {
   resolvedRuleIds: string[];
   beforeCount: number;
   afterCount: number;
+  beforePcbViolations: number;
+  afterPcbViolations: number;
 }
 
 function prepareTargetProjectDir(
@@ -297,8 +299,175 @@ export async function runAutoFixClosedLoop(options: {
           }
         }
 
+        // Fix 5: LED directly wired across power rail and GND -> insert 1kΩ (C21190) series resistor
+        const powerRailRe = /^(?:\\+)?(VBUS|5V0?|VCC_5V|VDD_5V|3V3|3\\.3V|VCC_3V3|12V|24V)$/i;
+        for (const [uid, entry] of Object.entries(netlist.components || {})) {
+          const props = entry.props || {};
+          const des = String(props['Designator'] || '');
+          const mpn = String(props['Manufacturer Part'] || props['DeviceName'] || '');
+          if (!/^led\\d+/i.test(des) && !/\\bled\\b|发光二极管/i.test(mpn)) continue;
+
+          const pins = Object.values(entry.pinInfoMap || {});
+          const pwrPinInfo = pins.find(p => powerRailRe.test(String(p.net || '')));
+          const gndPinInfo = pins.find(p => /^(gnd|vss|pgnd|agnd)$/i.test(String(p.net || '')));
+          if (!pwrPinInfo || !gndPinInfo) continue;
+
+          const canvasLed = compByUid.get(uid);
+          if (!canvasLed) continue;
+          const ledPins = await canvasLed.getAllPins();
+          const targetPin = ledPins.find(p => String(p.getState_PinNumber?.()) === String(pwrPinInfo.number));
+          if (!targetPin) continue;
+
+          const px = Number(targetPin.getState_X());
+          const py = Number(targetPin.getState_Y());
+          const allWires = (await eda.sch_PrimitiveWire.getAll().catch(() => [])) || [];
+          let detached = false;
+          for (const w of allWires) {
+            const coords = JSON.stringify(w.getState_Line?.() || []);
+            if (coords.includes(px + ',' + py) || coords.includes('[' + px + ',' + py)) {
+              await eda.sch_PrimitiveWire.delete(w.getState_PrimitiveId());
+              detached = true;
+            }
+          }
+          if (!detached) continue;
+
+          const limNet = des + '_LIM';
+          await eda.sch_PrimitiveWire.create(outwardStub(canvasLed, targetPin, 25), limNet);
+
+          const [res1k] = await eda.lib_Device.getByLcscIds(['C21190']);
+          if (res1k) {
+            const rDes = allocDesignator('R');
+            const rComp = await eda.sch_PrimitiveComponent.create(res1k, patchX, patchY, undefined, 0, false, true, true);
+            rComp.setState_Designator(rDes);
+            await rComp.done();
+            patchX += 240;
+
+            const rPins = await rComp.getAllPins();
+            if (rPins.length >= 2) {
+              await eda.sch_PrimitiveWire.create(outwardStub(rComp, rPins[0], 25), limNet);
+              await eda.sch_PrimitiveWire.create(outwardStub(rComp, rPins[1], 25), String(pwrPinInfo.net));
+            }
+            actions.push({
+              ruleId: 'ELEC-LED-CURRENT-LIMIT',
+              action: 'insert_led_series_resistor_1k',
+              details: 'Inserted ' + rDes + ' (C21190 1kΩ Basic) between ' + pwrPinInfo.net + ' and ' + limNet
+            });
+          }
+        }
+
         await eda.sch_Document.save?.().catch(() => false);
-        await sleep(1500);
+        await sleep(1000);
+
+        // Fix 6: PCB Safe Spacing (Board Outline <-> Track & parallel Track <-> Track) auto-nudge
+        const pcbUuid = boards[0]?.pcb?.uuid;
+        if (pcbUuid) {
+          const pcbTab = await eda.dmt_EditorControl.openDocument(pcbUuid).catch(() => null);
+          if (pcbTab && eda.dmt_EditorControl.waitForDocumentReady) {
+            await eda.dmt_EditorControl.waitForDocumentReady(pcbTab).catch(() => false);
+          }
+          await sleep(500);
+          const pcbLines = (await eda.pcb_PrimitiveLine.getAll().catch(() => [])) || [];
+          if (pcbLines.length > 0) {
+            const drcBefore = await eda.pcb_Drc.checkDetailed({ includeGroups: false }).catch(() => null);
+            const violations = (drcBefore && Array.isArray(drcBefore.violations)) ? drcBefore.violations : [];
+            if (violations.length > 0) {
+              const lineById = new Map();
+              for (const l of pcbLines) {
+                lineById.set(String(l.getState_PrimitiveId()), l);
+              }
+
+              // Compute board outline bbox from layer 11 polylines
+              let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+              const polys = (await eda.pcb_PrimitivePolyline.getAll().catch(() => [])) || [];
+              for (const pl of polys) {
+                if (Number(pl.getState_Layer?.()) !== 11) continue;
+                const src = pl.getState_Polygon?.()?.getSource?.() || [];
+                for (let i = 0; i < src.length; i++) {
+                  if (typeof src[i] === 'number' && typeof src[i + 1] === 'number') {
+                    const vx = src[i], vy = src[i + 1];
+                    if (vx < minX) minX = vx;
+                    if (vx > maxX) maxX = vx;
+                    if (vy < minY) minY = vy;
+                    if (vy > maxY) maxY = vy;
+                    i++;
+                  }
+                }
+              }
+
+              const nudgedIds = new Set();
+              for (const v of violations) {
+                if (!/safe spacing/i.test(String(v.errorType || ''))) continue;
+
+                // Case A: Board Outline <-> Track clearance
+                if (v.obj1Type === 'Board Outline' || v.obj2Type === 'Board Outline') {
+                  const trackId = String(v.obj1Type === 'Track' ? v.obj1 : v.obj2);
+                  const track = lineById.get(trackId);
+                  if (!track || nudgedIds.has('outline:' + trackId) || !Number.isFinite(minY)) continue;
+
+                  const sx = Number(track.getState_StartX()), sy = Number(track.getState_StartY());
+                  const ex = Number(track.getState_EndX()), ey = Number(track.getState_EndY());
+                  const halfW = Number(track.getState_LineWidth?.() || 10) / 2;
+                  const margin = Math.ceil(halfW + 25); // >= 25mil (>0.63mm > 0.3mm JLCPCB rule)
+
+                  if (sy === ey && Math.abs(sy - minY) < margin) {
+                    const ny = minY + margin;
+                    track.setState_StartY(ny);
+                    track.setState_EndY(ny);
+                    await track.done();
+                    nudgedIds.add('outline:' + trackId);
+                    actions.push({
+                      ruleId: 'DFM-PCB-DRC-VIOLATION',
+                      action: 'nudge_track_from_outline',
+                      details: 'Moved horizontal track ' + trackId + ' Y ' + sy + ' -> ' + ny + 'mil (>=0.6mm from board edge)'
+                    });
+                  } else if (sy === ey && Math.abs(maxY - sy) < margin) {
+                    const ny = maxY - margin;
+                    track.setState_StartY(ny);
+                    track.setState_EndY(ny);
+                    await track.done();
+                    nudgedIds.add('outline:' + trackId);
+                    actions.push({
+                      ruleId: 'DFM-PCB-DRC-VIOLATION',
+                      action: 'nudge_track_from_outline',
+                      details: 'Moved horizontal track ' + trackId + ' Y ' + sy + ' -> ' + ny + 'mil (>=0.6mm from board edge)'
+                    });
+                  }
+                }
+
+                // Case B: Parallel Track <-> Track safe spacing
+                if (v.obj1Type === 'Track' && v.obj2Type === 'Track') {
+                  const t1 = lineById.get(String(v.obj1));
+                  const t2 = lineById.get(String(v.obj2));
+                  const pairKey = [String(v.obj1), String(v.obj2)].sort().join(':');
+                  if (!t1 || !t2 || nudgedIds.has(pairKey)) continue;
+
+                  const y1s = Number(t1.getState_StartY()), y1e = Number(t1.getState_EndY());
+                  const y2s = Number(t2.getState_StartY()), y2e = Number(t2.getState_EndY());
+                  if (y1s === y1e && y2s === y2e) {
+                    const w1 = Number(t1.getState_LineWidth?.() || 10);
+                    const w2 = Number(t2.getState_LineWidth?.() || 10);
+                    const minCenterDist = Math.ceil((w1 + w2) / 2 + 15);
+                    if (Math.abs(y2s - y1s) < minCenterDist) {
+                      const ny2 = y2s >= y1s ? y1s + minCenterDist : y1s - minCenterDist;
+                      t2.setState_StartY(ny2);
+                      t2.setState_EndY(ny2);
+                      await t2.done();
+                      nudgedIds.add(pairKey);
+                      actions.push({
+                        ruleId: 'DFM-PCB-DRC-VIOLATION',
+                        action: 'separate_parallel_tracks',
+                        details: 'Separated parallel track ' + v.obj2 + ' Y ' + y2s + ' -> ' + ny2 + 'mil (clearance >= 15mil)'
+                      });
+                    }
+                  }
+                }
+              }
+              await eda.pcb_Document?.save?.().catch(() => false);
+              await sleep(1000);
+            }
+          }
+        }
+
         return actions;
       `,
       90_000,
@@ -330,5 +499,7 @@ export async function runAutoFixClosedLoop(options: {
     resolvedRuleIds,
     beforeCount: beforeFindings.length,
     afterCount: afterFindings.length,
+    beforePcbViolations: beforeLoaded.snapshot.pcbDrcItems.length,
+    afterPcbViolations: afterLoaded.snapshot.pcbDrcItems.length,
   };
 }
