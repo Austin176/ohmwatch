@@ -41,15 +41,19 @@ async function cmdScan(args: string[]): Promise<void> {
 
   const report = {
     tool: 'OhmWatch',
-    version: '0.2.0',
+    version: '0.2.1',
     project: {
       name: snapshot.projectName,
       uuid: snapshot.projectUuid,
       boardName: snapshot.boardName,
       capturedAt: snapshot.capturedAt,
+      netlistSource: snapshot.netlistSource,
       componentCount: snapshot.components.length,
       netCount: snapshot.nets.length,
       schDrcPassed: snapshot.schDrcPassed,
+      schDrcStrictPassed: snapshot.schDrcStrictPassed,
+      schDrcItemCount: snapshot.schDrcItems.length,
+      pcbDrcState: snapshot.pcbDrcState,
       pcbDrcCount: snapshot.pcbDrcItems.length,
     },
     summary: {
@@ -73,7 +77,10 @@ async function cmdScan(args: string[]): Promise<void> {
   }
 
   console.log(
-    `\n[OhmWatch] Project: ${report.project.name} | Components: ${report.project.componentCount} | Nets: ${report.project.netCount} | SCH DRC: ${report.project.schDrcPassed ? 'PASS' : 'FAIL'}`,
+    `\n[OhmWatch] Project: ${report.project.name} | Source: ${report.project.netlistSource} | Components: ${report.project.componentCount} | Nets: ${report.project.netCount}`,
+  );
+  console.log(
+    `[OhmWatch] Native DRC: SCH=${report.project.schDrcPassed ? 'PASS' : 'FAIL'} (items=${report.project.schDrcItemCount}) | PCB=${report.project.pcbDrcState} (violations=${report.project.pcbDrcCount})`,
   );
   console.log(
     `[OhmWatch] Summary: total=${report.summary.total} (critical=${report.summary.critical}, high=${report.summary.high}, medium=${report.summary.medium}, low=${report.summary.low}, autoFixable=${report.summary.autoFixable})`,
