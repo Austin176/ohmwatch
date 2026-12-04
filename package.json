@@ -10,7 +10,6 @@
   "scripts": {
     "doctor": "node src/index.ts doctor",
     "scan": "node src/index.ts scan",
-    "bench": "node src/index.ts bench",
     "test": "node --test tests/*.test.ts"
   },
   "engines": {
