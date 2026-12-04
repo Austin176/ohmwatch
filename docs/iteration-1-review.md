@@ -17,7 +17,7 @@
 ### 问题 1（致命）：引脚图元不存在 `getState_Net()` 导致真实连线工程网络恒为空
 
 - **根因定位**：初版采集器在遍历 `ISCH_PrimitiveComponentPin` 时调用了 `p.getState_Net?.()`。经 CLI 原型链反射实测，`ISCH_PrimitiveComponentPin` 实例上**不存在 `getState_Net` 方法**（`typeof p.getState_Net === "undefined"`）。初版之所以未报错，是因为使用了可选链 `?.()` 且首次测试工程未连导线，一旦扫描真实连线工程，所有引脚的 `net` 仍返回空串 `""`，导致所有网络拓扑规则失效并将全板器件误判为孤立器件。
-- **修复方案**：将主数据源切换为 `eda.sch_Netlist.getNetlist(ESYS_NetlistType.JLCEDA_PRO)`（实测耗时 ~13ms）。该接口返回跨全工程多图页的 JSON v2.0.0 网表，直接提供自动剔除图框后的 `components`、`Unique ID`（如 `gge1`）、完整立创商城参数以及包含真实连接网络的 `pinInfoMap`；同时保留画布预读映射以捕获尚未自动编号的 `?` 位号（注：调用 `getNetlist` 时嘉立创EDA会自动为未编号器件分配位号）。
+- **修复方案**：将主数据源切换为 `eda.sch_Netlist.getNetlist(ESYS_NetlistType.JLCEDA_PRO)`（实测耗时 ~13ms）。该接口返回跨全工程多图页的 JSON v2.0.0 网表，直接提供自动剔除图框后的 `components`、`Unique ID`（如 `gge1`）、完整立创商城参数以及包含真实连接网络的 `pinInfoMap`；同时保留画布预读映射以捕获尚未自动编号的 `?` 位号（注：实景验证时位号已从 `U?` 变为 `U1` 等，触发编号的具体操作未查明，见第五节）。
 - **文件路径**：`src/collector/lcedaCollector.ts`
 
 ### 问题 2（严重）：`PCB_Drc` 返回值结构不匹配导致 PCB 违规被静默吞掉
@@ -66,3 +66,13 @@
 经检索核对社区现有项目（如 `oaslananka/easyeda-mcp-pro` [AGPL-3.0] 与 `zhoushoujianwork/easyeda-agent`）：
 1. **许可证与原创隔离**：本项目采用 MIT 协议独立编写，不引用、不依赖任何 AGPL/GPL 第三方代码。
 2. **技术代差定位**：现有工具多基于旧版 `.eext` WebSocket 插件桥接；`OhmWatch` 直接基于嘉立创 EDA V4.1.70+ 原生内置 `lceda-pro` CLI 与 `JLCEDA` v2 网表，后续迭代聚焦于**跨器件规格书语义核验 + CLI 原子补丁自动修复与复验闭环 + 多厂商大模型定量 Benchmark**。
+
+---
+
+## 五、 复查后保留的未验证项（诚实记录）
+
+1. **扫描是否会修改工程未确认**：连线后画布位号由 `U?` 变成 `U1/U2/USBC1/LED1/R1`，无法确定是 `getNetlist`、`sch_Drc.check` 还是导线创建触发。需在新工程用只读命令逐个排查，在此之前不能宣称 `scan` 完全只读。
+2. **PCB 路径未实测**：实景扫描时 PCB 状态为 `notChecked`，`IPCB_DrcResult` 解析仅按文档编写，未在含违规的真实 PCB 上验证。
+3. **规则 2/3/4/6 仅有合成数据单测**，尚未在真实连线工程触发（实景仅命中 USB-C CC、电压范围、LED、EP 悬空、孤立器件）。
+4. **未实现 `.eprj3` 磁盘文件直读**：README 中“双通道”目前只有 CLI 通道；`autoFixable` 仅为标记，修复闭环尚未实现。
+5. **未运行 TypeScript 类型检查**（项目靠 Node 原生剥离类型运行）。
