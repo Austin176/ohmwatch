@@ -12,8 +12,9 @@ import {
   runBenchmarkSuite,
   saveBenchmarkArtifacts,
 } from './bench/runner.ts';
+import { runAutoFixClosedLoop } from './fixer/autoFixer.ts';
 
-export const TOOL_VERSION = '0.3.0';
+export const TOOL_VERSION = '0.4.0';
 
 const SEVERITY_ORDER: Record<Severity, number> = {
   critical: 0,
@@ -218,12 +219,59 @@ async function cmdBench(args: string[]): Promise<void> {
   console.log(`[OhmWatch] Saved benchmark artifacts:\n  - ${jsonPath}\n  - ${mdPath}`);
 }
 
+async function cmdFix(args: string[]): Promise<void> {
+  const projectPath = getArgValue(args, '--project');
+  if (!projectPath) {
+    throw new Error('请通过 --project <dir_or_eprj3> 指定待自动修复并复验的 .eprj3 工程。');
+  }
+  const outProjectDir = getArgValue(args, '--out-project');
+  const outJsonPath = getArgValue(args, '--out');
+  const inPlace = args.includes('--in-place');
+  const asJson = args.includes('--json');
+
+  if (!asJson) {
+    console.log(`[OhmWatch] Starting CLI auto-fix & closed-loop re-verification on: ${resolve(projectPath)}`);
+  }
+
+  const res = await runAutoFixClosedLoop({
+    projectPath,
+    outProjectDir,
+    inPlace,
+  });
+
+  if (outJsonPath) {
+    writeFileSync(outJsonPath, JSON.stringify(res, null, 2), 'utf-8');
+  }
+
+  if (asJson) {
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  console.log(`\n[OhmWatch] Fixed Project Output: ${res.outputProjectDir}`);
+  console.log(`[OhmWatch] Applied Patch Actions: ${res.appliedActions.length}`);
+  for (const act of res.appliedActions) {
+    console.log(`  + [${act.ruleId}] ${act.action}: ${act.details}`);
+  }
+  console.log(
+    `[OhmWatch] Re-Verification Summary: findings ${res.beforeCount} -> ${res.afterCount} | resolvedRules=[${res.resolvedRuleIds.join(', ') || 'none'}]`,
+  );
+  if (res.afterFindings.length > 0) {
+    console.log(`[OhmWatch] Remaining Findings Requiring Engineer Decision (${res.afterFindings.length}):`);
+    for (const f of res.afterFindings) {
+      console.log(`  - [${f.severity.toUpperCase()}] ${f.ruleId}: ${f.title} (${f.designators.join(', ')})`);
+    }
+  }
+}
+
 async function main(): Promise<void> {
   const [cmd = 'doctor', ...rest] = process.argv.slice(2);
   if (cmd === 'doctor') {
     await cmdDoctor();
   } else if (cmd === 'scan') {
     await cmdScan(rest);
+  } else if (cmd === 'fix') {
+    await cmdFix(rest);
   } else if (cmd === 'bench') {
     await cmdBench(rest);
   } else {
@@ -231,6 +279,7 @@ async function main(): Promise<void> {
       'Usage:\n' +
         '  node src/index.ts doctor\n' +
         '  node src/index.ts scan [--project <dir_or_eprj3>] [--ai] [--provider <qwen|deepseek|openai|gemini|anthropic|ollama>] [--model <name>] [--json] [--out <file>]\n' +
+        '  node src/index.ts fix --project <dir_or_eprj3> [--out-project <dir>] [--in-place] [--json] [--out <file>]\n' +
         '  node src/index.ts bench [--config <.ohmwatch.models.json>] [--examples <examples>] [--out-dir <reports>]',
     );
   }
