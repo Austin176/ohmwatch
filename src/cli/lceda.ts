@@ -107,14 +107,16 @@ export async function listSessions(onlyAlive = false): Promise<LcedaSession[]> {
 }
 
 export async function openProjectSession(
-  eprj3FilePath: string,
+  eprj3FilePath?: string,
   headless = true,
   timeoutMs = 60_000,
 ): Promise<LcedaOpenedSession> {
-  const res = await runLcedaCommand<LcedaOpenedSession>(
-    ['open', '--path', toPosixPath(eprj3FilePath), '--headless', String(headless)],
-    timeoutMs,
-  );
+  const args = ['open'];
+  if (eprj3FilePath) {
+    args.push('--path', toPosixPath(eprj3FilePath));
+  }
+  args.push('--headless', String(headless));
+  const res = await runLcedaCommand<LcedaOpenedSession>(args, timeoutMs);
   if (!res.ok || !res.value?.sessionId) {
     throw new Error(`Failed to open .eprj3 project: ${JSON.stringify(res.error ?? res)}`);
   }

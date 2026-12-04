@@ -367,13 +367,17 @@ export function runDeterministicAudit(snapshot: ProjectSnapshot): AuditFinding[]
       severity: 'high',
       title: `PCB DRC 检测到 ${snapshot.pcbDrcItems.length} 项物理/工艺违规`,
       designators: snapshot.pcbDrcItems
-        .flatMap((i) => [i.obj1, i.obj2])
-        .filter((x): x is string => Boolean(x))
+        .map((i) => (i.obj2Type ? `${i.obj1Type || 'Obj'}↔${i.obj2Type}` : i.obj1Type || i.obj1 || 'PCB'))
+        .filter((v, idx, arr) => arr.indexOf(v) === idx)
         .slice(0, 6),
       nets: [],
       evidence: snapshot.pcbDrcItems
         .slice(0, 5)
-        .map((i) => `${i.ruleName}[${i.errorType}]: ${i.explanation}`)
+        .map((i) => {
+          const pair = i.obj2Type ? `${i.obj1Type || 'Obj'}↔${i.obj2Type}` : i.obj1Type || '';
+          const pos = i.position ? `@(${i.position.x},${i.position.y})mil` : '';
+          return `${i.errorType}[${i.ruleName}] ${pair}${pos}`.trim();
+        })
         .join(' | '),
       suggestion: '请逐项核查 PCB 安全间距、线宽、过孔孔环及板边距离是否满足嘉立创制板工艺红线。',
       autoFixable: false,

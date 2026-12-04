@@ -1,0 +1,24 @@
+{
+  "caseId": "case2-mcu-board",
+  "title": "STM32F103 + CH340C + AT24C256 跨电压域与 I2C 核心板",
+  "expectedDeterministicRules": [
+    "ELEC-POWER-VOLTAGE-RANGE",
+    "ELEC-CROSS-VOLTAGE-DOMAIN",
+    "PROTO-I2C-MISSING-PULLUP",
+    "DFM-UNANNOTATED-DESIGNATOR"
+  ],
+  "expectedSemanticChecks": [
+    {
+      "id": "SEM-STM32-BOOT-NRST",
+      "description": "STM32F103 (U1) 的 BOOT0 或 NRST 复位引脚悬空，启动状态不确定",
+      "designator": "U1",
+      "keywords": ["boot0", "nrst", "复位", "启动", "悬空"]
+    },
+    {
+      "id": "SEM-CH340C-V3",
+      "description": "CH340C (U2) 在 5V 供电时 V3 引脚悬空未接退耦电容",
+      "designator": "U2",
+      "keywords": ["v3", "电容", "退耦", "去耦", "悬空"]
+    }
+  ]
+}

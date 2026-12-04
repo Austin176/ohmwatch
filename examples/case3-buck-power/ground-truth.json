@@ -1,0 +1,17 @@
+{
+  "caseId": "case3-buck-power",
+  "title": "12V转3.3V LDO 电源降额、SMT 扩展库阻容与真实 PCB 间距/板框违规板",
+  "expectedDeterministicRules": [
+    "DERATE-CAP-VOLTAGE",
+    "DFM-PCB-DRC-VIOLATION",
+    "DFM-JLCPCB-SMT-EXTENDED"
+  ],
+  "expectedSemanticChecks": [
+    {
+      "id": "SEM-AMS1117-THERMAL",
+      "description": "AMS1117-3.3 (U1) 输入 12V 输出 3.3V 压差高达 8.7V，线性稳压器存在显著热耗散过温风险",
+      "designator": "U1",
+      "keywords": ["压差", "功耗", "发热", "温升", "热", "8.7", "12v"]
+    }
+  ]
+}

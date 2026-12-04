@@ -47,7 +47,9 @@ export interface PcbDrcItem {
   errorType: string;
   explanation: string;
   obj1?: string;
+  obj1Type?: string;
   obj2?: string;
+  obj2Type?: string;
   position?: { x: number; y: number };
 }
 
@@ -225,21 +227,39 @@ try {
 let pcbDrcState = 'notChecked';
 let pcbDrcItems = [];
 try {
-  let pcbRes = await eda.pcb_Drc.getDrcResult?.();
-  if (!pcbRes || pcbRes.state === 'notChecked') {
-    pcbRes = await eda.pcb_Drc.checkDetailed?.({ includeGroups: false }).catch(() => pcbRes);
-  }
-  if (pcbRes && typeof pcbRes === 'object') {
-    pcbDrcState = String(pcbRes.state || 'unknown');
-    if (Array.isArray(pcbRes.violations)) {
-      pcbDrcItems = pcbRes.violations.map(v => ({
-        ruleName: String(v?.ruleName || 'PCB_DRC'),
-        errorType: String(v?.errorType || 'violation'),
-        explanation: String(v?.explanation || ''),
-        obj1: v?.obj1 ? String(v.obj1) : undefined,
-        obj2: v?.obj2 ? String(v.obj2) : undefined,
-        position: v?.position
-      }));
+  const pcbUuid = boards[0]?.pcb?.uuid;
+  if (pcbUuid) {
+    const pcbTab = await eda.dmt_EditorControl.openDocument(pcbUuid).catch(() => null);
+    if (pcbTab && eda.dmt_EditorControl.waitForDocumentReady) {
+      await eda.dmt_EditorControl.waitForDocumentReady(pcbTab).catch(() => false);
+    }
+    const pcbLines = (await eda.pcb_PrimitiveLine.getAll().catch(() => [])) || [];
+    const pcbPolys = (await eda.pcb_PrimitivePolyline.getAll().catch(() => [])) || [];
+    const pcbComps = (await eda.pcb_PrimitiveComponent?.getAll?.().catch(() => [])) || [];
+    if (pcbLines.length + pcbPolys.length + pcbComps.length > 0) {
+      let pcbRes = null;
+      try {
+        pcbRes = await eda.pcb_Drc.checkDetailed({ includeGroups: false });
+      } catch (e) {
+        pcbRes = await eda.pcb_Drc.getDrcResult?.();
+      }
+      if (pcbRes && typeof pcbRes === 'object') {
+        pcbDrcState = String(pcbRes.state || 'unknown');
+        if (Array.isArray(pcbRes.violations)) {
+          pcbDrcItems = pcbRes.violations.map(v => ({
+            ruleName: String(v?.ruleName || 'PCB_DRC'),
+            errorType: String(v?.errorType || 'violation'),
+            explanation: String(v?.explanation || ''),
+            obj1: v?.obj1 ? String(v.obj1) : undefined,
+            obj1Type: v?.obj1Type ? String(v.obj1Type) : undefined,
+            obj2: v?.obj2 ? String(v.obj2) : undefined,
+            obj2Type: v?.obj2Type ? String(v.obj2Type) : undefined,
+            position: v?.position
+          }));
+        }
+      }
+    } else {
+      pcbDrcState = 'empty';
     }
   }
 } catch {
