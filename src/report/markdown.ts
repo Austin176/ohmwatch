@@ -92,8 +92,8 @@ export function renderFixMarkdown(res: AutoFixClosedLoopReport): string {
   const lines: string[] = [
     `# OhmWatch CLI 自动修复与闭环复验报告`,
     ``,
-    `- **输入工程**：\`${res.sourceProjectDir}\``,
-    `- **修复输出工程**：\`${res.outputProjectDir}\``,
+    `- **输入工程**：\`${res.sourceProjectDir}\`（SHA-256: \`${res.sourceHashBefore.slice(0, 16)}...\`，原件零改动：\`${res.sourceUnchanged}\`）`,
+    `- **修复输出工程（隔离副本）**：\`${res.outputProjectDir}\``,
     `- **执行补丁数**：${res.appliedActions.length}`,
     `- **二次扫描复验**：问题总数 **${res.beforeCount} → ${res.afterCount}**（已消除规则：\`${res.resolvedRuleIds.join(', ') || '无'}\`）`,
     ``,

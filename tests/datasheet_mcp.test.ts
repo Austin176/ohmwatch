@@ -1,14 +1,84 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseSupplyRange, runDeterministicAudit } from '../src/analyzer/rules.ts';
+import { parsePotentialFromNetName, parseSupplyRange, parseSupplySpec, runDeterministicAudit } from '../src/analyzer/rules.ts';
 import { handleMcpRequest } from '../src/mcp/server.ts';
 import { renderScanMarkdown } from '../src/report/markdown.ts';
 import type { ProjectSnapshot } from '../src/collector/lcedaCollector.ts';
 
-test('parseSupplyRange handles range, multi-rail discrete list, and single max rating', () => {
+test('parseSupplySpec distinguishes operatingRange, discreteRails, maxOnly, and unknown', () => {
+  assert.deepEqual(parseSupplySpec('2V~3.6V'), { kind: 'operatingRange', min: 2, max: 3.6 });
+  assert.deepEqual(parseSupplySpec('3.3V；5V'), { kind: 'discreteRails', rails: [3.3, 5], toleranceRatio: 0.1 });
+  assert.deepEqual(parseSupplySpec('15V'), { kind: 'maxOnly', max: 15 });
+  assert.deepEqual(parseSupplySpec('TBD'), { kind: 'unknown' });
   assert.deepEqual(parseSupplyRange('2V~3.6V'), { min: 2, max: 3.6 });
-  assert.deepEqual(parseSupplyRange('3.3V；5V'), { min: 2.97, max: 5.5 });
-  assert.deepEqual(parseSupplyRange('15V'), { min: 0, max: 15 });
+  assert.equal(parseSupplyRange('3.3V；5V'), null);
+
+  // Negative rails & GND potential parsing
+  assert.equal(parsePotentialFromNetName('GND'), 0);
+  assert.equal(parsePotentialFromNetName('-12V'), -12);
+});
+
+test('rules: discrete rail rejects intermediate voltage and capacitor derating uses differential voltage', () => {
+  const snap: ProjectSnapshot = {
+    projectName: 'Electrical_Edge_Cases',
+    capturedAt: '2026-12-05T00:00:00.000Z',
+    netlistSource: 'jlceda_netlist_v2',
+    components: [
+      {
+        uniqueId: 'u_disc',
+        designator: 'U1',
+        partNumber: 'DUAL_RAIL_IC',
+        displayName: 'DUAL_RAIL_IC',
+        supplyVoltage: '3.3V；5V',
+        pins: [
+          { number: '1', name: 'VCC', net: '4V2' },
+          { number: '2', name: 'GND', net: 'GND' },
+        ],
+      },
+      {
+        uniqueId: 'c_diff_ok',
+        designator: 'C1',
+        partNumber: 'CL10A106KP8NNNC',
+        displayName: '10uF 16V',
+        ratedVoltage: '16V',
+        pins: [
+          { number: '1', name: '1', net: '12V' },
+          { number: '2', name: '2', net: '5V' }, // 12 - 5 = 7V -> 16V >= 10.5V (PASS)
+        ],
+      },
+      {
+        uniqueId: 'c_diff_fail',
+        designator: 'C2',
+        partNumber: 'CL10A106KP8NNNC',
+        displayName: '10uF 25V',
+        ratedVoltage: '25V',
+        pins: [
+          { number: '1', name: '1', net: '12V' },
+          { number: '2', name: '2', net: '-12V' }, // 12 - (-12) = 24V -> 25V < 36V (FAIL)
+        ],
+      },
+    ],
+    nets: [],
+    schDrcPassed: true,
+    schDrcStrictPassed: true,
+    schDrcItems: [],
+    pcbDrcState: 'empty',
+    pcbDrcItems: [],
+  };
+
+  const findings = runDeterministicAudit(snap);
+  assert.ok(
+    findings.some((f) => f.ruleId === 'ELEC-POWER-VOLTAGE-RANGE' && f.designators.includes('U1')),
+    '4.2V must be rejected for discrete 3.3V/5V rail spec',
+  );
+  assert.ok(
+    !findings.some((f) => f.ruleId === 'DERATE-CAP-VOLTAGE' && f.designators.includes('C1')),
+    '16V cap across 12V and 5V (7V diff) should pass 1.5x derating',
+  );
+  assert.ok(
+    findings.some((f) => f.ruleId === 'DERATE-CAP-VOLTAGE' && f.designators.includes('C2')),
+    '25V cap across 12V and -12V (24V diff) must fail 1.5x derating',
+  );
 });
 
 test('cross-datasheet engine flags TP4056 PROG, CH340C V3, STM32 BOOT0, and AMS1117 high-dropout thermal risk', () => {

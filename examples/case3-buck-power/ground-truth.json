@@ -4,14 +4,15 @@
   "expectedDeterministicRules": [
     "DERATE-CAP-VOLTAGE",
     "DFM-PCB-DRC-VIOLATION",
-    "DFM-JLCPCB-SMT-EXTENDED"
+    "DFM-JLCPCB-SMT-EXTENDED",
+    "DS-LDO-THERMAL-DISSIPATION"
   ],
   "expectedSemanticChecks": [
     {
-      "id": "SEM-AMS1117-THERMAL",
-      "description": "AMS1117-3.3 (U1) 输入 12V 输出 3.3V 压差高达 8.7V，线性稳压器存在显著热耗散过温风险",
+      "id": "SEM-AMS1117-OUTPUT-CAP-OR-BUCK",
+      "description": "AMS1117-3.3 (U1) 输出端缺少稳定所需的 ESR/输出滤波电容，或 12V→3.3V 应改用同步降压 DC-DC 拓扑",
       "designator": "U1",
-      "keywords": ["压差", "功耗", "发热", "温升", "热", "8.7", "12v"]
+      "keywords": ["输出电容", "esr", "去耦", "退耦", "buck", "dc-dc", "降压", "开关电源"]
     }
   ]
 }

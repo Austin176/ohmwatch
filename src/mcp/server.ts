@@ -40,21 +40,13 @@ const MCP_TOOLS = [
   {
     name: 'ohmwatch_fix',
     description:
-      'Execute surgical CLI auto-fixes (unannotated designators, Type-C 5.1kΩ CC pull-downs, I2C 4.7kΩ pull-ups, IC thermal pad grounding, LED 1kΩ series current limiter, and PCB track clearance nudge) and re-verify via independent scan.',
+      'Execute surgical CLI auto-fixes on a newly created isolated copy (original .eprj3 is strictly read-only and SHA-256 verified) and re-verify via independent scan.',
     inputSchema: {
       type: 'object',
       properties: {
         projectPath: {
           type: 'string',
-          description: 'Path to the .eprj3 project directory or .eprj3 file to repair.',
-        },
-        outProjectDir: {
-          type: 'string',
-          description: 'Optional output directory for repaired .eprj3 project (defaults to .ohmwatch-tmp/fixed-*).',
-        },
-        inPlace: {
-          type: 'boolean',
-          description: 'Modify the input project in place instead of writing a copy (default: false).',
+          description: 'Path to the .eprj3 project directory or .eprj3 file to repair into a new isolated copy.',
         },
       },
       required: ['projectPath'],
@@ -62,6 +54,14 @@ const MCP_TOOLS = [
     },
   },
 ];
+
+function assertAllowedKeys(args: Record<string, unknown>, allowed: string[], toolName: string): void {
+  for (const key of Object.keys(args)) {
+    if (!allowed.includes(key)) {
+      throw new Error(`Invalid argument "${key}" for ${toolName}. Allowed arguments: ${allowed.join(', ') || '(none)'}`);
+    }
+  }
+}
 
 export async function handleMcpRequest(
   req: JsonRpcRequest,
@@ -97,6 +97,7 @@ export async function handleMcpRequest(
       const args = (req.params?.arguments ?? {}) as Record<string, unknown>;
 
       if (name === 'ohmwatch_doctor') {
+        assertAllowedKeys(args, [], name);
         const bin = resolveLcedaBinary();
         const sessions = await listSessions(true);
         return {
@@ -109,7 +110,11 @@ export async function handleMcpRequest(
       }
 
       if (name === 'ohmwatch_scan') {
-        const projectPath = args.projectPath ? String(args.projectPath) : '';
+        assertAllowedKeys(args, ['projectPath'], name);
+        if (args.projectPath !== undefined && (typeof args.projectPath !== 'string' || !args.projectPath.trim())) {
+          throw new Error('projectPath must be a non-empty string when provided');
+        }
+        const projectPath = typeof args.projectPath === 'string' ? args.projectPath.trim() : '';
         let snapshot;
         if (projectPath) {
           snapshot = (await collectSnapshotFromEprj3(projectPath)).snapshot;
@@ -147,12 +152,12 @@ export async function handleMcpRequest(
       }
 
       if (name === 'ohmwatch_fix') {
-        const projectPath = String(args.projectPath || '');
-        if (!projectPath) throw new Error('projectPath is required');
+        assertAllowedKeys(args, ['projectPath'], name);
+        if (typeof args.projectPath !== 'string' || !args.projectPath.trim()) {
+          throw new Error('projectPath must be a non-empty string');
+        }
         const res = await runAutoFixClosedLoop({
-          projectPath,
-          outProjectDir: args.outProjectDir ? String(args.outProjectDir) : undefined,
-          inPlace: Boolean(args.inPlace),
+          projectPath: args.projectPath.trim(),
         });
         return {
           jsonrpc: '2.0',

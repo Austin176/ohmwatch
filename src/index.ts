@@ -16,7 +16,7 @@ import { runAutoFixClosedLoop } from './fixer/autoFixer.ts';
 import { startMcpStdioServer } from './mcp/server.ts';
 import { renderFixMarkdown, renderScanMarkdown } from './report/markdown.ts';
 
-export const TOOL_VERSION = '0.5.0';
+export const TOOL_VERSION = '0.6.0';
 
 const SEVERITY_ORDER: Record<Severity, number> = {
   critical: 0,
@@ -236,14 +236,19 @@ async function cmdFix(args: string[]): Promise<void> {
   const inPlace = args.includes('--in-place');
   const asJson = args.includes('--json');
 
+  if (inPlace) {
+    throw new Error('安全限制：已禁用 --in-place 原地修改，OhmWatch 始终输出到独立隔离副本目录。');
+  }
+  if (outProjectDir) {
+    throw new Error('安全限制：已禁用 --out-project 自定义覆盖目录，以防误删现有文件；输出目录将由程序自动在 .ohmwatch-tmp/ohmwatch-fix-* 下唯一创建。');
+  }
+
   if (!asJson) {
     console.log(`[OhmWatch] Starting CLI auto-fix & closed-loop re-verification on: ${resolve(projectPath)}`);
   }
 
   const res = await runAutoFixClosedLoop({
     projectPath,
-    outProjectDir,
-    inPlace,
   });
 
   if (outJsonPath) {
@@ -258,7 +263,8 @@ async function cmdFix(args: string[]): Promise<void> {
     return;
   }
 
-  console.log(`\n[OhmWatch] Fixed Project Output: ${res.outputProjectDir}`);
+  console.log(`\n[OhmWatch] Fixed Project Output (isolated copy): ${res.outputProjectDir}`);
+  console.log(`[OhmWatch] Source Integrity: SHA-256 ${res.sourceHashBefore.slice(0, 12)}... unchanged=${res.sourceUnchanged}`);
   console.log(`[OhmWatch] Applied Patch Actions: ${res.appliedActions.length}`);
   for (const act of res.appliedActions) {
     console.log(`  + [${act.ruleId}] ${act.action}: ${act.details}`);
@@ -291,7 +297,7 @@ async function main(): Promise<void> {
       'Usage:\n' +
         '  node src/index.ts doctor\n' +
         '  node src/index.ts scan [--project <dir_or_eprj3>] [--ai] [--provider <qwen|deepseek|openai|gemini|anthropic|ollama>] [--model <name>] [--json] [--out <file.json>] [--out-md <file.md>]\n' +
-        '  node src/index.ts fix --project <dir_or_eprj3> [--out-project <dir>] [--in-place] [--json] [--out <file.json>] [--out-md <file.md>]\n' +
+        '  node src/index.ts fix --project <dir_or_eprj3> [--json] [--out <file.json>] [--out-md <file.md>]\n' +
         '  node src/index.ts bench [--config <.ohmwatch.models.json>] [--examples <examples>] [--out-dir <reports>]\n' +
         '  node src/index.ts mcp',
     );

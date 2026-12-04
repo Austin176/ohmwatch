@@ -35,27 +35,60 @@ export function parseVoltageFromNetName(netName: string): number | null {
   return Number(m[1]);
 }
 
-export function parseSupplyRange(rangeStr?: string): { min: number; max: number } | null {
-  if (!rangeStr) return null;
+export type SupplyVoltageSpec =
+  | { kind: 'operatingRange'; min: number; max: number }
+  | { kind: 'discreteRails'; rails: number[]; toleranceRatio: number }
+  | { kind: 'maxOnly'; max: number }
+  | { kind: 'unknown' };
+
+export function parsePotentialFromNetName(netName: string): number | null {
+  const upper = netName.trim().toUpperCase();
+  if (/^(GND|VSS|AGND|DGND|PGND|0V)$/.test(upper)) return 0;
+  if (/(SENSE|ADC|EN|PG|PGOOD|FAULT|FB|CTRL|PWM|DET)$/.test(upper)) return null;
+  // Negative rails e.g. -12V, -5V, VEE_-12V, N12V
+  const negMatch = upper.match(/^(?:VEE_|VSS_)?-(\d+)(?:V(\d+)|\.(\d+)V|V)$/);
+  if (negMatch) {
+    const mag = negMatch[2]
+      ? Number(`${negMatch[1]}.${negMatch[2]}`)
+      : negMatch[3]
+        ? Number(`${negMatch[1]}.${negMatch[3]}`)
+        : Number(negMatch[1]);
+    return -mag;
+  }
+  return parseVoltageFromNetName(netName);
+}
+
+export function parseSupplySpec(rangeStr?: string): SupplyVoltageSpec {
+  if (!rangeStr || !rangeStr.trim()) return { kind: 'unknown' };
   const rangeMatch = rangeStr.match(/(\d+(?:\.\d+)?)\s*V?\s*[~\-–—to]+\s*(\d+(?:\.\d+)?)\s*V/i);
   if (rangeMatch) {
-    return { min: Number(rangeMatch[1]), max: Number(rangeMatch[2]) };
-  }
-  // Multi-rail discrete list e.g. "3.3V；5V" or "3.3V/5V"
-  if (/[;；/,،]/.test(rangeStr)) {
-    const nums = Array.from(rangeStr.matchAll(/(\d+(?:\.\d+)?)\s*V/gi)).map((m) => Number(m[1]));
-    if (nums.length >= 2) {
-      return {
-        min: Number((Math.min(...nums) * 0.9).toFixed(2)),
-        max: Number((Math.max(...nums) * 1.1).toFixed(2)),
-      };
+    const min = Number(rangeMatch[1]);
+    const max = Number(rangeMatch[2]);
+    if (Number.isFinite(min) && Number.isFinite(max) && max >= min) {
+      return { kind: 'operatingRange', min, max };
     }
   }
-  // Single maximum voltage rating e.g. "15V" on LDOs
+  // Multi-rail discrete list e.g. "3.3V；5V" or "3.3V/5V" — never expand into a continuous envelope
+  if (/[;；/,،]/.test(rangeStr)) {
+    const nums = Array.from(rangeStr.matchAll(/(\d+(?:\.\d+)?)\s*V/gi))
+      .map((m) => Number(m[1]))
+      .filter((v) => Number.isFinite(v));
+    if (nums.length >= 2) {
+      return { kind: 'discreteRails', rails: Array.from(new Set(nums)).sort((a, b) => a - b), toleranceRatio: 0.1 };
+    }
+  }
+  // Single voltage rating e.g. "15V" on LDOs — treat as upper bound only, do not infer min=0
   const singleMatch = rangeStr.trim().match(/^(\d+(?:\.\d+)?)\s*V$/i);
   if (singleMatch) {
-    return { min: 0, max: Number(singleMatch[1]) };
+    return { kind: 'maxOnly', max: Number(singleMatch[1]) };
   }
+  return { kind: 'unknown' };
+}
+
+export function parseSupplyRange(rangeStr?: string): { min: number; max: number } | null {
+  const spec = parseSupplySpec(rangeStr);
+  if (spec.kind === 'operatingRange') return { min: spec.min, max: spec.max };
+  if (spec.kind === 'maxOnly') return { min: 0, max: spec.max };
   return null;
 }
 
@@ -132,39 +165,72 @@ export function runDeterministicAudit(snapshot: ProjectSnapshot): AuditFinding[]
     }
   }
 
-  // Rule 2: ELEC-POWER-VOLTAGE-RANGE
+  // Rule 2: ELEC-POWER-VOLTAGE-RANGE (explicit operatingRange / discreteRails / maxOnly semantics)
   for (const c of snapshot.components) {
-    const range = parseSupplyRange(c.supplyVoltage);
-    if (!range) continue;
+    const spec = parseSupplySpec(c.supplyVoltage);
+    if (spec.kind === 'unknown') continue;
     for (const p of c.pins) {
       if (!p.net || !POSITIVE_POWER_PIN_RE.test(p.name)) continue;
       const netV = parseVoltageFromNetName(p.net);
       if (netV === null) continue;
       const label = formatCompLabel(c);
-      if (netV > range.max) {
-        findings.push({
-          ruleId: 'ELEC-POWER-VOLTAGE-RANGE',
-          category: 'electrical',
-          severity: 'critical',
-          title: '器件供电电压超过规格书上限（过压烧毁风险）',
-          designators: [label],
-          nets: [p.net],
-          evidence: `器件 ${label} 标称供电范围为 ${c.supplyVoltage}，但其电源引脚 ${p.name} 接入了 ${p.net} (${netV}V)，超过最大额定电压 ${range.max}V。`,
-          suggestion: `请改接至 ${range.min}V~${range.max}V 范围内的电源轨，或在前端增加降压 LDO/DC-DC。`,
-          autoFixable: false,
-        });
-      } else if (netV < range.min) {
-        findings.push({
-          ruleId: 'ELEC-POWER-VOLTAGE-RANGE',
-          category: 'electrical',
-          severity: 'high',
-          title: '器件供电电压低于规格书下限（欠压无法工作风险）',
-          designators: [label],
-          nets: [p.net],
-          evidence: `器件 ${label} 标称供电范围为 ${c.supplyVoltage}，但其电源引脚 ${p.name} 接入了 ${p.net} (${netV}V)，低于最小工作电压 ${range.min}V。`,
-          suggestion: `请将供电改至 >= ${range.min}V 的电源轨，或更换低压版本型号。`,
-          autoFixable: false,
-        });
+
+      if (spec.kind === 'operatingRange') {
+        if (netV > spec.max) {
+          findings.push({
+            ruleId: 'ELEC-POWER-VOLTAGE-RANGE',
+            category: 'electrical',
+            severity: 'critical',
+            title: '器件供电电压超过规格书上限（过压烧毁风险）',
+            designators: [label],
+            nets: [p.net],
+            evidence: `器件 ${label} 标称供电范围为 ${c.supplyVoltage}，但其电源引脚 ${p.name} 接入了 ${p.net} (${netV}V)，超过最大额定电压 ${spec.max}V。`,
+            suggestion: `请改接至 ${spec.min}V~${spec.max}V 范围内的电源轨，或在前端增加降压 LDO/DC-DC。`,
+            autoFixable: false,
+          });
+        } else if (netV < spec.min) {
+          findings.push({
+            ruleId: 'ELEC-POWER-VOLTAGE-RANGE',
+            category: 'electrical',
+            severity: 'high',
+            title: '器件供电电压低于规格书下限（欠压无法工作风险）',
+            designators: [label],
+            nets: [p.net],
+            evidence: `器件 ${label} 标称供电范围为 ${c.supplyVoltage}，但其电源引脚 ${p.name} 接入了 ${p.net} (${netV}V)，低于最小工作电压 ${spec.min}V。`,
+            suggestion: `请将供电改至 >= ${spec.min}V 的电源轨，或更换低压版本型号。`,
+            autoFixable: false,
+          });
+        }
+      } else if (spec.kind === 'discreteRails') {
+        const matchesRail = spec.rails.some((r) => Math.abs(netV - r) <= r * spec.toleranceRatio);
+        if (!matchesRail) {
+          const maxRail = Math.max(...spec.rails);
+          findings.push({
+            ruleId: 'ELEC-POWER-VOLTAGE-RANGE',
+            category: 'electrical',
+            severity: netV > maxRail * (1 + spec.toleranceRatio) ? 'critical' : 'high',
+            title: '器件供电电压不在离散允许档位内',
+            designators: [label],
+            nets: [p.net],
+            evidence: `器件 ${label} 仅支持离散供电档位 ${spec.rails.map((r) => `${r}V`).join(' / ')}（±${Math.round(spec.toleranceRatio * 100)}%），但其电源引脚 ${p.name} 接入了 ${p.net} (${netV}V)。`,
+            suggestion: `请改接至规格书允许的离散电源档位（${spec.rails.map((r) => `${r}V`).join(' 或 ')}）。`,
+            autoFixable: false,
+          });
+        }
+      } else if (spec.kind === 'maxOnly') {
+        if (netV > spec.max) {
+          findings.push({
+            ruleId: 'ELEC-POWER-VOLTAGE-RANGE',
+            category: 'electrical',
+            severity: 'critical',
+            title: '器件供电电压超过最大额定上限（过压烧毁风险）',
+            designators: [label],
+            nets: [p.net],
+            evidence: `器件 ${label} 标称最大电压为 ${spec.max}V，但其电源引脚 ${p.name} 接入了 ${p.net} (${netV}V)。`,
+            suggestion: `请将输入电压降至 <= ${spec.max}V（并核对规格书最小工作电压要求）。`,
+            autoFixable: false,
+          });
+        }
       }
     }
   }
@@ -215,30 +281,56 @@ export function runDeterministicAudit(snapshot: ProjectSnapshot): AuditFinding[]
     }
   }
 
-  // Rule 4: DERATE-CAP-VOLTAGE
+  // Rule 4: DERATE-CAP-VOLTAGE (uses differential voltage across capacitor terminals when both potentials are known)
   for (const c of snapshot.components) {
     if (!isCapacitor(c)) continue;
     const ratedV = extractCapacitorRatedVoltage(c);
     if (ratedV === null) continue;
+
+    const pinPotentials: Array<{ net: string; v: number }> = [];
     for (const p of c.pins) {
       if (!p.net) continue;
-      const netV = parseVoltageFromNetName(p.net);
-      if (netV === null) continue;
-      if (ratedV < netV * 1.5) {
-        const label = formatCompLabel(c);
-        findings.push({
-          ruleId: 'DERATE-CAP-VOLTAGE',
-          category: 'derating',
-          severity: ratedV <= netV ? 'critical' : 'high',
-          title: '电容耐压裕量不足（DC-Bias 容值衰减或击穿风险）',
-          designators: [label],
-          nets: [p.net],
-          evidence: `电容 ${label} 标称耐压 ${ratedV}V，接入 ${netV}V 网络 ${p.net}，低于 1.5x 工程降额要求（需 >= ${(netV * 1.5).toFixed(1)}V）。`,
-          suggestion: `建议更换为耐压 >= ${Math.ceil(netV * 2)}V 的 X5R/X7R MLCC 电容。`,
-          autoFixable: false,
-        });
-        break;
+      const pot = parsePotentialFromNetName(p.net);
+      if (pot !== null) pinPotentials.push({ net: p.net, v: pot });
+    }
+    if (pinPotentials.length === 0) continue;
+
+    let appliedV = 0;
+    let citedNets: string[] = [];
+    if (pinPotentials.length >= 2) {
+      let bestA = pinPotentials[0];
+      let bestB = pinPotentials[1];
+      let maxDiff = 0;
+      for (let i = 0; i < pinPotentials.length; i++) {
+        for (let j = i + 1; j < pinPotentials.length; j++) {
+          const diff = Math.abs(pinPotentials[i].v - pinPotentials[j].v);
+          if (diff >= maxDiff) {
+            maxDiff = diff;
+            bestA = pinPotentials[i];
+            bestB = pinPotentials[j];
+          }
+        }
       }
+      appliedV = Number(maxDiff.toFixed(2));
+      citedNets = Array.from(new Set([bestA.net, bestB.net]));
+    } else {
+      appliedV = Math.abs(pinPotentials[0].v);
+      citedNets = [pinPotentials[0].net];
+    }
+
+    if (appliedV > 0 && ratedV < appliedV * 1.5) {
+      const label = formatCompLabel(c);
+      findings.push({
+        ruleId: 'DERATE-CAP-VOLTAGE',
+        category: 'derating',
+        severity: ratedV <= appliedV ? 'critical' : 'high',
+        title: '电容耐压裕量不足（DC-Bias 容值衰减或击穿风险）',
+        designators: [label],
+        nets: citedNets,
+        evidence: `电容 ${label} 标称耐压 ${ratedV}V，两端承受电势差 ${appliedV}V（${citedNets.join(' ↔ ')}），低于 1.5x 工程降额要求（需 >= ${(appliedV * 1.5).toFixed(1)}V）。`,
+        suggestion: `建议更换为耐压 >= ${Math.ceil(appliedV * 2)}V 的 X5R/X7R MLCC 电容。`,
+        autoFixable: false,
+      });
     }
   }
 
