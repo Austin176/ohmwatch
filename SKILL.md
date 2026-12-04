@@ -32,8 +32,8 @@ node src/index.ts scan --project <path/to/project_dir_or_eprj3> [--out-md report
 # 3. Enable Layer-2 LLM cross-datasheet semantic review
 node src/index.ts scan --project <path/to/project> --ai --provider <deepseek|qwen|openai|gemini|anthropic|ollama> --model <model_name>
 
-# 4. Run surgical CLI auto-fix + independent post-fix re-verification
-node src/index.ts fix --project <path/to/project> [--out-project <output_dir>] [--out-md fix-report.md]
+# 4. Run surgical CLI auto-fix into a unique isolated copy (original .eprj3 SHA-256 verified unchanged) + independent post-fix re-verification
+node src/index.ts fix --project <path/to/project> [--out-md fix-report.md] [--json]
 
 # 5. Start as a standard stdio MCP server for Claude Code / Cursor / Trae / Antigravity / Codex
 node src/index.ts mcp
