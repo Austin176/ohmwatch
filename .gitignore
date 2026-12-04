@@ -3,6 +3,8 @@ dist/
 coverage/
 .env
 .env.local
+.ohmwatch-tmp/
+.ohmwatch.models.json
 *.log
 .DS_Store
 Thumbs.db

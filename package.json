@@ -1,6 +1,6 @@
 {
   "name": "ohmwatch",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "OhmWatch - 面向嘉立创EDA (.eprj3 / CLI) 的跨手册电气安全与 DFM 联合审查 Agent",
   "type": "module",
   "main": "src/index.ts",
@@ -10,6 +10,8 @@
   "scripts": {
     "doctor": "node src/index.ts doctor",
     "scan": "node src/index.ts scan",
+    "scan:case1": "node src/index.ts scan --project examples/case1-555-charger",
+    "bench": "node src/index.ts bench",
     "test": "node --test tests/*.test.ts"
   },
   "engines": {

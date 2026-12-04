@@ -64,6 +64,7 @@ export interface ProjectSnapshot {
   schDrcItems: SchDrcItem[];
   pcbDrcState: string;
   pcbDrcItems: PcbDrcItem[];
+  unannotatedFromSource?: string[];
 }
 
 const COLLECT_SCRIPT = `

@@ -305,17 +305,20 @@ export function runDeterministicAudit(snapshot: ProjectSnapshot): AuditFinding[]
   }
 
   // Rule 9: DFM-UNANNOTATED-DESIGNATOR
-  const unannotated = snapshot.components.filter((c) => /\?$/.test(c.designator));
+  const unannotatedLabels = [
+    ...snapshot.components.filter((c) => /\?$/.test(c.designator)).map((c) => formatCompLabel(c)),
+    ...(snapshot.unannotatedFromSource ?? []),
+  ].filter((v, idx, arr) => arr.indexOf(v) === idx);
   const hasAutoRefDesWarn = snapshot.schDrcItems.some((i) => i.rule === 'AUTOREFDES');
-  if (unannotated.length > 0 || hasAutoRefDesWarn) {
+  if (unannotatedLabels.length > 0 || hasAutoRefDesWarn) {
     findings.push({
       ruleId: 'DFM-UNANNOTATED-DESIGNATOR',
       category: 'dfm',
       severity: 'medium',
-      title: '存在未编号位号（含 "?"），影响 BOM 与 SMT 贴片坐标对应',
-      designators: unannotated.map((c) => formatCompLabel(c)),
+      title: '存在未编号位号（含 "?" 或空位号），影响 BOM 与 SMT 贴片坐标对应',
+      designators: unannotatedLabels,
       nets: [],
-      evidence: `共有 ${unannotated.length || '若干'} 个器件尚未完成位号自动编号。`,
+      evidence: `共有 ${unannotatedLabels.length || '若干'} 个器件尚未完成位号自动编号。`,
       suggestion: '执行原理图自动编号，确保每个器件具有唯一位号后再导出 BOM 与坐标文件。',
       autoFixable: true,
     });

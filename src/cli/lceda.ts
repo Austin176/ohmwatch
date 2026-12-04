@@ -26,12 +26,38 @@ export interface LcedaSession {
   title: string;
 }
 
+export interface LcedaOpenedSession {
+  sessionId: string;
+  renderId: number;
+  path: string;
+  headless: boolean;
+}
+
+export interface FormatValidateProblem {
+  severity?: string;
+  code?: string;
+  message?: string;
+  line?: number;
+  field?: string;
+}
+
+export interface FormatValidateResult {
+  ok: boolean;
+  file: string;
+  problemCount: number;
+  problems: FormatValidateProblem[];
+}
+
 const DEFAULT_CANDIDATES = [
   process.env.LCEDA_PRO_BIN,
   'E:\\lceda-pro\\lceda-pro.exe',
   'C:\\Program Files\\lceda-pro\\lceda-pro.exe',
   'C:\\Program Files\\EasyEDA-Pro\\easyeda-pro.exe',
 ].filter((p): p is string => Boolean(p));
+
+export function toPosixPath(p: string): string {
+  return p.replace(/\\/g, '/');
+}
 
 export function resolveLcedaBinary(): string {
   for (const candidate of DEFAULT_CANDIDATES) {
@@ -47,26 +73,74 @@ export async function runLcedaCommand<T = unknown>(
   timeoutMs = 60_000,
 ): Promise<LcedaEnvelope<T>> {
   const bin = resolveLcedaBinary();
-  const { stdout, stderr } = await execFileAsync(bin, args, {
-    timeout: timeoutMs,
-    maxBuffer: 10 * 1024 * 1024,
-    windowsHide: true,
-  });
+  let raw = '';
+  try {
+    const { stdout, stderr } = await execFileAsync(bin, args, {
+      timeout: timeoutMs,
+      maxBuffer: 10 * 1024 * 1024,
+      windowsHide: true,
+    });
+    raw = (stdout || stderr || '').trim();
+  } catch (err: unknown) {
+    const e = err as { stdout?: string; stderr?: string; message?: string };
+    raw = (e.stdout || e.stderr || '').trim();
+    if (!raw.includes('{')) {
+      throw err;
+    }
+  }
 
-  const raw = (stdout || stderr || '').trim();
   const jsonStart = raw.indexOf('{');
   if (jsonStart === -1) {
     throw new Error(`Unexpected lceda-pro output: ${raw.slice(0, 300)}`);
   }
-  return JSON.parse(raw.slice(jsonStart)) as LcedaEnvelope<T>;
+  const jsonEnd = raw.lastIndexOf('}');
+  const slice = jsonEnd >= jsonStart ? raw.slice(jsonStart, jsonEnd + 1) : raw.slice(jsonStart);
+  return JSON.parse(slice) as LcedaEnvelope<T>;
 }
 
-export async function listSessions(): Promise<LcedaSession[]> {
+export async function listSessions(onlyAlive = false): Promise<LcedaSession[]> {
   const res = await runLcedaCommand<LcedaSession[]>(['session', 'list']);
   if (!res.ok || !Array.isArray(res.value)) {
     throw new Error(`Failed to list LCEDA sessions: ${JSON.stringify(res.error ?? res)}`);
   }
+  return onlyAlive ? res.value.filter((s) => s.status === 'alive') : res.value;
+}
+
+export async function openProjectSession(
+  eprj3FilePath: string,
+  headless = true,
+  timeoutMs = 60_000,
+): Promise<LcedaOpenedSession> {
+  const res = await runLcedaCommand<LcedaOpenedSession>(
+    ['open', '--path', toPosixPath(eprj3FilePath), '--headless', String(headless)],
+    timeoutMs,
+  );
+  if (!res.ok || !res.value?.sessionId) {
+    throw new Error(`Failed to open .eprj3 project: ${JSON.stringify(res.error ?? res)}`);
+  }
   return res.value;
+}
+
+export async function closeSession(sessionId: string, destroy = true): Promise<void> {
+  const args = ['session', 'close', '--session', sessionId];
+  if (destroy) args.push('--destroy');
+  await runLcedaCommand(args, 15_000).catch(() => undefined);
+}
+
+export async function validateSourceFile(filePath: string): Promise<FormatValidateResult> {
+  const res = await runLcedaCommand<{
+    problems?: FormatValidateProblem[];
+    summary?: { errorCount?: number; warningCount?: number; total?: number };
+  }>(['format', 'validate', '--file', toPosixPath(filePath), '--lenient', 'true', '--max-problems', '20'], 30_000);
+
+  const problems = Array.isArray(res.value?.problems) ? res.value!.problems! : [];
+  const total = res.value?.summary?.total ?? problems.length;
+  return {
+    ok: res.ok,
+    file: filePath,
+    problemCount: total,
+    problems,
+  };
 }
 
 export async function invokeCode<T = unknown>(

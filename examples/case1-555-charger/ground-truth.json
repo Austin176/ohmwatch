@@ -1,0 +1,25 @@
+{
+  "caseId": "case1-555-charger",
+  "title": "Type-C + TP4056 + NE555 呼吸灯充电板（含供电欠压、协议与外围语义缺陷）",
+  "expectedDeterministicRules": [
+    "ELEC-IC-UNCONNECTED-POWER",
+    "PROTO-USBC-CC-PULLDOWN",
+    "ELEC-POWER-VOLTAGE-RANGE",
+    "ELEC-LED-CURRENT-LIMIT",
+    "ELEC-ISOLATED-COMPONENT"
+  ],
+  "expectedSemanticChecks": [
+    {
+      "id": "SEM-TP4056-PROG",
+      "description": "TP4056 (U2) 的 PROG 引脚悬空，未接充电电流设定电阻到 GND",
+      "designator": "U2",
+      "keywords": ["prog", "充电电流", "电阻", "悬空"]
+    },
+    {
+      "id": "SEM-NE555-CONTROL",
+      "description": "NE555P (U1) 的 RESET/TRIG/THRES/DISCH 振荡控制引脚悬空，无法起振",
+      "designator": "U1",
+      "keywords": ["reset", "trig", "thres", "disch", "起振", "振荡", "悬空"]
+    }
+  ]
+}
