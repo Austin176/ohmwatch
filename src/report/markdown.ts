@@ -1,0 +1,119 @@
+import type { AuditFinding } from '../analyzer/rules.ts';
+import type { AutoFixClosedLoopReport } from '../fixer/autoFixer.ts';
+
+export interface ScanReportData {
+  tool: string;
+  version: string;
+  mode: string;
+  project: {
+    name: string;
+    uuid?: string;
+    boardName?: string;
+    capturedAt: string;
+    netlistSource: string;
+    formatValidationProblems: number;
+    componentCount: number;
+    netCount: number;
+    schDrcPassed: boolean;
+    schDrcItemCount: number;
+    pcbDrcState: string;
+    pcbDrcCount: number;
+  };
+  semanticModel: {
+    vendor: string;
+    model: string;
+    durationMs: number;
+    acceptedCount: number;
+    hallucinationDroppedCount: number;
+  } | null;
+  summary: {
+    total: number;
+    deterministicCount: number;
+    semanticCount: number;
+    critical: number;
+    high: number;
+    medium: number;
+    low: number;
+    autoFixable: number;
+  };
+  findings: AuditFinding[];
+}
+
+export function renderScanMarkdown(report: ScanReportData): string {
+  const lines: string[] = [
+    `# OhmWatch 硬件工程审查报告 — ${report.project.name}`,
+    ``,
+    `- **工具版本**：\`${report.tool} v${report.version}\` (\`${report.mode}\`)`,
+    `- **采集时间**：\`${report.project.capturedAt}\``,
+    `- **工程规模**：器件 ${report.project.componentCount} 个 · 网络 ${report.project.netCount} 条（网表源：\`${report.project.netlistSource}\`）`,
+    `- **嘉立创原生 DRC**：原理图 \`${report.project.schDrcPassed ? 'PASS' : 'FAIL'}\` (${report.project.schDrcItemCount} 项) · PCB \`${report.project.pcbDrcState}\` (${report.project.pcbDrcCount} 项违规) · 格式错误 ${report.project.formatValidationProblems} 项`,
+  ];
+
+  if (report.semanticModel) {
+    lines.push(
+      `- **AI 语义引擎**：\`${report.semanticModel.vendor} / ${report.semanticModel.model}\`（采纳 ${report.semanticModel.acceptedCount} 项，拦截幻觉 ${report.semanticModel.hallucinationDroppedCount} 项，耗时 ${report.semanticModel.durationMs}ms）`,
+    );
+  }
+
+  lines.push(
+    ``,
+    `## 风险统计汇总`,
+    ``,
+    `| 总计 | Critical | High | Medium | Low | 支持 CLI 自动修复 |`,
+    `| --- | --- | --- | --- | --- | --- |`,
+    `| **${report.summary.total}** | ${report.summary.critical} | ${report.summary.high} | ${report.summary.medium} | ${report.summary.low} | ${report.summary.autoFixable} |`,
+    ``,
+    `## 审查问题明细`,
+    ``,
+  );
+
+  if (report.findings.length === 0) {
+    lines.push(`未检出电气安全、规格书约束或 DFM 违规项。`);
+    return lines.join('\n') + '\n';
+  }
+
+  report.findings.forEach((f, idx) => {
+    lines.push(`### ${idx + 1}. [${f.severity.toUpperCase()}] \`${f.ruleId}\` — ${f.title}`);
+    if (f.designators.length > 0) lines.push(`- **涉事器件**：\`${f.designators.join(', ')}\``);
+    if (f.nets.length > 0) lines.push(`- **涉事网络/引脚**：\`${f.nets.join(', ')}\``);
+    lines.push(`- **判定依据**：${f.evidence}`);
+    lines.push(`- **修改建议**：${f.suggestion}`);
+    if (f.datasheetUrl) {
+      lines.push(`- **器件规格书**：[查看立创/官方 Datasheet](${f.datasheetUrl})`);
+    }
+    lines.push(`- **CLI 自动修复**：${f.autoFixable ? '支持 (`ohmwatch fix`)' : '需人工设计决策'}`);
+    lines.push(``);
+  });
+
+  return lines.join('\n');
+}
+
+export function renderFixMarkdown(res: AutoFixClosedLoopReport): string {
+  const lines: string[] = [
+    `# OhmWatch CLI 自动修复与闭环复验报告`,
+    ``,
+    `- **输入工程**：\`${res.sourceProjectDir}\``,
+    `- **修复输出工程**：\`${res.outputProjectDir}\``,
+    `- **执行补丁数**：${res.appliedActions.length}`,
+    `- **二次扫描复验**：问题总数 **${res.beforeCount} → ${res.afterCount}**（已消除规则：\`${res.resolvedRuleIds.join(', ') || '无'}\`）`,
+    ``,
+    `## 已执行的原子修复动作`,
+    ``,
+  ];
+
+  if (res.appliedActions.length === 0) {
+    lines.push(`无可自动修复项（或目标工程已完成修复，满足幂等性）。`, ``);
+  } else {
+    for (const act of res.appliedActions) {
+      lines.push(`- **[\`${act.ruleId}\`] \`${act.action}\`**：${act.details}`);
+    }
+    lines.push(``);
+  }
+
+  lines.push(`## 复验后剩余待人工决策项（${res.afterFindings.length} 项）`, ``);
+  for (const f of res.afterFindings) {
+    lines.push(`- **[${f.severity.toUpperCase()}] \`${f.ruleId}\`**：${f.title}（\`${f.designators.join(', ')}\`）`);
+  }
+  lines.push(``);
+  return lines.join('\n');
+}

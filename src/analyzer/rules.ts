@@ -1,4 +1,5 @@
 import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollector.ts';
+import { runCrossDatasheetChecks } from '../datasheet/specs.ts';
 
 export type Severity = 'critical' | 'high' | 'medium' | 'low';
 
@@ -11,13 +12,14 @@ export interface AuditFinding {
   nets: string[];
   evidence: string;
   suggestion: string;
+  datasheetUrl?: string;
   autoFixable: boolean;
 }
 
 const POWER_PIN_RE = /^(vcc|vdd|vin|vbus|vbat|avdd|dvdd|vdda|vddd|gnd|vss|agnd|dgnd|pgnd|ep|pad)$/i;
 const POSITIVE_POWER_PIN_RE = /^(vcc|vdd|vin|vbus|vbat|avdd|dvdd|vdda|vddd)$/i;
 
-function parseVoltageFromNetName(netName: string): number | null {
+export function parseVoltageFromNetName(netName: string): number | null {
   const upper = netName.trim().toUpperCase();
   // Exclude sense/enable/power-good logic signals from being treated as power rails
   if (/(SENSE|ADC|EN|PG|PGOOD|FAULT|FB|CTRL|PWM|DET)$/.test(upper)) return null;
@@ -33,11 +35,28 @@ function parseVoltageFromNetName(netName: string): number | null {
   return Number(m[1]);
 }
 
-function parseSupplyRange(rangeStr?: string): { min: number; max: number } | null {
+export function parseSupplyRange(rangeStr?: string): { min: number; max: number } | null {
   if (!rangeStr) return null;
-  const m = rangeStr.match(/(\d+(?:\.\d+)?)\s*V?\s*[~\-–—to]+\s*(\d+(?:\.\d+)?)\s*V/i);
-  if (!m) return null;
-  return { min: Number(m[1]), max: Number(m[2]) };
+  const rangeMatch = rangeStr.match(/(\d+(?:\.\d+)?)\s*V?\s*[~\-–—to]+\s*(\d+(?:\.\d+)?)\s*V/i);
+  if (rangeMatch) {
+    return { min: Number(rangeMatch[1]), max: Number(rangeMatch[2]) };
+  }
+  // Multi-rail discrete list e.g. "3.3V；5V" or "3.3V/5V"
+  if (/[;；/,،]/.test(rangeStr)) {
+    const nums = Array.from(rangeStr.matchAll(/(\d+(?:\.\d+)?)\s*V/gi)).map((m) => Number(m[1]));
+    if (nums.length >= 2) {
+      return {
+        min: Number((Math.min(...nums) * 0.9).toFixed(2)),
+        max: Number((Math.max(...nums) * 1.1).toFixed(2)),
+      };
+    }
+  }
+  // Single maximum voltage rating e.g. "15V" on LDOs
+  const singleMatch = rangeStr.trim().match(/^(\d+(?:\.\d+)?)\s*V$/i);
+  if (singleMatch) {
+    return { min: 0, max: Number(singleMatch[1]) };
+  }
+  return null;
 }
 
 function extractCapacitorRatedVoltage(c: ProjectComponent): number | null {
@@ -380,9 +399,12 @@ export function runDeterministicAudit(snapshot: ProjectSnapshot): AuditFinding[]
         })
         .join(' | '),
       suggestion: '请逐项核查 PCB 安全间距、线宽、过孔孔环及板边距离是否满足嘉立创制板工艺红线。',
-      autoFixable: false,
+      autoFixable: snapshot.pcbDrcItems.some((i) => /safe spacing/i.test(i.errorType)),
     });
   }
+
+  // Layer 1.5: Cross-datasheet pin & thermal specification checks
+  findings.push(...runCrossDatasheetChecks(snapshot));
 
   return findings;
 }

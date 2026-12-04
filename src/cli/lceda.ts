@@ -132,15 +132,18 @@ export async function closeSession(sessionId: string, destroy = true): Promise<v
 export async function validateSourceFile(filePath: string): Promise<FormatValidateResult> {
   const res = await runLcedaCommand<{
     problems?: FormatValidateProblem[];
-    summary?: { errorCount?: number; warningCount?: number; total?: number };
+    summary?: { error?: number; warning?: number; info?: number; errorCount?: number; total?: number };
   }>(['format', 'validate', '--file', toPosixPath(filePath), '--lenient', 'true', '--max-problems', '20'], 30_000);
 
   const problems = Array.isArray(res.value?.problems) ? res.value!.problems! : [];
-  const total = res.value?.summary?.total ?? problems.length;
+  const errorCount =
+    res.value?.summary?.error ??
+    res.value?.summary?.errorCount ??
+    problems.filter((p) => p.severity === 'error').length;
   return {
-    ok: res.ok,
+    ok: res.ok && errorCount === 0,
     file: filePath,
-    problemCount: total,
+    problemCount: errorCount,
     problems,
   };
 }
