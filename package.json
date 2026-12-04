@@ -1,0 +1,30 @@
+{
+  "name": "ohmwatch",
+  "version": "0.1.0",
+  "description": "OhmWatch - 面向嘉立创EDA (.eprj3 / CLI) 的跨手册电气安全与 DFM 联合审查 Agent",
+  "type": "module",
+  "main": "src/index.ts",
+  "bin": {
+    "ohmwatch": "src/index.ts"
+  },
+  "scripts": {
+    "doctor": "node src/index.ts doctor",
+    "scan": "node src/index.ts scan",
+    "bench": "node src/index.ts bench",
+    "test": "node --test tests/*.test.ts"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "keywords": [
+    "easyeda",
+    "lceda",
+    "eprj3",
+    "pcb",
+    "dfm",
+    "erc",
+    "drc",
+    "ai-agent"
+  ],
+  "license": "MIT"
+}
