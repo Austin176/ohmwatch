@@ -29,7 +29,15 @@
 | G4 | 可运行测试案例 | 仓库内置 >= 3 个含真实工程暗雷的 `.eprj3` 案例及预期结果 | 已完成（Case 1 ~ Case 3 共 3 套 `.eprj3`） |
 | G5 | 多模型横向兼容性 | 同一版本和同一组样例实测通过 >= 1 家（目标 >= 3 家）模型厂商 | `bench` 与 MCP 已就绪，待最后填入 API Key 实测落盘 |
 
-> 历次开发与复查详情：[迭代1记录](./docs/iteration-1-review.md) · [迭代2记录](./docs/iteration-2-review.md) · [迭代3记录](./docs/iteration-3-review.md) · [迭代4记录](./docs/iteration-4-review.md)
+## 迭代开发历程（Milestones）
+
+| 迭代阶段 | 版本 | 关键 Commit | 核心交付与解决的问题 | 实测验证结果 |
+| --- | --- | --- | --- | --- |
+| 起步立项 | `v0.1.0` | `d016fe7` | 搭建 TypeScript 零依赖工程骨架、`lceda-pro` CLI 桥接层、基础规则引擎与 `doctor`/`scan` 命令 | `npm run doctor` 连通 V4.1.123；3 项初版规则与 1 组单测通过 |
+| 迭代 1 | `v0.2.1` | `4b64570` / `2c74817` / `26cda9a` | 扩充至 10 类电气安全与 DFM 规则；复查修复 `getState_Net` 不存在、切换 `JLCEDA` v2 全工程网表、对齐 `IPCB_DrcResult` / `ISCH_DrcError` 类型、用 `uniqueId` 消除未编号 `U?` 冲突，并补齐 `LICENSE` | 3 组单测通过；首次在实景连线 555 工程检出 `U1` 欠压、`LED1` 无限流与 `U2.EP` 悬空；[迭代1记录](./docs/iteration-1-review.md) |
+| 迭代 2 | `v0.3.0` | `720aeda` | 攻克 `getNetlist` 改工程副作用：实现 `.eprj3` 隔离副本无头加载器与 `.esch2` 源码未编号扫描；内置 OpenAI 兼容 / Anthropic / Gemini 三协议适配、反幻觉过滤器与 `bench` 运行器；交付 Case 1 | SHA-256 校验原工程 100% 零改动；`scan:case1` 无头复现成功；5 组单测通过；[迭代2记录](./docs/iteration-2-review.md) |
+| 迭代 3 | `v0.4.0` | `af6ee64` | 补齐 Case 2（跨电压域/I2C）与 Case 3（降额 + 真实 PCB 间距/板框违规）凑齐 3 套 `.eprj3`；实测打通非空版图 `PCB_Drc.checkDetailed`；实现 `ohmwatch fix` 自动修复与独立二次扫描闭环 | Case 1~3 全部实测命中；`fix:case1`（5→3）、`fix:case2`（5→2）自动修复复验通过；6 组单测通过；[迭代3记录](./docs/iteration-3-review.md) |
+| 迭代 4 | `v0.5.0` | `6162bd5` | 新增跨规格书引脚与热阻约束引擎（`specs.ts`）、补全 LED 破线串联 `1kΩ` 限流与 PCB 走线推挤修复、验证二次执行幂等性；修正 `format validate` 计数与多格式电压解析；新增标准 stdio MCP Server、`SKILL.md` 与 `--out-md` 报告导出 | 9 组单测通过；`fix:case1`（7→4，二次 0 动作幂等）、`fix:case3`（PCB 违规 6→4，Safe Spacing 清零）；[迭代4记录](./docs/iteration-4-review.md) |
 
 ## 快速开始
 
