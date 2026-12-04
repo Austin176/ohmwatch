@@ -1,0 +1,53 @@
+{
+  "toolVersion": "0.5.0",
+  "executedAt": "2026-12-04T16:38:37.171Z",
+  "transportMode": "real",
+  "caseCount": 3,
+  "passedVendorCount": 0,
+  "passedVendors": [],
+  "records": [
+    {
+      "configId": "qwen-plus-real",
+      "vendor": "Alibaba-Qwen",
+      "model": "qwen-plus",
+      "passed": false,
+      "avgSemanticRecall": 0,
+      "totalDurationMs": 0,
+      "cases": [
+        {
+          "caseId": "case1-555-charger",
+          "passed": false,
+          "durationMs": 0,
+          "deterministicMatched": [],
+          "semanticMatched": [],
+          "semanticRecall": 0,
+          "hallucinationDroppedCount": 0,
+          "duplicateDroppedCount": 0,
+          "error": "HTTP 401 from Alibaba-Qwen: {\"error\":{\"message\":\"Incorrect API key provided. For details, see: https://help.aliyun.com/zh/model-studio/error-code#apikey-error\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"invalid_api_key\"},\"request_id\":\"cf6a5c0c-19e5-91f6-8880-03a76b57dcc7\"}"
+        },
+        {
+          "caseId": "case2-mcu-board",
+          "passed": false,
+          "durationMs": 0,
+          "deterministicMatched": [],
+          "semanticMatched": [],
+          "semanticRecall": 0,
+          "hallucinationDroppedCount": 0,
+          "duplicateDroppedCount": 0,
+          "error": "HTTP 401 from Alibaba-Qwen: {\"error\":{\"message\":\"Incorrect API key provided. For details, see: https://help.aliyun.com/zh/model-studio/error-code#apikey-error\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"invalid_api_key\"},\"request_id\":\"0ff82a75-06fe-915f-9aa2-cc9c71141ee6\"}"
+        },
+        {
+          "caseId": "case3-buck-power",
+          "passed": false,
+          "durationMs": 0,
+          "deterministicMatched": [],
+          "semanticMatched": [],
+          "semanticRecall": 0,
+          "hallucinationDroppedCount": 0,
+          "duplicateDroppedCount": 0,
+          "error": "HTTP 401 from Alibaba-Qwen: {\"error\":{\"message\":\"Incorrect API key provided. For details, see: https://help.aliyun.com/zh/model-studio/error-code#apikey-error\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"invalid_api_key\"},\"request_id\":\"c52d2dd9-f1d8-9fa6-b4ac-48fba785ae8b\"}"
+        }
+      ]
+    }
+  ]
+}

@@ -1,8 +1,7 @@
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
 import { closeSession, invokeCode, openProjectSession } from '../cli/lceda.ts';
 import { collectSnapshotFromEprj3, resolveEprj3Target } from '../collector/eprj3Loader.ts';
 import { runDeterministicAudit, type AuditFinding } from '../analyzer/rules.ts';
+import { computeDirectoryHash, createIsolatedProjectCopy } from '../security/workspace.ts';
 
 export interface FixActionRecord {
   ruleId: string;
@@ -13,7 +12,10 @@ export interface FixActionRecord {
 export interface AutoFixClosedLoopReport {
   sourceProjectDir: string;
   outputProjectDir: string;
-  inPlace: boolean;
+  inPlace: false;
+  sourceHashBefore: string;
+  sourceHashAfter: string;
+  sourceUnchanged: boolean;
   appliedActions: FixActionRecord[];
   beforeFindings: AuditFinding[];
   afterFindings: AuditFinding[];
@@ -24,60 +26,37 @@ export interface AutoFixClosedLoopReport {
   afterPcbViolations: number;
 }
 
-function prepareTargetProjectDir(
-  inputPath: string,
-  outProjectDir?: string,
-  inPlace = false,
-): { rootDir: string; eprj3File: string } {
-  const src = resolveEprj3Target(inputPath);
-  if (inPlace) {
-    return src;
-  }
-
-  const targetRoot = resolve(
-    outProjectDir || join(process.cwd(), '.ohmwatch-tmp', 'fixed-' + basename(src.rootDir)),
-  );
-  if (existsSync(targetRoot)) {
-    rmSync(targetRoot, { recursive: true, force: true });
-  }
-  mkdirSync(dirname(targetRoot), { recursive: true });
-  cpSync(src.rootDir, targetRoot, { recursive: true });
-
-  // Align .eprj3 filename and internal "name" with targetRoot folder name (required by EasyEDA Pro .eprj3 spec)
-  const targetName = basename(targetRoot);
-  const oldEprjFiles = readdirSync(targetRoot).filter((f) => f.toLowerCase().endsWith('.eprj3'));
-  const oldEprjPath = join(targetRoot, oldEprjFiles[0]);
-  const newEprjPath = join(targetRoot, `${targetName}.eprj3`);
-
-  const manifestObj = JSON.parse(readFileSync(oldEprjPath, 'utf-8')) as Record<string, unknown>;
-  manifestObj.name = targetName;
-  writeFileSync(newEprjPath, JSON.stringify(manifestObj, null, 2), 'utf-8');
-  if (oldEprjPath !== newEprjPath && existsSync(oldEprjPath)) {
-    rmSync(oldEprjPath, { force: true });
-  }
-
-  return { rootDir: targetRoot, eprj3File: newEprjPath };
-}
-
 /**
- * Executes surgical CLI auto-repairs inside a headless EasyEDA Pro session and
- * independently re-scans the saved .eprj3 project to prove defect resolution:
+ * Executes surgical CLI auto-repairs inside a headless EasyEDA Pro session on a
+ * program-owned isolated copy (`mkdtemp`) and independently re-scans the saved `.eprj3`
+ * project to prove defect resolution while verifying the original project is untouched:
  *  1. DFM-UNANNOTATED-DESIGNATOR -> assigns unique sequential designators
  *  2. PROTO-USBC-CC-PULLDOWN -> places independent JLCPCB Basic Part 5.1kΩ (C23186) resistors on CC1/CC2 to GND
  *  3. PROTO-I2C-MISSING-PULLUP -> places JLCPCB Basic Part 4.7kΩ (C23162) pull-up resistors on SDA/SCL to logic rail
- *  4. ELEC-IC-UNCONNECTED-POWER (EP/PAD) -> ties floating exposed thermal ground pad to GND
+ *  4. ELEC-IC-UNCONNECTED-POWER (EP/PAD) -> ties floating exposed thermal ground pad to GND (whitelisted ICs only)
+ *  5. ELEC-LED-CURRENT-LIMIT -> inserts 1kΩ (C21190) series current-limiting resistor
+ *  6. DFM-PCB-DRC-VIOLATION -> nudges simple horizontal tracks violating safe spacing
  */
 export async function runAutoFixClosedLoop(options: {
   projectPath: string;
   outProjectDir?: string;
   inPlace?: boolean;
+  workspaceRootDir?: string;
 }): Promise<AutoFixClosedLoopReport> {
+  if (options.inPlace) {
+    throw new Error(
+      'Security error: inPlace modification is disabled. OhmWatch always writes repairs to a new isolated copy.',
+    );
+  }
+  if (options.outProjectDir) {
+    throw new Error(
+      'Security error: caller-specified outProjectDir is disabled to prevent accidental overwrite/deletion. Output is always created in a unique isolated directory.',
+    );
+  }
+
   const srcResolved = resolveEprj3Target(options.projectPath);
-  const target = prepareTargetProjectDir(
-    options.projectPath,
-    options.outProjectDir,
-    Boolean(options.inPlace),
-  );
+  const isolated = createIsolatedProjectCopy(srcResolved.rootDir, options.workspaceRootDir);
+  const target = { rootDir: isolated.rootDir, eprj3File: isolated.eprj3File };
 
   // Step 1: Baseline read-only scan before patching
   const beforeLoaded = await collectSnapshotFromEprj3(target.rootDir);
@@ -193,7 +172,14 @@ export async function runAutoFixClosedLoop(options: {
         const patchY = maxY + 240;
 
         // Fix 2: Type-C CC1 / CC2 independent 5.1kΩ (C23186) pull-down resistors to GND
+        // Precondition guard: skip if a USB-PD / DRP controller IC is detected on the board
+        const hasPdController = Object.values(netlist.components || {}).some(entry => {
+          const p = entry.props || {};
+          const txt = String(p['Manufacturer Part'] || '') + ' ' + String(p['DeviceName'] || '');
+          return /fusb302|stusb4500|ch224|tps6598|cypd|tusb320|husb238/i.test(txt);
+        });
         for (const [uid, entry] of Object.entries(netlist.components || {})) {
+          if (hasPdController) break;
           const props = entry.props || {};
           const des = String(props['Designator'] || '');
           const mpn = String(props['Manufacturer Part'] || props['DeviceName'] || '');
@@ -234,24 +220,31 @@ export async function runAutoFixClosedLoop(options: {
           }
         }
 
-        // Fix 3: I2C SDA / SCL missing pull-up -> add 4.7kΩ (C23162) to logic rail (3V3 or 5V)
+        // Fix 3: I2C SDA / SCL missing pull-up -> infer unambiguous bus voltage domain before placing 4.7kΩ (C23162)
         const netPinsMap = new Map();
-        const allNetNames = new Set();
-        for (const entry of Object.values(netlist.components || {})) {
+        const railByCompUid = new Map();
+        const posRailRe = /^(?:\\+)?(3V3|3\\.3V|VCC_3V3|VDD_3V3|5V0?|VCC_5V|VDD_5V|1V8|1\\.8V|VCC_1V8)$/i;
+        for (const [uid, entry] of Object.entries(netlist.components || {})) {
           for (const p of Object.values(entry.pinInfoMap || {})) {
             const n = String(p.net || '').trim();
             if (!n) continue;
-            allNetNames.add(n);
+            if (/^(vcc|vdd|vddd|vio|vddio)$/i.test(String(p.name || '')) && posRailRe.test(n) && !railByCompUid.has(uid)) {
+              railByCompUid.set(uid, n);
+            }
             if (!netPinsMap.has(n)) netPinsMap.set(n, []);
-            netPinsMap.get(n).push({ props: entry.props || {}, pin: p });
+            netPinsMap.get(n).push({ uid, props: entry.props || {}, pin: p });
           }
         }
 
-        const pullupRail = allNetNames.has('3V3') ? '3V3' : (allNetNames.has('5V') ? '5V' : '3V3');
         for (const [netName, members] of netPinsMap.entries()) {
           if (!/(^|_)(sda|scl|i2c_sda|i2c_scl)($|_|\d)/i.test(netName)) continue;
           const hasPullup = members.some(m => /^r\\d+/i.test(String(m.props['Designator'] || '')));
           if (hasPullup) continue;
+
+          // Precondition guard: all ICs on this I2C bus must agree on one unambiguous logic rail
+          const domainRails = Array.from(new Set(members.map(m => railByCompUid.get(m.uid)).filter(Boolean)));
+          if (domainRails.length !== 1) continue;
+          const pullupRail = domainRails[0];
 
           const [res4k7] = await eda.lib_Device.getByLcscIds(['C23162']);
           if (!res4k7) continue;
@@ -274,11 +267,13 @@ export async function runAutoFixClosedLoop(options: {
           });
         }
 
-        // Fix 4: Floating IC exposed thermal pad (EP / PAD) when GND net is already used on same IC
+        // Fix 4: Floating IC exposed thermal pad (EP / PAD) — guarded by datasheet GND-EP whitelist
+        const epGndWhitelistRe = /^(TP4056|CH340|CP2102|ESP32|STM32|RP2040)/i;
         for (const [uid, entry] of Object.entries(netlist.components || {})) {
           const props = entry.props || {};
           const des = String(props['Designator'] || '');
-          if (!/^u\\d+/i.test(des)) continue;
+          const mpn = String(props['Manufacturer Part'] || props['DeviceName'] || '');
+          if (!/^u\\d+/i.test(des) || !epGndWhitelistRe.test(mpn)) continue;
           const pins = Object.values(entry.pinInfoMap || {});
           const hasGnd = pins.some(p => /^(gnd|vss|pgnd|agnd)$/i.test(String(p.name || '')) && String(p.net || '') === 'GND');
           const floatingEp = pins.filter(p => /^(ep|pad)$/i.test(String(p.name || '')) && !String(p.net || '').trim());
@@ -489,10 +484,21 @@ export async function runAutoFixClosedLoop(options: {
     ),
   );
 
+  const sourceHashAfter = computeDirectoryHash(srcResolved.rootDir);
+  const sourceUnchanged = sourceHashAfter === isolated.sourceHash;
+  if (!sourceUnchanged) {
+    throw new Error(
+      `Integrity error: source project hash changed during repair (${isolated.sourceHash} -> ${sourceHashAfter})`,
+    );
+  }
+
   return {
     sourceProjectDir: srcResolved.rootDir,
     outputProjectDir: target.rootDir,
-    inPlace: Boolean(options.inPlace),
+    inPlace: false,
+    sourceHashBefore: isolated.sourceHash,
+    sourceHashAfter,
+    sourceUnchanged,
     appliedActions,
     beforeFindings,
     afterFindings,

@@ -13,6 +13,7 @@ export interface SemanticAuditResult {
   durationMs: number;
   findings: AuditFinding[];
   hallucinationDroppedCount: number;
+  duplicateDroppedCount: number;
   rawItemCount: number;
 }
 
@@ -100,36 +101,116 @@ const VALID_CATEGORIES = new Set<AuditFinding['category']>([
   'dfm',
 ]);
 
+function normalizeRefToken(token: string): string {
+  return token.trim().replace(/\(#\d+\)$/, '').toLowerCase();
+}
+
+function isDuplicateOfDeterministic(
+  candidate: { designators: string[]; nets: string[]; ruleId: string },
+  deterministicFindings: AuditFinding[],
+): boolean {
+  const candDes = new Set(candidate.designators.map((d) => d.toLowerCase()));
+  const candNets = new Set(candidate.nets.map(normalizeRefToken).filter(Boolean));
+  if (candDes.size === 0) return false;
+
+  for (const det of deterministicFindings) {
+    if (det.ruleId.toLowerCase() === candidate.ruleId.toLowerCase()) return true;
+    const detDes = det.designators.map((d) => d.toLowerCase());
+    const sharesDes = detDes.some((d) => candDes.has(d));
+    if (!sharesDes) continue;
+
+    if (candNets.size > 0 && det.nets.length > 0) {
+      const detNets = det.nets.map(normalizeRefToken);
+      if (detNets.some((n) => candNets.has(n))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /**
- * Grounding verifier: drops any LLM finding that cites non-existent component designators.
+ * Grounding verifier:
+ * 1. Rejects findings citing non-existent designators (does NOT accept raw partNumbers as designators).
+ * 2. Rejects findings citing non-existent nets or pins that do not belong to the cited component(s).
+ * 3. Deduplicates findings that repeat an already-detected Layer 1/1.5 deterministic finding.
  */
 export function verifyAndNormalizeSemanticFindings(
   parsed: unknown,
   snapshot: ProjectSnapshot,
-): { findings: AuditFinding[]; hallucinationDroppedCount: number; rawItemCount: number } {
+  deterministicFindings: AuditFinding[] = [],
+): {
+  findings: AuditFinding[];
+  hallucinationDroppedCount: number;
+  duplicateDroppedCount: number;
+  rawItemCount: number;
+} {
   const obj = parsed as { findings?: unknown[] };
   if (!obj || !Array.isArray(obj.findings)) {
     throw new Error('JSON object missing "findings" array');
   }
 
   const validDesignators = new Set<string>();
+  const validPinRefsByDes = new Map<string, Set<string>>();
   for (const c of snapshot.components) {
+    const label = /\?$/.test(c.designator) ? `${c.designator}[${c.partNumber}]` : c.designator;
     validDesignators.add(c.designator);
-    validDesignators.add(`${c.designator}[${c.partNumber}]`);
-    validDesignators.add(c.partNumber);
+    validDesignators.add(label);
+
+    const pinSet = new Set<string>();
+    for (const p of c.pins) {
+      pinSet.add(`${c.designator}.${p.name}`.toLowerCase());
+      pinSet.add(`${c.designator}.${p.name}(#${p.number})`.toLowerCase());
+      pinSet.add(`${label}.${p.name}`.toLowerCase());
+      pinSet.add(`${label}.${p.name}(#${p.number})`.toLowerCase());
+    }
+    validPinRefsByDes.set(c.designator, pinSet);
+    validPinRefsByDes.set(label, pinSet);
+  }
+
+  const validNets = new Set<string>(snapshot.nets.map((n) => n.name.toLowerCase()));
+  for (const c of snapshot.components) {
+    for (const p of c.pins) {
+      if (p.net) validNets.add(p.net.toLowerCase());
+    }
   }
 
   const findings: AuditFinding[] = [];
   let hallucinationDroppedCount = 0;
+  let duplicateDroppedCount = 0;
 
   for (const rawItem of obj.findings) {
+    if (!rawItem || typeof rawItem !== 'object') {
+      hallucinationDroppedCount++;
+      continue;
+    }
     const item = rawItem as Record<string, unknown>;
     const designators = Array.isArray(item.designators)
       ? item.designators.map((d) => String(d).trim()).filter(Boolean)
       : [];
 
-    // Every cited designator must exist in the real schematic snapshot
+    // Every cited designator must exist in the real schematic snapshot (no partNumber spoofing)
     if (designators.length === 0 || designators.some((d) => !validDesignators.has(d))) {
+      hallucinationDroppedCount++;
+      continue;
+    }
+
+    const nets = Array.isArray(item.nets)
+      ? item.nets.map((n) => String(n).trim()).filter(Boolean)
+      : [];
+
+    // Every cited net / pin ref must exist in the real netlist or belong to one of the cited components
+    const citedPinPool = new Set<string>();
+    for (const d of designators) {
+      for (const pinRef of validPinRefsByDes.get(d) ?? []) {
+        citedPinPool.add(pinRef);
+      }
+    }
+    const hasInvalidNetOrPin = nets.some((n) => {
+      const lower = n.toLowerCase();
+      return !validNets.has(lower) && !citedPinPool.has(lower);
+    });
+    if (hasInvalidNetOrPin) {
       hallucinationDroppedCount++;
       continue;
     }
@@ -145,13 +226,19 @@ export function verifyAndNormalizeSemanticFindings(
       continue;
     }
 
+    const ruleId = String(item.ruleId || 'AI-SEMANTIC-CHECK').trim();
+    if (isDuplicateOfDeterministic({ designators, nets, ruleId }, deterministicFindings)) {
+      duplicateDroppedCount++;
+      continue;
+    }
+
     findings.push({
-      ruleId: String(item.ruleId || 'AI-SEMANTIC-CHECK').trim(),
+      ruleId,
       category: VALID_CATEGORIES.has(rawCat) ? rawCat : 'electrical',
       severity: VALID_SEVERITIES.has(rawSev) ? rawSev : 'medium',
       title,
       designators,
-      nets: Array.isArray(item.nets) ? item.nets.map((n) => String(n).trim()).filter(Boolean) : [],
+      nets,
       evidence,
       suggestion: suggestion || '请结合对应器件规格书核查外围电路参数。',
       autoFixable: false,
@@ -161,6 +248,7 @@ export function verifyAndNormalizeSemanticFindings(
   return {
     findings,
     hallucinationDroppedCount,
+    duplicateDroppedCount,
     rawItemCount: obj.findings.length,
   };
 }
@@ -178,7 +266,7 @@ export async function runSemanticAudit(
   });
 
   const parsed = extractJsonObject(res.content);
-  const verified = verifyAndNormalizeSemanticFindings(parsed, snapshot);
+  const verified = verifyAndNormalizeSemanticFindings(parsed, snapshot, deterministicFindings);
 
   return {
     vendor: modelConfig.vendor,
@@ -186,6 +274,7 @@ export async function runSemanticAudit(
     durationMs: res.durationMs,
     findings: verified.findings,
     hallucinationDroppedCount: verified.hallucinationDroppedCount,
+    duplicateDroppedCount: verified.duplicateDroppedCount,
     rawItemCount: verified.rawItemCount,
   };
 }

@@ -28,6 +28,7 @@ export interface DatasheetConstraintProfile {
   profileId: string;
   partNumberRegex: string;
   lcscIds?: string[];
+  epMustTieGnd?: boolean;
   summary: string;
   pinRules?: PinDatasheetRule[];
   linearRegulator?: LinearRegulatorThermalRule;
@@ -38,6 +39,7 @@ export const BUILTIN_DATASHEET_PROFILES: DatasheetConstraintProfile[] = [
     profileId: 'TP4056-CHARGER',
     partNumberRegex: '^TP4056',
     lcscIds: ['C16581', 'C382139'],
+    epMustTieGnd: true,
     summary: '1A 线性锂电充电管理：PROG 须接 1.2kΩ~10kΩ 设定充电电流；不用 NTC 时 TEMP 须接 GND；EP 散热焊盘须接 GND。',
     pinRules: [
       {

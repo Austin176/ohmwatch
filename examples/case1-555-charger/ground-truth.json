@@ -6,20 +6,22 @@
     "PROTO-USBC-CC-PULLDOWN",
     "ELEC-POWER-VOLTAGE-RANGE",
     "ELEC-LED-CURRENT-LIMIT",
-    "ELEC-ISOLATED-COMPONENT"
+    "ELEC-ISOLATED-COMPONENT",
+    "DS-TP4056-PROG-OPEN",
+    "DS-NE555-RESET-FLOAT"
   ],
   "expectedSemanticChecks": [
     {
-      "id": "SEM-TP4056-PROG",
-      "description": "TP4056 (U2) 的 PROG 引脚悬空，未接充电电流设定电阻到 GND",
+      "id": "SEM-TP4056-TEMP-DECOUPLE",
+      "description": "TP4056 (U2) 的 TEMP 引脚悬空未接地或接 NTC，或电源/电池端缺少就近去耦滤波电容",
       "designator": "U2",
-      "keywords": ["prog", "充电电流", "电阻", "悬空"]
+      "keywords": ["temp", "ntc", "去耦", "退耦", "滤波", "电容", "bat"]
     },
     {
-      "id": "SEM-NE555-CONTROL",
-      "description": "NE555P (U1) 的 RESET/TRIG/THRES/DISCH 振荡控制引脚悬空，无法起振",
+      "id": "SEM-NE555-RC-TIMING",
+      "description": "NE555P (U1) 的 TRIG/THRES/DISCH/CONT 振荡控制引脚悬空，未构成 RC 定时充放电回路",
       "designator": "U1",
-      "keywords": ["reset", "trig", "thres", "disch", "起振", "振荡", "悬空"]
+      "keywords": ["trig", "thres", "disch", "cont", "rc", "定时", "起振", "振荡"]
     }
   ]
 }

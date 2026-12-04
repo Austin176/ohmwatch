@@ -31,8 +31,9 @@ export interface ModelCaseEval {
   durationMs: number;
   deterministicMatched: string[];
   semanticMatched: string[];
-  semanticRecall: number;
+  semanticRecall: number | null;
   hallucinationDroppedCount: number;
+  duplicateDroppedCount: number;
   error?: string;
 }
 
@@ -41,7 +42,7 @@ export interface VendorBenchmarkRecord {
   vendor: string;
   model: string;
   passed: boolean;
-  avgSemanticRecall: number;
+  avgSemanticRecall: number | null;
   totalDurationMs: number;
   cases: ModelCaseEval[];
 }
@@ -49,22 +50,43 @@ export interface VendorBenchmarkRecord {
 export interface BenchmarkSuiteReport {
   toolVersion: string;
   executedAt: string;
+  transportMode: 'real' | 'custom';
   caseCount: number;
   passedVendorCount: number;
   passedVendors: string[];
   records: VendorBenchmarkRecord[];
 }
 
-function matchesSemanticExpectation(
+function findingMatchesExpectation(
   exp: GroundTruthExpectation,
-  allFindings: AuditFinding[],
+  f: AuditFinding,
 ): boolean {
-  return allFindings.some((f) => {
-    const desMatch = f.designators.some((d) => d === exp.designator || d.startsWith(`${exp.designator}[`));
-    if (!desMatch) return false;
-    const text = `${f.ruleId} ${f.title} ${f.evidence} ${f.suggestion} ${f.nets.join(' ')}`.toLowerCase();
-    return exp.keywords.some((kw) => text.includes(kw.toLowerCase()));
-  });
+  const desMatch = f.designators.some((d) => d === exp.designator || d.startsWith(`${exp.designator}[`));
+  if (!desMatch) return false;
+  const text = `${f.ruleId} ${f.title} ${f.evidence} ${f.suggestion} ${f.nets.join(' ')}`.toLowerCase();
+  return exp.keywords.some((kw) => text.includes(kw.toLowerCase()));
+}
+
+/**
+ * Strictly matches semantic expectations against independent Layer-2 semantic findings only
+ * (never deterministic Layer-1/1.5 findings) using 1-to-1 assignment so one finding cannot
+ * satisfy multiple expectations.
+ */
+function matchSemanticExpectationsOneToOne(
+  expectations: GroundTruthExpectation[],
+  semanticFindings: AuditFinding[],
+): string[] {
+  const used = new Set<number>();
+  const matched: string[] = [];
+
+  for (const exp of expectations) {
+    const idx = semanticFindings.findIndex((f, i) => !used.has(i) && findingMatchesExpectation(exp, f));
+    if (idx !== -1) {
+      used.add(idx);
+      matched.push(exp.id);
+    }
+  }
+  return matched;
 }
 
 export async function runBenchmarkSuite(options: {
@@ -99,18 +121,19 @@ export async function runBenchmarkSuite(options: {
         const detIds = new Set(cached.det.map((f) => f.ruleId));
         const deterministicMatched = c.expectedDeterministicRules.filter((r) => detIds.has(r));
 
-        const combined = [...cached.det, ...sem.findings];
-        const semanticMatched = c.expectedSemanticChecks
-          .filter((exp) => matchesSemanticExpectation(exp, combined))
-          .map((exp) => exp.id);
+        // Strictly evaluate semantic recall on independent, deduplicated Layer-2 findings only
+        const semanticMatched = matchSemanticExpectationsOneToOne(
+          c.expectedSemanticChecks,
+          sem.findings,
+        );
 
         const semanticRecall =
           c.expectedSemanticChecks.length === 0
-            ? 1
+            ? null
             : semanticMatched.length / c.expectedSemanticChecks.length;
 
         const detAllOk = deterministicMatched.length === c.expectedDeterministicRules.length;
-        const passed = detAllOk && semanticRecall >= 0.5;
+        const passed = detAllOk && semanticRecall !== null && semanticRecall >= 0.5;
 
         caseResults.push({
           caseId: c.caseId,
@@ -120,6 +143,7 @@ export async function runBenchmarkSuite(options: {
           semanticMatched,
           semanticRecall,
           hallucinationDroppedCount: sem.hallucinationDroppedCount,
+          duplicateDroppedCount: sem.duplicateDroppedCount,
         });
       } catch (err) {
         caseResults.push({
@@ -128,23 +152,27 @@ export async function runBenchmarkSuite(options: {
           durationMs: 0,
           deterministicMatched: [],
           semanticMatched: [],
-          semanticRecall: 0,
+          semanticRecall: c.expectedSemanticChecks.length === 0 ? null : 0,
           hallucinationDroppedCount: 0,
+          duplicateDroppedCount: 0,
           error: err instanceof Error ? err.message : String(err),
         });
       }
     }
 
     const allPassed = caseResults.length > 0 && caseResults.every((r) => r.passed);
+    const validRecalls = caseResults
+      .map((r) => r.semanticRecall)
+      .filter((v): v is number => v !== null);
     const avgSemanticRecall =
-      caseResults.length === 0
-        ? 0
-        : caseResults.reduce((acc, r) => acc + r.semanticRecall, 0) / caseResults.length;
+      validRecalls.length === 0
+        ? null
+        : validRecalls.reduce((acc, r) => acc + r, 0) / validRecalls.length;
 
     records.push({
       configId: modelCfg.id,
       vendor: modelCfg.vendor,
-      model: caseResults.find((r) => r.passed) ? modelCfg.model : modelCfg.model,
+      model: modelCfg.model,
       passed: allPassed,
       avgSemanticRecall,
       totalDurationMs,
@@ -163,6 +191,7 @@ export async function runBenchmarkSuite(options: {
   return {
     toolVersion: options.toolVersion,
     executedAt: new Date().toISOString(),
+    transportMode: options.transport ? 'custom' : 'real',
     caseCount: options.cases.length,
     passedVendorCount: passedVendorSet.size,
     passedVendors: Array.from(passedVendorSet),
@@ -194,6 +223,7 @@ export function renderBenchmarkMarkdown(report: BenchmarkSuiteReport): string {
     ``,
     `- **作品版本**：\`v${report.toolVersion}\``,
     `- **执行时间**：\`${report.executedAt}\``,
+    `- **执行模式**：\`${report.transportMode}\``,
     `- **测试案例数**：${report.caseCount}`,
     `- **实测通过厂商数（去重）**：${report.passedVendorCount} (${report.passedVendors.join(', ') || '暂无'})`,
     ``,
@@ -209,8 +239,9 @@ export function renderBenchmarkMarkdown(report: BenchmarkSuiteReport): string {
           : `${c.caseId}: det=${c.deterministicMatched.length}, sem=${c.semanticMatched.join('/') || '-'}, drop=${c.hallucinationDroppedCount}`,
       )
       .join('; ');
+    const recallStr = r.avgSemanticRecall === null ? 'N/A' : `${(r.avgSemanticRecall * 100).toFixed(0)}%`;
     lines.push(
-      `| ${r.vendor} | \`${r.model}\` | ${r.passed ? 'PASS' : 'FAIL'} | ${(r.avgSemanticRecall * 100).toFixed(0)}% | ${r.totalDurationMs} | ${detail} |`,
+      `| ${r.vendor} | \`${r.model}\` | ${r.passed ? 'PASS' : 'FAIL'} | ${recallStr} | ${r.totalDurationMs} | ${detail} |`,
     );
   }
   lines.push('');

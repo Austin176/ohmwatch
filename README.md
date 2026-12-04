@@ -38,6 +38,7 @@
 | 迭代 2 | `v0.3.0` | `720aeda` | 攻克 `getNetlist` 改工程副作用：实现 `.eprj3` 隔离副本无头加载器与 `.esch2` 源码未编号扫描；内置 OpenAI 兼容 / Anthropic / Gemini 三协议适配、反幻觉过滤器与 `bench` 运行器；交付 Case 1 | SHA-256 校验原工程 100% 零改动；`scan:case1` 无头复现成功；5 组单测通过；[迭代2记录](./docs/iteration-2-review.md) |
 | 迭代 3 | `v0.4.0` | `af6ee64` | 补齐 Case 2（跨电压域/I2C）与 Case 3（降额 + 真实 PCB 间距/板框违规）凑齐 3 套 `.eprj3`；实测打通非空版图 `PCB_Drc.checkDetailed`；实现 `ohmwatch fix` 自动修复与独立二次扫描闭环 | Case 1~3 全部实测命中；`fix:case1`（5→3）、`fix:case2`（5→2）自动修复复验通过；6 组单测通过；[迭代3记录](./docs/iteration-3-review.md) |
 | 迭代 4 | `v0.5.0` | `6162bd5` | 新增跨规格书引脚与热阻约束引擎（`specs.ts`）、补全 LED 破线串联 `1kΩ` 限流与 PCB 走线推挤修复、验证二次执行幂等性；修正 `format validate` 计数与多格式电压解析；新增标准 stdio MCP Server、`SKILL.md` 与 `--out-md` 报告导出 | 9 组单测通过；`fix:case1`（7→4，二次 0 动作幂等）、`fix:case3`（PCB 违规 6→4，Safe Spacing 清零）；[迭代4记录](./docs/iteration-4-review.md) |
+| 迭代 5 | `v0.6.0` | `待补录/最新` | 新增安全隔离工作区与 symlink/路径越界护栏（`src/security/workspace.ts`）、离散电压轨与电容差分耐压校验、跨层语义去重与严格一对一基准评测 | 14 组单测全过（含沙箱安全与严格评测回归）；[迭代5记录](./docs/iteration-5-review.md) |
 
 ## 快速开始
 
@@ -52,7 +53,7 @@ git clone https://github.com/Austin176/ohmwatch.git
 cd ohmwatch
 npm run doctor
 
-# 2. 运行全部单元测试（9 组测试：规则、规格书模型、案例清单、反幻觉、MCP 协议）
+# 2. 运行全部单元测试（14 组测试：规则、规格书模型、沙箱安全、案例清单、反幻觉、MCP 协议）
 npm test
 
 # 3. 无头只读扫描仓库内置的 3 套真实 .eprj3 测试案例（可加 --out-md report.md 导出报告）
