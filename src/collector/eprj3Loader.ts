@@ -1,5 +1,5 @@
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import {
   closeSession,
   invokeCode,
@@ -7,6 +7,12 @@ import {
   validateSourceFile,
   type FormatValidateResult,
 } from '../cli/lceda.ts';
+import {
+  cleanupOwnedTempDir,
+  createIsolatedStageCopy,
+  resolveTrustedProjectPath,
+  type WorkspaceCopyOptions,
+} from '../security/workspace.ts';
 import { collectProjectSnapshot, type ProjectSnapshot } from './lcedaCollector.ts';
 
 export interface Eprj3ManifestInfo {
@@ -90,11 +96,11 @@ function collectFilesByExt(dir: string, exts: string[]): string[] {
   return out;
 }
 
-export function resolveEprj3Target(inputPath: string): { rootDir: string; eprj3File: string } {
-  const abs = resolve(inputPath);
-  if (!existsSync(abs)) {
-    throw new Error(`Project path does not exist: ${abs}`);
-  }
+export function resolveEprj3Target(
+  inputPath: string,
+  options?: { allowedRoots?: string[]; enforceAllowedRoots?: boolean },
+): { rootDir: string; eprj3File: string } {
+  const { realPath: abs } = resolveTrustedProjectPath(inputPath, options);
   const st = statSync(abs);
   if (st.isFile()) {
     if (!abs.toLowerCase().endsWith('.eprj3')) {
@@ -113,8 +119,9 @@ export function resolveEprj3Target(inputPath: string): { rootDir: string; eprj3F
 export async function inspectEprj3OnDisk(
   inputPath: string,
   runFormatValidate = true,
+  pathOptions?: { allowedRoots?: string[]; enforceAllowedRoots?: boolean },
 ): Promise<Eprj3ManifestInfo> {
-  const { rootDir, eprj3File } = resolveEprj3Target(inputPath);
+  const { rootDir, eprj3File } = resolveEprj3Target(inputPath, pathOptions);
   const rawJson = JSON.parse(readFileSync(eprj3File, 'utf-8')) as { name?: string };
   const schematicFiles = collectFilesByExt(join(rootDir, 'sch'), ['.esch2']);
   const pcbFiles = collectFilesByExt(join(rootDir, 'pcb'), ['.epcb2']);
@@ -148,25 +155,24 @@ export async function inspectEprj3OnDisk(
  */
 export async function collectSnapshotFromEprj3(
   inputPath: string,
-  options?: { stagingBaseDir?: string; validateFormat?: boolean },
+  options?: {
+    stagingBaseDir?: string;
+    validateFormat?: boolean;
+    allowedRoots?: string[];
+    enforceAllowedRoots?: boolean;
+  },
 ): Promise<{ snapshot: ProjectSnapshot; manifest: Eprj3ManifestInfo }> {
-  const manifest = await inspectEprj3OnDisk(inputPath, options?.validateFormat ?? true);
-  const baseTmp = resolve(options?.stagingBaseDir || process.env.OHMWATCH_TMP_DIR || join(process.cwd(), '.ohmwatch-tmp'));
-  mkdirSync(baseTmp, { recursive: true });
-
-  const stageDir = join(
-    baseTmp,
-    `stage-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-    basename(manifest.rootDir),
-  );
-  mkdirSync(dirname(stageDir), { recursive: true });
-  cpSync(manifest.rootDir, stageDir, { recursive: true });
-
-  const stagedEprj3File = join(stageDir, basename(manifest.eprj3File));
+  const pathOpts: WorkspaceCopyOptions = {
+    baseTmpDir: options?.stagingBaseDir,
+    allowedRoots: options?.allowedRoots,
+    enforceAllowedRoots: options?.enforceAllowedRoots ?? true,
+  };
+  const manifest = await inspectEprj3OnDisk(inputPath, options?.validateFormat ?? true, pathOpts);
+  const staged = createIsolatedStageCopy(manifest.rootDir, pathOpts);
   let sessionId: string | undefined;
 
   try {
-    const opened = await openProjectSession(stagedEprj3File, true);
+    const opened = await openProjectSession(staged.eprj3File, true);
     sessionId = opened.sessionId;
 
     // Poll until asynchronous .eprj3 loading finishes inside the headless renderer, then open sheet 1
@@ -208,6 +214,6 @@ export async function collectSnapshotFromEprj3(
     if (sessionId) {
       await closeSession(sessionId, true);
     }
-    rmSync(dirname(stageDir), { recursive: true, force: true });
+    cleanupOwnedTempDir(staged.containerDir, options?.stagingBaseDir);
   }
 }

@@ -3,7 +3,7 @@ import { listSessions, resolveLcedaBinary } from '../cli/lceda.ts';
 import { collectSnapshotFromEprj3 } from '../collector/eprj3Loader.ts';
 import { collectProjectSnapshot } from '../collector/lcedaCollector.ts';
 import { runDeterministicAudit } from '../analyzer/rules.ts';
-import { runAutoFixClosedLoop } from '../fixer/autoFixer.ts';
+import { resolveTrustedProjectPath } from '../security/pathGuard.ts';
 
 interface JsonRpcRequest {
   jsonrpc: '2.0';
@@ -40,13 +40,13 @@ const MCP_TOOLS = [
   {
     name: 'ohmwatch_fix',
     description:
-      'Execute surgical CLI auto-fixes on a newly created isolated copy (original .eprj3 is strictly read-only and SHA-256 verified) and re-verify via independent scan.',
+      '[DEPRECATED / DISABLED] Legacy unapproved auto-fix entrypoint. Returns MIGRATION_REQUIRED until the approved plan/apply workflow is enabled.',
     inputSchema: {
       type: 'object',
       properties: {
         projectPath: {
           type: 'string',
-          description: 'Path to the .eprj3 project directory or .eprj3 file to repair into a new isolated copy.',
+          description: 'Deprecated argument; calls to ohmwatch_fix always return MIGRATION_REQUIRED.',
         },
       },
       required: ['projectPath'],
@@ -55,12 +55,18 @@ const MCP_TOOLS = [
   },
 ];
 
-function assertAllowedKeys(args: Record<string, unknown>, allowed: string[], toolName: string): void {
+function parseToolArgs(raw: unknown, allowed: string[], toolName: string): Record<string, unknown> {
+  if (raw === undefined) return {};
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error(`Invalid arguments for ${toolName}: expected a JSON object.`);
+  }
+  const args = raw as Record<string, unknown>;
   for (const key of Object.keys(args)) {
     if (!allowed.includes(key)) {
       throw new Error(`Invalid argument "${key}" for ${toolName}. Allowed arguments: ${allowed.join(', ') || '(none)'}`);
     }
   }
+  return args;
 }
 
 export async function handleMcpRequest(
@@ -94,10 +100,9 @@ export async function handleMcpRequest(
 
     if (req.method === 'tools/call') {
       const name = String(req.params?.name || '');
-      const args = (req.params?.arguments ?? {}) as Record<string, unknown>;
 
       if (name === 'ohmwatch_doctor') {
-        assertAllowedKeys(args, [], name);
+        parseToolArgs(req.params?.arguments, [], name);
         const bin = resolveLcedaBinary();
         const sessions = await listSessions(true);
         return {
@@ -110,13 +115,14 @@ export async function handleMcpRequest(
       }
 
       if (name === 'ohmwatch_scan') {
-        assertAllowedKeys(args, ['projectPath'], name);
+        const args = parseToolArgs(req.params?.arguments, ['projectPath'], name);
         if (args.projectPath !== undefined && (typeof args.projectPath !== 'string' || !args.projectPath.trim())) {
           throw new Error('projectPath must be a non-empty string when provided');
         }
         const projectPath = typeof args.projectPath === 'string' ? args.projectPath.trim() : '';
         let snapshot;
         if (projectPath) {
+          resolveTrustedProjectPath(projectPath);
           snapshot = (await collectSnapshotFromEprj3(projectPath)).snapshot;
         } else {
           const alive = await listSessions(true);
@@ -152,20 +158,13 @@ export async function handleMcpRequest(
       }
 
       if (name === 'ohmwatch_fix') {
-        assertAllowedKeys(args, ['projectPath'], name);
+        const args = parseToolArgs(req.params?.arguments, ['projectPath'], name);
         if (typeof args.projectPath !== 'string' || !args.projectPath.trim()) {
           throw new Error('projectPath must be a non-empty string');
         }
-        const res = await runAutoFixClosedLoop({
-          projectPath: args.projectPath.trim(),
-        });
-        return {
-          jsonrpc: '2.0',
-          id: req.id,
-          result: {
-            content: [{ type: 'text', text: JSON.stringify(res, null, 2) }],
-          },
-        };
+        throw new Error(
+          'MIGRATION_REQUIRED: ohmwatch_fix is disabled in V0.6.1. Direct unapproved writes are prohibited; use read-only ohmwatch_scan or migrate to the approved plan/apply workflow.',
+        );
       }
 
       throw new Error(`Unknown MCP tool: ${name}`);
