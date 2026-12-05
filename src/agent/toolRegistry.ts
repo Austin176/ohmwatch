@@ -4,6 +4,7 @@ import { executeScan } from '../application/scan.ts';
 import { listSessions, resolveLcedaBinary } from '../cli/lceda.ts';
 import { collectProjectSnapshot, type ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import { deduplicateSemanticFindings } from '../evidence/deduplicator.ts';
+import { MAX_FINDINGS_PER_RESPONSE } from '../evidence/schema.ts';
 import { validateSemanticCandidates } from '../evidence/validator.ts';
 import type { ToolDefinition } from '../llm/provider.ts';
 import { WorkflowStore } from '../security/approval.ts';
@@ -340,8 +341,36 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
         scanId: { type: 'string', description: 'Persisted scanId whose snapshot is used for evidence validation.' },
         findings: {
           type: 'array',
-          description: 'Array of candidate finding objects to validate against the persisted scan.',
-          items: { type: 'object' },
+          description: 'Array of candidate finding objects (0..32) to validate against the persisted scan.',
+          minItems: 0,
+          maxItems: MAX_FINDINGS_PER_RESPONSE,
+          items: {
+            type: 'object',
+            properties: {
+              ruleId: { type: 'string' },
+              category: { type: 'string', enum: ['electrical', 'protocol', 'derating', 'dfm'] },
+              severity: { type: 'string', enum: ['critical', 'high', 'medium', 'low'] },
+              title: { type: 'string' },
+              designators: { type: 'array', minItems: 1, items: { type: 'string' } },
+              nets: { type: 'array', items: { type: 'string' } },
+              evidence: { type: 'string' },
+              suggestion: { type: 'string' },
+              document: {
+                type: 'object',
+                properties: {
+                  partNumber: { type: 'string' },
+                  revision: { type: 'string' },
+                  url: { type: 'string' },
+                  section: { type: 'string' },
+                  parameter: { type: 'string' },
+                },
+                required: ['partNumber', 'section'],
+                additionalProperties: false,
+              },
+            },
+            required: ['title', 'evidence', 'designators'],
+            additionalProperties: false,
+          },
         },
       },
       required: ['scanId', 'findings'],
@@ -415,10 +444,38 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
   },
 ];
 
+function deepFreezeJson<T>(value: T): T {
+  if (value === null || typeof value !== 'object') return value;
+  const copy = (Array.isArray(value) ? value.map((v) => deepFreezeJson(v)) : Object.fromEntries(
+    Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, deepFreezeJson(v)]),
+  )) as T;
+  return Object.freeze(copy);
+}
+
+function freezeDescriptor(descriptor: ToolDescriptor): ToolDescriptor {
+  return Object.freeze({
+    name: descriptor.name,
+    ...(descriptor.agentName !== undefined ? { agentName: descriptor.agentName } : {}),
+    ...(descriptor.mcpName !== undefined ? { mcpName: descriptor.mcpName } : {}),
+    description: descriptor.description,
+    inputSchema: deepFreezeJson(descriptor.inputSchema),
+    ...(descriptor.agentInputSchema ? { agentInputSchema: deepFreezeJson(descriptor.agentInputSchema) } : {}),
+    ...(descriptor.mcpInputSchema ? { mcpInputSchema: deepFreezeJson(descriptor.mcpInputSchema) } : {}),
+    permissions: Object.freeze([...descriptor.permissions]),
+    exposure: descriptor.exposure,
+    readonlyProject: descriptor.readonlyProject,
+    executionHandler: descriptor.executionHandler,
+    errorMapping: descriptor.errorMapping,
+  });
+}
+
 export class UnifiedToolRegistry {
   private readonly descriptors: ToolDescriptor[] = [];
+  private readonly byCanonicalName = new Map<string, ToolDescriptor>();
   private readonly byAgentName = new Map<string, ToolDescriptor>();
   private readonly byMcpName = new Map<string, ToolDescriptor>();
+  private readonly ownerByAnyName = new Map<string, string>();
+  private sealed = false;
 
   constructor(initial: readonly ToolDescriptor[] = []) {
     for (const d of initial) {
@@ -426,17 +483,65 @@ export class UnifiedToolRegistry {
     }
   }
 
+  seal(): void {
+    this.sealed = true;
+  }
+
+  isSealed(): boolean {
+    return this.sealed;
+  }
+
   register(descriptor: ToolDescriptor): void {
+    if (this.sealed) {
+      throw new Error(
+        `Registry error [REGISTRY_SEALED]: cannot register tool "${descriptor.name}" on a sealed registry.`,
+      );
+    }
     assertDescriptorSafe(descriptor);
-    this.descriptors.push(descriptor);
-    const agentKey = descriptor.agentName ?? descriptor.name;
-    const mcpKey = descriptor.mcpName ?? `ohmwatch_${descriptor.name}`;
-    this.byAgentName.set(agentKey, descriptor);
-    this.byMcpName.set(mcpKey, descriptor);
+
+    const canonicalKey = descriptor.name.trim();
+    const agentKey = (descriptor.agentName ?? descriptor.name).trim();
+    const mcpKey = (descriptor.mcpName ?? `ohmwatch_${descriptor.name}`).trim();
+
+    if (this.byCanonicalName.has(canonicalKey)) {
+      throw new Error(
+        `Registry error [DUPLICATE_TOOL_NAME]: canonical tool name "${canonicalKey}" is already registered.`,
+      );
+    }
+    if (this.byAgentName.has(agentKey)) {
+      throw new Error(
+        `Registry error [DUPLICATE_TOOL_NAME]: agent tool name "${agentKey}" is already registered.`,
+      );
+    }
+    if (this.byMcpName.has(mcpKey)) {
+      throw new Error(
+        `Registry error [DUPLICATE_TOOL_NAME]: mcp tool name "${mcpKey}" is already registered.`,
+      );
+    }
+
+    // Check cross-entrypoint name collisions against all previously registered descriptors
+    const candidateNames = new Set([canonicalKey, agentKey, mcpKey]);
+    for (const candidate of candidateNames) {
+      const existingOwner = this.ownerByAnyName.get(candidate);
+      if (existingOwner) {
+        throw new Error(
+          `Registry error [CROSS_ENTRYPOINT_CONFLICT]: name "${candidate}" conflicts with already registered tool "${existingOwner}".`,
+        );
+      }
+    }
+
+    const frozen = freezeDescriptor(descriptor);
+    this.descriptors.push(frozen);
+    this.byCanonicalName.set(canonicalKey, frozen);
+    this.byAgentName.set(agentKey, frozen);
+    this.byMcpName.set(mcpKey, frozen);
+    for (const candidate of candidateNames) {
+      this.ownerByAnyName.set(candidate, canonicalKey);
+    }
   }
 
   listDescriptors(): readonly ToolDescriptor[] {
-    return this.descriptors;
+    return Object.freeze([...this.descriptors]);
   }
 
   listForAgent(): readonly ToolDefinition[] {
@@ -555,17 +660,18 @@ export class UnifiedToolRegistry {
     } catch (err) {
       const durationMs = Date.now() - t0;
       const mapped = descriptor!.errorMapping(err, rawToolName);
+      // Handler runtime exception is recorded as ERROR (not REJECTED, which is reserved for policy/schema/auth denials)
       recordToolAudit(ctx.store, {
         channel,
         toolName: rawToolName,
         ok: false,
-        rejected: true,
+        rejected: false,
         durationMs,
         errorCode: mapped.code,
       });
       return {
         ok: false,
-        rejected: true,
+        rejected: false,
         error: mapped,
         output: { error: mapped.message, errorCode: mapped.code },
         durationMs,
@@ -574,7 +680,12 @@ export class UnifiedToolRegistry {
   }
 }
 
+/**
+ * Static built-in tool registry, sealed immediately after construction so exported
+ * `AGENT_TOOL_DEFINITIONS` and `MCP_TOOL_DEFINITIONS` can never drift from dispatch state.
+ */
 export const DEFAULT_TOOL_REGISTRY = new UnifiedToolRegistry(BUILTIN_TOOL_DESCRIPTORS);
+DEFAULT_TOOL_REGISTRY.seal();
 
 /**
  * Strict whitelist of read-only and planning tools exposed to the bounded Agent.
