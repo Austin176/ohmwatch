@@ -24,6 +24,7 @@ export interface ExecutePlanFixOptions {
   projectPath?: string;
   store?: WorkflowStore;
   ttlMs?: number;
+  plannedBy?: string;
   scanOptions?: Omit<ExecuteScanOptions, 'projectPath' | 'store'>;
 }
 
@@ -147,6 +148,7 @@ export async function executePlanFix(options: ExecutePlanFixOptions): Promise<Fi
     createdAt: now.toISOString(),
     expiresAt: new Date(now.getTime() + ttlMs).toISOString(),
     policyVersion: POLICY_VERSION,
+    ...(options.plannedBy ? { plannedBy: options.plannedBy } : {}),
   };
 
   const plan: FixPlan = {

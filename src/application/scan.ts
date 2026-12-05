@@ -9,7 +9,21 @@ import { generateId, WorkflowStore, type ScanRecord } from '../security/approval
 export function findingFingerprint(f: AuditFinding): string {
   const des = [...f.designators].map((d) => d.trim().toUpperCase()).sort().join(',');
   const nets = [...f.nets].map((n) => n.trim().toUpperCase()).sort().join(',');
-  return `${f.ruleId}|${f.category}|${des}|${nets}`;
+  const base = `${f.ruleId}|${f.category}|${des}|${nets}`;
+  // P1-83: Aggregate DRC findings or findings without designators/nets must include a content digest
+  // so violation count or detail changes never silently collapse to the same fingerprint.
+  const isAggregate =
+    f.ruleId === 'DFM-PCB-DRC-VIOLATION' ||
+    f.ruleId === 'ELEC-SCH-DRC-ERROR' ||
+    (f.designators.length === 0 && f.nets.length === 0);
+  if (isAggregate) {
+    const digest = createHash('sha256')
+      .update(`${f.title}|${f.evidence}`, 'utf-8')
+      .digest('hex')
+      .slice(0, 8);
+    return `${base}|agg:${digest}`;
+  }
+  return base;
 }
 
 export function findingIdFromFingerprint(fingerprint: string, index: number): string {
