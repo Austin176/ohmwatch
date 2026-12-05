@@ -1,5 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline/promises';
+import { userInfo } from 'node:os';
 import { listSessions, resolveLcedaBinary } from './cli/lceda.ts';
 import { collectProjectSnapshot } from './collector/lcedaCollector.ts';
 import { collectSnapshotFromEprj3 } from './collector/eprj3Loader.ts';
@@ -12,6 +14,9 @@ import {
   runBenchmarkSuite,
   saveBenchmarkArtifacts,
 } from './bench/runner.ts';
+import { executePlanFix } from './application/planFix.ts';
+import { executeApplyFix } from './application/applyFix.ts';
+import { assertValidPlanIntegrity, recordHumanApproval, WorkflowStore } from './security/approval.ts';
 import { startMcpStdioServer } from './mcp/server.ts';
 import { renderScanMarkdown } from './report/markdown.ts';
 
@@ -240,12 +245,155 @@ async function cmdFix(args: string[]): Promise<void> {
   );
 }
 
+async function cmdPlan(args: string[]): Promise<void> {
+  const projectPath = getArgValue(args, '--project');
+  const scanId = getArgValue(args, '--scan');
+  const asJson = args.includes('--json');
+  if (!projectPath && !scanId) {
+    throw new Error('请通过 --project <dir_or_eprj3> 或 --scan <SCAN_ID> 生成修复计划。');
+  }
+  const store = new WorkflowStore();
+  const plan = await executePlanFix({ projectPath, scanId, store });
+  if (asJson) {
+    console.log(JSON.stringify(plan, null, 2));
+    return;
+  }
+  console.log(`[OhmWatch] Plan Created: ${plan.planId}`);
+  console.log(`[OhmWatch] Project: ${plan.projectId} | Source SHA-256: ${plan.sourceHash.slice(0, 16)}...`);
+  console.log(`[OhmWatch] Plan Hash: ${plan.planHash.slice(0, 16)}... | Expires: ${plan.expiresAt}`);
+  console.log(`[OhmWatch] Safe Operations (${plan.operations.length}, assign_designator only):`);
+  for (const op of plan.operations) {
+    console.log(`  - ${op.id}: ${op.componentId} (${op.expectedBefore} -> ${op.after})`);
+  }
+  if (plan.operations.length === 0) {
+    console.log('  (NO_SAFE_OPERATION: 无可安全自动执行的位号分配项)');
+  }
+  console.log(`[OhmWatch] Manual Suggestions (${plan.manualSuggestions.length}):`);
+  for (const s of plan.manualSuggestions) {
+    console.log(`  * ${s}`);
+  }
+  console.log(`\n下一步（独立人工审批）：node src/index.ts approve --plan ${plan.planId}`);
+}
+
+async function cmdApprove(args: string[]): Promise<void> {
+  if (args.includes('--yes') || args.includes('-y')) {
+    throw new Error('安全限制 [NON_INTERACTIVE_APPROVAL_FORBIDDEN]：禁止使用 --yes/-y 跳过人工审批确认。');
+  }
+  const planId = getArgValue(args, '--plan');
+  if (!planId) {
+    throw new Error('请通过 --plan <PLAN_ID> 指定待审批的计划。');
+  }
+  if (!process.stdin.isTTY) {
+    throw new Error('安全限制 [TTY_REQUIRED]：人工审批必须在交互式终端中由操作者手动确认。');
+  }
+
+  const store = new WorkflowStore();
+  const plan = store.getPlan(planId);
+  if (!plan) {
+    throw new Error(`未找到计划：${planId}`);
+  }
+  assertValidPlanIntegrity(plan);
+
+  console.log('\n=== OhmWatch 独立人工审批 ===');
+  console.log(`Plan ID     : ${plan.planId}`);
+  console.log(`Project     : ${plan.projectId} (${plan.projectPath})`);
+  console.log(`Source Hash : ${plan.sourceHash}`);
+  console.log(`Plan Hash   : ${plan.planHash}`);
+  console.log(`Output Mode : 唯一隔离副本 (.ohmwatch-tmp/ohmwatch-fix-*)，绝不修改原工程`);
+  console.log(`Operations  : ${plan.operations.length}`);
+  for (const op of plan.operations) {
+    console.log(`  + [${op.kind}] ${op.componentId}: ${op.expectedBefore} -> ${op.after}`);
+  }
+
+  const confirmPhrase = `APPROVE ${plan.planId.slice(0, 8)}`;
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const answer = (await rl.question(`\n请输入 "${confirmPhrase}" 批准，或输入 "REJECT" 拒绝：`)).trim();
+    const actorId = userInfo().username || 'local-operator';
+    if (answer === confirmPhrase) {
+      const rec = recordHumanApproval(store, {
+        plan,
+        actorId,
+        sessionId: `tty-${process.pid}`,
+        decision: 'APPROVED',
+      });
+      console.log(`[OhmWatch] 已批准：approvalId=${rec.approvalId}，有效期至 ${rec.expiresAt}`);
+      console.log(`下一步执行：node src/index.ts apply --plan ${plan.planId}`);
+    } else {
+      const rec = recordHumanApproval(store, {
+        plan,
+        actorId,
+        sessionId: `tty-${process.pid}`,
+        decision: 'REJECTED',
+      });
+      console.log(`[OhmWatch] 已拒绝：approvalId=${rec.approvalId}`);
+    }
+  } finally {
+    rl.close();
+  }
+}
+
+async function cmdApply(args: string[]): Promise<void> {
+  const planId = getArgValue(args, '--plan');
+  const asJson = args.includes('--json');
+  if (!planId) {
+    throw new Error('请通过 --plan <PLAN_ID> 指定已批准的计划。');
+  }
+  const store = new WorkflowStore();
+  const run = await executeApplyFix({ planId, store });
+  if (asJson) {
+    console.log(JSON.stringify(run, null, 2));
+    return;
+  }
+  console.log(`[OhmWatch] Run ${run.runId} finished: state=${run.state}`);
+  if (run.publishedOutputDir) {
+    console.log(`[OhmWatch] Verified Isolated Output: ${run.publishedOutputDir}`);
+  }
+  if (run.verifyResult) {
+    console.log(
+      `[OhmWatch] Verify: status=${run.verifyResult.status} | sourceUnchanged=${run.verifyResult.sourceUnchanged} | resolved=${run.verifyResult.resolved.length} | new=${run.verifyResult.newFindings.length} | regressions=${run.verifyResult.regressions.length}`,
+    );
+  }
+  if (run.state !== 'SUCCEEDED') {
+    process.exitCode = 1;
+  }
+}
+
+async function cmdVerify(args: string[]): Promise<void> {
+  const runId = getArgValue(args, '--run');
+  const asJson = args.includes('--json');
+  if (!runId) {
+    throw new Error('请通过 --run <RUN_ID> 查看复验结果。');
+  }
+  const store = new WorkflowStore();
+  const run = store.getRun(runId);
+  if (!run) {
+    throw new Error(`未找到执行记录：${runId}`);
+  }
+  if (asJson) {
+    console.log(JSON.stringify(run, null, 2));
+    return;
+  }
+  console.log(`[OhmWatch] Run: ${run.runId} | State: ${run.state} | Plan: ${run.planId}`);
+  if (run.verifyResult) {
+    console.log(JSON.stringify(run.verifyResult, null, 2));
+  }
+}
+
 async function main(): Promise<void> {
   const [cmd = 'doctor', ...rest] = process.argv.slice(2);
   if (cmd === 'doctor') {
     await cmdDoctor();
   } else if (cmd === 'scan') {
     await cmdScan(rest);
+  } else if (cmd === 'plan') {
+    await cmdPlan(rest);
+  } else if (cmd === 'approve') {
+    await cmdApprove(rest);
+  } else if (cmd === 'apply') {
+    await cmdApply(rest);
+  } else if (cmd === 'verify') {
+    await cmdVerify(rest);
   } else if (cmd === 'fix') {
     await cmdFix(rest);
   } else if (cmd === 'bench') {
@@ -257,7 +405,10 @@ async function main(): Promise<void> {
       'Usage:\n' +
         '  node src/index.ts doctor\n' +
         '  node src/index.ts scan [--project <dir_or_eprj3>] [--ai] [--provider <qwen|deepseek|openai|gemini|anthropic|ollama>] [--model <name>] [--json] [--out <file.json>] [--out-md <file.md>]\n' +
-        '  node src/index.ts fix --project <dir_or_eprj3> [--json] [--out <file.json>] [--out-md <file.md>]\n' +
+        '  node src/index.ts plan --project <dir_or_eprj3> [--json]\n' +
+        '  node src/index.ts approve --plan <PLAN_ID>\n' +
+        '  node src/index.ts apply --plan <PLAN_ID> [--json]\n' +
+        '  node src/index.ts verify --run <RUN_ID> [--json]\n' +
         '  node src/index.ts bench [--config <.ohmwatch.models.json>] [--examples <examples>] [--out-dir <reports>]\n' +
         '  node src/index.ts mcp',
     );
