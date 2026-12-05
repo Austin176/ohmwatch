@@ -1,10 +1,10 @@
 {
   "summary": {
     "caseId": "case2-mcu-board",
-    "scanId": "scan_mxah38kh_850c8a878345",
-    "durationMs": 14819,
-    "sourceHashBefore": "1c1b296add2870aaa57400a2560fa8fbfe09c42cbf177772c662ac6add429c67",
-    "sourceHashAfter": "1c1b296add2870aaa57400a2560fa8fbfe09c42cbf177772c662ac6add429c67",
+    "scanId": "scan_mxaisvxp_d1b507945c27",
+    "durationMs": 22609,
+    "sourceHashBefore": "cd00aaa37ccb989ab249d5690dad387920af6461f9714f106b675cfe591b7ad1",
+    "sourceHashAfter": "cd00aaa37ccb989ab249d5690dad387920af6461f9714f106b675cfe591b7ad1",
     "sourceUnchanged": true,
     "edaExecuted": true,
     "componentCount": 4,

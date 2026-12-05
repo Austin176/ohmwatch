@@ -248,13 +248,20 @@ export async function executeApplyFix(options: ExecuteApplyFixOptions): Promise<
     });
     return run;
   } catch (err) {
-    if (isolatedContainerDir) {
+    const isTimeout = err instanceof LcedaInvokeError && err.isTimeout();
+    // On invoke timeout the headless editor session was intentionally left open so running code
+    // is not torn down mid-write; do not delete the isolated copy while the editor may still hold it.
+    if (isolatedContainerDir && !isTimeout) {
       cleanupOwnedTempDir(isolatedContainerDir, options.workspaceRootDir);
     }
     run.state = 'ROLLED_BACK';
     run.publishedOutputDir = undefined;
-    run.errorCode = 'EXECUTION_FAILED';
-    run.errorMessage = err instanceof Error ? err.message : String(err);
+    run.errorCode = isTimeout ? 'EXECUTION_TIMEOUT' : 'EXECUTION_FAILED';
+    run.errorMessage = isTimeout
+      ? `${err instanceof Error ? err.message : String(err)} (isolated directory preserved without publishing because editor session may still be active)`
+      : err instanceof Error
+        ? err.message
+        : String(err);
     run.updatedAt = new Date().toISOString();
     store.saveRun(run);
     store.appendAudit({

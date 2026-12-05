@@ -39,7 +39,7 @@ export async function executeScan(options: ExecuteScanOptions): Promise<ScanReco
 
   if (options.snapshotProvider) {
     snapshot = await options.snapshotProvider(resolved.rootDir);
-    edaExecuted = snapshot.pcbDrcState !== 'error';
+    edaExecuted = snapshot.pcbDrcState !== 'error' && snapshot.pcbDrcState !== 'apiFailed';
   } else {
     const loaded = await collectSnapshotFromEprj3(resolved.rootDir, {
       stagingBaseDir: options.stagingBaseDir,
@@ -47,7 +47,7 @@ export async function executeScan(options: ExecuteScanOptions): Promise<ScanReco
       enforceAllowedRoots: options.enforceAllowedRoots ?? true,
     });
     snapshot = loaded.snapshot;
-    edaExecuted = snapshot.pcbDrcState !== 'error';
+    edaExecuted = snapshot.pcbDrcState !== 'error' && snapshot.pcbDrcState !== 'apiFailed';
   }
 
   const rawFindings = runDeterministicAudit(snapshot, { projectRootDir: resolved.rootDir });

@@ -74,8 +74,9 @@ export async function executePlanFix(options: ExecutePlanFixOptions): Promise<Fi
   // Deterministic ordering by uniqueId / componentId so planHash is reproducible.
   // Combine snapshot components with '?' AND raw .esch2 unannotated source components
   // (in case headless getNetlist() auto-annotated the staged copy during scan).
+  // P1-57: Align BOM filtering with eprj3Loader (.esch2 scanner skips Add into BOM = no)
   const unannotatedFromSnap = scan.snapshot.components
-    .filter((c) => !c.designator.trim() || c.designator.includes('?'))
+    .filter((c) => c.addIntoBom !== false && (!c.designator.trim() || c.designator.includes('?')))
     .map((c) => ({
       componentId: c.uniqueId,
       partNumber: c.partNumber,

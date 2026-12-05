@@ -130,10 +130,12 @@ export function validateSemanticCandidates(
 ): {
   validFindings: VerifiedAuditFinding[];
   invalidCount: number;
+  unrelatedNetDroppedCount: number;
 } {
   const index = buildSnapshotEvidenceIndex(snapshot);
   const limited = rawFindings.slice(0, MAX_FINDINGS_PER_RESPONSE);
   let invalidCount = Math.max(0, rawFindings.length - limited.length);
+  let unrelatedNetDroppedCount = 0;
   const validFindings: VerifiedAuditFinding[] = [];
 
   for (const rawItem of limited) {
@@ -186,6 +188,7 @@ export function validateSemanticCandidates(
     }
 
     let topologyValid = true;
+    let droppedForUnrelatedNet = false;
     for (const ref of nets) {
       const lower = ref.toLowerCase();
       if (citedPinPool.has(lower)) {
@@ -195,6 +198,7 @@ export function validateSemanticCandidates(
         // Real net exists — must ACTUALLY connect to one of the cited components
         if (!citedConnectedNetPool.has(lower)) {
           topologyValid = false;
+          droppedForUnrelatedNet = true;
           break;
         }
         continue;
@@ -206,6 +210,7 @@ export function validateSemanticCandidates(
 
     if (!topologyValid) {
       invalidCount++;
+      if (droppedForUnrelatedNet) unrelatedNetDroppedCount++;
       continue;
     }
 
@@ -246,5 +251,5 @@ export function validateSemanticCandidates(
     });
   }
 
-  return { validFindings, invalidCount };
+  return { validFindings, invalidCount, unrelatedNetDroppedCount };
 }

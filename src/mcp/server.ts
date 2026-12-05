@@ -1,7 +1,7 @@
 import { createInterface } from 'node:readline';
 import { listSessions, resolveLcedaBinary } from '../cli/lceda.ts';
 import { collectProjectSnapshot } from '../collector/lcedaCollector.ts';
-import { runDeterministicAudit } from '../analyzer/rules.ts';
+import { runDeterministicAuditWithCoverage } from '../analyzer/rules.ts';
 import { executeScan } from '../application/scan.ts';
 import { executePlanFix } from '../application/planFix.ts';
 import { WorkflowStore } from '../security/approval.ts';
@@ -230,7 +230,7 @@ export async function handleMcpRequest(
           throw new Error('No active EasyEDA session found; pass projectPath for headless .eprj3 scan.');
         }
         const snapshot = await collectProjectSnapshot(alive[0].sessionId);
-        const findings = runDeterministicAudit(snapshot);
+        const { findings, coverage } = runDeterministicAuditWithCoverage(snapshot);
         return {
           jsonrpc: '2.0',
           id: req.id,
@@ -244,6 +244,7 @@ export async function handleMcpRequest(
                     componentCount: snapshot.components.length,
                     netCount: snapshot.nets.length,
                     pcbDrcState: snapshot.pcbDrcState,
+                    coverage,
                     findingCount: findings.length,
                     findings,
                   },
