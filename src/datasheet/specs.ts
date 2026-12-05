@@ -6,6 +6,10 @@ import { parseVoltageFromNetName, type AuditFinding, type Severity } from '../an
 export interface PinDatasheetRule {
   pinNameRegex: string;
   mustNotFloat?: boolean;
+  /** Optional regex of forbidden net names (e.g. GND on active-low RESET, or 5V on CH340 V3). */
+  mustNotConnectToNetRegex?: string;
+  wrongNetRuleCode?: string;
+  wrongNetTitle?: string;
   whenSupplyAboveV?: number;
   severity: Severity;
   ruleCode: string;
@@ -60,11 +64,14 @@ export const BUILTIN_DATASHEET_PROFILES: DatasheetConstraintProfile[] = [
       {
         pinNameRegex: '^PROG$',
         mustNotFloat: true,
+        mustNotConnectToNetRegex: '^(?:\\+)?(vbus|5v0?|3v3|3\\.3v|12v|vcc|vdd)',
+        wrongNetRuleCode: 'DS-TP4056-PROG-WRONG-NET',
+        wrongNetTitle: '规格书约束违规：TP4056 PROG 引脚误接电源轨（应经设定电阻接地）',
         severity: 'high',
         ruleCode: 'DS-TP4056-PROG-OPEN',
         sectionRef: 'TP4056 Datasheet §Pin Description (Pin 2 PROG)',
         title: '规格书约束违规：TP4056 PROG 充电电流设定脚悬空',
-        requirement: 'PROG 引脚通过 Rprog 对地电阻设定恒流充电电流 I_BAT = 1200V / Rprog，悬空将导致无法正常充电。',
+        requirement: 'PROG 引脚通过 Rprog 对地电阻设定恒流充电电流 I_BAT = 1200V / Rprog，悬空或误接电源将导致无法正常充电或芯片异常。',
         suggestion: '在 PROG(#2) 与 GND 之间串联 1.2kΩ（1A）~ 10kΩ（130mA）精度 1% 电阻。',
       },
     ],
@@ -82,11 +89,14 @@ export const BUILTIN_DATASHEET_PROFILES: DatasheetConstraintProfile[] = [
       {
         pinNameRegex: '^RESET#?$',
         mustNotFloat: true,
+        mustNotConnectToNetRegex: '^(gnd|vss|agnd|dgnd|pgnd|0v)$',
+        wrongNetRuleCode: 'DS-NE555-RESET-TIED-GND',
+        wrongNetTitle: '规格书约束违规：555 定时器低有效 RESET 引脚误接 GND（芯片被永久复位）',
         severity: 'medium',
         ruleCode: 'DS-NE555-RESET-FLOAT',
         sectionRef: 'TI NE555 Datasheet §7.4 Functional Modes (Pin 4 RESET)',
         title: '规格书约束违规：555 定时器低有效 RESET 引脚悬空',
-        requirement: 'RESET 引脚阈值约 0.7V，悬空时易受耦合噪声触发误复位导致停振。',
+        requirement: 'RESET 引脚阈值约 0.7V，悬空易误复位，误接 GND 将强制永久复位导致无法起振。',
         suggestion: '不使用外部复位时，请将 RESET(#4) 直接连接至 VCC。',
       },
     ],
@@ -130,12 +140,15 @@ export const BUILTIN_DATASHEET_PROFILES: DatasheetConstraintProfile[] = [
       {
         pinNameRegex: '^V3$',
         mustNotFloat: true,
+        mustNotConnectToNetRegex: '^(?:\\+)?(vbus|5v0?|vcc_5v|vdd_5v|usb_5v|12v)$',
+        wrongNetRuleCode: 'DS-CH340-V3-WRONG-NET',
+        wrongNetTitle: '规格书约束违规：CH340 在 5V 供电下 V3 引脚严禁直连 5V 电源轨',
         whenSupplyAboveV: 4.2,
         severity: 'high',
         ruleCode: 'DS-CH340-V3-DECOUPLE',
         sectionRef: 'WCH CH340 Datasheet §5 Power Supply (V3 Pin)',
         title: '规格书约束违规：CH340 在 5V 供电下 V3 内部稳压输出脚悬空',
-        requirement: '当 VCC 接 5V 时，芯片内部 3.3V LDO 通过 V3 引脚供电给 USB 收发器，V3 悬空会导致 USB 枚举失败或断连。',
+        requirement: '当 VCC 接 5V 时，芯片内部 3.3V LDO 通过 V3 引脚供电给 USB 收发器，V3 悬空会导致枚举失败，误接 5V 可能损坏内部稳压器。',
         suggestion: '在 CH340 的 V3 引脚与 GND 之间就近连接一颗 100nF (0.1uF) 退耦电容。',
       },
     ],
@@ -185,6 +198,10 @@ export function matchDatasheetProfile(
   comp: ProjectComponent,
   profiles: DatasheetConstraintProfile[] = BUILTIN_DATASHEET_PROFILES,
 ): DatasheetConstraintProfile | undefined {
+  // P3-34: Do not match bare-IC datasheet profiles against assembled breakout modules (e.g. TP4056-MODULE)
+  if (/[-_ ]module\b|模块/i.test(`${comp.partNumber} ${comp.displayName}`)) {
+    return undefined;
+  }
   return profiles.find((p) => {
     if (comp.lcscId && p.lcscIds?.includes(comp.lcscId)) return true;
     return new RegExp(p.partNumberRegex, 'i').test(comp.partNumber);
@@ -192,12 +209,16 @@ export function matchDatasheetProfile(
 }
 
 function getComponentSupplyVoltage(comp: ProjectComponent): number | null {
+  // P1-29: Scan ALL positive power pins and take the highest rail so e.g. VDD(3V3) cannot mask VCC(5V)
+  let maxV: number | null = null;
   for (const p of comp.pins) {
     if (!p.net || !/^(vcc|vdd|vin|vbus|vbat)$/i.test(p.name)) continue;
     const v = parseVoltageFromNetName(p.net);
-    if (v !== null) return v;
+    if (v !== null && (maxV === null || v > maxV)) {
+      maxV = v;
+    }
   }
-  return null;
+  return maxV;
 }
 
 export function runCrossDatasheetChecks(
@@ -230,6 +251,43 @@ export function runCrossDatasheetChecks(
             nets: [`${label}.${mp.name}(#${mp.number})`],
             evidence: `[${pr.sectionRef}] ${label}(${comp.partNumber}) 的 ${mp.name}(#${mp.number}) 引脚悬空。${pr.requirement}`,
             suggestion: pr.suggestion,
+            datasheetUrl: comp.datasheetUrl,
+            autoFixable: false,
+          });
+        } else if (pr.mustNotConnectToNetRegex && mp.net) {
+          const forbiddenRe = new RegExp(pr.mustNotConnectToNetRegex, 'i');
+          if (forbiddenRe.test(mp.net.trim())) {
+            findings.push({
+              ruleId: pr.wrongNetRuleCode || `${pr.ruleCode}-WRONG-NET`,
+              category: 'electrical',
+              severity: 'critical',
+              title: pr.wrongNetTitle || `${pr.title}（误接禁止网络 ${mp.net}）`,
+              designators: [label],
+              nets: [mp.net, `${label}.${mp.name}(#${mp.number})`],
+              evidence: `[${pr.sectionRef}] ${label}(${comp.partNumber}) 的 ${mp.name}(#${mp.number}) 误接至 ${mp.net}。${pr.requirement}`,
+              suggestion: pr.suggestion,
+              datasheetUrl: comp.datasheetUrl,
+              autoFixable: false,
+            });
+          }
+        }
+      }
+    }
+
+    // P1-28: Verify explicit EP/thermal pad connection (e.g. TP4056 EP connected to 5V instead of GND)
+    if (profile.epConnection === 'GND') {
+      const epPins = comp.pins.filter((p) => /^(ep|pad|thermal_pad|exposed_pad|epd)$/i.test(p.name) && p.net);
+      for (const ep of epPins) {
+        if (!/^(gnd|vss|agnd|dgnd|pgnd|0v)$/i.test(ep.net.trim())) {
+          findings.push({
+            ruleId: 'DS-EP-WRONG-NET',
+            category: 'electrical',
+            severity: 'critical',
+            title: `规格书约束违规：${label} 底部散热焊盘 EP 误接至非地网络 ${ep.net}`,
+            designators: [label],
+            nets: [ep.net, `${label}.${ep.name}(#${ep.number})`],
+            evidence: `[${profile.epSectionRef || profile.profileId}] 规格书明确规定 ${comp.partNumber} 的散热焊盘 ${ep.name}(#${ep.number}) 必须接 GND，但当前误接至 ${ep.net}（短路/烧毁风险）。`,
+            suggestion: '立即将散热焊盘 EP 改接至 GND 铺铜网络。',
             datasheetUrl: comp.datasheetUrl,
             autoFixable: false,
           });
