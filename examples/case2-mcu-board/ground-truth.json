@@ -14,7 +14,44 @@
       "id": "SEM-STM32-NRST-DECOUPLE",
       "description": "STM32F103 (U1) 的 NRST 复位引脚缺少 RC 复位网络，或 VDD/VDDA 电源缺少就近 100nF 去耦电容",
       "designator": "U1",
-      "keywords": ["nrst", "复位", "去耦", "退耦", "100nf", "滤波"]
+      "keywords": [
+        "nrst",
+        "复位",
+        "去耦",
+        "退耦",
+        "100nf",
+        "滤波"
+      ]
+    }
+  ],
+  "expectedFingerprints": [
+    {
+      "fingerprint": "DFM-UNANNOTATED-DESIGNATOR|dfm|?[CL05B104KO5NNNC]|",
+      "count": 1
+    },
+    {
+      "fingerprint": "DS-CH340-V3-DECOUPLE|electrical|gge2|U2.V3(#4)",
+      "count": 1
+    },
+    {
+      "fingerprint": "DS-STM32-BOOT0-FLOAT|electrical|gge1|U1.BOOT0(#44)",
+      "count": 1
+    },
+    {
+      "fingerprint": "ELEC-CROSS-VOLTAGE-DOMAIN|electrical|gge1,gge2|UART_5V_TX",
+      "count": 1
+    },
+    {
+      "fingerprint": "ELEC-POWER-VOLTAGE-RANGE|electrical|gge1|5V",
+      "count": 1
+    },
+    {
+      "fingerprint": "PROTO-I2C-MISSING-PULLUP|protocol|U1,U3|I2C_SCL",
+      "count": 1
+    },
+    {
+      "fingerprint": "PROTO-I2C-MISSING-PULLUP|protocol|U1,U3|I2C_SDA",
+      "count": 1
     }
   ]
 }

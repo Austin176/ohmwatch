@@ -26,6 +26,10 @@ export interface AuditFinding {
   objectTypes?: string[];
   /** P3-69: Explicit truncation notice when evidence shows only a prefix of violations. */
   truncated?: { shown: number; total: number };
+  /** P1-83 (10.2): Total violation count for aggregate findings (directionally evaluated in verify). */
+  aggregate?: { total: number };
+  /** P2-82 (10.3): Stable component uniqueIds used for designator-rename-invariant fingerprinting. */
+  componentIds?: string[];
 }
 
 const CORE_POWER_PIN_RE = /^(vcc|vdd|vin|vbus|vbat|avdd|dvdd|vdda|vddd|gnd|vss|agnd|dgnd|pgnd)$/i;
@@ -401,6 +405,7 @@ export function runDeterministicAuditWithCoverage(
           ? 'Type-C 受电端 (Sink) CC 引脚未连接 5.1kΩ 下拉电阻'
           : 'Type-C CC 引脚悬空且端口角色待确认（需人工复核 Sink/Source/DRP）',
         designators: [formatCompLabel(c)],
+        componentIds: c.uniqueId ? [c.uniqueId] : undefined,
         nets: unconnectedCc.map((p) => `${formatCompLabel(c)}.${p.name}`),
         evidence: isKnownSink
           ? `检测到 Type-C 受电端口 ${formatCompLabel(c)} 的 ${unconnectedCc.map((p) => p.name).join(', ')} 引脚悬空，C-to-C 线缆供电时无法触发上游 5V 输出。`
@@ -471,6 +476,7 @@ export function runDeterministicAuditWithCoverage(
           severity: 'critical',
           title: '器件供电电压超过绝对最大额定值（Absolute Maximum 击穿烧毁风险）',
           designators: [label],
+          componentIds: c.uniqueId ? [c.uniqueId] : undefined,
           nets: [p.net],
           evidence: `[${absMax.source}] 器件 ${label} 绝对最大耐压上限为 ${absMax.max}V，但其电源引脚 ${p.name} 接入了 ${p.net} (${netV}V)。`,
           suggestion: `必须将供电电压降至推荐工作范围内（绝对最大上限 ${absMax.max}V 并非可长期工作的推荐范围）。`,
@@ -488,6 +494,7 @@ export function runDeterministicAuditWithCoverage(
             severity: 'critical',
             title: '器件供电电压超过推荐工作范围上限（过压风险）',
             designators: [label],
+            componentIds: c.uniqueId ? [c.uniqueId] : undefined,
             nets: [p.net],
             evidence: `[${opRange.source}] 器件 ${label} 推荐工作电压为 ${opRange.min}V~${opRange.max}V，但其电源引脚 ${p.name} 接入了 ${p.net} (${netV}V)。`,
             suggestion: `请改接至 ${opRange.min}V~${opRange.max}V 推荐范围内的电源轨，或在前端增加降压稳压器。`,
@@ -501,6 +508,7 @@ export function runDeterministicAuditWithCoverage(
             severity: 'high',
             title: '器件供电电压低于推荐工作范围下限（欠压异常风险）',
             designators: [label],
+            componentIds: c.uniqueId ? [c.uniqueId] : undefined,
             nets: [p.net],
             evidence: `[${opRange.source}] 器件 ${label} 推荐工作电压为 ${opRange.min}V~${opRange.max}V，但其电源引脚 ${p.name} 接入了 ${p.net} (${netV}V)，低于最小工作电压 ${opRange.min}V。`,
             suggestion: `请将供电改至 ${opRange.min}V~${opRange.max}V 范围内的电源轨，或更换宽压型号。`,
@@ -521,6 +529,7 @@ export function runDeterministicAuditWithCoverage(
             severity: netV > maxRail ? 'critical' : 'high',
             title: '器件供电电压不在离散允许档位内',
             designators: [label],
+            componentIds: c.uniqueId ? [c.uniqueId] : undefined,
             nets: [p.net],
             evidence: `[${discRails.source}] 器件 ${label} 仅支持离散供电档位 ${discRails.values.map((r) => `${r}V`).join(' / ')}，但其电源引脚 ${p.name} 接入了 ${p.net} (${netV}V)。`,
             suggestion: `请改接至规格书允许的离散电源档位（${discRails.values.map((r) => `${r}V`).join(' 或 ')}），切勿取档位包络中间值。`,
@@ -620,6 +629,7 @@ export function runDeterministicAuditWithCoverage(
         severity: 'critical',
         title: '不同供电电压域 IC 信号线直接互联（电平冲突/IO 击穿风险）',
         designators: [formatCompLabel(a.comp), formatCompLabel(b.comp)],
+        componentIds: [a.comp.uniqueId, b.comp.uniqueId].filter(Boolean),
         nets: [net.name],
         evidence: `信号网络 ${net.name} 同时直连了 ${formatCompLabel(a.comp)}(${a.rails.map((v) => `${v}V`).join('/')}) 与 ${formatCompLabel(b.comp)}(${b.rails.map((v) => `${v}V`).join('/')})，供电域无交集且最小压差达 ${maxMinGap.toFixed(1)}V。`,
         suggestion: '请确认低压侧引脚是否支持 5V-Tolerant，否则必须增加电平转换芯片或电阻分压/钳位保护。',
@@ -647,6 +657,7 @@ export function runDeterministicAuditWithCoverage(
             severity: 'critical',
             title: '极性电容正负极反接（反向偏置击穿/起火风险）',
             designators: [label],
+            componentIds: c.uniqueId ? [c.uniqueId] : undefined,
             nets: [posPin.net, negPin.net],
             evidence: `极性电容 ${label} 正极接入 ${posPin.net}(${vPos}V)，负极接入 ${negPin.net}(${vNeg}V)，承受反向电压 ${(vNeg - vPos).toFixed(1)}V。`,
             suggestion: '立即调换极性电容正负极连接，或改用无极性 MLCC 陶瓷电容。',
@@ -700,6 +711,7 @@ export function runDeterministicAuditWithCoverage(
           severity: ratedV <= appliedV ? 'critical' : 'high',
           title: '电容耐压裕量不足（DC-Bias 容值衰减或击穿风险）',
           designators: [label],
+          componentIds: c.uniqueId ? [c.uniqueId] : undefined,
           nets: citedNets,
           evidence: `电容 ${label} 标称耐压 ${ratedV}V，两端实际电势差 ${appliedV}V（${citedNets.join(' ↔ ')}），低于 1.5x 工程降额要求（需 >= ${(appliedV * 1.5).toFixed(1)}V）。`,
           suggestion: `建议结合纹波与瞬态尖峰更换为耐压 >= ${Math.ceil(appliedV * 2)}V 的 X5R/X7R 电容。`,
@@ -718,6 +730,7 @@ export function runDeterministicAuditWithCoverage(
           severity: 'medium',
           title: '电容一端电势未知，无法自动判定压差降额（需人工复核）',
           designators: [label],
+          componentIds: c.uniqueId ? [c.uniqueId] : undefined,
           nets: [known.net, ...unknownNets],
           evidence: `电容 ${label}（耐压 ${ratedV}V）一端接 ${known.net}(${known.v}V)，另一端接未知电位网络 ${unknownNets.join(', ')}（如自举/开关/偏置节点），不能默认对地计算压差。`,
           suggestion: '请结合拓扑人工复核该电容两端最大稳态与瞬态压差是否满足 >=1.5x 降额。',
@@ -744,6 +757,7 @@ export function runDeterministicAuditWithCoverage(
         severity: 'high',
         title: 'LED 两端直连电源与地（缺少串联限流电阻）',
         designators: [label],
+        componentIds: c.uniqueId ? [c.uniqueId] : undefined,
         nets: connectedNets,
         evidence: `检测到 LED ${label} 引脚直接接入了 ${connectedNets.join(' 与 ')}，回路中未串联限流电阻。`,
         suggestion: '请确认 LED 正向压降 Vf、目标电流 I 与电阻功耗后，按简化直流模型 R=(Vdrive-Vf)/I 串联合适限流电阻。',
@@ -771,6 +785,7 @@ export function runDeterministicAuditWithCoverage(
             severity: 'high',
             title: 'LED 与驱动信号直连且未检测到串联限流电阻（过流/IO 损坏风险）',
             designators: [label],
+            componentIds: c.uniqueId ? [c.uniqueId] : undefined,
             nets: connectedNets,
             evidence: `检测到 LED ${label} 一端接 ${hasPower ? '电源轨' : '地'}，另一端直连信号网络 ${signalNet}，节点上未发现串联限流电阻。`,
             suggestion: '请确认驱动芯片是否内置恒流源，否则必须在 LED 支路串联限流电阻（R=(Vdrive-Vf)/I）以防烧毁 LED 或 MCU IO 口。',
@@ -832,6 +847,7 @@ export function runDeterministicAuditWithCoverage(
         severity: 'critical',
         title: '芯片供电/接地或受控手册规定的散热焊盘悬空未连接',
         designators: [label],
+        componentIds: c.uniqueId ? [c.uniqueId] : undefined,
         nets: confirmedFloating.map((p) => `${label}.${p.name}(#${p.number})`),
         evidence: `器件 ${label} 的关键电源/地引脚 ${confirmedFloating.map((p) => `${p.name}(#${p.number})`).join(', ')} 尚未接入网络${mandatedEpFloating.length > 0 && dsProfile?.epSectionRef ? `（依据 ${dsProfile.epSectionRef}）` : ''}。`,
         suggestion: '请按芯片规格书将 VCC/VDD、GND 及明确要求接地的散热焊盘连接至对应网络，并就近配置去耦电容。',
@@ -847,6 +863,7 @@ export function runDeterministicAuditWithCoverage(
         severity: 'medium',
         title: '芯片底部散热焊盘 (EP/PAD) 悬空，需按封装规格书确认电位（严禁默认接地）',
         designators: [label],
+        componentIds: c.uniqueId ? [c.uniqueId] : undefined,
         nets: unknownEpFloating.map((p) => `${label}.${p.name}(#${p.number})`),
         evidence: `器件 ${label}(${c.partNumber}) 的散热焊盘 ${unknownEpFloating.map((p) => `${p.name}(#${p.number})`).join(', ')} 未连接，且当前受控资料库未收录该型号 EP 电位规定（部分负压/高压/运放/转换器芯片 EP 须接 VEE/VIN 或浮空）。`,
         suggestion: '请查阅该具体型号与封装后缀的原厂 Datasheet，确认 Exposed Pad 应接 GND、特定电源轨还是保持电气浮空，切勿盲目接地。',
@@ -866,6 +883,7 @@ export function runDeterministicAuditWithCoverage(
         severity: 'high',
         title: '存在完全孤立器件（所有引脚均未连线）',
         designators: isolated.map((c) => formatCompLabel(c)),
+        componentIds: isolated.map((c) => c.uniqueId).filter(Boolean),
         nets: [],
         evidence: `共有 ${isolated.length} 个器件的所有引脚均未连接任何导线或网络标签，疑似漏连或冗余放置。`,
         suggestion: '核实这些器件是否遗漏连线，或将其从原理图中移除。',
@@ -904,6 +922,7 @@ export function runDeterministicAuditWithCoverage(
       suggestion: '请检查全部原理图图纸页的位号编号状态，或在嘉立创EDA中执行自动编号检查。',
       autoFixable: false,
       reviewStatus: 'REVIEW_REQUIRED',
+      aggregate: { total: autoRefDesItems.length },
     });
   }
 
@@ -918,6 +937,7 @@ export function runDeterministicAuditWithCoverage(
       severity: 'low',
       title: '被动阻容器件使用了立创 SMT 扩展库（可替换基础库降本）',
       designators: extendedParts.map((c) => formatCompLabel(c)),
+      componentIds: extendedParts.map((c) => c.uniqueId).filter(Boolean),
       relatedParts: extendedParts.map((c) => c.lcscId || c.partNumber).filter(Boolean),
       nets: [],
       evidence: `检测到 ${extendedParts.length} 颗常规阻容属于 JLCPCB Extended Part（${extendedParts.map((c) => `${formatCompLabel(c)}=${c.lcscId || c.partNumber}`).join('、')}），SMT 贴片将产生额外换料费（每款约 ¥15~20）。`,
@@ -946,6 +966,7 @@ export function runDeterministicAuditWithCoverage(
       suggestion: '请修复原理图引脚冲突（如 OUT-OUT 输出短路）或非法位号错误。',
       autoFixable: false,
       truncated: schTrunc,
+      aggregate: { total: hardSchErrors.length },
     });
   }
 
@@ -978,6 +999,7 @@ export function runDeterministicAuditWithCoverage(
       suggestion: 'V0.6.1 仅提供 PCB 规则审查建议（不自动推挤高速/阻抗/铜皮/走线），请在嘉立创EDA PCB 编辑器中人工调整线距、线宽或板框间距并重新运行完整 DRC。',
       autoFixable: false,
       truncated: pcbTrunc,
+      aggregate: { total: snapshot.pcbDrcItems.length },
     });
   }
 

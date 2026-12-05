@@ -12,7 +12,34 @@
       "id": "SEM-AMS1117-OUTPUT-CAP-OR-BUCK",
       "description": "AMS1117-3.3 (U1) 输出端缺少稳定所需的 ESR/输出滤波电容，或 12V→3.3V 应改用同步降压 DC-DC 拓扑",
       "designator": "U1",
-      "keywords": ["输出电容", "esr", "去耦", "退耦", "buck", "dc-dc", "降压", "开关电源"]
+      "keywords": [
+        "输出电容",
+        "esr",
+        "去耦",
+        "退耦",
+        "buck",
+        "dc-dc",
+        "降压",
+        "开关电源"
+      ]
+    }
+  ],
+  "expectedFingerprints": [
+    {
+      "fingerprint": "DERATE-CAP-VOLTAGE|derating|gge2|12V,GND",
+      "count": 1
+    },
+    {
+      "fingerprint": "DFM-JLCPCB-SMT-EXTENDED|dfm|gge4|",
+      "count": 1
+    },
+    {
+      "fingerprint": "DFM-PCB-DRC-VIOLATION|dfm||",
+      "count": 1
+    },
+    {
+      "fingerprint": "DS-LDO-THERMAL-DISSIPATION|derating|gge1|12V",
+      "count": 1
     }
   ]
 }

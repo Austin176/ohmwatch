@@ -4,18 +4,20 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ProjectSnapshot } from '../src/collector/lcedaCollector.ts';
 import { runDeterministicAuditWithCoverage } from '../src/analyzer/rules.ts';
+import { findingFingerprint } from '../src/application/scan.ts';
 import { renderScanMarkdown } from '../src/report/markdown.ts';
 
 /**
- * P1-35: Real-fixture offline regression tests using real snapshots dumped from
- * EasyEDA Pro (lceda-pro.exe) on case1, case2, and case3. Runs in offline CI without EDA.
+ * P1-35 & P2-88 (10.11): Real-fixture offline regression tests using real snapshots dumped from
+ * EasyEDA Pro (lceda-pro.exe) on case1, case2, and case3. Asserts exact fingerprint multiset equality.
  */
 for (const caseId of ['case1-555-charger', 'case2-mcu-board', 'case3-buck-power']) {
-  test(`P1-35 snapshot regression: ${caseId} real LCEDA snapshot reproduces all ground-truth deterministic rules`, () => {
+  test(`P1-35 & P2-88 snapshot regression: ${caseId} real LCEDA snapshot matches exact fingerprint multiset`, () => {
     const caseDir = join(process.cwd(), 'examples', caseId);
     const snapshot = JSON.parse(readFileSync(join(caseDir, 'snapshot.json'), 'utf-8')) as ProjectSnapshot;
     const gt = JSON.parse(readFileSync(join(caseDir, 'ground-truth.json'), 'utf-8')) as {
       expectedDeterministicRules: string[];
+      expectedFingerprints?: Array<{ fingerprint: string; count: number }>;
     };
 
     const { findings, coverage } = runDeterministicAuditWithCoverage(snapshot, { projectRootDir: caseDir });
@@ -24,6 +26,22 @@ for (const caseId of ['case1-555-charger', 'case2-mcu-board', 'case3-buck-power'
     for (const expectedRule of gt.expectedDeterministicRules) {
       assert.ok(actualIds.has(expectedRule), `${caseId}: real snapshot missing expected rule ${expectedRule}`);
     }
+
+    assert.ok(Array.isArray(gt.expectedFingerprints) && gt.expectedFingerprints.length > 0, `${caseId}: missing expectedFingerprints`);
+    const actualMultiset = new Map<string, number>();
+    for (const f of findings) {
+      const fp = findingFingerprint(f);
+      actualMultiset.set(fp, (actualMultiset.get(fp) ?? 0) + 1);
+    }
+    const expectedMultiset = new Map<string, number>(
+      gt.expectedFingerprints.map((e) => [e.fingerprint, e.count]),
+    );
+    assert.deepEqual(
+      [...actualMultiset.entries()].sort(),
+      [...expectedMultiset.entries()].sort(),
+      `fingerprint multiset mismatch for ${caseId}`,
+    );
+
     assert.ok(Array.isArray(coverage.unknownRailNets));
     assert.ok(Array.isArray(coverage.unknownSupplySpecs));
     assert.ok(Array.isArray(coverage.unknownCapRated));

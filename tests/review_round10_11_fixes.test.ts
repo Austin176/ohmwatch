@@ -246,30 +246,75 @@ test('P1-82 & P1-83: designator rename does not falsely fail verify on co-locate
     assert.equal(verify.status, 'PASS');
     assert.equal(verify.newFindings.length, 0);
 
-    // P1-83: Aggregate DRC findings with different violation counts must produce distinct fingerprints
-    const fp6 = findingFingerprint({
-      ruleId: 'DFM-PCB-DRC-VIOLATION',
-      category: 'dfm',
-      severity: 'high',
-      title: 'PCB DRC 检测到 6 项物理/工艺违规',
-      designators: [],
-      nets: [],
-      evidence: 'v1 | v2 | v3 | v4 | v5（仅显示前 5 项，共 6 项）',
-      suggestion: 'Fix',
-      autoFixable: false,
+    // P1-83 (10.2): Aggregate DRC fingerprint stays stable; 6 -> 4 is an improvement (PASS), 4 -> 6 is a regression (FAIL)
+    const makePcbSnap = (count: number) =>
+      makeSnapshot({
+        pcbDrcState: 'failed',
+        pcbDrcItems: Array.from({ length: count }, (_, i) => ({
+          ruleName: 'SafeSpacing',
+          errorType: 'Safe Spacing',
+          explanation: `Violation ${i + 1}`,
+          obj1: `t${i}`,
+          obj1Type: 'Track',
+          obj2: `t${i + 10}`,
+          obj2Type: 'Track',
+        })),
+      });
+
+    const scan6 = await executeScan({
+      projectPath: projDir,
+      store,
+      allowedRoots: [projDir],
+      snapshotProvider: async () => makePcbSnap(6),
     });
-    const fp4 = findingFingerprint({
-      ruleId: 'DFM-PCB-DRC-VIOLATION',
-      category: 'dfm',
-      severity: 'high',
-      title: 'PCB DRC 检测到 4 项物理/工艺违规',
-      designators: [],
-      nets: [],
-      evidence: 'v1 | v2 | v3 | v4',
-      suggestion: 'Fix',
-      autoFixable: false,
+    const plan6 = await executePlanFix({ scanId: scan6.scanId, store });
+    const improved = await executeVerify({
+      plan: plan6,
+      beforeScan: scan6,
+      repairedProjectDir: projDir,
+      store,
+      allowedRoots: [projDir],
+      snapshotProvider: async () => makePcbSnap(4),
     });
-    assert.notEqual(fp6, fp4);
+    assert.equal(improved.status, 'PASS');
+    assert.equal(improved.newFindings.length, 0);
+    assert.equal(improved.regressions.length, 0);
+    assert.ok(improved.improvements?.some((s) => s.includes('6 -> 4')));
+
+    const scan4 = await executeScan({
+      projectPath: projDir,
+      store,
+      allowedRoots: [projDir],
+      snapshotProvider: async () => makePcbSnap(4),
+    });
+    const plan4 = await executePlanFix({ scanId: scan4.scanId, store });
+    const regressed = await executeVerify({
+      plan: plan4,
+      beforeScan: scan4,
+      repairedProjectDir: projDir,
+      store,
+      allowedRoots: [projDir],
+      snapshotProvider: async () => makePcbSnap(6),
+    });
+    assert.equal(regressed.status, 'FAIL');
+    assert.ok(regressed.regressions.some((s) => s.includes('4 -> 6')));
+
+    // P2-82 (10.3): Fingerprint uses stable componentIds (uniqueId) when present
+    assert.equal(
+      findingFingerprint({
+        ruleId: 'ELEC-ISOLATED-COMPONENT',
+        category: 'electrical',
+        severity: 'high',
+        title: 'Isolated',
+        designators: ['R?'],
+        componentIds: ['r_iso'],
+        nets: [],
+        evidence: 'isolated',
+        suggestion: 'connect',
+        autoFixable: false,
+      }),
+      'ELEC-ISOLATED-COMPONENT|electrical|r_iso|',
+    );
   } finally {
     rmSync(projDir, { recursive: true, force: true });
     rmSync(stateDir, { recursive: true, force: true });

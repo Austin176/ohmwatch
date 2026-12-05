@@ -112,6 +112,7 @@ test('P1-66, P3-69 & P3-70: pure designators, relatedParts/objectTypes separatio
   assert.ok(unann);
   assert.deepEqual(unann.designators, []);
   assert.equal(unann.autoFixable, false);
+  assert.equal(unann.aggregate?.total, 1);
   assert.match(unann.evidence, /AUTOREFDES/);
 });
 

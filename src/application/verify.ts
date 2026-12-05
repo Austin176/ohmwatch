@@ -114,58 +114,74 @@ export async function executeVerify(options: ExecuteVerifyOptions): Promise<Veri
     }
   }
 
-  // P3-86: Track count + maxSeverity per fingerprint so multiple findings with the same fingerprint never overwrite each other
+  // P1-83 (10.2) & P3-86: Track count, aggregate total, and maxSeverity per fingerprint
+  // so aggregate DRC improvements (e.g. 6 -> 4) are recorded as `improvements` (PASS) while
+  // increases (e.g. 4 -> 6) are flagged as `regressions` (FAIL).
   const addToMap = (
-    map: Map<string, { count: number; maxSeverity: Severity }>,
+    map: Map<string, { count: number; total: number; maxSeverity: Severity }>,
     fp: string,
     sev: Severity,
+    aggTotal: number,
   ): void => {
     const prev = map.get(fp);
     if (!prev) {
-      map.set(fp, { count: 1, maxSeverity: sev });
+      map.set(fp, { count: 1, total: aggTotal, maxSeverity: sev });
     } else {
       prev.count++;
+      prev.total += aggTotal;
       if (SEVERITY_RANK[sev] > SEVERITY_RANK[prev.maxSeverity]) {
         prev.maxSeverity = sev;
       }
     }
   };
 
-  const beforeMap = new Map<string, { count: number; maxSeverity: Severity }>();
-  const beforeOriginalKeys = new Set<string>();
+  const beforeMap = new Map<string, { count: number; total: number; maxSeverity: Severity }>();
   for (const f of beforeScan.findings) {
-    beforeOriginalKeys.add(f.fingerprint);
-    if (f.ruleId !== 'DFM-UNANNOTATED-DESIGNATOR' && designatorRenameMap.size > 0 && f.designators.length > 0) {
+    const aggTotal = f.aggregate?.total ?? 1;
+    if (
+      f.ruleId !== 'DFM-UNANNOTATED-DESIGNATOR' &&
+      (!f.componentIds || f.componentIds.length === 0) &&
+      designatorRenameMap.size > 0 &&
+      f.designators.length > 0
+    ) {
       const mappedDes = f.designators.map((d) => designatorRenameMap.get(d.trim().toUpperCase()) ?? d);
       const renamedFp = findingFingerprint({ ...f, designators: mappedDes });
-      addToMap(beforeMap, renamedFp, f.severity);
+      addToMap(beforeMap, renamedFp, f.severity, aggTotal);
     } else {
-      addToMap(beforeMap, f.fingerprint, f.severity);
+      addToMap(beforeMap, f.fingerprint, f.severity, aggTotal);
     }
   }
-  const afterMap = new Map<string, { count: number; maxSeverity: Severity }>();
+  const afterMap = new Map<string, { count: number; total: number; maxSeverity: Severity }>();
   for (const f of afterScan.findings) {
-    addToMap(afterMap, f.fingerprint, f.severity);
+    addToMap(afterMap, f.fingerprint, f.severity, f.aggregate?.total ?? 1);
   }
 
   const resolved: string[] = [];
-  for (const fp of beforeMap.keys()) {
-    if (!afterMap.has(fp)) resolved.push(fp);
-  }
-
+  const improvements: string[] = [];
   const newFindings: string[] = [];
   const regressions: string[] = [];
-  for (const [fp, afterEntry] of afterMap.entries()) {
-    const beforeEntry = beforeMap.get(fp);
-    if (!beforeEntry) {
+
+  for (const [fp, beforeEntry] of beforeMap.entries()) {
+    const afterEntry = afterMap.get(fp);
+    if (!afterEntry) {
+      resolved.push(fp);
+      continue;
+    }
+    if (afterEntry.total > beforeEntry.total) {
+      regressions.push(`${fp} (total ${beforeEntry.total} -> ${afterEntry.total})`);
+    } else if (afterEntry.total < beforeEntry.total) {
+      improvements.push(`${fp} (total ${beforeEntry.total} -> ${afterEntry.total})`);
+    }
+    if (SEVERITY_RANK[afterEntry.maxSeverity] > SEVERITY_RANK[beforeEntry.maxSeverity]) {
+      regressions.push(`${fp} (${beforeEntry.maxSeverity} -> ${afterEntry.maxSeverity})`);
+    }
+    if (afterEntry.count > beforeEntry.count && afterEntry.total === beforeEntry.total) {
+      regressions.push(`${fp} (count ${beforeEntry.count} -> ${afterEntry.count})`);
+    }
+  }
+  for (const fp of afterMap.keys()) {
+    if (!beforeMap.has(fp)) {
       newFindings.push(fp);
-    } else {
-      if (SEVERITY_RANK[afterEntry.maxSeverity] > SEVERITY_RANK[beforeEntry.maxSeverity]) {
-        regressions.push(`${fp} (${beforeEntry.maxSeverity} -> ${afterEntry.maxSeverity})`);
-      }
-      if (afterEntry.count > beforeEntry.count) {
-        regressions.push(`${fp} (count ${beforeEntry.count} -> ${afterEntry.count})`);
-      }
     }
   }
 
@@ -217,6 +233,7 @@ export async function executeVerify(options: ExecuteVerifyOptions): Promise<Veri
     beforeScanId: beforeScan.scanId,
     afterScanId: afterScan.scanId,
     resolved,
+    improvements,
     newFindings,
     regressions,
     limitations,
