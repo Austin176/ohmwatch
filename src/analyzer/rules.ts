@@ -1,5 +1,9 @@
 import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollector.ts';
-import { matchDatasheetProfile, runCrossDatasheetChecks } from '../datasheet/specs.ts';
+import {
+  loadProjectDatasheetProfiles,
+  matchDatasheetProfile,
+  runCrossDatasheetChecks,
+} from '../datasheet/specs.ts';
 
 export type Severity = 'critical' | 'high' | 'medium' | 'low';
 
@@ -291,12 +295,21 @@ function formatCompLabel(c: ProjectComponent): string {
   return /\?$/.test(c.designator) ? `${c.designator}[${c.partNumber}]` : c.designator;
 }
 
+export interface DeterministicAuditOptions {
+  /** Optional project root directory used to load custom `<projectRootDir>/datasheets/*.json` profiles. */
+  projectRootDir?: string;
+}
+
 /**
  * Layer 1 deterministic engineering rule engine.
  * Uses Unique ID indexing to prevent unannotated designator collisions.
  */
-export function runDeterministicAudit(snapshot: ProjectSnapshot): AuditFinding[] {
+export function runDeterministicAudit(
+  snapshot: ProjectSnapshot,
+  options?: DeterministicAuditOptions,
+): AuditFinding[] {
   const findings: AuditFinding[] = [];
+  const profiles = loadProjectDatasheetProfiles(options?.projectRootDir);
   const compByUid = new Map<string, ProjectComponent>();
   const netToComponents = new Map<string, ProjectComponent[]>();
 
@@ -343,8 +356,10 @@ export function runDeterministicAudit(snapshot: ProjectSnapshot): AuditFinding[]
   }
 
   // Rule 2: ELEC-POWER-VOLTAGE-RANGE (independent operatingRange, discreteRails, and absoluteMaximum checks)
+  const unknownVoltagePowerNets = new Set<string>();
+  const unknownVoltageDevices = new Set<string>();
   for (const c of snapshot.components) {
-    const dsProfile = matchDatasheetProfile(c);
+    const dsProfile = matchDatasheetProfile(c, profiles);
     const parsedAttr = parseSupplySpec(c.supplyVoltage, 'component_attribute');
     const dsVc = dsProfile?.voltageConstraints;
 
@@ -372,7 +387,13 @@ export function runDeterministicAudit(snapshot: ProjectSnapshot): AuditFinding[]
     for (const p of c.pins) {
       if (!p.net || !POSITIVE_POWER_PIN_RE.test(p.name)) continue;
       const netV = parseVoltageFromNetName(p.net);
-      if (netV === null) continue;
+      if (netV === null) {
+        if (!/^(gnd|vss|agnd|dgnd|pgnd)$/i.test(p.net.trim())) {
+          unknownVoltagePowerNets.add(p.net);
+          unknownVoltageDevices.add(formatCompLabel(c));
+        }
+        continue;
+      }
       const label = formatCompLabel(c);
 
       // Check absolute maximum independently first if exceeded
@@ -642,7 +663,7 @@ export function runDeterministicAudit(snapshot: ProjectSnapshot): AuditFinding[]
   for (const c of snapshot.components) {
     if (!isIcOrActive(c)) continue;
     const label = formatCompLabel(c);
-    const dsProfile = matchDatasheetProfile(c);
+    const dsProfile = matchDatasheetProfile(c, profiles);
 
     const floatingCorePower = c.pins.filter((p) => CORE_POWER_PIN_RE.test(p.name) && !p.net);
     const floatingEpPins = c.pins.filter((p) => EXPOSED_PAD_PIN_RE.test(p.name) && !p.net);
@@ -779,8 +800,24 @@ export function runDeterministicAudit(snapshot: ProjectSnapshot): AuditFinding[]
     });
   }
 
-  // Layer 1.5: Cross-datasheet pin & thermal specification checks
-  findings.push(...runCrossDatasheetChecks(snapshot));
+  if (unknownVoltagePowerNets.size > 0) {
+    const netsList = Array.from(unknownVoltagePowerNets).sort();
+    findings.push({
+      ruleId: 'ELEC-POWER-COVERAGE-NOTICE',
+      category: 'electrical',
+      severity: 'low',
+      title: `电压推断覆盖率提示：${netsList.length} 个电源网络电压未知，相关过压/欠压与跨电压域规则未评估`,
+      designators: Array.from(unknownVoltageDevices).sort(),
+      nets: netsList,
+      evidence: `检测到正电源引脚连接至未包含电压数值的网络（${netsList.join(', ')}），静态命名解析无法确定其电压，因此 ELEC-POWER-VOLTAGE-RANGE 与 ELEC-CROSS-VOLTAGE-DOMAIN 未覆盖这些网络（请勿将未告警视为已验证安全）。`,
+      suggestion: '建议采用显式含电压值的电源网络命名（如 +3V3、VCC_5V、VIN_12V），或人工核对上述电源轨电压范围与跨电压域电平兼容。',
+      autoFixable: false,
+      reviewStatus: 'REVIEW_REQUIRED',
+    });
+  }
+
+  // Layer 1.5: Cross-datasheet pin & thermal specification checks (includes project datasheets/*.json)
+  findings.push(...runCrossDatasheetChecks(snapshot, profiles));
 
   return findings;
 }

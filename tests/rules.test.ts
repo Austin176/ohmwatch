@@ -1,11 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   computeI2cPullupBounds,
   computeLedSeriesResistor,
   inferUsbCRole,
   runDeterministicAudit,
 } from '../src/analyzer/rules.ts';
+import { buildInvokeArgs } from '../src/cli/lceda.ts';
 import type { ProjectSnapshot } from '../src/collector/lcedaCollector.ts';
 
 function makeBaseSnapshot(): ProjectSnapshot {
@@ -351,5 +355,69 @@ test('D-01 ~ D-08: explicit electrical constraints, role/domain checks, cap pola
     if (f.ruleId !== 'DFM-UNANNOTATED-DESIGNATOR') {
       assert.equal(f.autoFixable, false, `${f.ruleId} must have autoFixable=false in V0.6.1`);
     }
+  }
+});
+
+test('Review fixes P1-1, P1-3, P1-4: unknown power net coverage notice, custom project datasheets/*.json loading, and invoke --timeout passthrough', () => {
+  // P1-4: invokeCode must pass --timeout to lceda-pro CLI
+  const invokeArgs = buildInvokeArgs('sess-1', 'return 1;', 90_000);
+  const tIdx = invokeArgs.indexOf('--timeout');
+  assert.notEqual(tIdx, -1, 'lceda-pro invoke must receive --timeout flag');
+  assert.equal(invokeArgs[tIdx + 1], '90000');
+
+  // P1-1 & P1-3: Unknown voltage power net (V_SYS) surfaces coverage notice & custom datasheets/*.json loads
+  const tmpProj = mkdtempSync(join(tmpdir(), 'ohmwatch-ds-custom-'));
+  try {
+    mkdirSync(join(tmpProj, 'datasheets'), { recursive: true });
+    writeFileSync(
+      join(tmpProj, 'datasheets', 'custom-ic.json'),
+      JSON.stringify([
+        {
+          profileId: 'CUSTOM-TEST-IC',
+          partNumberRegex: '^CUSTOM_DRV88',
+          summary: 'Custom driver test profile',
+          pinRules: [
+            {
+              pinNameRegex: '^NSLEEP$',
+              mustNotFloat: true,
+              severity: 'high',
+              ruleCode: 'DS-CUSTOM-NSLEEP-FLOAT',
+              sectionRef: 'Custom Datasheet §Pin Table',
+              title: '自定义手册规则：NSLEEP 引脚悬空',
+              requirement: 'NSLEEP 悬空将导致驱动处于休眠态。',
+              suggestion: '上拉至逻辑电源或接 MCU GPIO。',
+            },
+          ],
+        },
+      ]),
+      'utf-8',
+    );
+
+    const snap = makeBaseSnapshot();
+    snap.components = [
+      {
+        uniqueId: 'u_cust',
+        designator: 'U10',
+        partNumber: 'CUSTOM_DRV8833',
+        displayName: 'CUSTOM_DRV8833',
+        supplyVoltage: '2.7V~10.8V',
+        pins: [
+          { number: '1', name: 'VCC', net: 'V_SYS' }, // No voltage digit -> unknown voltage net
+          { number: '2', name: 'GND', net: 'GND' },
+          { number: '3', name: 'NSLEEP', net: '' }, // Should trigger custom datasheet rule
+        ],
+      },
+    ];
+
+    const findings = runDeterministicAudit(snap, { projectRootDir: tmpProj });
+    const coverageNotice = findings.find((f) => f.ruleId === 'ELEC-POWER-COVERAGE-NOTICE');
+    assert.ok(coverageNotice, 'unknown voltage power net V_SYS must emit coverage notice');
+    assert.ok(coverageNotice.nets.includes('V_SYS'));
+    assert.equal(coverageNotice.reviewStatus, 'REVIEW_REQUIRED');
+
+    const customDs = findings.find((f) => f.ruleId === 'DS-CUSTOM-NSLEEP-FLOAT');
+    assert.ok(customDs, 'custom project datasheets/*.json rule must be loaded and evaluated');
+  } finally {
+    rmSync(tmpProj, { recursive: true, force: true });
   }
 });

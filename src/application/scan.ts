@@ -50,7 +50,7 @@ export async function executeScan(options: ExecuteScanOptions): Promise<ScanReco
     edaExecuted = snapshot.pcbDrcState !== 'error';
   }
 
-  const rawFindings = runDeterministicAudit(snapshot);
+  const rawFindings = runDeterministicAudit(snapshot, { projectRootDir: resolved.rootDir });
   const findings = rawFindings.map((f, idx) => {
     const fingerprint = findingFingerprint(f);
     return {
