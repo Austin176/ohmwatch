@@ -58,7 +58,7 @@ node src/index.ts --version
 node src/index.ts --help
 npm run doctor
 
-# 2. 运行全部离线测试（57 组：安全护栏、审批闭环、证据/评测、电气规则、Agent/Provider、CLI 健壮性、多轮边界回归）
+# 2. 运行全部离线测试（安全护栏、审批闭环、证据/评测、电气规则、Agent/Provider、Tool Registry、CLI 健壮性、多轮边界回归）
 npm test
 
 # 3. 无头只读扫描 3 套内置 .eprj3 案例（可加 --out-md report.md --out report.json）

@@ -1,6 +1,6 @@
 {
   "capturedAt": "2026-12-05T16:56:00+08:00",
-  "repoPath": "E:/antigravity/ohmwatch",
+  "repoPath": "<repo>",
   "branch": "main",
   "headSha": "457b9b08921358106ea2ab170a9ce5e9eec2cd88",
   "packageVersion": "0.6.0",
@@ -8,7 +8,7 @@
     "os": "Microsoft Windows NT 10.0.26300.0",
     "node": "v26.14.0",
     "npm": "11.21.3",
-    "lcedaBinary": "E:/lceda-pro/lceda-pro.exe",
+    "lcedaBinary": "<LCEDA_PRO_BIN>",
     "lcedaActiveSessions": 0
   },
   "baselineCommands": [
@@ -20,7 +20,7 @@
     {
       "command": "npm run doctor",
       "exitCode": 0,
-      "summary": "v0.6.0, LCEDA binary detected at E:\\lceda-pro\\lceda-pro.exe, 0 active sessions"
+      "summary": "v0.6.0, LCEDA binary detected at <LCEDA_PRO_BIN>, 0 active sessions"
     }
   ],
   "specVsCodeDelta": {
