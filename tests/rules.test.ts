@@ -7,6 +7,7 @@ import {
   computeI2cPullupBounds,
   computeLedSeriesResistor,
   inferUsbCRole,
+  parseSupplySpec,
   runDeterministicAudit,
 } from '../src/analyzer/rules.ts';
 import { buildInvokeArgs } from '../src/cli/lceda.ts';
@@ -420,4 +421,136 @@ test('Review fixes P1-1, P1-3, P1-4: unknown power net coverage notice, custom p
   } finally {
     rmSync(tmpProj, { recursive: true, force: true });
   }
+});
+
+test('Review Round 2 probes P0-12 ~ P1-16: connectors, GPIO LED drive, resistor arrays, multi-rail ICs, and supply spec formats', () => {
+  // P1-16: space-separated discrete rails & tolerance syntax
+  assert.deepEqual(parseSupplySpec('3.3V 5V'), {
+    kind: 'discreteRails',
+    values: [3.3, 5],
+    source: 'component_attribute',
+  });
+  assert.deepEqual(parseSupplySpec('5V ±5%'), {
+    kind: 'operatingRange',
+    min: 4.75,
+    max: 5.25,
+    source: 'component_attribute',
+  });
+
+  const snap = makeBaseSnapshot();
+  snap.components = [
+    // Probe A & F (P0-12): 6-pin JST XH-6A connector with floating VCC & 5V pin sharing signal with 3.3V MCU -> MUST NOT be treated as IC
+    {
+      uniqueId: 'conn_j1',
+      designator: 'J1',
+      partNumber: 'XH-6A',
+      displayName: 'XH-6A',
+      pins: [
+        { number: '1', name: 'VCC', net: '5V' },
+        { number: '2', name: 'GND', net: 'GND' },
+        { number: '3', name: 'SIG', net: 'SIG_CONN' },
+        { number: '4', name: 'VDD', net: '' },
+        { number: '5', name: 'D1', net: '' },
+        { number: '6', name: 'D2', net: '' },
+      ],
+    },
+    // Probe D (P1-15): Multi-rail USB-UART IC (VBUS 5V + VDD 3V3) talking to 3.3V MCU -> MUST NOT false-positive cross-voltage-domain
+    {
+      uniqueId: 'ic_uart',
+      designator: 'U1',
+      partNumber: 'CP2102N',
+      displayName: 'CP2102N',
+      pins: [
+        { number: '1', name: 'VBUS', net: '5V' },
+        { number: '2', name: 'VDD', net: '3V3' },
+        { number: '3', name: 'GND', net: 'GND' },
+        { number: '4', name: 'TX', net: 'UART_TX' },
+        { number: '5', name: 'RX', net: 'SIG_CONN' },
+      ],
+    },
+    {
+      uniqueId: 'ic_mcu',
+      designator: 'U2',
+      partNumber: 'STM32F103C8T6',
+      displayName: 'STM32F103',
+      pins: [
+        { number: '1', name: 'VDD', net: '3V3' },
+        { number: '2', name: 'VSS', net: 'GND' },
+        { number: '3', name: 'RX', net: 'UART_TX' },
+        { number: '4', name: 'PA5', net: 'PA5_GPIO' },
+        { number: '5', name: 'SDA', net: 'I2C_SDA' },
+        { number: '44', name: 'BOOT0', net: 'GND' },
+      ],
+    },
+    // Probe B (P0-13): LED driven directly by 3V3 and PA5_GPIO without series resistor -> MUST be caught
+    {
+      uniqueId: 'led_gpio',
+      designator: 'LED1',
+      partNumber: 'KT-0603G',
+      displayName: 'LED Green 0603',
+      pins: [
+        { number: '1', name: 'A', net: '3V3' },
+        { number: '2', name: 'K', net: 'PA5_GPIO' },
+      ],
+    },
+    // Probe I (P1-14): Resistor array RN1 pulling I2C_SDA up to 3V3 -> MUST be recognized as pull-up
+    {
+      uniqueId: 'rn_pullup',
+      designator: 'RN1',
+      partNumber: 'YC164-JR-074K7',
+      displayName: '4x4.7k',
+      pins: [
+        { number: '1', name: '1', net: 'I2C_SDA' },
+        { number: '2', name: '2', net: '3V3' },
+      ],
+    },
+  ];
+  snap.nets = [
+    {
+      name: 'SIG_CONN',
+      pins: [
+        { uniqueId: 'conn_j1', designator: 'J1', pinNumber: '3', pinName: 'SIG' },
+        { uniqueId: 'ic_uart', designator: 'U1', pinNumber: '5', pinName: 'RX' },
+      ],
+    },
+    {
+      name: 'UART_TX',
+      pins: [
+        { uniqueId: 'ic_uart', designator: 'U1', pinNumber: '4', pinName: 'TX' },
+        { uniqueId: 'ic_mcu', designator: 'U2', pinNumber: '3', pinName: 'RX' },
+      ],
+    },
+    {
+      name: 'I2C_SDA',
+      pins: [
+        { uniqueId: 'ic_mcu', designator: 'U2', pinNumber: '5', pinName: 'SDA' },
+        { uniqueId: 'rn_pullup', designator: 'RN1', pinNumber: '1', pinName: '1' },
+      ],
+    },
+    {
+      name: 'PA5_GPIO',
+      pins: [
+        { uniqueId: 'ic_mcu', designator: 'U2', pinNumber: '4', pinName: 'PA5' },
+        { uniqueId: 'led_gpio', designator: 'LED1', pinNumber: '2', pinName: 'K' },
+      ],
+    },
+  ];
+
+  const findings = runDeterministicAudit(snap);
+  assert.ok(
+    !findings.some((f) => f.ruleId === 'ELEC-IC-UNCONNECTED-POWER' && f.designators.includes('J1')),
+    'P0-12: connector J1 must not trigger ELEC-IC-UNCONNECTED-POWER',
+  );
+  assert.ok(
+    !findings.some((f) => f.ruleId === 'ELEC-CROSS-VOLTAGE-DOMAIN'),
+    'P0-12 & P1-15: neither connector J1 nor multi-rail IC U1(5V+3V3) talking to U2(3V3) should trigger cross-voltage-domain',
+  );
+  assert.ok(
+    findings.some((f) => f.ruleId === 'ELEC-LED-CURRENT-LIMIT' && f.designators.includes('LED1')),
+    'P0-13: LED directly between 3V3 and MCU GPIO without series resistor must be flagged',
+  );
+  assert.ok(
+    !findings.some((f) => f.ruleId === 'PROTO-I2C-MISSING-PULLUP'),
+    'P1-14: resistor array RN1 must be recognized as valid I2C pull-up',
+  );
 });

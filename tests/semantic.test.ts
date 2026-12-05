@@ -478,3 +478,42 @@ test('Review fix P2-6: requiredPins and requiredKeywordGroups prevent generic bo
   assert.equal(report.records[0].cases[0].semanticRecall, 0, 'generic decoupling comment must NOT match TEMP pin expectation');
   assert.equal(report.records[0].passed, false);
 });
+
+test('Review Round 2 probe E (P1-17): semantic deduplicator does NOT drop decoupling finding on same component/net as voltage-range error', () => {
+  const snap = sampleSnapshot();
+  const detFindings = [
+    {
+      ruleId: 'ELEC-POWER-VOLTAGE-RANGE',
+      category: 'electrical' as const,
+      severity: 'high' as const,
+      title: '器件供电电压低于推荐工作范围下限',
+      designators: ['U1'],
+      nets: ['3V3'],
+      evidence: 'U1 接在 3V3 上欠压',
+      suggestion: '改接 5V',
+      autoFixable: false,
+    },
+  ];
+
+  const verified = verifyAndNormalizeSemanticFindings(
+    {
+      findings: [
+        {
+          ruleId: 'AI-SEMANTIC-DECOUPLE',
+          category: 'electrical',
+          severity: 'medium',
+          title: 'U1 VCC 缺少就近 100nF 去耦电容',
+          designators: ['U1'],
+          nets: ['3V3'],
+          evidence: 'U1 电源引脚接 3V3 但未见就近去耦滤波电容',
+          suggestion: '在 U1.VCC 与 GND 间增加 100nF 电容',
+        },
+      ],
+    },
+    snap,
+    detFindings,
+  );
+
+  assert.equal(verified.duplicateDroppedCount, 0, 'distinct defect topic (decouple vs voltage_range) must not be dropped');
+  assert.equal(verified.findings.length, 1);
+});
