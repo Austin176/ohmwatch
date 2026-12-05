@@ -53,13 +53,24 @@ export const SYSTEM_PROMPT = `你是一名资深硬件审图与 DFM 审查专家
   ]
 }`;
 
+const MAX_PROMPT_COMPONENTS = 120;
+const MAX_PROMPT_NETS = 200;
+
 export function buildSemanticPrompt(
   snapshot: ProjectSnapshot,
   deterministicFindings: AuditFinding[],
 ): string {
+  const truncatedComponents = snapshot.components.length > MAX_PROMPT_COMPONENTS;
+  const truncatedNets = snapshot.nets.length > MAX_PROMPT_NETS;
+  const selectedComponents = snapshot.components.slice(0, MAX_PROMPT_COMPONENTS);
+  const selectedNets = snapshot.nets.slice(0, MAX_PROMPT_NETS);
+
   const compactPayload = {
     projectName: snapshot.projectName,
-    components: snapshot.components.map((c) => {
+    promptTruncated: truncatedComponents || truncatedNets,
+    totalComponentCount: snapshot.components.length,
+    totalNetCount: snapshot.nets.length,
+    components: selectedComponents.map((c) => {
       const dsProfile = matchDatasheetProfile(c);
       return {
         designator: c.designator,
@@ -75,7 +86,7 @@ export function buildSemanticPrompt(
         pins: c.pins.map((p) => `${p.name}(#${p.number})->${p.net || 'OPEN'}`),
       };
     }),
-    nets: snapshot.nets.map((n) => ({
+    nets: selectedNets.map((n) => ({
       name: n.name,
       connections: n.pins.map((p) => `${p.designator}.${p.pinName}(#${p.pinNumber})`),
     })),
@@ -147,13 +158,21 @@ export async function runSemanticAudit(
   transport: LlmTransport = defaultHttpTransport,
 ): Promise<SemanticAuditResult> {
   const userPrompt = buildSemanticPrompt(snapshot, deterministicFindings);
-  const res = await transport(modelConfig, {
+
+  // P1-42: Detect output truncation (finishReason=length) and retry once with 2x maxTokens
+  let res = await transport(modelConfig, {
     systemPrompt: SYSTEM_PROMPT,
     userPrompt,
   });
-
   if (res.finishReason === 'length') {
-    throw new Error('Model response truncated (finishReason=length); refusing partial JSON.');
+    const bumpedMaxTokens = Math.min(8192, (modelConfig.maxTokens ?? 2048) * 2);
+    res = await transport(
+      { ...modelConfig, maxTokens: bumpedMaxTokens },
+      { systemPrompt: SYSTEM_PROMPT, userPrompt },
+    );
+    if (res.finishReason === 'length') {
+      throw new Error('Model response truncated (finishReason=length) even after retry; refusing partial JSON.');
+    }
   }
 
   const parsed = extractJsonObject(res.content);

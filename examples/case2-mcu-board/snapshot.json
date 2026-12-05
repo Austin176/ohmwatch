@@ -1,0 +1,637 @@
+{
+  "projectName": "case2-mcu-board",
+  "projectUuid": "fd38b519c2f8643726d6766f6925010d1b76e2ab42c22d65bb40417b8378055a",
+  "boardName": "Board1",
+  "capturedAt": "2026-12-05T14:24:46.543Z",
+  "netlistSource": "jlceda_netlist_v2",
+  "components": [
+    {
+      "uniqueId": "gge1",
+      "designator": "U1",
+      "partNumber": "STM32F103C8T6",
+      "displayName": "STM32F103C8T6 (主流增强型ARM Cortex-M3 MCU，具有64 KB Flash、72 MHz CPU、电机控制、USB和CAN)",
+      "manufacturer": "ST(意法半导体)",
+      "lcscId": "C8734",
+      "footprint": "LQFP-48(7x7)",
+      "partClass": "Extended Part",
+      "datasheetUrl": "https://item.szlcsc.com/datasheet/STM32F103C8T6/9243.html",
+      "supplyVoltage": "2V~3.6V",
+      "description": "CPU内核:ARM Cortex-M3;CPU最大主频:72MHz;CPU位数:32 Bit;",
+      "addIntoBom": true,
+      "addIntoPcb": true,
+      "pins": [
+        {
+          "number": "1",
+          "name": "VBAT",
+          "net": "3V3"
+        },
+        {
+          "number": "2",
+          "name": "PC13-TAMPER-RTC",
+          "net": ""
+        },
+        {
+          "number": "3",
+          "name": "PC14-OSC32_IN",
+          "net": ""
+        },
+        {
+          "number": "4",
+          "name": "PC15-OSC32_OUT",
+          "net": ""
+        },
+        {
+          "number": "5",
+          "name": "PD0-OSC_IN",
+          "net": ""
+        },
+        {
+          "number": "6",
+          "name": "PD1-OSC_OUT",
+          "net": ""
+        },
+        {
+          "number": "7",
+          "name": "NRST",
+          "net": ""
+        },
+        {
+          "number": "8",
+          "name": "VSSA",
+          "net": "GND"
+        },
+        {
+          "number": "9",
+          "name": "VDDA",
+          "net": "5V"
+        },
+        {
+          "number": "10",
+          "name": "PA0-WKUP",
+          "net": ""
+        },
+        {
+          "number": "11",
+          "name": "PA1",
+          "net": ""
+        },
+        {
+          "number": "12",
+          "name": "PA2",
+          "net": ""
+        },
+        {
+          "number": "13",
+          "name": "PA3",
+          "net": "UART_5V_TX"
+        },
+        {
+          "number": "14",
+          "name": "PA4",
+          "net": ""
+        },
+        {
+          "number": "15",
+          "name": "PA5",
+          "net": ""
+        },
+        {
+          "number": "16",
+          "name": "PA6",
+          "net": ""
+        },
+        {
+          "number": "17",
+          "name": "PA7",
+          "net": ""
+        },
+        {
+          "number": "18",
+          "name": "PB0",
+          "net": ""
+        },
+        {
+          "number": "19",
+          "name": "PB1",
+          "net": ""
+        },
+        {
+          "number": "20",
+          "name": "PB2",
+          "net": ""
+        },
+        {
+          "number": "21",
+          "name": "PB10",
+          "net": ""
+        },
+        {
+          "number": "22",
+          "name": "PB11",
+          "net": ""
+        },
+        {
+          "number": "23",
+          "name": "VSS_1",
+          "net": "GND"
+        },
+        {
+          "number": "24",
+          "name": "VDD_1",
+          "net": ""
+        },
+        {
+          "number": "25",
+          "name": "PB12",
+          "net": ""
+        },
+        {
+          "number": "26",
+          "name": "PB13",
+          "net": ""
+        },
+        {
+          "number": "27",
+          "name": "PB14",
+          "net": ""
+        },
+        {
+          "number": "28",
+          "name": "PB15",
+          "net": ""
+        },
+        {
+          "number": "29",
+          "name": "PA8",
+          "net": ""
+        },
+        {
+          "number": "30",
+          "name": "PA9",
+          "net": ""
+        },
+        {
+          "number": "31",
+          "name": "PA10",
+          "net": ""
+        },
+        {
+          "number": "32",
+          "name": "PA11",
+          "net": ""
+        },
+        {
+          "number": "33",
+          "name": "PA12",
+          "net": ""
+        },
+        {
+          "number": "34",
+          "name": "PA13",
+          "net": ""
+        },
+        {
+          "number": "35",
+          "name": "VSS_2",
+          "net": "GND"
+        },
+        {
+          "number": "36",
+          "name": "VDD_2",
+          "net": ""
+        },
+        {
+          "number": "37",
+          "name": "PA14",
+          "net": ""
+        },
+        {
+          "number": "38",
+          "name": "PA15",
+          "net": ""
+        },
+        {
+          "number": "39",
+          "name": "PB3",
+          "net": ""
+        },
+        {
+          "number": "40",
+          "name": "PB4",
+          "net": ""
+        },
+        {
+          "number": "41",
+          "name": "PB5",
+          "net": ""
+        },
+        {
+          "number": "42",
+          "name": "PB6",
+          "net": "I2C_SCL"
+        },
+        {
+          "number": "43",
+          "name": "PB7",
+          "net": "I2C_SDA"
+        },
+        {
+          "number": "44",
+          "name": "BOOT0",
+          "net": ""
+        },
+        {
+          "number": "45",
+          "name": "PB8",
+          "net": ""
+        },
+        {
+          "number": "46",
+          "name": "PB9",
+          "net": ""
+        },
+        {
+          "number": "47",
+          "name": "VSS_3",
+          "net": "GND"
+        },
+        {
+          "number": "48",
+          "name": "VDD_3",
+          "net": ""
+        }
+      ]
+    },
+    {
+      "uniqueId": "gge2",
+      "designator": "U2",
+      "partNumber": "CH340C",
+      "displayName": "CH340C (USB转串口芯片)",
+      "manufacturer": "WCH(沁恒)",
+      "lcscId": "C84681",
+      "footprint": "SOP-16",
+      "partClass": "Extended Part",
+      "datasheetUrl": "https://item.szlcsc.com/datasheet/CH340C/85852.html",
+      "supplyVoltage": "3.3V；5V",
+      "description": "应用功能:收发器;USB协议版本:USB 2.0;通道数:-;数据速率:2Mbps;",
+      "addIntoBom": true,
+      "addIntoPcb": true,
+      "pins": [
+        {
+          "number": "1",
+          "name": "GND",
+          "net": "GND"
+        },
+        {
+          "number": "2",
+          "name": "TXD",
+          "net": "UART_5V_TX"
+        },
+        {
+          "number": "3",
+          "name": "RXD",
+          "net": ""
+        },
+        {
+          "number": "4",
+          "name": "V3",
+          "net": ""
+        },
+        {
+          "number": "5",
+          "name": "D+",
+          "net": ""
+        },
+        {
+          "number": "6",
+          "name": "D-",
+          "net": ""
+        },
+        {
+          "number": "7",
+          "name": "NC.",
+          "net": ""
+        },
+        {
+          "number": "8",
+          "name": "OUT#",
+          "net": ""
+        },
+        {
+          "number": "9",
+          "name": "CTS#",
+          "net": ""
+        },
+        {
+          "number": "10",
+          "name": "DSR#",
+          "net": ""
+        },
+        {
+          "number": "11",
+          "name": "RI#",
+          "net": ""
+        },
+        {
+          "number": "12",
+          "name": "DCD#",
+          "net": ""
+        },
+        {
+          "number": "13",
+          "name": "DTR#",
+          "net": ""
+        },
+        {
+          "number": "14",
+          "name": "RTS#",
+          "net": ""
+        },
+        {
+          "number": "15",
+          "name": "R232",
+          "net": ""
+        },
+        {
+          "number": "16",
+          "name": "VCC",
+          "net": "5V"
+        }
+      ]
+    },
+    {
+      "uniqueId": "gge3",
+      "designator": "U3",
+      "partNumber": "AT24C256C-SSHL-T",
+      "displayName": "AT24C256C-SSHL-T (兼容I2C（两线制）的串行EEPROM)",
+      "manufacturer": "MICROCHIP(美国微芯)",
+      "lcscId": "C6482",
+      "footprint": "SOIC-8",
+      "partClass": "Extended Part",
+      "datasheetUrl": "https://item.szlcsc.com/datasheet/AT24C256C-SSHL-T/6947.html",
+      "supplyVoltage": "1.7V~5.5V",
+      "description": "接口类型:I2C;存储容量:256Kbit;时钟频率(fc):1MHz;",
+      "addIntoBom": true,
+      "addIntoPcb": true,
+      "pins": [
+        {
+          "number": "1",
+          "name": "A0",
+          "net": "GND"
+        },
+        {
+          "number": "2",
+          "name": "A1",
+          "net": "GND"
+        },
+        {
+          "number": "3",
+          "name": "A2",
+          "net": "GND"
+        },
+        {
+          "number": "4",
+          "name": "GND",
+          "net": "GND"
+        },
+        {
+          "number": "5",
+          "name": "SDA",
+          "net": "I2C_SDA"
+        },
+        {
+          "number": "6",
+          "name": "SCL",
+          "net": "I2C_SCL"
+        },
+        {
+          "number": "7",
+          "name": "WP",
+          "net": "GND"
+        },
+        {
+          "number": "8",
+          "name": "VCC",
+          "net": "3V3"
+        }
+      ]
+    },
+    {
+      "uniqueId": "gge4",
+      "designator": "C1",
+      "partNumber": "CL05B104KO5NNNC",
+      "displayName": "CL05B104KO5NNNC (100nF ±10% 16V)",
+      "manufacturer": "SAMSUNG(三星)",
+      "lcscId": "C1525",
+      "footprint": "0402",
+      "partClass": "Basic Part",
+      "datasheetUrl": "https://item.szlcsc.com/datasheet/CL05B104KO5NNNC/1877.html",
+      "value": "100nF",
+      "description": "容值:100nF;精度:±10%;额定电压:16V;温度系数:X7R;",
+      "addIntoBom": true,
+      "addIntoPcb": true,
+      "pins": [
+        {
+          "number": "1",
+          "name": "1",
+          "net": "3V3"
+        },
+        {
+          "number": "2",
+          "name": "2",
+          "net": "GND"
+        }
+      ]
+    }
+  ],
+  "nets": [
+    {
+      "name": "3V3",
+      "pins": [
+        {
+          "uniqueId": "gge1",
+          "designator": "U1",
+          "pinNumber": "1",
+          "pinName": "VBAT"
+        },
+        {
+          "uniqueId": "gge3",
+          "designator": "U3",
+          "pinNumber": "8",
+          "pinName": "VCC"
+        },
+        {
+          "uniqueId": "gge4",
+          "designator": "C1",
+          "pinNumber": "1",
+          "pinName": "1"
+        }
+      ]
+    },
+    {
+      "name": "GND",
+      "pins": [
+        {
+          "uniqueId": "gge1",
+          "designator": "U1",
+          "pinNumber": "8",
+          "pinName": "VSSA"
+        },
+        {
+          "uniqueId": "gge1",
+          "designator": "U1",
+          "pinNumber": "23",
+          "pinName": "VSS_1"
+        },
+        {
+          "uniqueId": "gge1",
+          "designator": "U1",
+          "pinNumber": "35",
+          "pinName": "VSS_2"
+        },
+        {
+          "uniqueId": "gge1",
+          "designator": "U1",
+          "pinNumber": "47",
+          "pinName": "VSS_3"
+        },
+        {
+          "uniqueId": "gge2",
+          "designator": "U2",
+          "pinNumber": "1",
+          "pinName": "GND"
+        },
+        {
+          "uniqueId": "gge3",
+          "designator": "U3",
+          "pinNumber": "1",
+          "pinName": "A0"
+        },
+        {
+          "uniqueId": "gge3",
+          "designator": "U3",
+          "pinNumber": "2",
+          "pinName": "A1"
+        },
+        {
+          "uniqueId": "gge3",
+          "designator": "U3",
+          "pinNumber": "3",
+          "pinName": "A2"
+        },
+        {
+          "uniqueId": "gge3",
+          "designator": "U3",
+          "pinNumber": "4",
+          "pinName": "GND"
+        },
+        {
+          "uniqueId": "gge3",
+          "designator": "U3",
+          "pinNumber": "7",
+          "pinName": "WP"
+        },
+        {
+          "uniqueId": "gge4",
+          "designator": "C1",
+          "pinNumber": "2",
+          "pinName": "2"
+        }
+      ]
+    },
+    {
+      "name": "5V",
+      "pins": [
+        {
+          "uniqueId": "gge1",
+          "designator": "U1",
+          "pinNumber": "9",
+          "pinName": "VDDA"
+        },
+        {
+          "uniqueId": "gge2",
+          "designator": "U2",
+          "pinNumber": "16",
+          "pinName": "VCC"
+        }
+      ]
+    },
+    {
+      "name": "UART_5V_TX",
+      "pins": [
+        {
+          "uniqueId": "gge1",
+          "designator": "U1",
+          "pinNumber": "13",
+          "pinName": "PA3"
+        },
+        {
+          "uniqueId": "gge2",
+          "designator": "U2",
+          "pinNumber": "2",
+          "pinName": "TXD"
+        }
+      ]
+    },
+    {
+      "name": "I2C_SCL",
+      "pins": [
+        {
+          "uniqueId": "gge1",
+          "designator": "U1",
+          "pinNumber": "42",
+          "pinName": "PB6"
+        },
+        {
+          "uniqueId": "gge3",
+          "designator": "U3",
+          "pinNumber": "6",
+          "pinName": "SCL"
+        }
+      ]
+    },
+    {
+      "name": "I2C_SDA",
+      "pins": [
+        {
+          "uniqueId": "gge1",
+          "designator": "U1",
+          "pinNumber": "43",
+          "pinName": "PB7"
+        },
+        {
+          "uniqueId": "gge3",
+          "designator": "U3",
+          "pinNumber": "5",
+          "pinName": "SDA"
+        }
+      ]
+    }
+  ],
+  "schDrcPassed": true,
+  "schDrcStrictPassed": false,
+  "schDrcItems": [
+    {
+      "type": "warn",
+      "rule": "CHECKFLOATPIN",
+      "primitiveCount": 30
+    },
+    {
+      "type": "warn",
+      "rule": "CHECKFLOATPIN",
+      "primitiveCount": 22
+    }
+  ],
+  "pcbDrcState": "empty",
+  "pcbDrcItems": [],
+  "unannotatedFromSource": [
+    "?[CL05B104KO5NNNC]"
+  ],
+  "unannotatedSourceComponents": [
+    {
+      "componentId": "4e502427ceb5d885",
+      "partId": "CL05B104KO5NNNC",
+      "designator": "?"
+    }
+  ]
+}

@@ -1,0 +1,282 @@
+{
+  "projectName": "case3-buck-power",
+  "projectUuid": "e2dce8c8ed6efac30f437b2e7df328a3e8024ed399a58b870814b21503b9fbee",
+  "boardName": "Board1",
+  "capturedAt": "2026-12-05T14:24:59.266Z",
+  "netlistSource": "jlceda_netlist_v2",
+  "components": [
+    {
+      "uniqueId": "gge1",
+      "designator": "U1",
+      "partNumber": "AMS1117-3.3",
+      "displayName": "AMS1117-3.3 (3.3V 1A 15V)",
+      "manufacturer": "Advanced Monolithic Systems",
+      "lcscId": "C6186",
+      "footprint": "SOT-223",
+      "partClass": "Basic Part",
+      "datasheetUrl": "https://item.szlcsc.com/datasheet/AMS1117-3.3/6652.html",
+      "supplyVoltage": "15V",
+      "description": "输出极性:正极;工作电压:15V;输出电压:3.3V;输出电流:1A;电源纹波抑制比(PSRR):72dB@(120Hz);输出类型:固定;",
+      "addIntoBom": true,
+      "addIntoPcb": true,
+      "pins": [
+        {
+          "number": "1",
+          "name": "GND",
+          "net": "GND"
+        },
+        {
+          "number": "2",
+          "name": "VOUT",
+          "net": "3V3"
+        },
+        {
+          "number": "3",
+          "name": "VIN",
+          "net": "12V"
+        },
+        {
+          "number": "4",
+          "name": "VOUT",
+          "net": "3V3"
+        }
+      ]
+    },
+    {
+      "uniqueId": "gge2",
+      "designator": "C1",
+      "partNumber": "CL10A106KP8NNNC",
+      "displayName": "CL10A106KP8NNNC (10uF ±10% 10V)",
+      "manufacturer": "SAMSUNG(三星)",
+      "lcscId": "C19702",
+      "footprint": "0603",
+      "partClass": "Basic Part",
+      "datasheetUrl": "https://item.szlcsc.com/datasheet/CL10A106KP8NNNC/20411.html",
+      "value": "10uF",
+      "description": "容值:10uF;精度:±10%;额定电压:10V;温度系数:X5R;",
+      "addIntoBom": true,
+      "addIntoPcb": true,
+      "pins": [
+        {
+          "number": "1",
+          "name": "1",
+          "net": "12V"
+        },
+        {
+          "number": "2",
+          "name": "2",
+          "net": "GND"
+        }
+      ]
+    },
+    {
+      "uniqueId": "gge3",
+      "designator": "C2",
+      "partNumber": "CL10A106KP8NNNC",
+      "displayName": "CL10A106KP8NNNC (10uF ±10% 10V)",
+      "manufacturer": "SAMSUNG(三星)",
+      "lcscId": "C19702",
+      "footprint": "0603",
+      "partClass": "Basic Part",
+      "datasheetUrl": "https://item.szlcsc.com/datasheet/CL10A106KP8NNNC/20411.html",
+      "value": "10uF",
+      "description": "容值:10uF;精度:±10%;额定电压:10V;温度系数:X5R;",
+      "addIntoBom": true,
+      "addIntoPcb": true,
+      "pins": [
+        {
+          "number": "1",
+          "name": "1",
+          "net": "3V3"
+        },
+        {
+          "number": "2",
+          "name": "2",
+          "net": "GND"
+        }
+      ]
+    },
+    {
+      "uniqueId": "gge4",
+      "designator": "R1",
+      "partNumber": "RLT10FTIR0015",
+      "displayName": "RLT10FTIR0015 (0805 1%(T) 3/4W 0.0015Ω)",
+      "manufacturer": "大毅科技",
+      "lcscId": "C7463372",
+      "footprint": "0805",
+      "partClass": "Extended Part",
+      "datasheetUrl": "https://item.szlcsc.com/datasheet/RLT10FTIR0015/8497913.html",
+      "value": "1.5mΩ",
+      "description": "阻值:1.5mΩ;精度:±1%;功率:750mW;",
+      "addIntoBom": true,
+      "addIntoPcb": true,
+      "pins": [
+        {
+          "number": "1",
+          "name": "1",
+          "net": "3V3"
+        },
+        {
+          "number": "2",
+          "name": "2",
+          "net": "GND"
+        }
+      ]
+    }
+  ],
+  "nets": [
+    {
+      "name": "GND",
+      "pins": [
+        {
+          "uniqueId": "gge1",
+          "designator": "U1",
+          "pinNumber": "1",
+          "pinName": "GND"
+        },
+        {
+          "uniqueId": "gge2",
+          "designator": "C1",
+          "pinNumber": "2",
+          "pinName": "2"
+        },
+        {
+          "uniqueId": "gge3",
+          "designator": "C2",
+          "pinNumber": "2",
+          "pinName": "2"
+        },
+        {
+          "uniqueId": "gge4",
+          "designator": "R1",
+          "pinNumber": "2",
+          "pinName": "2"
+        }
+      ]
+    },
+    {
+      "name": "3V3",
+      "pins": [
+        {
+          "uniqueId": "gge1",
+          "designator": "U1",
+          "pinNumber": "2",
+          "pinName": "VOUT"
+        },
+        {
+          "uniqueId": "gge1",
+          "designator": "U1",
+          "pinNumber": "4",
+          "pinName": "VOUT"
+        },
+        {
+          "uniqueId": "gge3",
+          "designator": "C2",
+          "pinNumber": "1",
+          "pinName": "1"
+        },
+        {
+          "uniqueId": "gge4",
+          "designator": "R1",
+          "pinNumber": "1",
+          "pinName": "1"
+        }
+      ]
+    },
+    {
+      "name": "12V",
+      "pins": [
+        {
+          "uniqueId": "gge1",
+          "designator": "U1",
+          "pinNumber": "3",
+          "pinName": "VIN"
+        },
+        {
+          "uniqueId": "gge2",
+          "designator": "C1",
+          "pinNumber": "1",
+          "pinName": "1"
+        }
+      ]
+    }
+  ],
+  "schDrcPassed": true,
+  "schDrcStrictPassed": true,
+  "schDrcItems": [],
+  "pcbDrcState": "failed",
+  "pcbDrcItems": [
+    {
+      "ruleName": "copperThickness1oz",
+      "errorType": "Safe Spacing",
+      "explanation": "copperThickness1oz",
+      "obj1": "b983ff31a7cefa80",
+      "obj1Type": "Track",
+      "obj2": "3decd8b7c2e23348",
+      "obj2Type": "Track",
+      "position": {
+        "x": 1200,
+        "y": 1304
+      }
+    },
+    {
+      "ruleName": "copperThickness1oz",
+      "errorType": "Safe Spacing",
+      "explanation": "copperThickness1oz",
+      "obj1": "176dc84202d6d3bb",
+      "obj1Type": "Board Outline",
+      "obj2": "b28142d84cd23817",
+      "obj2Type": "Track",
+      "position": {
+        "x": 1100,
+        "y": 1001
+      }
+    },
+    {
+      "ruleName": "Common",
+      "errorType": "No Connection",
+      "explanation": "Common",
+      "obj1": "b983ff31a7cefa80",
+      "obj1Type": "Track",
+      "position": {
+        "x": 1450,
+        "y": 1300
+      }
+    },
+    {
+      "ruleName": "Common",
+      "errorType": "No Connection",
+      "explanation": "Common",
+      "obj1": "3decd8b7c2e23348",
+      "obj1Type": "Track",
+      "position": {
+        "x": 1450,
+        "y": 1308
+      }
+    },
+    {
+      "ruleName": "Common",
+      "errorType": "No Connection",
+      "explanation": "Common",
+      "obj1": "b28142d84cd23817",
+      "obj1Type": "Track",
+      "position": {
+        "x": 1450,
+        "y": 1002
+      }
+    },
+    {
+      "ruleName": "Import Changes",
+      "errorType": "Netlist Error",
+      "explanation": "PCB and schematic netlist does not match. You can click on the rule name \"Import Changes\" to view the difference.",
+      "obj1Type": "Schematic Netlist",
+      "obj2Type": "PCB Netlist",
+      "position": {
+        "x": 0,
+        "y": 0
+      }
+    }
+  ],
+  "unannotatedFromSource": [],
+  "unannotatedSourceComponents": []
+}

@@ -45,6 +45,7 @@ export interface FormatValidateResult {
   ok: boolean;
   file: string;
   problemCount: number;
+  warningCount?: number;
   problems: FormatValidateProblem[];
 }
 
@@ -140,10 +141,13 @@ export async function validateSourceFile(filePath: string): Promise<FormatValida
     res.value?.summary?.error ??
     res.value?.summary?.errorCount ??
     problems.filter((p) => p.severity === 'error').length;
+  const warningCount =
+    res.value?.summary?.warning ?? problems.filter((p) => p.severity === 'warning').length;
   return {
     ok: res.ok && errorCount === 0,
     file: filePath,
     problemCount: errorCount,
+    warningCount,
     problems,
   };
 }

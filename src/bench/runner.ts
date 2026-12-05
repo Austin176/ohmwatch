@@ -374,6 +374,7 @@ export function renderBenchmarkMarkdown(report: BenchmarkSuiteReport): string {
     `| --- | --- | --- | --- | --- | --- | --- |`,
   ];
 
+  const esc = (s: string): string => s.replace(/\|/g, '\\|');
   for (const r of report.records) {
     const detail = r.cases
       .map((c) =>
@@ -384,7 +385,7 @@ export function renderBenchmarkMarkdown(report: BenchmarkSuiteReport): string {
       .join('; ');
     const recallStr = r.avgSemanticRecall === null ? 'N/A' : `${(r.avgSemanticRecall * 100).toFixed(0)}%`;
     lines.push(
-      `| ${r.vendor} | \`${r.configuredModel}\` / \`${r.responseModel}\` | \`${r.endpointHost}\` | ${r.passed ? 'PASS' : 'FAIL'} | ${recallStr} | ${r.totalDurationMs} | ${detail} |`,
+      `| ${esc(r.vendor)} | \`${esc(r.configuredModel)}\` / \`${esc(r.responseModel)}\` | \`${esc(r.endpointHost)}\` | ${r.passed ? 'PASS' : 'FAIL'} | ${recallStr} | ${r.totalDurationMs} | ${esc(detail)} |`,
     );
   }
   lines.push('');

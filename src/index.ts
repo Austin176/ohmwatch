@@ -6,7 +6,11 @@ import { userInfo } from 'node:os';
 import { listSessions, resolveLcedaBinary } from './cli/lceda.ts';
 import { collectProjectSnapshot } from './collector/lcedaCollector.ts';
 import { collectSnapshotFromEprj3 } from './collector/eprj3Loader.ts';
-import { runDeterministicAudit, type AuditFinding, type Severity } from './analyzer/rules.ts';
+import {
+  runDeterministicAuditWithCoverage,
+  type AuditFinding,
+  type Severity,
+} from './analyzer/rules.ts';
 import { runSemanticAudit, type SemanticAuditResult } from './analyzer/semanticAudit.ts';
 import { BUILTIN_VENDOR_PRESETS, type LlmModelConfig, type LlmProtocol } from './llm/provider.ts';
 import {
@@ -106,12 +110,24 @@ async function cmdDoctor(): Promise<void> {
 async function cmdScan(args: string[]): Promise<void> {
   assertKnownFlags(
     args,
-    ['--project', '--out', '--out-md', '--provider', '--vendor', '--protocol', '--base-url', '--model', '--api-key-env'],
+    [
+      '--project',
+      '--out',
+      '--out-md',
+      '--dump-snapshot',
+      '--provider',
+      '--vendor',
+      '--protocol',
+      '--base-url',
+      '--model',
+      '--api-key-env',
+    ],
     ['--json', '--ai'],
   );
   const projectPath = getArgValue(args, '--project');
   const outPath = getArgValue(args, '--out');
   const outMdPath = getArgValue(args, '--out-md');
+  const dumpSnapshotPath = getArgValue(args, '--dump-snapshot');
   const asJson = args.includes('--json');
   const enableAi = args.includes('--ai');
 
@@ -144,7 +160,11 @@ async function cmdScan(args: string[]): Promise<void> {
     snapshot = await collectProjectSnapshot(session.sessionId);
   }
 
-  const deterministicFindings = runDeterministicAudit(snapshot, { projectRootDir });
+  if (dumpSnapshotPath) {
+    writeFileEnsuringDir(dumpSnapshotPath, JSON.stringify(snapshot, null, 2));
+  }
+
+  const { findings: deterministicFindings, coverage } = runDeterministicAuditWithCoverage(snapshot, { projectRootDir });
   let semanticResult: SemanticAuditResult | undefined;
   let semanticError: string | null = null;
 
@@ -198,6 +218,7 @@ async function cmdScan(args: string[]): Promise<void> {
         }
       : null,
     semanticError,
+    coverage,
     summary: {
       total: allFindings.length,
       deterministicCount: deterministicFindings.length,
