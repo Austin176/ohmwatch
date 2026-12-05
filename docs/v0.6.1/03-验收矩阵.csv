@@ -5,16 +5,16 @@ A-03,A,链接与 junction,拒绝，原件不变,PASS,拒绝项目自身及内部
 A-04,A,重叠和已有目录,拒绝，无覆盖删除,PASS,拒绝重叠工作区且 mkdtemp 唯一目录不覆盖已有目录,tests/security.test.ts,Agent
 A-05,A,复制摘要,源与副本一致，源不变,PASS,复制前后源 SHA-256 与副本内容一致，源未修改,tests/security.test.ts,Agent
 A-06,A,故障清理,仅自有目录可清理,PASS,cleanupOwnedTempDir 校验前缀与 .ohmwatch-owned.json 标记，拒绝非自有目录,tests/security.test.ts,Agent
-B-01,B,无审批/拒绝,不写入,NOT_RUN,,,
-B-02,B,过期/篡改/跨项目,拒绝,NOT_RUN,,,
-B-03,B,重放与并发,仅一次成功,NOT_RUN,,,
-B-04,B,源变更,拒绝,NOT_RUN,,,
-B-05,B,执行失败,原工程不变，副本不发布,NOT_RUN,,,
-B-06,B,复验新增违规,FAIL,NOT_RUN,,,
-B-07,B,EDA 未运行,INCOMPLETE,NOT_RUN,,,
-B-08,B,位号修复,唯一且拓扑不变,NOT_RUN,,,
-B-09,B,二次计划,无重复操作,NOT_RUN,,,
-B-10,B,MCP 审批隔离,模型无签发能力,NOT_RUN,,,
+B-01,B,无审批/拒绝,不写入,PASS,未批准或已拒绝时 executeApplyFix 拒绝且原工程哈希不变,tests/workflow.test.ts,Agent
+B-02,B,过期/篡改/跨项目,拒绝,PASS,审批过期、planHash 篡改、跨项目 sourceHash 不匹配均被拒绝,tests/workflow.test.ts,Agent
+B-03,B,重放与并发,仅一次成功,PASS,OS 级独占锁(wx)+consumedAt 保证 6 并发仅 1 次成功，重放失败,tests/workflow.test.ts,Agent
+B-04,B,源变更,拒绝,PASS,审批后源工程变更触发 SOURCE_CHANGED 拒绝,tests/workflow.test.ts,Agent
+B-05,B,执行失败,原工程不变，副本不发布,PASS,故障注入后自动清理自有副本，状态 ROLLED_BACK，源不变,tests/workflow.test.ts,Agent
+B-06,B,复验新增违规,FAIL,PASS,独立复验检出新增违规指纹判 FAIL 且清理未发布副本,tests/workflow.test.ts,Agent
+B-07,B,EDA 未运行,INCOMPLETE,PASS,pcbDrcState=error 或采集失败标 VERIFY_INCOMPLETE 且不发布,tests/workflow.test.ts,Agent
+B-08,B,位号修复,唯一且拓扑不变,PASS,仅允许 assign_designator，验证位号全局唯一与拓扑签名不变,tests/workflow.test.ts,Agent
+B-09,B,二次计划,无重复操作,PASS,复验后二次 plan operations.length=0,tests/workflow.test.ts,Agent
+B-10,B,MCP 审批隔离,模型无签发能力,PASS,MCP 不暴露 approve，默认不注册 apply，ohmwatch_fix 返回 MIGRATION_REQUIRED,tests/workflow.test.ts,Agent
 C-01,C,空模型,正例召回0且失败,NOT_RUN,,,
 C-02,C,重复确定性发现,不计新增,NOT_RUN,,,
 C-03,C,一对一匹配,一个预测不重复计数,NOT_RUN,,,

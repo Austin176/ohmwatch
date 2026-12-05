@@ -197,7 +197,15 @@ test('MCP server handles initialize, tools/list, notifications, and unknown meth
   const tools = (listResp?.result as { tools: Array<{ name: string }> }).tools;
   assert.deepEqual(
     tools.map((t) => t.name),
-    ['ohmwatch_doctor', 'ohmwatch_scan', 'ohmwatch_fix'],
+    [
+      'ohmwatch_doctor',
+      'ohmwatch_scan',
+      'ohmwatch_explain',
+      'ohmwatch_plan_fix',
+      'ohmwatch_get_plan',
+      'ohmwatch_verify',
+      'ohmwatch_report',
+    ],
   );
 
   const unknownResp = await handleMcpRequest({ jsonrpc: '2.0', id: 3, method: 'nonexistent' }, '0.5.0');

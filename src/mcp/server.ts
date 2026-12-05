@@ -1,9 +1,10 @@
 import { createInterface } from 'node:readline';
 import { listSessions, resolveLcedaBinary } from '../cli/lceda.ts';
-import { collectSnapshotFromEprj3 } from '../collector/eprj3Loader.ts';
 import { collectProjectSnapshot } from '../collector/lcedaCollector.ts';
 import { runDeterministicAudit } from '../analyzer/rules.ts';
-import { resolveTrustedProjectPath } from '../security/pathGuard.ts';
+import { executeScan } from '../application/scan.ts';
+import { executePlanFix } from '../application/planFix.ts';
+import { WorkflowStore } from '../security/approval.ts';
 
 interface JsonRpcRequest {
   jsonrpc: '2.0';
@@ -12,6 +13,13 @@ interface JsonRpcRequest {
   params?: Record<string, unknown>;
 }
 
+/**
+ * MCP tools exposed by OhmWatch V0.6.1:
+ * - Never exposes `approve` (human approval must occur via an independent CLI/UI channel).
+ * - Does not register `apply` in default read-only MCP mode where OS-level approval isolation
+ *   cannot be guaranteed.
+ * - Legacy `ohmwatch_fix` is not registered and explicitly returns MIGRATION_REQUIRED if called.
+ */
 const MCP_TOOLS = [
   {
     name: 'ohmwatch_doctor',
@@ -25,31 +33,77 @@ const MCP_TOOLS = [
   {
     name: 'ohmwatch_scan',
     description:
-      'Run OhmWatch deterministic electrical safety, cross-datasheet pin/thermal constraints, and JLCPCB DFM/DRC audit on a .eprj3 project directory (read-only headless mode) or the active EasyEDA session.',
+      'Run OhmWatch deterministic electrical safety, cross-datasheet pin/thermal constraints, and JLCPCB DFM/DRC audit on a trusted .eprj3 project directory (read-only) or active EasyEDA session.',
     inputSchema: {
       type: 'object',
       properties: {
         projectPath: {
           type: 'string',
-          description: 'Optional path to a .eprj3 directory or .eprj3 manifest file. Omit to scan active GUI session.',
+          description: 'Optional path to a trusted .eprj3 directory or manifest file. Omit to scan active GUI session.',
         },
       },
       additionalProperties: false,
     },
   },
   {
-    name: 'ohmwatch_fix',
-    description:
-      '[DEPRECATED / DISABLED] Legacy unapproved auto-fix entrypoint. Returns MIGRATION_REQUIRED until the approved plan/apply workflow is enabled.',
+    name: 'ohmwatch_explain',
+    description: 'Retrieve structured evidence and remediation guidance for a specific findingId from a persisted scanId.',
     inputSchema: {
       type: 'object',
       properties: {
-        projectPath: {
-          type: 'string',
-          description: 'Deprecated argument; calls to ohmwatch_fix always return MIGRATION_REQUIRED.',
-        },
+        scanId: { type: 'string', description: 'Scan identifier returned by ohmwatch_scan.' },
+        findingId: { type: 'string', description: 'Finding identifier inside the scan.' },
       },
-      required: ['projectPath'],
+      required: ['scanId', 'findingId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'ohmwatch_plan_fix',
+    description:
+      'Deterministically generate a frozen FixPlan (assign_designator only; all electrical/PCB items are manualSuggestions) awaiting independent human approval.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        scanId: { type: 'string', description: 'Persisted scanId to plan from.' },
+      },
+      required: ['scanId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'ohmwatch_get_plan',
+    description: 'Inspect a frozen FixPlan and its current approval status (read-only).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        planId: { type: 'string', description: 'Plan identifier returned by ohmwatch_plan_fix.' },
+      },
+      required: ['planId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'ohmwatch_verify',
+    description: 'Retrieve the independent verification result for a completed or incomplete runId.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        runId: { type: 'string', description: 'Run identifier returned by approved apply.' },
+      },
+      required: ['runId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'ohmwatch_report',
+    description: 'Retrieve a summary report for a persisted runId.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        runId: { type: 'string', description: 'Run identifier to summarize.' },
+      },
+      required: ['runId'],
       additionalProperties: false,
     },
   },
@@ -69,13 +123,24 @@ function parseToolArgs(raw: unknown, allowed: string[], toolName: string): Recor
   return args;
 }
 
+function requireNonEmptyString(args: Record<string, unknown>, key: string): string {
+  const val = args[key];
+  if (typeof val !== 'string' || !val.trim()) {
+    throw new Error(`${key} must be a non-empty string`);
+  }
+  return val.trim();
+}
+
 export async function handleMcpRequest(
   req: JsonRpcRequest,
   toolVersion: string,
+  store?: WorkflowStore,
 ): Promise<Record<string, unknown> | null> {
   if (req.method === 'notifications/initialized' || req.id === undefined) {
     return null;
   }
+
+  const wfStore = store ?? new WorkflowStore();
 
   try {
     if (req.method === 'initialize') {
@@ -120,17 +185,40 @@ export async function handleMcpRequest(
           throw new Error('projectPath must be a non-empty string when provided');
         }
         const projectPath = typeof args.projectPath === 'string' ? args.projectPath.trim() : '';
-        let snapshot;
         if (projectPath) {
-          resolveTrustedProjectPath(projectPath);
-          snapshot = (await collectSnapshotFromEprj3(projectPath)).snapshot;
-        } else {
-          const alive = await listSessions(true);
-          if (alive.length === 0) {
-            throw new Error('No active EasyEDA session found; pass projectPath for headless .eprj3 scan.');
-          }
-          snapshot = await collectProjectSnapshot(alive[0].sessionId);
+          const scan = await executeScan({ projectPath, store: wfStore });
+          return {
+            jsonrpc: '2.0',
+            id: req.id,
+            result: {
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify(
+                    {
+                      scanId: scan.scanId,
+                      projectId: scan.projectId,
+                      sourceHash: scan.sourceHash,
+                      componentCount: scan.snapshot.components.length,
+                      netCount: scan.snapshot.nets.length,
+                      pcbDrcState: scan.snapshot.pcbDrcState,
+                      findingCount: scan.findings.length,
+                      findings: scan.findings,
+                    },
+                    null,
+                    2,
+                  ),
+                },
+              ],
+            },
+          };
         }
+
+        const alive = await listSessions(true);
+        if (alive.length === 0) {
+          throw new Error('No active EasyEDA session found; pass projectPath for headless .eprj3 scan.');
+        }
+        const snapshot = await collectProjectSnapshot(alive[0].sessionId);
         const findings = runDeterministicAudit(snapshot);
         return {
           jsonrpc: '2.0',
@@ -157,13 +245,89 @@ export async function handleMcpRequest(
         };
       }
 
+      if (name === 'ohmwatch_explain') {
+        const args = parseToolArgs(req.params?.arguments, ['scanId', 'findingId'], name);
+        const scanId = requireNonEmptyString(args, 'scanId');
+        const findingId = requireNonEmptyString(args, 'findingId');
+        const scan = wfStore.getScan(scanId);
+        if (!scan) throw new Error(`Scan not found: ${scanId}`);
+        const finding = scan.findings.find((f) => f.findingId === findingId);
+        if (!finding) throw new Error(`Finding not found: ${findingId} in scan ${scanId}`);
+        return {
+          jsonrpc: '2.0',
+          id: req.id,
+          result: {
+            content: [{ type: 'text', text: JSON.stringify({ scanId, finding }, null, 2) }],
+          },
+        };
+      }
+
+      if (name === 'ohmwatch_plan_fix') {
+        const args = parseToolArgs(req.params?.arguments, ['scanId'], name);
+        const scanId = requireNonEmptyString(args, 'scanId');
+        const plan = await executePlanFix({ scanId, store: wfStore });
+        return {
+          jsonrpc: '2.0',
+          id: req.id,
+          result: {
+            content: [{ type: 'text', text: JSON.stringify(plan, null, 2) }],
+          },
+        };
+      }
+
+      if (name === 'ohmwatch_get_plan') {
+        const args = parseToolArgs(req.params?.arguments, ['planId'], name);
+        const planId = requireNonEmptyString(args, 'planId');
+        const plan = wfStore.getPlan(planId);
+        if (!plan) throw new Error(`Plan not found: ${planId}`);
+        const approval = wfStore.getApproval(planId);
+        return {
+          jsonrpc: '2.0',
+          id: req.id,
+          result: {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify(
+                  {
+                    plan,
+                    approvalStatus: approval
+                      ? {
+                          decision: approval.decision,
+                          expiresAt: approval.expiresAt,
+                          consumed: Boolean(approval.consumedAt),
+                        }
+                      : { decision: 'PENDING' },
+                  },
+                  null,
+                  2,
+                ),
+              },
+            ],
+          },
+        };
+      }
+
+      if (name === 'ohmwatch_verify' || name === 'ohmwatch_report') {
+        const args = parseToolArgs(req.params?.arguments, ['runId'], name);
+        const runId = requireNonEmptyString(args, 'runId');
+        const run = wfStore.getRun(runId);
+        if (!run) throw new Error(`Run not found: ${runId}`);
+        const payload = name === 'ohmwatch_verify' ? { runId, state: run.state, verifyResult: run.verifyResult } : run;
+        return {
+          jsonrpc: '2.0',
+          id: req.id,
+          result: {
+            content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
+          },
+        };
+      }
+
       if (name === 'ohmwatch_fix') {
         const args = parseToolArgs(req.params?.arguments, ['projectPath'], name);
-        if (typeof args.projectPath !== 'string' || !args.projectPath.trim()) {
-          throw new Error('projectPath must be a non-empty string');
-        }
+        requireNonEmptyString(args, 'projectPath');
         throw new Error(
-          'MIGRATION_REQUIRED: ohmwatch_fix is disabled in V0.6.1. Direct unapproved writes are prohibited; use read-only ohmwatch_scan or migrate to the approved plan/apply workflow.',
+          'MIGRATION_REQUIRED: ohmwatch_fix is disabled in V0.6.1. Use ohmwatch_scan -> ohmwatch_plan_fix, then approve and apply via trusted human CLI.',
         );
       }
 
