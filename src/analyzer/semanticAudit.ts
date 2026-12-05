@@ -152,6 +152,10 @@ export async function runSemanticAudit(
     userPrompt,
   });
 
+  if (res.finishReason === 'length') {
+    throw new Error('Model response truncated (finishReason=length); refusing partial JSON.');
+  }
+
   const parsed = extractJsonObject(res.content);
   const verified = verifyAndNormalizeSemanticFindings(parsed, snapshot, deterministicFindings);
 

@@ -33,12 +33,12 @@ D-05,D,I2C 电压域/阻值,未知不写入,PASS,实现 NXP UM10204 Rp_min/Rp_ma
 D-06,D,电容压差,12/5=7; 12/-12=24,PASS,支持双端压差、极性反接检测与未知电位 REVIEW_REQUIRED,tests/rules.test.ts,Agent
 D-07,D,LED/EP,未知不写入,PASS,LED 缺参拒绝计算，未知芯片悬空 EP 输出 ELEC-EP-CONNECTION-REVIEW 不默认接地,tests/rules.test.ts,Agent
 D-08,D,热假设/PCB,不声称实测，不自动推挤,PASS,热模型显式声明假设负载电流与热阻，PCB DRC 强制 autoFixable=false,tests/rules.test.ts,Agent
-E-01,E,Provider 合法多轮,结构化调用成功,NOT_RUN,,,
-E-02,E,未知工具/参数,拒绝,NOT_RUN,,,
-E-03,E,超时/取消/循环,有界退出,NOT_RUN,,,
-E-04,E,恢复审批,重新校验摘要及过期,NOT_RUN,,,
-E-05,E,真实模型 API,实际运行证据,NOT_RUN,,,
-E-06,E,模型错误,确定性结果仍可用,NOT_RUN,,,
+E-01,E,Provider 合法多轮,结构化调用成功,PASS,fake TypedLlmProvider 完成 scan->plan_fix 多轮调用并暂停审批,tests/agent_provider.test.ts,Agent
+E-02,E,未知工具/参数,拒绝,PASS,白名单拒绝 approve/shell 等未知工具与额外参数并记入 toolAudit,tests/agent_provider.test.ts,Agent
+E-03,E,超时/取消/循环,有界退出,PASS,检测重复调用循环、AbortSignal 取消与 maxSteps/budgetMs 上限,tests/agent_provider.test.ts,Agent
+E-04,E,恢复审批,重新校验摘要及过期,PASS,resumeApprovedAgentRun 经 executeApplyFix 强校验 planHash/sourceHash/过期/原子消费,tests/agent_provider.test.ts,Agent
+E-05,E,真实模型 API,实际运行证据,BLOCKED,当前环境未配置授权模型 API Key，禁止以 mock 冒充真实 API,待配置真实 API Key,Owner
+E-06,E,模型错误,确定性结果仍可用,PASS,Provider 抛 TIMEOUT 时确定性基线扫描结果完整保留并可交付,tests/agent_provider.test.ts,Agent
 F-01,F,Node22/24 CI,离线测试通过,NOT_RUN,,,
 F-02,F,真实 case1,源哈希不变，报告留存,NOT_RUN,,,
 F-03,F,真实 case2,源哈希不变，报告留存,NOT_RUN,,,
