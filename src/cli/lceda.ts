@@ -134,7 +134,7 @@ export async function validateSourceFile(filePath: string): Promise<FormatValida
   const res = await runLcedaCommand<{
     problems?: FormatValidateProblem[];
     summary?: { error?: number; warning?: number; info?: number; errorCount?: number; total?: number };
-  }>(['format', 'validate', '--file', toPosixPath(filePath), '--lenient', 'true', '--max-problems', '20'], 30_000);
+  }>(['format', 'validate', '--file', toPosixPath(filePath), '--lenient', 'true', '--max-problems', '200'], 30_000);
 
   const problems = Array.isArray(res.value?.problems) ? res.value!.problems! : [];
   const errorCount =

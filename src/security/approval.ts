@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   unlinkSync,
   writeFileSync,
@@ -27,7 +28,9 @@ export type RunState =
   | 'FAILED'
   | 'CANCELLED'
   | 'ROLLED_BACK'
-  | 'VERIFY_INCOMPLETE';
+  | 'VERIFY_INCOMPLETE'
+  | 'TIMED_OUT'
+  | 'CLEANED';
 
 export interface AssignDesignatorOperation {
   id: string;
@@ -48,6 +51,7 @@ export interface FixPlan {
   sourceHash: string;
   baselineScanId: string;
   operations: Operation[];
+  excluded?: Array<{ componentId: string; reason: string }>;
   manualSuggestions: string[];
   createdAt: string;
   expiresAt: string;
@@ -100,6 +104,8 @@ export interface RunRecord {
   approvalId?: string;
   isolatedContainerDir?: string;
   publishedOutputDir?: string;
+  orphanedSessionId?: string;
+  orphanedContainerDir?: string;
   appliedOperationIds: string[];
   verifyResult?: VerifyResult;
   errorCode?: string;
@@ -248,6 +254,20 @@ export class WorkflowStore {
     const file = join(this.runsDir, `${this.safeId(runId)}.json`);
     if (!existsSync(file)) return null;
     return JSON.parse(readFileSync(file, 'utf-8')) as RunRecord;
+  }
+
+  listRuns(): RunRecord[] {
+    if (!existsSync(this.runsDir)) return [];
+    const out: RunRecord[] = [];
+    for (const name of readdirSync(this.runsDir).sort()) {
+      if (!name.endsWith('.json')) continue;
+      try {
+        out.push(JSON.parse(readFileSync(join(this.runsDir, name), 'utf-8')) as RunRecord);
+      } catch {
+        // Ignore corrupted run file
+      }
+    }
+    return out;
   }
 
   appendAudit(event: Record<string, unknown>): void {

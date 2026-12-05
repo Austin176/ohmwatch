@@ -110,6 +110,7 @@ export function renderScanMarkdown(report: ScanReportData): string {
       cov.unknownRailNets.length > 0 ||
       cov.unknownSupplySpecs.length > 0 ||
       cov.unknownCapRated.length > 0 ||
+      (cov.unknownMinVoltage && cov.unknownMinVoltage.length > 0) ||
       (cov.datasheetLoadWarnings && cov.datasheetLoadWarnings.length > 0);
     if (hasBlindSpots) {
       lines.push(``, `## 评估覆盖范围与盲区声明`, ``);
@@ -119,7 +120,12 @@ export function renderScanMarkdown(report: ScanReportData): string {
           ``,
         );
       }
-      if (cov.unknownRailNets.length > 0 || cov.unknownSupplySpecs.length > 0 || cov.unknownCapRated.length > 0) {
+      if (
+        cov.unknownRailNets.length > 0 ||
+        cov.unknownSupplySpecs.length > 0 ||
+        cov.unknownCapRated.length > 0 ||
+        (cov.unknownMinVoltage && cov.unknownMinVoltage.length > 0)
+      ) {
         lines.push(
           `| 项目 | 数量 | 明细 | 影响 |`,
           `| --- | --- | --- | --- |`,
@@ -127,6 +133,11 @@ export function renderScanMarkdown(report: ScanReportData): string {
           `| 未能解析的供电规格 | ${cov.unknownSupplySpecs.length} | ${cov.unknownSupplySpecs.join(', ') || '-'} | 供电范围规则未评估 |`,
           `| 未标注耐压的电容 | ${cov.unknownCapRated.length} | ${cov.unknownCapRated.join(', ') || '-'} | 电容耐压降额规则未评估 |`,
         );
+        if (cov.unknownMinVoltage && cov.unknownMinVoltage.length > 0) {
+          lines.push(
+            `| 最小工作电压未知（仅查过压） | ${cov.unknownMinVoltage.length} | ${cov.unknownMinVoltage.join(', ')} | 欠压规则未评估 |`,
+          );
+        }
       }
       if (cov.datasheetLoadWarnings && cov.datasheetLoadWarnings.length > 0) {
         lines.push(

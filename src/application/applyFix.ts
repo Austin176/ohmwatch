@@ -15,6 +15,18 @@ import { verifyDirectoryUnchanged } from '../security/integrity.ts';
 import { cleanupOwnedTempDir, createIsolatedProjectCopy } from '../security/workspace.ts';
 import { executeVerify } from './verify.ts';
 
+export class ApplyTimeoutError extends Error {
+  readonly sessionId: string;
+  readonly cause: unknown;
+
+  constructor(sessionId: string, cause: unknown) {
+    super(`apply timed out; session ${sessionId} kept alive because the injected script may still be running`);
+    this.name = 'ApplyTimeoutError';
+    this.sessionId = sessionId;
+    this.cause = cause;
+  }
+}
+
 export type DesignatorExecutor = (params: {
   eprj3File: string;
   operations: Operation[];
@@ -22,14 +34,16 @@ export type DesignatorExecutor = (params: {
 
 /**
  * Default EasyEDA Pro headless executor that applies ONLY approved `assign_designator`
- * operations, verifying each component's `expectedBefore` designator before modifying.
+ * operations across all schematic pages (N2):
+ * 1) Collects all schematic pages across all boards;
+ * 2) Read-only locates every target component across all pages before mutating anything;
+ * 3) Groups operations by page, verifies preconditions, mutates, and saves each page immediately.
  */
 export const defaultLcedaDesignatorExecutor: DesignatorExecutor = async ({ eprj3File, operations }) => {
   if (operations.length === 0) return { appliedIds: [] };
 
   const opened = await openProjectSession(eprj3File, true);
   const scriptDir = mkdtempSync(join(tmpdir(), 'ohmwatch-script-'));
-  let timedOut = false;
   try {
     const opsJson = JSON.stringify(operations);
     const scriptSource = `
@@ -44,77 +58,119 @@ export const defaultLcedaDesignatorExecutor: DesignatorExecutor = async ({ eprj3
         if (!proj || !proj.uuid) throw new Error('Timed out loading project for approved apply');
         await eda.dmt_Project.waitForReady().catch(() => false);
 
-        // P2-56: Do NOT swallow critical EDA API failures into empty arrays
+        // 1) Collect all schematic pages across all boards (N2 & P2-56: never swallow API errors)
         const boards = await eda.dmt_Board.getAllBoardsInfo();
-        const schUuid = boards?.[0]?.schematic?.uuid;
-        if (!schUuid) throw new Error('No schematic found in project');
-        const schInfo = await eda.dmt_Schematic.getSchematicInfo(schUuid);
-        const pageUuid = schInfo?.page?.[0]?.uuid;
-        if (!pageUuid) throw new Error('No schematic page found');
-        const tabId = await eda.dmt_EditorControl.openDocument(pageUuid);
-        if (tabId && eda.dmt_EditorControl.waitForDocumentReady) {
-          await eda.dmt_EditorControl.waitForDocumentReady(tabId);
+        const pageUuids = [];
+        for (const b of boards ?? []) {
+          const schUuid = b?.schematic?.uuid;
+          if (!schUuid) continue;
+          const schInfo = await eda.dmt_Schematic.getSchematicInfo(schUuid);
+          for (const pg of schInfo?.page ?? []) {
+            if (pg?.uuid && !pageUuids.includes(pg.uuid)) {
+              pageUuids.push(pg.uuid);
+            }
+          }
         }
-        await sleep(800);
+        if (pageUuids.length === 0) throw new Error('No schematic page found');
 
-        const compsRaw = await eda.sch_PrimitiveComponent.getAll();
-        if (!Array.isArray(compsRaw)) {
-          throw new Error('sch_PrimitiveComponent.getAll() returned non-array');
+        // 2) Read-only locate every target component across all pages before modifying anything
+        const located = new Map();
+        for (const pageUuid of pageUuids) {
+          const tabId = await eda.dmt_EditorControl.openDocument(pageUuid);
+          if (tabId && eda.dmt_EditorControl.waitForDocumentReady) {
+            await eda.dmt_EditorControl.waitForDocumentReady(tabId);
+          }
+          await sleep(800);
+          const compsRaw = await eda.sch_PrimitiveComponent.getAll();
+          if (!Array.isArray(compsRaw)) {
+            throw new Error('sch_PrimitiveComponent.getAll() returned non-array on page ' + pageUuid);
+          }
+          for (const c of compsRaw) {
+            const pid = String(c.getState_PrimitiveId?.() || '');
+            if (pid && !located.has(pid)) located.set(pid, pageUuid);
+          }
         }
-        const byId = new Map();
-        for (const c of compsRaw) {
-          const pid = String(c.getState_PrimitiveId?.() || '');
-          if (pid) byId.set(pid, c);
+
+        const missing = ops.filter((op) => !located.has(op.componentId)).map((op) => op.componentId);
+        if (missing.length > 0) {
+          throw new Error('Target component not found: ' + missing.join(', '));
+        }
+
+        // 3) Group operations by page, mutate with precondition check, and save each page immediately
+        const byPage = new Map();
+        for (const op of ops) {
+          const pg = located.get(op.componentId);
+          if (!byPage.has(pg)) byPage.set(pg, []);
+          byPage.get(pg).push(op);
         }
 
         const applied = [];
-        for (const op of ops) {
-          if (op.kind !== 'assign_designator') {
-            throw new Error('Unsupported operation kind: ' + op.kind);
+        for (const [pageUuid, pageOps] of byPage) {
+          const tabId = await eda.dmt_EditorControl.openDocument(pageUuid);
+          if (tabId && eda.dmt_EditorControl.waitForDocumentReady) {
+            await eda.dmt_EditorControl.waitForDocumentReady(tabId);
           }
-          const comp = byId.get(op.componentId);
-          if (!comp) {
-            throw new Error('Target component not found: ' + op.componentId);
+          await sleep(800);
+          const compsRaw = await eda.sch_PrimitiveComponent.getAll();
+          if (!Array.isArray(compsRaw)) {
+            throw new Error('sch_PrimitiveComponent.getAll() returned non-array on page ' + pageUuid);
           }
-          const currentDes = String(comp.getState_Designator?.() || '').trim() || '?';
-          const bothUnannotated = (currentDes === '?' || currentDes.includes('?')) && (op.expectedBefore === '?' || op.expectedBefore.includes('?'));
-          if (currentDes !== op.expectedBefore && !bothUnannotated) {
-            throw new Error('Precondition mismatch for ' + op.componentId + ': expected ' + op.expectedBefore + ', got ' + currentDes);
+          const byId = new Map();
+          for (const c of compsRaw) {
+            const pid = String(c.getState_PrimitiveId?.() || '');
+            if (pid) byId.set(pid, c);
           }
-          const modRes = await eda.sch_PrimitiveComponent.modify(op.componentId, { designator: op.after });
-          if (modRes === false) {
-            throw new Error('sch_PrimitiveComponent.modify returned false for ' + op.componentId);
-          }
-          applied.push(op.id);
-        }
 
-        // P0-54: Explicitly verify save() exists and did not return false
-        if (typeof eda.sch_Document?.save !== 'function') {
-          throw new Error('sch_Document.save() is unavailable');
+          for (const op of pageOps) {
+            if (op.kind !== 'assign_designator') {
+              throw new Error('Unsupported operation kind: ' + op.kind);
+            }
+            const comp = byId.get(op.componentId);
+            if (!comp) {
+              throw new Error('Component disappeared on page ' + pageUuid + ': ' + op.componentId);
+            }
+            const currentDes = String(comp.getState_Designator?.() || '').trim() || '?';
+            const bothUnannotated = (currentDes === '?' || currentDes.includes('?')) && (op.expectedBefore === '?' || op.expectedBefore.includes('?'));
+            if (currentDes !== op.expectedBefore && !bothUnannotated) {
+              throw new Error('Precondition mismatch for ' + op.componentId + ': expected ' + op.expectedBefore + ', got ' + currentDes);
+            }
+            const modRes = await eda.sch_PrimitiveComponent.modify(op.componentId, { designator: op.after });
+            if (modRes === false) {
+              throw new Error('sch_PrimitiveComponent.modify returned false for ' + op.componentId);
+            }
+            applied.push(op.id);
+          }
+
+          // P0-54: Explicitly verify save() exists and did not return false for each modified page
+          if (typeof eda.sch_Document?.save !== 'function') {
+            throw new Error('sch_Document.save() is unavailable');
+          }
+          const saved = await eda.sch_Document.save();
+          if (saved === false) {
+            throw new Error('sch_Document.save() returned false on page ' + pageUuid);
+          }
+          await sleep(500);
         }
-        const saved = await eda.sch_Document.save();
-        if (saved === false) {
-          throw new Error('sch_Document.save() returned false; aborting apply');
-        }
-        await sleep(500);
         return applied;
       `;
     const scriptFile = join(scriptDir, 'apply-designator.js');
     writeFileSync(scriptFile, scriptSource, 'utf-8');
     const appliedIds = await invokeCode<string[]>(opened.sessionId, '', 90_000, { codeFile: scriptFile });
+    await closeSession(opened.sessionId, true);
     return { appliedIds };
   } catch (err) {
-    if (err instanceof LcedaInvokeError && err.isTimeout()) {
-      timedOut = true;
-    } else if (err instanceof Error && /REQUEST_TIMEOUT/i.test(err.message)) {
-      timedOut = true;
+    const isTimeout =
+      err instanceof LcedaInvokeError
+        ? err.isTimeout()
+        : err instanceof Error && /REQUEST_TIMEOUT/i.test(err.message);
+    if (isTimeout) {
+      // N1: Keep session alive because the injected script may still be running inside the editor
+      throw new ApplyTimeoutError(opened.sessionId, err);
     }
+    await closeSession(opened.sessionId, true);
     throw err;
   } finally {
     rmSync(scriptDir, { recursive: true, force: true });
-    if (!timedOut) {
-      await closeSession(opened.sessionId, true);
-    }
   }
 };
 
@@ -229,6 +285,8 @@ export async function executeApplyFix(options: ExecuteApplyFixOptions): Promise<
     } else if (verifyResult.status === 'INCOMPLETE') {
       run.state = 'VERIFY_INCOMPLETE';
       run.publishedOutputDir = undefined;
+      // N4: Clean up unverified isolated copy so INCOMPLETE runs do not leak orphaned temp dirs
+      cleanupOwnedTempDir(isolatedContainerDir, options.workspaceRootDir);
     } else {
       run.state = 'FAILED';
       run.publishedOutputDir = undefined;
@@ -248,30 +306,78 @@ export async function executeApplyFix(options: ExecuteApplyFixOptions): Promise<
     });
     return run;
   } catch (err) {
-    const isTimeout = err instanceof LcedaInvokeError && err.isTimeout();
-    // On invoke timeout the headless editor session was intentionally left open so running code
-    // is not torn down mid-write; do not delete the isolated copy while the editor may still hold it.
-    if (isolatedContainerDir && !isTimeout) {
-      cleanupOwnedTempDir(isolatedContainerDir, options.workspaceRootDir);
+    const isApplyTimeout = err instanceof ApplyTimeoutError;
+    const isInvokeTimeout = err instanceof LcedaInvokeError && err.isTimeout();
+    if (isApplyTimeout || isInvokeTimeout) {
+      const sessionId = isApplyTimeout ? err.sessionId : undefined;
+      run.state = 'TIMED_OUT';
+      run.publishedOutputDir = undefined;
+      run.errorCode = 'APPLY_TIMEOUT';
+      run.errorMessage =
+        `注入脚本超时。${sessionId ? `会话 ${sessionId} 与` : ''}隔离目录 ${isolatedContainerDir ?? '(unknown)'} 已保留，` +
+        `脚本可能仍在运行；请运行 \`ohmwatch cleanup\` 回收后再重试。`;
+      run.orphanedSessionId = sessionId;
+      run.orphanedContainerDir = isolatedContainerDir;
+      // N1: Do NOT call cleanupOwnedTempDir while editor session may still be writing to it
+    } else {
+      if (isolatedContainerDir) {
+        cleanupOwnedTempDir(isolatedContainerDir, options.workspaceRootDir);
+      }
+      run.state = 'ROLLED_BACK';
+      run.publishedOutputDir = undefined;
+      run.errorCode = 'EXECUTION_FAILED';
+      run.errorMessage = err instanceof Error ? err.message : String(err);
     }
-    run.state = 'ROLLED_BACK';
-    run.publishedOutputDir = undefined;
-    run.errorCode = isTimeout ? 'EXECUTION_TIMEOUT' : 'EXECUTION_FAILED';
-    run.errorMessage = isTimeout
-      ? `${err instanceof Error ? err.message : String(err)} (isolated directory preserved without publishing because editor session may still be active)`
-      : err instanceof Error
-        ? err.message
-        : String(err);
     run.updatedAt = new Date().toISOString();
     store.saveRun(run);
     store.appendAudit({
-      event: 'RUN_ROLLED_BACK',
+      event: run.state === 'TIMED_OUT' ? 'RUN_TIMED_OUT' : 'RUN_ROLLED_BACK',
       runId: run.runId,
       planId: run.planId,
       actorId: run.actorId,
+      state: run.state,
       errorCode: run.errorCode,
       errorMessage: run.errorMessage,
+      orphanedSessionId: run.orphanedSessionId ?? null,
+      orphanedContainerDir: run.orphanedContainerDir ?? null,
     });
     return run;
   }
+}
+
+/**
+ * N1: Reclaims orphaned headless editor sessions and isolated temp directories left behind
+ * by `TIMED_OUT` apply runs, transitioning them to `CLEANED`.
+ */
+export async function executeCleanupOrphanedRuns(options?: {
+  store?: WorkflowStore;
+  workspaceRootDir?: string;
+  closeSessionFn?: (sessionId: string, destroy?: boolean) => Promise<void>;
+}): Promise<{ cleanedRunIds: string[] }> {
+  const store = options?.store ?? new WorkflowStore();
+  const closer = options?.closeSessionFn ?? closeSession;
+  const cleanedRunIds: string[] = [];
+
+  for (const run of store.listRuns()) {
+    if (run.state !== 'TIMED_OUT') continue;
+    if (run.orphanedSessionId) {
+      await closer(run.orphanedSessionId, true).catch(() => undefined);
+    }
+    if (run.orphanedContainerDir) {
+      cleanupOwnedTempDir(run.orphanedContainerDir, options?.workspaceRootDir);
+    }
+    run.state = 'CLEANED';
+    run.updatedAt = new Date().toISOString();
+    store.saveRun(run);
+    store.appendAudit({
+      event: 'RUN_CLEANED',
+      runId: run.runId,
+      planId: run.planId,
+      orphanedSessionId: run.orphanedSessionId ?? null,
+      orphanedContainerDir: run.orphanedContainerDir ?? null,
+    });
+    cleanedRunIds.push(run.runId);
+  }
+
+  return { cleanedRunIds };
 }

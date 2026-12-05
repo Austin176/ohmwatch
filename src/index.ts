@@ -20,12 +20,12 @@ import {
   saveBenchmarkArtifacts,
 } from './bench/runner.ts';
 import { executePlanFix } from './application/planFix.ts';
-import { executeApplyFix } from './application/applyFix.ts';
+import { executeApplyFix, executeCleanupOrphanedRuns } from './application/applyFix.ts';
 import { assertValidPlanIntegrity, recordHumanApproval, WorkflowStore } from './security/approval.ts';
 import { startMcpStdioServer } from './mcp/server.ts';
 import { renderScanMarkdown } from './report/markdown.ts';
 
-export const TOOL_VERSION = '0.6.0';
+export const TOOL_VERSION = '0.6.1';
 
 const SEVERITY_ORDER: Record<Severity, number> = {
   critical: 0,
@@ -462,6 +462,18 @@ async function cmdVerify(args: string[]): Promise<void> {
   }
 }
 
+async function cmdCleanup(args: string[]): Promise<void> {
+  assertKnownFlags(args, [], ['--json']);
+  const asJson = args.includes('--json');
+  const store = new WorkflowStore();
+  const res = await executeCleanupOrphanedRuns({ store });
+  if (asJson) {
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+  console.log(`[OhmWatch] Reclaimed ${res.cleanedRunIds.length} timed-out run(s): ${res.cleanedRunIds.join(', ') || 'none'}`);
+}
+
 function printUsage(): void {
   console.log(
     'Usage:\n' +
@@ -471,6 +483,7 @@ function printUsage(): void {
       '  node src/index.ts approve --plan <PLAN_ID>\n' +
       '  node src/index.ts apply --plan <PLAN_ID> [--json]\n' +
       '  node src/index.ts verify --run <RUN_ID> [--json]\n' +
+      '  node src/index.ts cleanup [--json]\n' +
       '  node src/index.ts bench [--config <.ohmwatch.models.json>] [--examples <examples>] [--out-dir <reports>]\n' +
       '  node src/index.ts mcp\n' +
       '  node src/index.ts --help | --version',
@@ -499,6 +512,8 @@ async function main(): Promise<void> {
     await cmdApply(rest);
   } else if (cmd === 'verify') {
     await cmdVerify(rest);
+  } else if (cmd === 'cleanup') {
+    await cmdCleanup(rest);
   } else if (cmd === 'fix') {
     await cmdFix(rest);
   } else if (cmd === 'bench') {

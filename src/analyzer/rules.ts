@@ -344,9 +344,11 @@ export interface AuditCoverage {
   unknownRailNets: string[];
   unknownSupplySpecs: string[];
   unknownCapRated: string[];
+  unknownMinVoltage?: string[];
   netlistUnavailable?: boolean;
   datasheetLoadWarnings?: string[];
   skippedRules?: string[];
+  skippedByRule?: Record<string, number>;
 }
 
 /**
@@ -360,6 +362,11 @@ export function runDeterministicAuditWithCoverage(
   const findings: AuditFinding[] = [];
   const unknownSupplySpecsSet = new Set<string>();
   const unknownCapRatedSet = new Set<string>();
+  const unknownMinVoltageSet = new Set<string>();
+  const skippedByRule: Record<string, number> = {};
+  const bumpSkipped = (ruleId: string): void => {
+    skippedByRule[ruleId] = (skippedByRule[ruleId] ?? 0) + 1;
+  };
   const { profiles, warnings: datasheetLoadWarnings } = loadProjectDatasheetProfilesWithWarnings(options?.projectRootDir);
   const netlistAvailable = snapshot.netlistSource !== 'canvas_fallback';
   const compByUid = new Map<string, ProjectComponent>();
@@ -438,6 +445,11 @@ export function runDeterministicAuditWithCoverage(
         : dsVc?.absoluteMaximum
           ? { kind: 'absoluteMaximum' as const, ...dsVc.absoluteMaximum }
           : null;
+
+    // P3-71: Record max-only supply specs where undervoltage cannot be evaluated
+    if (absMax && absMax.min === undefined && !opRange && !discRails) {
+      unknownMinVoltageSet.add(`${formatCompLabel(c)}:${c.supplyVoltage?.trim() || `AbsMax ${absMax.max}V`}`);
+    }
 
     for (const p of c.pins) {
       if (!p.net || !POSITIVE_POWER_PIN_RE.test(p.name)) continue;
@@ -565,9 +577,13 @@ export function runDeterministicAuditWithCoverage(
       let domain = uid ? compDomainsByUid.get(uid) : undefined;
       let dedupeKey = uid || '';
       // P2-52: When net.pins[] lacks uniqueId, safely fall back to non-ambiguous designator
-      if (!domain && pinRef.designator && !pinRef.designator.includes('?')) {
-        domain = compDomainsByDes.get(pinRef.designator);
-        dedupeKey = `des:${pinRef.designator}`;
+      if (!domain && !uid) {
+        if (pinRef.designator && !pinRef.designator.includes('?')) {
+          domain = compDomainsByDes.get(pinRef.designator);
+          dedupeKey = `des:${pinRef.designator}`;
+        } else {
+          bumpSkipped('ELEC-CROSS-VOLTAGE-DOMAIN');
+        }
       }
       if (!domain || !dedupeKey || seenKeys.has(dedupeKey)) continue;
       seenKeys.add(dedupeKey);
@@ -984,10 +1000,25 @@ export function runDeterministicAuditWithCoverage(
   // Layer 1.5: Cross-datasheet pin & thermal specification checks (includes project datasheets/*.json)
   findings.push(...runCrossDatasheetChecks(snapshot, profiles));
 
+  if (!netlistAvailable) {
+    for (const rid of [
+      'ELEC-ISOLATED-COMPONENT',
+      'ELEC-POWER-VOLTAGE-RANGE',
+      'ELEC-CROSS-VOLTAGE-DOMAIN',
+      'DERATE-CAP-VOLTAGE',
+      'ELEC-LED-CURRENT-LIMIT',
+      'PROTO-I2C-MISSING-PULLUP',
+      'ELEC-IC-UNCONNECTED-POWER',
+    ]) {
+      bumpSkipped(rid);
+    }
+  }
+
   const coverage: AuditCoverage = {
     unknownRailNets: Array.from(unknownVoltagePowerNets).sort(),
     unknownSupplySpecs: Array.from(unknownSupplySpecsSet).sort(),
     unknownCapRated: Array.from(unknownCapRatedSet).sort(),
+    ...(unknownMinVoltageSet.size > 0 ? { unknownMinVoltage: Array.from(unknownMinVoltageSet).sort() } : {}),
     ...(netlistAvailable
       ? {}
       : {
@@ -1002,6 +1033,7 @@ export function runDeterministicAuditWithCoverage(
             'ELEC-IC-UNCONNECTED-POWER',
           ],
         }),
+    ...(Object.keys(skippedByRule).length > 0 ? { skippedByRule } : {}),
     ...(datasheetLoadWarnings.length > 0 ? { datasheetLoadWarnings } : {}),
   };
 
