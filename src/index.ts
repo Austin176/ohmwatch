@@ -79,6 +79,7 @@ async function cmdScan(args: string[]): Promise<void> {
   let snapshot;
   let formatValidationProblems = 0;
   let modeLabel = 'live-session';
+  let projectRootDir: string | undefined;
 
   if (projectPath) {
     modeLabel = 'eprj3-readonly-stage';
@@ -87,6 +88,7 @@ async function cmdScan(args: string[]): Promise<void> {
     }
     const loaded = await collectSnapshotFromEprj3(projectPath);
     snapshot = loaded.snapshot;
+    projectRootDir = loaded.manifest.rootDir;
     formatValidationProblems = loaded.manifest.formatChecks.reduce((acc, c) => acc + c.problemCount, 0);
   } else {
     const sessions = await listSessions(true);
@@ -100,7 +102,7 @@ async function cmdScan(args: string[]): Promise<void> {
     snapshot = await collectProjectSnapshot(session.sessionId);
   }
 
-  const deterministicFindings = runDeterministicAudit(snapshot);
+  const deterministicFindings = runDeterministicAudit(snapshot, { projectRootDir });
   let semanticResult: SemanticAuditResult | undefined;
 
   if (enableAi) {

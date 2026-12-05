@@ -17,6 +17,10 @@ export interface GroundTruthExpectation {
   description: string;
   designator: string;
   keywords: string[];
+  /** Optional pin names/refs that must be cited in finding nets or text (prevents generic boilerplate hits). */
+  requiredPins?: string[];
+  /** Optional AND-of-OR keyword groups (every group must match at least one term). */
+  requiredKeywordGroups?: string[][];
 }
 
 export interface BenchmarkCaseSpec {
@@ -104,6 +108,24 @@ function findingMatchesExpectation(
   const desMatch = f.designators.some((d) => d === exp.designator || d.startsWith(`${exp.designator}[`));
   if (!desMatch) return false;
   const text = `${f.ruleId} ${f.title} ${f.evidence} ${f.suggestion} ${f.nets.join(' ')}`.toLowerCase();
+
+  if (exp.requiredPins && exp.requiredPins.length > 0) {
+    const pinHit = exp.requiredPins.some((pin) => {
+      const pLower = pin.toLowerCase();
+      return (
+        f.nets.some((n) => n.toLowerCase().includes(pLower)) ||
+        text.includes(pLower)
+      );
+    });
+    if (!pinHit) return false;
+  }
+
+  if (exp.requiredKeywordGroups && exp.requiredKeywordGroups.length > 0) {
+    return exp.requiredKeywordGroups.every((group) =>
+      group.some((kw) => text.includes(kw.toLowerCase())),
+    );
+  }
+
   return exp.keywords.some((kw) => text.includes(kw.toLowerCase()));
 }
 

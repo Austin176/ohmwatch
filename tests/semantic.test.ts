@@ -425,3 +425,56 @@ test('C-03, C-04 & C-10: maximum bipartite matching, empty suite never passes, a
   assert.equal(bipReport.records[0].responseModel, 'deepseek-chat-real-id');
   assert.ok(bipReport.runId && bipReport.promptHash);
 });
+
+test('Review fix P2-6: requiredPins and requiredKeywordGroups prevent generic boilerplate from inflating semantic recall', async () => {
+  const snap = sampleSnapshot();
+  // Model only outputs generic "missing decoupling cap" on U2 without mentioning TEMP pin
+  const genericTransport: LlmTransport = async () => ({
+    resolvedModel: 'generic-v1',
+    durationMs: 10,
+    content: JSON.stringify({
+      findings: [
+        {
+          ruleId: 'AI-GENERIC-CAP',
+          category: 'electrical',
+          severity: 'medium',
+          title: 'U2 电源端缺少去耦电容',
+          designators: ['U2'],
+          nets: ['VBUS'],
+          evidence: 'VBUS 入口缺少去耦滤波电容',
+          suggestion: '增加 100nF 去耦电容',
+        },
+      ],
+    }),
+  });
+
+  const report = await runBenchmarkSuite({
+    toolVersion: '0.6.1',
+    cases: [
+      {
+        caseId: 'strict-match',
+        title: 'Strict Pin + Keyword Group Check',
+        projectDir: 'synthetic',
+        expectedDeterministicRules: ['ELEC-POWER-VOLTAGE-RANGE'],
+        expectedSemanticChecks: [
+          {
+            id: 'SEM-TEMP-STRICT',
+            description: 'TP4056 TEMP pin floating',
+            designator: 'U2',
+            keywords: ['temp', 'ntc', '去耦'],
+            requiredPins: ['TEMP'],
+            requiredKeywordGroups: [['temp', 'ntc'], ['悬空', '未接', '接地']],
+          },
+        ],
+      },
+    ],
+    models: [
+      { id: 'gen-1', vendor: 'DeepSeek', protocol: 'openai-compatible', model: 'deepseek-chat', baseUrl: 'https://api.deepseek.com/v1' },
+    ],
+    snapshotProvider: async () => snap,
+    transport: genericTransport,
+  });
+
+  assert.equal(report.records[0].cases[0].semanticRecall, 0, 'generic decoupling comment must NOT match TEMP pin expectation');
+  assert.equal(report.records[0].passed, false);
+});

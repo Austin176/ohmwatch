@@ -148,15 +148,16 @@ export async function validateSourceFile(filePath: string): Promise<FormatValida
   };
 }
 
+export function buildInvokeArgs(sessionId: string, code: string, timeoutMs = 60_000): string[] {
+  return ['invoke', '--session', sessionId, '--ext-uuid', 'eda', '--timeout', String(timeoutMs), '--code', code];
+}
+
 export async function invokeCode<T = unknown>(
   sessionId: string,
   code: string,
   timeoutMs = 60_000,
 ): Promise<T> {
-  const res = await runLcedaCommand<T>(
-    ['invoke', '--session', sessionId, '--ext-uuid', 'eda', '--code', code],
-    timeoutMs,
-  );
+  const res = await runLcedaCommand<T>(buildInvokeArgs(sessionId, code, timeoutMs), timeoutMs);
   if (!res.ok) {
     throw new Error(`LCEDA invoke failed: ${JSON.stringify(res.error ?? res)}`);
   }
