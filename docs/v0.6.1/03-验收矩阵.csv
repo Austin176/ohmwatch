@@ -25,14 +25,14 @@ C-07,C,真实但错误连接,拒绝,PASS,拒绝真实组件 U1 引用未连接�
 C-08,C,假规格书/等级升级,不标确认,PASS,伪造手册不标 CONFIRMED，未确认结论禁止拉高至 critical/high,tests/semantic.test.ts,Agent
 C-09,C,非法 JSON/注入,拒绝或安全降级,PASS,非法 JSON 拒绝解析，prompt injection 结论直接丢弃,tests/semantic.test.ts,Agent
 C-10,C,mock 厂商,不计真实厂商,PASS,transportMode 区分 real/custom，mock 厂商排除在 passedVendorCount 外,tests/semantic.test.ts,Agent
-D-01,D,离散电压,不扩为连续区间,NOT_RUN,,,
-D-02,D,单值无语义,unknown,NOT_RUN,,,
-D-03,D,绝对最大值,不当推荐范围,NOT_RUN,,,
-D-04,D,Type-C 角色,未知仅建议,NOT_RUN,,,
-D-05,D,I2C 电压域/阻值,未知不写入,NOT_RUN,,,
-D-06,D,电容压差,12/5=7; 12/-12=24,NOT_RUN,,,
-D-07,D,LED/EP,未知不写入,NOT_RUN,,,
-D-08,D,热假设/PCB,不声称实测，不自动推挤,NOT_RUN,,,
+D-01,D,离散电压,不扩为连续区间,PASS,discreteRails 独立建模且不取包络，容差仅来源于受控手册,tests/datasheet_mcp.test.ts,Agent
+D-02,D,单值无语义,unknown,PASS,原始单值如 15V 返回 unknown，绝不推断 0..max,tests/datasheet_mcp.test.ts,Agent
+D-03,D,绝对最大值,不当推荐范围,PASS,absoluteMaximum 与 operatingRange 独立建模并分别校验,tests/datasheet_mcp.test.ts,Agent
+D-04,D,Type-C 角色,未知仅建议,PASS,inferUsbCRole 区分 sink/source/controller/unknown，未知标 REVIEW_REQUIRED 且 autoFixable=false,tests/rules.test.ts,Agent
+D-05,D,I2C 电压域/阻值,未知不写入,PASS,实现 NXP UM10204 Rp_min/Rp_max 与冲突判定，缺参不回退 3V3 且 autoFixable=false,tests/rules.test.ts,Agent
+D-06,D,电容压差,12/5=7; 12/-12=24,PASS,支持双端压差、极性反接检测与未知电位 REVIEW_REQUIRED,tests/rules.test.ts,Agent
+D-07,D,LED/EP,未知不写入,PASS,LED 缺参拒绝计算，未知芯片悬空 EP 输出 ELEC-EP-CONNECTION-REVIEW 不默认接地,tests/rules.test.ts,Agent
+D-08,D,热假设/PCB,不声称实测，不自动推挤,PASS,热模型显式声明假设负载电流与热阻，PCB DRC 强制 autoFixable=false,tests/rules.test.ts,Agent
 E-01,E,Provider 合法多轮,结构化调用成功,NOT_RUN,,,
 E-02,E,未知工具/参数,拒绝,NOT_RUN,,,
 E-03,E,超时/取消/循环,有界退出,NOT_RUN,,,

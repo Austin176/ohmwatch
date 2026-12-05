@@ -1,5 +1,5 @@
 import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollector.ts';
-import { runCrossDatasheetChecks } from '../datasheet/specs.ts';
+import { matchDatasheetProfile, runCrossDatasheetChecks } from '../datasheet/specs.ts';
 
 export type Severity = 'critical' | 'high' | 'medium' | 'low';
 
@@ -13,15 +13,17 @@ export interface AuditFinding {
   evidence: string;
   suggestion: string;
   datasheetUrl?: string;
+  /** V0.6.1 policy: true ONLY for DFM-UNANNOTATED-DESIGNATOR; all electrical/PCB rules are false. */
   autoFixable: boolean;
+  reviewStatus?: 'CONFIRMED' | 'REVIEW_REQUIRED';
 }
 
-const POWER_PIN_RE = /^(vcc|vdd|vin|vbus|vbat|avdd|dvdd|vdda|vddd|gnd|vss|agnd|dgnd|pgnd|ep|pad)$/i;
+const CORE_POWER_PIN_RE = /^(vcc|vdd|vin|vbus|vbat|avdd|dvdd|vdda|vddd|gnd|vss|agnd|dgnd|pgnd)$/i;
+const EXPOSED_PAD_PIN_RE = /^(ep|pad|thermal_pad|exposed_pad|epd)$/i;
 const POSITIVE_POWER_PIN_RE = /^(vcc|vdd|vin|vbus|vbat|avdd|dvdd|vdda|vddd)$/i;
 
 export function parseVoltageFromNetName(netName: string): number | null {
   const upper = netName.trim().toUpperCase();
-  // Exclude sense/enable/power-good logic signals from being treated as power rails
   if (/(SENSE|ADC|EN|PG|PGOOD|FAULT|FB|CTRL|PWM|DET)$/.test(upper)) return null;
   if (/^(?:\+)?(VBUS|5V0?|VCC_5V|VDD_5V|USB_5V|SYS_5V)$/.test(upper)) return 5.0;
   if (/^(?:\+)?(3V3|3\.3V|VCC_3V3|VDD_3V3|SYS_3V3)$/.test(upper)) return 3.3;
@@ -35,17 +37,23 @@ export function parseVoltageFromNetName(netName: string): number | null {
   return Number(m[1]);
 }
 
+/**
+ * Explicit discriminated union for voltage specifications with provenance (`source`).
+ * - Raw single-value strings without semantic qualifiers (e.g. "15V") resolve to `unknown`
+ *   and NEVER infer `0..max`.
+ * - Discrete rails never expand into a continuous envelope; tolerances come strictly from datasheet.
+ * - Absolute maximum ratings are modeled distinctly from recommended operating ranges.
+ */
 export type SupplyVoltageSpec =
-  | { kind: 'operatingRange'; min: number; max: number }
-  | { kind: 'discreteRails'; rails: number[]; toleranceRatio: number }
-  | { kind: 'maxOnly'; max: number }
-  | { kind: 'unknown' };
+  | { kind: 'operatingRange'; min: number; max: number; source: string }
+  | { kind: 'discreteRails'; values: number[]; toleranceByRail?: Record<number, number>; source: string }
+  | { kind: 'absoluteMaximum'; max: number; min?: number; source: string }
+  | { kind: 'unknown'; raw?: string };
 
 export function parsePotentialFromNetName(netName: string): number | null {
   const upper = netName.trim().toUpperCase();
   if (/^(GND|VSS|AGND|DGND|PGND|0V)$/.test(upper)) return 0;
   if (/(SENSE|ADC|EN|PG|PGOOD|FAULT|FB|CTRL|PWM|DET)$/.test(upper)) return null;
-  // Negative rails e.g. -12V, -5V, VEE_-12V, N12V
   const negMatch = upper.match(/^(?:VEE_|VSS_)?-(\d+)(?:V(\d+)|\.(\d+)V|V)$/);
   if (negMatch) {
     const mag = negMatch[2]
@@ -58,38 +66,182 @@ export function parsePotentialFromNetName(netName: string): number | null {
   return parseVoltageFromNetName(netName);
 }
 
-export function parseSupplySpec(rangeStr?: string): SupplyVoltageSpec {
+export function parseSupplySpec(rangeStr?: string, source = 'component_attribute'): SupplyVoltageSpec {
   if (!rangeStr || !rangeStr.trim()) return { kind: 'unknown' };
-  const rangeMatch = rangeStr.match(/(\d+(?:\.\d+)?)\s*V?\s*[~\-–—to]+\s*(\d+(?:\.\d+)?)\s*V/i);
+  const trimmed = rangeStr.trim();
+
+  // Explicit Absolute Maximum qualifier e.g. "Abs Max 18V" or "Absolute Max -0.3V~6.5V"
+  const absRangeMatch = trimmed.match(/(?:abs(?:olute)?\s*max(?:imum)?|极限|绝对最大)[^0-9\-]*(-?\d+(?:\.\d+)?)\s*V?\s*[~\-–—to]+\s*(-?\d+(?:\.\d+)?)\s*V/i);
+  if (absRangeMatch) {
+    const min = Number(absRangeMatch[1]);
+    const max = Number(absRangeMatch[2]);
+    if (Number.isFinite(min) && Number.isFinite(max) && max >= min) {
+      return { kind: 'absoluteMaximum', min, max, source };
+    }
+  }
+  const absSingleMatch = trimmed.match(/(?:abs(?:olute)?\s*max(?:imum)?|极限|绝对最大)\s*[:：]?\s*(\d+(?:\.\d+)?)\s*V/i);
+  if (absSingleMatch) {
+    return { kind: 'absoluteMaximum', max: Number(absSingleMatch[1]), source };
+  }
+
+  // Operating range e.g. "2.0V~3.6V" or "-0.3V to 5.5V"
+  const rangeMatch = trimmed.match(/(-?\d+(?:\.\d+)?)\s*V?\s*(?:~|to|–|—|(?<=\d)\s*-\s*(?=-?\d))\s*(-?\d+(?:\.\d+)?)\s*V/i);
   if (rangeMatch) {
     const min = Number(rangeMatch[1]);
     const max = Number(rangeMatch[2]);
     if (Number.isFinite(min) && Number.isFinite(max) && max >= min) {
-      return { kind: 'operatingRange', min, max };
+      return { kind: 'operatingRange', min, max, source };
     }
   }
-  // Multi-rail discrete list e.g. "3.3V；5V" or "3.3V/5V" — never expand into a continuous envelope
-  if (/[;；/,،]/.test(rangeStr)) {
-    const nums = Array.from(rangeStr.matchAll(/(\d+(?:\.\d+)?)\s*V/gi))
+
+  // Multi-rail discrete list e.g. "3.3V；5V" or "3.3V/5V" — never expand into envelope, no invented tolerance
+  if (/[;；/,،]/.test(trimmed)) {
+    const nums = Array.from(trimmed.matchAll(/(-?\d+(?:\.\d+)?)\s*V/gi))
       .map((m) => Number(m[1]))
       .filter((v) => Number.isFinite(v));
     if (nums.length >= 2) {
-      return { kind: 'discreteRails', rails: Array.from(new Set(nums)).sort((a, b) => a - b), toleranceRatio: 0.1 };
+      return {
+        kind: 'discreteRails',
+        values: Array.from(new Set(nums)).sort((a, b) => a - b),
+        source,
+      };
     }
   }
-  // Single voltage rating e.g. "15V" on LDOs — treat as upper bound only, do not infer min=0
-  const singleMatch = rangeStr.trim().match(/^(\d+(?:\.\d+)?)\s*V$/i);
-  if (singleMatch) {
-    return { kind: 'maxOnly', max: Number(singleMatch[1]) };
-  }
-  return { kind: 'unknown' };
+
+  // Single raw voltage string (e.g. "15V") without semantic qualifier -> unknown (do NOT infer 0..max)
+  return { kind: 'unknown', raw: trimmed };
 }
 
 export function parseSupplyRange(rangeStr?: string): { min: number; max: number } | null {
   const spec = parseSupplySpec(rangeStr);
   if (spec.kind === 'operatingRange') return { min: spec.min, max: spec.max };
-  if (spec.kind === 'maxOnly') return { min: 0, max: spec.max };
   return null;
+}
+
+/**
+ * NXP UM10204 §7.1 I2C-bus pull-up resistor sizing calculator:
+ *   Rp_min = (Vpullup - VOLmax) / IOL
+ *   Rp_max = tr / (0.8473 * Cb)
+ * Never falls back to 3.3V when parameters are missing; detects lower/upper bound conflicts.
+ */
+export function computeI2cPullupBounds(params: {
+  vPullup?: number;
+  mode?: 'standard' | 'fast' | 'fast-plus';
+  cbPf?: number;
+  volMaxV?: number;
+  iolMa?: number;
+}): {
+  status: 'OK' | 'INCOMPLETE_PARAMS' | 'CONFLICT';
+  rpMinOhm?: number;
+  rpMaxOhm?: number;
+  sourceRef: string;
+} {
+  const sourceRef = 'NXP UM10204 I2C-bus specification §7.1 Pull-up resistor sizing';
+  if (
+    params.vPullup === undefined ||
+    !Number.isFinite(params.vPullup) ||
+    params.vPullup <= 0 ||
+    !params.mode ||
+    params.cbPf === undefined ||
+    !Number.isFinite(params.cbPf) ||
+    params.cbPf <= 0
+  ) {
+    return { status: 'INCOMPLETE_PARAMS', sourceRef };
+  }
+
+  const volMax = params.volMaxV ?? (params.vPullup > 2.0 ? 0.4 : 0.2 * params.vPullup);
+  const iolA = (params.iolMa ?? (params.mode === 'fast-plus' ? 20 : 3)) / 1000;
+  const trSec =
+    params.mode === 'standard'
+      ? 1000e-9
+      : params.mode === 'fast'
+        ? 300e-9
+        : 120e-9;
+  const cbFarad = params.cbPf * 1e-12;
+
+  const rpMinOhm = (params.vPullup - volMax) / iolA;
+  const rpMaxOhm = trSec / (0.8473 * cbFarad);
+
+  if (rpMinOhm > rpMaxOhm) {
+    return { status: 'CONFLICT', rpMinOhm, rpMaxOhm, sourceRef };
+  }
+  return { status: 'OK', rpMinOhm, rpMaxOhm, sourceRef };
+}
+
+/**
+ * Simple DC series current-limiting resistor model for an indicator LED:
+ *   R = (Vdrive - Vf_mid) / I_target
+ * Refuses calculation when Vdrive, Vf range, or target current is unknown.
+ */
+export function computeLedSeriesResistor(params: {
+  vDrive?: number;
+  vfMin?: number;
+  vfMax?: number;
+  targetCurrentMa?: number;
+}): {
+  status: 'OK' | 'INCOMPLETE_PARAMS' | 'INVALID_HEADROOM';
+  nominalOhm?: number;
+  powerMw?: number;
+} {
+  if (
+    params.vDrive === undefined ||
+    params.vfMin === undefined ||
+    params.vfMax === undefined ||
+    params.targetCurrentMa === undefined ||
+    params.targetCurrentMa <= 0
+  ) {
+    return { status: 'INCOMPLETE_PARAMS' };
+  }
+  const vfMid = (params.vfMin + params.vfMax) / 2;
+  if (params.vDrive <= params.vfMax) {
+    return { status: 'INVALID_HEADROOM' };
+  }
+  const iA = params.targetCurrentMa / 1000;
+  const nominalOhm = (params.vDrive - vfMid) / iA;
+  const powerMw = (params.vDrive - params.vfMin) * params.targetCurrentMa;
+  return { status: 'OK', nominalOhm, powerMw };
+}
+
+export type UsbCRole = 'sink' | 'source' | 'drp' | 'controller_managed' | 'unknown';
+
+export function inferUsbCRole(usbComp: ProjectComponent, snapshot: ProjectSnapshot): UsbCRole {
+  const labelText = `${usbComp.designator} ${usbComp.partNumber} ${usbComp.displayName} ${usbComp.description ?? ''}`;
+  if (/\b(source|dfp|host)\b/i.test(labelText)) return 'source';
+  if (/\bdrp\b/i.test(labelText)) return 'drp';
+
+  const ccPins = usbComp.pins.filter((p) => /^cc[12]$/i.test(p.name));
+  const connectedCcNets = ccPins.map((p) => p.net).filter(Boolean);
+
+  // Check if CC pins connect to a dedicated PD / Type-C controller IC or pull-up rail
+  if (connectedCcNets.length > 0) {
+    for (const netName of connectedCcNets) {
+      for (const other of snapshot.components) {
+        if (other === usbComp) continue;
+        const onThisNet = other.pins.some((p) => p.net === netName);
+        if (!onThisNet) continue;
+        if (/(fusb302|ch224|ip2721|tusb320|husb238|ucpd|stusb)/i.test(other.partNumber)) {
+          return 'controller_managed';
+        }
+        if (isResistor(other)) {
+          const otherEnd = other.pins.find((p) => p.net && p.net !== netName)?.net;
+          if (otherEnd && parseVoltageFromNetName(otherEnd) !== null) {
+            return 'source';
+          }
+          if (otherEnd && /^(gnd|vss|pgnd|agnd)$/i.test(otherEnd)) {
+            return 'sink';
+          }
+        }
+      }
+    }
+  }
+
+  // If VBUS is named as standard 5V/VBUS input rail feeding downstream circuit -> sink receptor
+  const vbusPin = usbComp.pins.find((p) => /^vbus$/i.test(p.name) && p.net);
+  if (vbusPin && /^(?:\+)?(VBUS|USB_5V|5V)$/i.test(vbusPin.net.trim())) {
+    return 'sink';
+  }
+
+  return 'unknown';
 }
 
 function extractCapacitorRatedVoltage(c: ProjectComponent): number | null {
@@ -103,7 +255,21 @@ function extractCapacitorRatedVoltage(c: ProjectComponent): number | null {
 }
 
 function isCapacitor(c: ProjectComponent): boolean {
-  return /^c(\d+|\?)$/i.test(c.designator) || /cap|mlcc|电容/i.test(`${c.partNumber} ${c.displayName}`);
+  if (/^(cn|conn|crystal)/i.test(c.designator)) return false;
+  return (
+    /^c(\d+|\?|_[a-z0-9_]+)$/i.test(c.designator) ||
+    /cap|mlcc|tantalum|electrolytic|\d+(?:\.\d+)?\s*(?:pf|nf|uf|µf)|电容|钽/i.test(
+      `${c.partNumber} ${c.displayName} ${c.value ?? ''}`,
+    )
+  );
+}
+
+function isPolarizedCapacitor(c: ProjectComponent): boolean {
+  if (!isCapacitor(c)) return false;
+  if (/tantalum|electrolytic|polar|钽|电解/i.test(`${c.partNumber} ${c.displayName} ${c.description ?? ''}`)) {
+    return true;
+  }
+  return c.pins.some((p) => p.name === '+' || /^anode$/i.test(p.name));
 }
 
 function isResistor(c: ProjectComponent): boolean {
@@ -116,7 +282,7 @@ function isLed(c: ProjectComponent): boolean {
 
 function isIcOrActive(c: ProjectComponent): boolean {
   return (
-    /^u(\d+|\?)$/i.test(c.designator) ||
+    /^u(\d+|\?|[a-z0-9_]+)$/i.test(c.designator) ||
     (c.pins.length >= 5 && !/type[-_ ]?c|usb|conn|header|sw/i.test(`${c.designator} ${c.partNumber}`))
   );
 }
@@ -126,7 +292,7 @@ function formatCompLabel(c: ProjectComponent): string {
 }
 
 /**
- * Layer 1 deterministic engineering rule engine (10 core rule families).
+ * Layer 1 deterministic engineering rule engine.
  * Uses Unique ID indexing to prevent unannotated designator collisions.
  */
 export function runDeterministicAudit(snapshot: ProjectSnapshot): AuditFinding[] {
@@ -145,90 +311,133 @@ export function runDeterministicAudit(snapshot: ProjectSnapshot): AuditFinding[]
     }
   });
 
-  // Rule 1: PROTO-USBC-CC-PULLDOWN
+  // Rule 1: PROTO-USBC-CC-PULLDOWN (role-aware; V0.6.1 advice-only, never modifies wrong/unknown role)
   for (const c of snapshot.components) {
     if (!/type[-_ ]?c|usbc/i.test(`${c.designator} ${c.partNumber}`)) continue;
+    const role = inferUsbCRole(c, snapshot);
+    if (role === 'controller_managed' || role === 'source') continue;
+
     const ccPins = c.pins.filter((p) => /^cc[12]$/i.test(p.name));
     const unconnectedCc = ccPins.filter((p) => !p.net);
     if (ccPins.length > 0 && unconnectedCc.length > 0) {
+      const isKnownSink = role === 'sink';
       findings.push({
         ruleId: 'PROTO-USBC-CC-PULLDOWN',
         category: 'protocol',
-        severity: 'high',
-        title: 'Type-C CC 引脚未连接 5.1kΩ 下拉电阻',
+        severity: isKnownSink ? 'high' : 'medium',
+        title: isKnownSink
+          ? 'Type-C 受电端 (Sink) CC 引脚未连接 5.1kΩ 下拉电阻'
+          : 'Type-C CC 引脚悬空且端口角色待确认（需人工复核 Sink/Source/DRP）',
         designators: [formatCompLabel(c)],
         nets: unconnectedCc.map((p) => `${formatCompLabel(c)}.${p.name}`),
-        evidence: `检测到 Type-C 器件 ${formatCompLabel(c)} 的 ${unconnectedCc.map((p) => p.name).join(', ')} 引脚悬空，使用 C-to-C 线缆时将无法触发 5V 供电。`,
-        suggestion: '在 CC1 与 CC2 引脚各自独立串联一颗 5.1kΩ 电阻到 GND（禁止共用单颗电阻）。',
-        autoFixable: true,
+        evidence: isKnownSink
+          ? `检测到 Type-C 受电端口 ${formatCompLabel(c)} 的 ${unconnectedCc.map((p) => p.name).join(', ')} 引脚悬空，C-to-C 线缆供电时无法触发上游 5V 输出。`
+          : `检测到 Type-C 连接器 ${formatCompLabel(c)} 的 ${unconnectedCc.map((p) => p.name).join(', ')} 悬空，但端口角色（Sink/Source/DRP）未能从网络拓扑唯一确认。`,
+        suggestion: isKnownSink
+          ? '若确认为纯 5V 受电端 (Sink/UFP)，请在 CC1 与 CC2 各自独立串联 5.1kΩ (Rd) 电阻至 GND（禁止两脚共用单颗电阻）。'
+          : '请先人工确认端口角色：Sink 接独立 5.1kΩ 下拉至 GND；Source/DRP 请接入对应 Rp 或 PD/CC 协议控制器。',
+        autoFixable: false,
+        reviewStatus: isKnownSink ? 'CONFIRMED' : 'REVIEW_REQUIRED',
       });
     }
   }
 
-  // Rule 2: ELEC-POWER-VOLTAGE-RANGE (explicit operatingRange / discreteRails / maxOnly semantics)
+  // Rule 2: ELEC-POWER-VOLTAGE-RANGE (independent operatingRange, discreteRails, and absoluteMaximum checks)
   for (const c of snapshot.components) {
-    const spec = parseSupplySpec(c.supplyVoltage);
-    if (spec.kind === 'unknown') continue;
+    const dsProfile = matchDatasheetProfile(c);
+    const parsedAttr = parseSupplySpec(c.supplyVoltage, 'component_attribute');
+    const dsVc = dsProfile?.voltageConstraints;
+
+    const opRange =
+      parsedAttr.kind === 'operatingRange'
+        ? parsedAttr
+        : dsVc?.operatingRange
+          ? { kind: 'operatingRange' as const, ...dsVc.operatingRange }
+          : null;
+
+    const discRails =
+      parsedAttr.kind === 'discreteRails'
+        ? parsedAttr
+        : dsVc?.discreteRails
+          ? { kind: 'discreteRails' as const, ...dsVc.discreteRails }
+          : null;
+
+    const absMax =
+      parsedAttr.kind === 'absoluteMaximum'
+        ? parsedAttr
+        : dsVc?.absoluteMaximum
+          ? { kind: 'absoluteMaximum' as const, ...dsVc.absoluteMaximum }
+          : null;
+
     for (const p of c.pins) {
       if (!p.net || !POSITIVE_POWER_PIN_RE.test(p.name)) continue;
       const netV = parseVoltageFromNetName(p.net);
       if (netV === null) continue;
       const label = formatCompLabel(c);
 
-      if (spec.kind === 'operatingRange') {
-        if (netV > spec.max) {
+      // Check absolute maximum independently first if exceeded
+      if (absMax && (netV > absMax.max || (absMax.min !== undefined && netV < absMax.min))) {
+        findings.push({
+          ruleId: 'ELEC-POWER-VOLTAGE-RANGE',
+          category: 'electrical',
+          severity: 'critical',
+          title: '器件供电电压超过绝对最大额定值（Absolute Maximum 击穿烧毁风险）',
+          designators: [label],
+          nets: [p.net],
+          evidence: `[${absMax.source}] 器件 ${label} 绝对最大耐压上限为 ${absMax.max}V，但其电源引脚 ${p.name} 接入了 ${p.net} (${netV}V)。`,
+          suggestion: `必须将供电电压降至推荐工作范围内（绝对最大上限 ${absMax.max}V 并非可长期工作的推荐范围）。`,
+          autoFixable: false,
+          reviewStatus: 'CONFIRMED',
+        });
+        continue;
+      }
+
+      if (opRange) {
+        if (netV > opRange.max) {
           findings.push({
             ruleId: 'ELEC-POWER-VOLTAGE-RANGE',
             category: 'electrical',
             severity: 'critical',
-            title: '器件供电电压超过规格书上限（过压烧毁风险）',
+            title: '器件供电电压超过推荐工作范围上限（过压风险）',
             designators: [label],
             nets: [p.net],
-            evidence: `器件 ${label} 标称供电范围为 ${c.supplyVoltage}，但其电源引脚 ${p.name} 接入了 ${p.net} (${netV}V)，超过最大额定电压 ${spec.max}V。`,
-            suggestion: `请改接至 ${spec.min}V~${spec.max}V 范围内的电源轨，或在前端增加降压 LDO/DC-DC。`,
+            evidence: `[${opRange.source}] 器件 ${label} 推荐工作电压为 ${opRange.min}V~${opRange.max}V，但其电源引脚 ${p.name} 接入了 ${p.net} (${netV}V)。`,
+            suggestion: `请改接至 ${opRange.min}V~${opRange.max}V 推荐范围内的电源轨，或在前端增加降压稳压器。`,
             autoFixable: false,
+            reviewStatus: 'CONFIRMED',
           });
-        } else if (netV < spec.min) {
+        } else if (netV < opRange.min) {
           findings.push({
             ruleId: 'ELEC-POWER-VOLTAGE-RANGE',
             category: 'electrical',
             severity: 'high',
-            title: '器件供电电压低于规格书下限（欠压无法工作风险）',
+            title: '器件供电电压低于推荐工作范围下限（欠压异常风险）',
             designators: [label],
             nets: [p.net],
-            evidence: `器件 ${label} 标称供电范围为 ${c.supplyVoltage}，但其电源引脚 ${p.name} 接入了 ${p.net} (${netV}V)，低于最小工作电压 ${spec.min}V。`,
-            suggestion: `请将供电改至 >= ${spec.min}V 的电源轨，或更换低压版本型号。`,
+            evidence: `[${opRange.source}] 器件 ${label} 推荐工作电压为 ${opRange.min}V~${opRange.max}V，但其电源引脚 ${p.name} 接入了 ${p.net} (${netV}V)，低于最小工作电压 ${opRange.min}V。`,
+            suggestion: `请将供电改至 ${opRange.min}V~${opRange.max}V 范围内的电源轨，或更换宽压型号。`,
             autoFixable: false,
+            reviewStatus: 'CONFIRMED',
           });
         }
-      } else if (spec.kind === 'discreteRails') {
-        const matchesRail = spec.rails.some((r) => Math.abs(netV - r) <= r * spec.toleranceRatio);
+      } else if (discRails) {
+        const matchesRail = discRails.values.some((r) => {
+          const tol = discRails.toleranceByRail?.[r] ?? 1e-6;
+          return Math.abs(netV - r) <= tol;
+        });
         if (!matchesRail) {
-          const maxRail = Math.max(...spec.rails);
+          const maxRail = Math.max(...discRails.values);
           findings.push({
             ruleId: 'ELEC-POWER-VOLTAGE-RANGE',
             category: 'electrical',
-            severity: netV > maxRail * (1 + spec.toleranceRatio) ? 'critical' : 'high',
+            severity: netV > maxRail ? 'critical' : 'high',
             title: '器件供电电压不在离散允许档位内',
             designators: [label],
             nets: [p.net],
-            evidence: `器件 ${label} 仅支持离散供电档位 ${spec.rails.map((r) => `${r}V`).join(' / ')}（±${Math.round(spec.toleranceRatio * 100)}%），但其电源引脚 ${p.name} 接入了 ${p.net} (${netV}V)。`,
-            suggestion: `请改接至规格书允许的离散电源档位（${spec.rails.map((r) => `${r}V`).join(' 或 ')}）。`,
+            evidence: `[${discRails.source}] 器件 ${label} 仅支持离散供电档位 ${discRails.values.map((r) => `${r}V`).join(' / ')}，但其电源引脚 ${p.name} 接入了 ${p.net} (${netV}V)。`,
+            suggestion: `请改接至规格书允许的离散电源档位（${discRails.values.map((r) => `${r}V`).join(' 或 ')}），切勿取档位包络中间值。`,
             autoFixable: false,
-          });
-        }
-      } else if (spec.kind === 'maxOnly') {
-        if (netV > spec.max) {
-          findings.push({
-            ruleId: 'ELEC-POWER-VOLTAGE-RANGE',
-            category: 'electrical',
-            severity: 'critical',
-            title: '器件供电电压超过最大额定上限（过压烧毁风险）',
-            designators: [label],
-            nets: [p.net],
-            evidence: `器件 ${label} 标称最大电压为 ${spec.max}V，但其电源引脚 ${p.name} 接入了 ${p.net} (${netV}V)。`,
-            suggestion: `请将输入电压降至 <= ${spec.max}V（并核对规格书最小工作电压要求）。`,
-            autoFixable: false,
+            reviewStatus: 'CONFIRMED',
           });
         }
       }
@@ -281,60 +490,104 @@ export function runDeterministicAudit(snapshot: ProjectSnapshot): AuditFinding[]
     }
   }
 
-  // Rule 4: DERATE-CAP-VOLTAGE (uses differential voltage across capacitor terminals when both potentials are known)
+  // Rule 4: DERATE-CAP-VOLTAGE + Polarity + Unknown potential review
   for (const c of snapshot.components) {
     if (!isCapacitor(c)) continue;
+    const label = formatCompLabel(c);
+
+    // Polarized reverse-bias check
+    if (isPolarizedCapacitor(c) && c.pins.length >= 2) {
+      const posPin = c.pins.find((p) => p.name === '+' || /^(a|anode|pos|1)$/i.test(p.name));
+      const negPin = c.pins.find((p) => p !== posPin && (p.name === '-' || /^(c|cathode|neg|2)$/i.test(p.name)));
+      if (posPin?.net && negPin?.net) {
+        const vPos = parsePotentialFromNetName(posPin.net);
+        const vNeg = parsePotentialFromNetName(negPin.net);
+        if (vPos !== null && vNeg !== null && vPos < vNeg) {
+          findings.push({
+            ruleId: 'ELEC-CAP-POLARITY-REVERSED',
+            category: 'electrical',
+            severity: 'critical',
+            title: '极性电容正负极反接（反向偏置击穿/起火风险）',
+            designators: [label],
+            nets: [posPin.net, negPin.net],
+            evidence: `极性电容 ${label} 正极接入 ${posPin.net}(${vPos}V)，负极接入 ${negPin.net}(${vNeg}V)，承受反向电压 ${(vNeg - vPos).toFixed(1)}V。`,
+            suggestion: '立即调换极性电容正负极连接，或改用无极性 MLCC 陶瓷电容。',
+            autoFixable: false,
+            reviewStatus: 'CONFIRMED',
+          });
+        }
+      }
+    }
+
     const ratedV = extractCapacitorRatedVoltage(c);
     if (ratedV === null) continue;
 
-    const pinPotentials: Array<{ net: string; v: number }> = [];
-    for (const p of c.pins) {
-      if (!p.net) continue;
-      const pot = parsePotentialFromNetName(p.net);
-      if (pot !== null) pinPotentials.push({ net: p.net, v: pot });
-    }
-    if (pinPotentials.length === 0) continue;
+    const connectedPins = c.pins.filter((p) => Boolean(p.net));
+    if (connectedPins.length === 0) continue;
 
-    let appliedV = 0;
-    let citedNets: string[] = [];
-    if (pinPotentials.length >= 2) {
-      let bestA = pinPotentials[0];
-      let bestB = pinPotentials[1];
+    const knownPotentials: Array<{ net: string; v: number }> = [];
+    const unknownNets: string[] = [];
+    for (const p of connectedPins) {
+      const pot = parsePotentialFromNetName(p.net);
+      if (pot !== null) {
+        knownPotentials.push({ net: p.net, v: pot });
+      } else {
+        unknownNets.push(p.net);
+      }
+    }
+
+    if (knownPotentials.length >= 2) {
+      let bestA = knownPotentials[0];
+      let bestB = knownPotentials[1];
       let maxDiff = 0;
-      for (let i = 0; i < pinPotentials.length; i++) {
-        for (let j = i + 1; j < pinPotentials.length; j++) {
-          const diff = Math.abs(pinPotentials[i].v - pinPotentials[j].v);
+      for (let i = 0; i < knownPotentials.length; i++) {
+        for (let j = i + 1; j < knownPotentials.length; j++) {
+          const diff = Math.abs(knownPotentials[i].v - knownPotentials[j].v);
           if (diff >= maxDiff) {
             maxDiff = diff;
-            bestA = pinPotentials[i];
-            bestB = pinPotentials[j];
+            bestA = knownPotentials[i];
+            bestB = knownPotentials[j];
           }
         }
       }
-      appliedV = Number(maxDiff.toFixed(2));
-      citedNets = Array.from(new Set([bestA.net, bestB.net]));
-    } else {
-      appliedV = Math.abs(pinPotentials[0].v);
-      citedNets = [pinPotentials[0].net];
-    }
-
-    if (appliedV > 0 && ratedV < appliedV * 1.5) {
-      const label = formatCompLabel(c);
-      findings.push({
-        ruleId: 'DERATE-CAP-VOLTAGE',
-        category: 'derating',
-        severity: ratedV <= appliedV ? 'critical' : 'high',
-        title: '电容耐压裕量不足（DC-Bias 容值衰减或击穿风险）',
-        designators: [label],
-        nets: citedNets,
-        evidence: `电容 ${label} 标称耐压 ${ratedV}V，两端承受电势差 ${appliedV}V（${citedNets.join(' ↔ ')}），低于 1.5x 工程降额要求（需 >= ${(appliedV * 1.5).toFixed(1)}V）。`,
-        suggestion: `建议更换为耐压 >= ${Math.ceil(appliedV * 2)}V 的 X5R/X7R MLCC 电容。`,
-        autoFixable: false,
-      });
+      const appliedV = Number(maxDiff.toFixed(2));
+      const citedNets = Array.from(new Set([bestA.net, bestB.net]));
+      if (appliedV > 0 && ratedV < appliedV * 1.5) {
+        findings.push({
+          ruleId: 'DERATE-CAP-VOLTAGE',
+          category: 'derating',
+          severity: ratedV <= appliedV ? 'critical' : 'high',
+          title: '电容耐压裕量不足（DC-Bias 容值衰减或击穿风险）',
+          designators: [label],
+          nets: citedNets,
+          evidence: `电容 ${label} 标称耐压 ${ratedV}V，两端实际电势差 ${appliedV}V（${citedNets.join(' ↔ ')}），低于 1.5x 工程降额要求（需 >= ${(appliedV * 1.5).toFixed(1)}V）。`,
+          suggestion: `建议结合纹波与瞬态尖峰更换为耐压 >= ${Math.ceil(appliedV * 2)}V 的 X5R/X7R 电容。`,
+          autoFixable: false,
+          reviewStatus: 'CONFIRMED',
+        });
+      }
+    } else if (knownPotentials.length === 1 && unknownNets.length > 0) {
+      // One terminal on a known power rail, the other on an unknown non-GND node (e.g. bootstrap/SW node):
+      // never silently assume 0V on the unknown side!
+      const known = knownPotentials[0];
+      if (Math.abs(known.v) > 0) {
+        findings.push({
+          ruleId: 'DERATE-CAP-UNKNOWN-POTENTIAL',
+          category: 'derating',
+          severity: 'medium',
+          title: '电容一端电势未知，无法自动判定压差降额（需人工复核）',
+          designators: [label],
+          nets: [known.net, ...unknownNets],
+          evidence: `电容 ${label}（耐压 ${ratedV}V）一端接 ${known.net}(${known.v}V)，另一端接未知电位网络 ${unknownNets.join(', ')}（如自举/开关/偏置节点），不能默认对地计算压差。`,
+          suggestion: '请结合拓扑人工复核该电容两端最大稳态与瞬态压差是否满足 >=1.5x 降额。',
+          autoFixable: false,
+          reviewStatus: 'REVIEW_REQUIRED',
+        });
+      }
     }
   }
 
-  // Rule 5: ELEC-LED-CURRENT-LIMIT
+  // Rule 5: ELEC-LED-CURRENT-LIMIT (advice-only, autoFixable=false)
   for (const c of snapshot.components) {
     if (!isLed(c)) continue;
     const connectedNets = c.pins.map((p) => p.net).filter(Boolean);
@@ -346,25 +599,30 @@ export function runDeterministicAudit(snapshot: ProjectSnapshot): AuditFinding[]
         ruleId: 'ELEC-LED-CURRENT-LIMIT',
         category: 'electrical',
         severity: 'high',
-        title: 'LED 两端直连电源与地（缺少限流电阻）',
+        title: 'LED 两端直连电源与地（缺少串联限流电阻）',
         designators: [label],
         nets: connectedNets,
         evidence: `检测到 LED ${label} 引脚直接接入了 ${connectedNets.join(' 与 ')}，回路中未串联限流电阻。`,
-        suggestion: '请在 LED 支路串联合适阻值的限流电阻（如 5V 供电常见 330Ω~1kΩ，3.3V 常见 220Ω~470Ω）。',
-        autoFixable: true,
+        suggestion: '请确认 LED 正向压降 Vf、目标电流 I 与电阻功耗后，按简化直流模型 R=(Vdrive-Vf)/I 串联合适限流电阻。',
+        autoFixable: false,
       });
     }
   }
 
-  // Rule 6: PROTO-I2C-MISSING-PULLUP
+  // Rule 6: PROTO-I2C-MISSING-PULLUP (verifies pull-up rail & bus domain; advice-only, autoFixable=false)
   for (const net of snapshot.nets) {
     if (!/(^|_)(sda|scl|i2c_sda|i2c_scl)($|_|\d)/i.test(net.name)) continue;
     const compsOnNet = netToComponents.get(net.name) ?? [];
-    const hasPullUp = compsOnNet.some((c) => {
+    const pullUpResistors = compsOnNet.filter((c) => {
       if (!isResistor(c)) return false;
-      return c.pins.some((p) => p.net && p.net !== net.name && parseVoltageFromNetName(p.net) !== null);
+      const connectedToSignal = c.pins.some((p) => p.net === net.name);
+      const connectedToPositiveRail = c.pins.some(
+        (p) => p.net && p.net !== net.name && parseVoltageFromNetName(p.net) !== null,
+      );
+      return connectedToSignal && connectedToPositiveRail;
     });
-    if (!hasPullUp) {
+
+    if (pullUpResistors.length === 0) {
       findings.push({
         ruleId: 'PROTO-I2C-MISSING-PULLUP',
         category: 'protocol',
@@ -372,29 +630,55 @@ export function runDeterministicAudit(snapshot: ProjectSnapshot): AuditFinding[]
         title: 'I2C 总线网络未检测到上拉电阻',
         designators: net.pins.map((p) => p.designator),
         nets: [net.name],
-        evidence: `检测到 I2C 信号网络 ${net.name}，但未发现连接到正电源轨的上拉电阻（开漏总线无上拉将无法拉高通信）。`,
-        suggestion: '在 SDA / SCL 网络分别增加 2.2kΩ~4.7kΩ 上拉电阻至对应 I/O 电压轨。',
-        autoFixable: true,
+        evidence: `检测到 I2C 信号网络 ${net.name}，但未发现两端分别连接该信号与合法 I/O 正电源轨的上拉电阻。`,
+        suggestion: '请确认总线 I/O 电压域、速率模式与总线电容 Cb 后，按 NXP UM10204 公式 Rp_min=(Vpullup-VOLmax)/IOL、Rp_max=tr/(0.8473*Cb) 选型上拉电阻（未知电源域切勿盲目接 3.3V）。',
+        autoFixable: false,
+        reviewStatus: 'REVIEW_REQUIRED',
       });
     }
   }
 
-  // Rule 7: ELEC-IC-UNCONNECTED-POWER
+  // Rule 7: ELEC-IC-UNCONNECTED-POWER + Explicit EP/Thermal Pad Datasheet Review
   for (const c of snapshot.components) {
     if (!isIcOrActive(c)) continue;
-    const floatingPowerPins = c.pins.filter((p) => POWER_PIN_RE.test(p.name) && !p.net);
-    if (floatingPowerPins.length > 0) {
-      const label = formatCompLabel(c);
+    const label = formatCompLabel(c);
+    const dsProfile = matchDatasheetProfile(c);
+
+    const floatingCorePower = c.pins.filter((p) => CORE_POWER_PIN_RE.test(p.name) && !p.net);
+    const floatingEpPins = c.pins.filter((p) => EXPOSED_PAD_PIN_RE.test(p.name) && !p.net);
+
+    // If datasheet explicitly mandates EP -> GND (e.g. TP4056), include in unconnected power error
+    const mandatedEpFloating = dsProfile?.epConnection === 'GND' ? floatingEpPins : [];
+    const unknownEpFloating = dsProfile?.epConnection === undefined ? floatingEpPins : [];
+
+    const confirmedFloating = [...floatingCorePower, ...mandatedEpFloating];
+    if (confirmedFloating.length > 0) {
       findings.push({
         ruleId: 'ELEC-IC-UNCONNECTED-POWER',
         category: 'electrical',
         severity: 'critical',
-        title: '芯片供电或接地引脚悬空未连接',
+        title: '芯片供电/接地或受控手册规定的散热焊盘悬空未连接',
         designators: [label],
-        nets: floatingPowerPins.map((p) => `${label}.${p.name}(#${p.number})`),
-        evidence: `器件 ${label} 的关键电源/地引脚 ${floatingPowerPins.map((p) => `${p.name}(#${p.number})`).join(', ')} 尚未接入任何网络。`,
-        suggestion: '请将所有 VCC/VDD 与 GND 引脚正确连接至对应电源/地网络并就近放置 100nF 去耦电容。',
+        nets: confirmedFloating.map((p) => `${label}.${p.name}(#${p.number})`),
+        evidence: `器件 ${label} 的关键电源/地引脚 ${confirmedFloating.map((p) => `${p.name}(#${p.number})`).join(', ')} 尚未接入网络${mandatedEpFloating.length > 0 && dsProfile?.epSectionRef ? `（依据 ${dsProfile.epSectionRef}）` : ''}。`,
+        suggestion: '请按芯片规格书将 VCC/VDD、GND 及明确要求接地的散热焊盘连接至对应网络，并就近配置去耦电容。',
         autoFixable: false,
+        reviewStatus: 'CONFIRMED',
+      });
+    }
+
+    if (unknownEpFloating.length > 0) {
+      findings.push({
+        ruleId: 'ELEC-EP-CONNECTION-REVIEW',
+        category: 'electrical',
+        severity: 'medium',
+        title: '芯片底部散热焊盘 (EP/PAD) 悬空，需按封装规格书确认电位（严禁默认接地）',
+        designators: [label],
+        nets: unknownEpFloating.map((p) => `${label}.${p.name}(#${p.number})`),
+        evidence: `器件 ${label}(${c.partNumber}) 的散热焊盘 ${unknownEpFloating.map((p) => `${p.name}(#${p.number})`).join(', ')} 未连接，且当前受控资料库未收录该型号 EP 电位规定（部分负压/高压/运放/转换器芯片 EP 须接 VEE/VIN 或浮空）。`,
+        suggestion: '请查阅该具体型号与封装后缀的原厂 Datasheet，确认 Exposed Pad 应接 GND、特定电源轨还是保持电气浮空，切勿盲目接地。',
+        autoFixable: false,
+        reviewStatus: 'REVIEW_REQUIRED',
       });
     }
   }
@@ -415,7 +699,7 @@ export function runDeterministicAudit(snapshot: ProjectSnapshot): AuditFinding[]
     });
   }
 
-  // Rule 9: DFM-UNANNOTATED-DESIGNATOR
+  // Rule 9: DFM-UNANNOTATED-DESIGNATOR (the ONLY autoFixable rule in V0.6.1)
   const unannotatedLabels = [
     ...snapshot.components.filter((c) => /\?$/.test(c.designator)).map((c) => formatCompLabel(c)),
     ...(snapshot.unannotatedFromSource ?? []),
@@ -430,12 +714,12 @@ export function runDeterministicAudit(snapshot: ProjectSnapshot): AuditFinding[]
       designators: unannotatedLabels,
       nets: [],
       evidence: `共有 ${unannotatedLabels.length || '若干'} 个器件尚未完成位号自动编号。`,
-      suggestion: '执行原理图自动编号，确保每个器件具有唯一位号后再导出 BOM 与坐标文件。',
+      suggestion: '可通过 OhmWatch 受控审批计划（plan -> approve -> apply）在隔离副本中安全分配唯一位号。',
       autoFixable: true,
     });
   }
 
-  // Rule 10: DFM-JLCPCB-SMT-EXTENDED + Hard SCH/PCB DRC violations
+  // Rule 10: DFM-JLCPCB-SMT-EXTENDED + Hard SCH/PCB DRC violations (PCB advice-only)
   const extendedParts = snapshot.components.filter(
     (c) => /extended/i.test(c.partClass ?? '') && (isResistor(c) || isCapacitor(c)),
   );
@@ -490,8 +774,8 @@ export function runDeterministicAudit(snapshot: ProjectSnapshot): AuditFinding[]
           return `${i.errorType}[${i.ruleName}] ${pair}${pos}`.trim();
         })
         .join(' | '),
-      suggestion: '请逐项核查 PCB 安全间距、线宽、过孔孔环及板边距离是否满足嘉立创制板工艺红线。',
-      autoFixable: snapshot.pcbDrcItems.some((i) => /safe spacing/i.test(i.errorType)),
+      suggestion: 'V0.6.1 仅提供 PCB 规则审查建议（不自动推挤高速/阻抗/铜皮/走线），请在嘉立创EDA PCB 编辑器中人工调整线距、线宽或板框间距并重新运行完整 DRC。',
+      autoFixable: false,
     });
   }
 

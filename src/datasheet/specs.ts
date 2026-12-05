@@ -21,14 +21,24 @@ export interface LinearRegulatorThermalRule {
   minDropoutV: number;
   maxSafeDropV: number;
   rThetaJaCPerW: number;
+  assumedLoadCurrentA: number;
   sectionRef: string;
+}
+
+export interface DatasheetVoltageConstraints {
+  operatingRange?: { min: number; max: number; source: string };
+  discreteRails?: { values: number[]; toleranceByRail?: Record<number, number>; source: string };
+  absoluteMaximum?: { max: number; min?: number; source: string };
 }
 
 export interface DatasheetConstraintProfile {
   profileId: string;
   partNumberRegex: string;
   lcscIds?: string[];
-  epMustTieGnd?: boolean;
+  /** Explicit EP/thermal pad connection mandated by package datasheet; omit if unknown. */
+  epConnection?: 'GND' | 'VIN' | 'VOUT' | 'FLOAT';
+  epSectionRef?: string;
+  voltageConstraints?: DatasheetVoltageConstraints;
   summary: string;
   pinRules?: PinDatasheetRule[];
   linearRegulator?: LinearRegulatorThermalRule;
@@ -39,8 +49,13 @@ export const BUILTIN_DATASHEET_PROFILES: DatasheetConstraintProfile[] = [
     profileId: 'TP4056-CHARGER',
     partNumberRegex: '^TP4056',
     lcscIds: ['C16581', 'C382139'],
-    epMustTieGnd: true,
-    summary: '1A 线性锂电充电管理：PROG 须接 1.2kΩ~10kΩ 设定充电电流；不用 NTC 时 TEMP 须接 GND；EP 散热焊盘须接 GND。',
+    epConnection: 'GND',
+    epSectionRef: 'TP4056 Datasheet §Package Thermal Pad (ESOP-8 Exposed Pad -> GND)',
+    voltageConstraints: {
+      operatingRange: { min: 4.0, max: 8.0, source: 'TP4056 Datasheet §Electrical Characteristics (VCC 4.0V~8.0V)' },
+      absoluteMaximum: { min: -0.3, max: 8.5, source: 'TP4056 Datasheet §Absolute Maximum Ratings (VCC -0.3V~8.5V)' },
+    },
+    summary: '1A 线性锂电充电管理：PROG 须接 1.2kΩ~10kΩ 设定充电电流；不用 NTC 时 TEMP 须接 GND；ESOP-8 底部散热焊盘 EP 按手册须接 GND。',
     pinRules: [
       {
         pinNameRegex: '^PROG$',
@@ -58,7 +73,11 @@ export const BUILTIN_DATASHEET_PROFILES: DatasheetConstraintProfile[] = [
     profileId: 'NE555-TIMER',
     partNumberRegex: '^(NE555|LM555|SA555|SE555|TLC555)',
     lcscIds: ['C46749'],
-    summary: '555 定时器：VCC 4.5V~16V（双极型），RESET#(Pin 4) 低电平有效（<0.7V 强制复位），不用时严禁悬空须接 VCC。',
+    voltageConstraints: {
+      operatingRange: { min: 4.5, max: 16.0, source: 'TI NE555 Datasheet §6.3 Recommended Operating Conditions (VCC 4.5V~16V)' },
+      absoluteMaximum: { min: -0.3, max: 18.0, source: 'TI NE555 Datasheet §6.1 Absolute Maximum Ratings (VCC 18V)' },
+    },
+    summary: '555 定时器：推荐工作电压 VCC 4.5V~16V（绝对最大 18V），RESET#(Pin 4) 低电平有效（<0.7V 强制复位），不用时严禁悬空须接 VCC。',
     pinRules: [
       {
         pinNameRegex: '^RESET#?$',
@@ -76,7 +95,11 @@ export const BUILTIN_DATASHEET_PROFILES: DatasheetConstraintProfile[] = [
     profileId: 'STM32F1-MCU',
     partNumberRegex: '^STM32F103',
     lcscIds: ['C8734'],
-    summary: 'STM32F103 MCU：VDD/VDDA 2.0V~3.6V（PA0~PA7 等模拟复用脚非 5V 耐受）；BOOT0 严禁悬空，须经 10kΩ 下拉至 GND 以从主闪存启动。',
+    voltageConstraints: {
+      operatingRange: { min: 2.0, max: 3.6, source: 'ST STM32F103x8 Datasheet §5.3.1 General Operating Conditions (VDD 2.0V~3.6V)' },
+      absoluteMaximum: { min: -0.3, max: 4.0, source: 'ST STM32F103x8 Datasheet §5.2 Absolute Maximum Ratings (VDD-VSS 4.0V)' },
+    },
+    summary: 'STM32F103 MCU：推荐 VDD/VDDA 2.0V~3.6V（绝对最大 4.0V）；BOOT0 严禁悬空，须经 10kΩ 下拉至 GND 以从主闪存启动。',
     pinRules: [
       {
         pinNameRegex: '^BOOT0$',
@@ -94,7 +117,15 @@ export const BUILTIN_DATASHEET_PROFILES: DatasheetConstraintProfile[] = [
     profileId: 'CH340-USB-UART',
     partNumberRegex: '^CH340[CGNTEB]?',
     lcscIds: ['C84681', 'C14267'],
-    summary: 'CH340 USB 转串口：5V 供电时 V3 引脚必须外接 100nF 退耦电容至 GND（严禁悬空或误接 5V）；3.3V 供电时 V3 直连 3.3V。',
+    voltageConstraints: {
+      discreteRails: {
+        values: [3.3, 5.0],
+        toleranceByRail: { 3.3: 0.3, 5.0: 0.5 },
+        source: 'WCH CH340 Datasheet §6 Electrical Parameters (3.3V mode: 3.0~3.6V; 5V mode: 4.5~5.5V)',
+      },
+      absoluteMaximum: { min: -0.5, max: 6.5, source: 'WCH CH340 Datasheet §5 Absolute Maximum Ratings (VCC 6.5V)' },
+    },
+    summary: 'CH340 USB 转串口：离散支持 5V 或 3.3V 模式；5V 供电时 V3 引脚必须外接 100nF 退耦电容至 GND；3.3V 供电时 V3 直连 3.3V。',
     pinRules: [
       {
         pinNameRegex: '^V3$',
@@ -113,13 +144,18 @@ export const BUILTIN_DATASHEET_PROFILES: DatasheetConstraintProfile[] = [
     profileId: 'AMS1117-3V3-LDO',
     partNumberRegex: '^AMS1117[-_]3\\.?3',
     lcscIds: ['C6186'],
-    summary: 'AMS1117-3.3 线性稳压器：最大输入 15V，典型压差 1.1V，SOT-223 热阻 RθJA≈90°C/W，高压差下功耗 Pd=(Vin-3.3)*Iload 极易过热保护。',
+    voltageConstraints: {
+      operatingRange: { min: 4.5, max: 15.0, source: 'AMS1117 Datasheet §Electrical Characteristics (VIN 4.5V~15V for 3.3V out)' },
+      absoluteMaximum: { max: 15.0, source: 'AMS1117 Datasheet §Absolute Maximum Ratings (VIN max 15V)' },
+    },
+    summary: 'AMS1117-3.3 线性稳压器：推荐输入 4.5V~15V（绝对最大 15V），典型压差 1.1V，SOT-223 典型热阻 RθJA≈90°C/W。',
     linearRegulator: {
       vinPinRegex: '^(VIN|IN)$',
       voutNominal: 3.3,
       minDropoutV: 1.1,
       maxSafeDropV: 5.5,
       rThetaJaCPerW: 90,
+      assumedLoadCurrentA: 0.15,
       sectionRef: 'AMS1117 Datasheet §Thermal Considerations (SOT-223 RθJA≈90°C/W)',
     },
   },
@@ -222,19 +258,21 @@ export function runCrossDatasheetChecks(
             autoFixable: false,
           });
         } else if (dropV > lr.maxSafeDropV) {
-          const pdAt150mA = (dropV * 0.15).toFixed(2);
-          const tempRise = Math.round(dropV * 0.15 * lr.rThetaJaCPerW);
+          const iAssumedMa = Math.round(lr.assumedLoadCurrentA * 1000);
+          const pdAssumedW = (dropV * lr.assumedLoadCurrentA).toFixed(2);
+          const tempRiseAssumed = Math.round(dropV * lr.assumedLoadCurrentA * lr.rThetaJaCPerW);
           findings.push({
             ruleId: 'DS-LDO-THERMAL-DISSIPATION',
             category: 'derating',
             severity: 'medium',
-            title: `规格书热降额预警：线性稳压器压差过高（ΔV=${dropV}V）易过温关断`,
+            title: `规格书热降额预警：线性稳压器压差较高（ΔV=${dropV}V）存在热耗散风险`,
             designators: [label],
             nets: [vinPin.net],
-            evidence: `[${lr.sectionRef}] ${label}(${comp.partNumber}) 输入 ${vinV}V、输出 ${lr.voutNominal}V，压差达 ${dropV}V；仅在 150mA 负载下热耗散即达 ${pdAt150mA}W（估算温升 ΔT≈+${tempRise}°C），极易触发芯片过热保护。`,
-            suggestion: '若负载电流 > 80mA，建议改用同步降压 DC-DC 芯片，或在 PCB 上对散热焊盘做大面积铺铜并打散热过孔阵。',
+            evidence: `[${lr.sectionRef}] ${label}(${comp.partNumber}) 输入 ${vinV}V、输出 ${lr.voutNominal}V，压差 ${dropV}V；按简化线性稳压模型 P≈(Vin-Vout)*Iout，假设负载电流 Iout=${iAssumedMa}mA 且典型热阻 RθJA≈${lr.rThetaJaCPerW}°C/W 时，估算功耗约 ${pdAssumedW}W、估算温升约 +${tempRiseAssumed}°C（基于工况假设的理论估算，实际温升取决于真实负载电流与 PCB 敷铜面积）。`,
+            suggestion: '请结合真实负载电流与铜皮散热面积复核温升；若持续电流较大，建议改用同步降压 DC-DC 或增加散热过孔阵。',
             datasheetUrl: comp.datasheetUrl,
             autoFixable: false,
+            reviewStatus: 'REVIEW_REQUIRED',
           });
         }
       }

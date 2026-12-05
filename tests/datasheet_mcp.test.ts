@@ -5,12 +5,29 @@ import { handleMcpRequest } from '../src/mcp/server.ts';
 import { renderScanMarkdown } from '../src/report/markdown.ts';
 import type { ProjectSnapshot } from '../src/collector/lcedaCollector.ts';
 
-test('parseSupplySpec distinguishes operatingRange, discreteRails, maxOnly, and unknown', () => {
-  assert.deepEqual(parseSupplySpec('2V~3.6V'), { kind: 'operatingRange', min: 2, max: 3.6 });
-  assert.deepEqual(parseSupplySpec('3.3V；5V'), { kind: 'discreteRails', rails: [3.3, 5], toleranceRatio: 0.1 });
-  assert.deepEqual(parseSupplySpec('15V'), { kind: 'maxOnly', max: 15 });
-  assert.deepEqual(parseSupplySpec('TBD'), { kind: 'unknown' });
+test('parseSupplySpec distinguishes operatingRange, discreteRails, absoluteMaximum, and unknown', () => {
+  assert.deepEqual(parseSupplySpec('2V~3.6V'), {
+    kind: 'operatingRange',
+    min: 2,
+    max: 3.6,
+    source: 'component_attribute',
+  });
+  assert.deepEqual(parseSupplySpec('3.3V；5V'), {
+    kind: 'discreteRails',
+    values: [3.3, 5],
+    source: 'component_attribute',
+  });
+  // D-02: Single raw voltage without semantic qualifier must be unknown (never infer 0..max)
+  assert.deepEqual(parseSupplySpec('15V'), { kind: 'unknown', raw: '15V' });
+  // D-03: Explicit Abs Max qualifier parses as absoluteMaximum, distinct from operatingRange
+  assert.deepEqual(parseSupplySpec('Abs Max 18V'), {
+    kind: 'absoluteMaximum',
+    max: 18,
+    source: 'component_attribute',
+  });
+  assert.deepEqual(parseSupplySpec('TBD'), { kind: 'unknown', raw: 'TBD' });
   assert.deepEqual(parseSupplyRange('2V~3.6V'), { min: 2, max: 3.6 });
+  assert.equal(parseSupplyRange('15V'), null);
   assert.equal(parseSupplyRange('3.3V；5V'), null);
 
   // Negative rails & GND potential parsing
