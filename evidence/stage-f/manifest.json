@@ -3,7 +3,7 @@
   "gitSha": "eba17319cf8b329b86381daf1135e3181553a108",
   "nodeVersion": "v26.14.0",
   "platform": "win32",
-  "lcedaBinary": "E:/lceda-pro/lceda-pro.exe",
+  "lcedaBinary": "<LCEDA_PRO_BIN>",
   "cases": [
     {
       "caseId": "case1-555-charger",

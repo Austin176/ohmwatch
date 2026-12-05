@@ -3,6 +3,8 @@ dist/
 coverage/
 .env
 .env.local
+.env.*
+!.env.example
 .ohmwatch-tmp/
 .ohmwatch.models.json
 *.log
