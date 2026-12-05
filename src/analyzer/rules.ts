@@ -312,8 +312,10 @@ function isConnectorOrPassive(c: ProjectComponent): boolean {
 }
 
 function isIcOrActive(c: ProjectComponent): boolean {
+  // Standard IC designator prefix (U1, U?, U_LDO1) is always an active IC regardless of "USB" in description (e.g. CH340 USB-UART)
+  if (/^u(\d+|\?|_[a-z0-9_]+)$/i.test(c.designator)) return true;
   if (isConnectorOrPassive(c)) return false;
-  return /^u(\d+|\?|_[a-z0-9_]+)$/i.test(c.designator) || c.pins.length >= 5;
+  return c.pins.length >= 5;
 }
 
 function formatCompLabel(c: ProjectComponent): string {
@@ -490,34 +492,58 @@ export function runDeterministicAudit(
     }
   }
 
-  // Rule 3: ELEC-CROSS-VOLTAGE-DOMAIN (indexed by uniqueId; collects ALL power rails per IC to avoid multi-rail false positives)
+  // Rule 3: ELEC-CROSS-VOLTAGE-DOMAIN (indexed by uniqueId with safe fallback to non-ambiguous designator)
+  // Excludes illegal over-voltage fault rails (exceeding datasheet/attribute operating max) from a component's valid I/O rail set
   const compDomainsByUid = new Map<string, { comp: ProjectComponent; rails: number[] }>();
+  const compDomainsByDes = new Map<string, { comp: ProjectComponent; rails: number[] }>();
   snapshot.components.forEach((c, idx) => {
     if (!isIcOrActive(c)) return;
     const uid = c.uniqueId || `idx_${idx}`;
-    const rails = new Set<number>();
+    const dsProfile = matchDatasheetProfile(c, profiles);
+    const parsedAttr = parseSupplySpec(c.supplyVoltage, 'component_attribute');
+    const opMax =
+      parsedAttr.kind === 'operatingRange'
+        ? parsedAttr.max
+        : dsProfile?.voltageConstraints?.operatingRange?.max;
+
+    const allRails = new Set<number>();
+    const validRails = new Set<number>();
     for (const p of c.pins) {
       if (!p.net || !POSITIVE_POWER_PIN_RE.test(p.name)) continue;
       const v = parseVoltageFromNetName(p.net);
-      if (v !== null) rails.add(v);
+      if (v !== null) {
+        allRails.add(v);
+        if (opMax === undefined || v <= opMax + 0.05) {
+          validRails.add(v);
+        }
+      }
     }
-    if (rails.size > 0) {
-      compDomainsByUid.set(uid, { comp: c, rails: Array.from(rails).sort((a, b) => a - b) });
+    const chosen = validRails.size > 0 ? validRails : allRails;
+    if (chosen.size > 0) {
+      const entry = { comp: c, rails: Array.from(chosen).sort((a, b) => a - b) };
+      compDomainsByUid.set(uid, entry);
+      if (c.designator && !c.designator.includes('?') && !compDomainsByDes.has(c.designator)) {
+        compDomainsByDes.set(c.designator, entry);
+      }
     }
   });
 
   for (const net of snapshot.nets) {
     if (parseVoltageFromNetName(net.name) !== null || /^(gnd|vss|agnd|dgnd|pgnd)$/i.test(net.name)) continue;
-    const seenUids = new Set<string>();
+    const seenKeys = new Set<string>();
     const connectedDomains: Array<{ comp: ProjectComponent; rails: number[] }> = [];
     for (const pinRef of net.pins) {
       const uid = pinRef.uniqueId;
-      if (!uid || seenUids.has(uid)) continue;
-      const domain = compDomainsByUid.get(uid);
-      if (domain) {
-        seenUids.add(uid);
-        connectedDomains.push(domain);
+      let domain = uid ? compDomainsByUid.get(uid) : undefined;
+      let dedupeKey = uid || '';
+      // P2-52: When net.pins[] lacks uniqueId, safely fall back to non-ambiguous designator
+      if (!domain && pinRef.designator && !pinRef.designator.includes('?')) {
+        domain = compDomainsByDes.get(pinRef.designator);
+        dedupeKey = `des:${pinRef.designator}`;
       }
+      if (!domain || !dedupeKey || seenKeys.has(dedupeKey)) continue;
+      seenKeys.add(dedupeKey);
+      connectedDomains.push(domain);
     }
     if (connectedDomains.length < 2) continue;
 

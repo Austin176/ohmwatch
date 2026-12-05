@@ -1,0 +1,120 @@
+{
+  "capturedAt": "2026-12-05T13:54:21.920Z",
+  "gitSha": "489140f3c9cd13eb54fcb8aced398cbe55e7dbfe",
+  "nodeVersion": "v26.14.0",
+  "platform": "win32",
+  "lcedaBinary": "E:/lceda-pro/lceda-pro.exe",
+  "cases": [
+    {
+      "caseId": "case1-555-charger",
+      "scanId": "scan_mxah2x4o_3cdf896bab97",
+      "durationMs": 13643,
+      "sourceHashBefore": "556f97a326417564a8274017866b1734a6c8f53193c5964bb2216c6542a3640c",
+      "sourceHashAfter": "556f97a326417564a8274017866b1734a6c8f53193c5964bb2216c6542a3640c",
+      "sourceUnchanged": true,
+      "edaExecuted": true,
+      "componentCount": 5,
+      "netCount": 3,
+      "pcbDrcState": "empty",
+      "pcbDrcCount": 0,
+      "findingCount": 7,
+      "expectedDeterministicCount": 7,
+      "matchedExpected": [
+        "ELEC-IC-UNCONNECTED-POWER",
+        "PROTO-USBC-CC-PULLDOWN",
+        "ELEC-POWER-VOLTAGE-RANGE",
+        "ELEC-LED-CURRENT-LIMIT",
+        "ELEC-ISOLATED-COMPONENT",
+        "DS-TP4056-PROG-OPEN",
+        "DS-NE555-RESET-FLOAT"
+      ],
+      "missingExpected": [],
+      "allExpectedHit": true
+    },
+    {
+      "caseId": "case2-mcu-board",
+      "scanId": "scan_mxah38kh_850c8a878345",
+      "durationMs": 14819,
+      "sourceHashBefore": "1c1b296add2870aaa57400a2560fa8fbfe09c42cbf177772c662ac6add429c67",
+      "sourceHashAfter": "1c1b296add2870aaa57400a2560fa8fbfe09c42cbf177772c662ac6add429c67",
+      "sourceUnchanged": true,
+      "edaExecuted": true,
+      "componentCount": 4,
+      "netCount": 6,
+      "pcbDrcState": "empty",
+      "pcbDrcCount": 0,
+      "findingCount": 7,
+      "expectedDeterministicCount": 6,
+      "matchedExpected": [
+        "ELEC-POWER-VOLTAGE-RANGE",
+        "ELEC-CROSS-VOLTAGE-DOMAIN",
+        "PROTO-I2C-MISSING-PULLUP",
+        "DFM-UNANNOTATED-DESIGNATOR",
+        "DS-STM32-BOOT0-FLOAT",
+        "DS-CH340-V3-DECOUPLE"
+      ],
+      "missingExpected": [],
+      "allExpectedHit": true
+    },
+    {
+      "caseId": "case3-buck-power",
+      "scanId": "scan_mxah3lat_e8e0da46ddd3",
+      "durationMs": 16495,
+      "sourceHashBefore": "3d7ec4a5f5a2fc49613014e0a069e3985d961bad3a09e5277100453c2f6c1fa7",
+      "sourceHashAfter": "3d7ec4a5f5a2fc49613014e0a069e3985d961bad3a09e5277100453c2f6c1fa7",
+      "sourceUnchanged": true,
+      "edaExecuted": true,
+      "componentCount": 4,
+      "netCount": 3,
+      "pcbDrcState": "failed",
+      "pcbDrcCount": 6,
+      "findingCount": 4,
+      "expectedDeterministicCount": 4,
+      "matchedExpected": [
+        "DERATE-CAP-VOLTAGE",
+        "DFM-PCB-DRC-VIOLATION",
+        "DFM-JLCPCB-SMT-EXTENDED",
+        "DS-LDO-THERMAL-DISSIPATION"
+      ],
+      "missingExpected": [],
+      "allExpectedHit": true
+    }
+  ],
+  "realFixLoop": {
+    "fixtureBase": "examples/case2-mcu-board (temp copy)",
+    "planId": "plan_mxah3zxy_28010a45c569",
+    "planHash": "9cf550440e7b66196216c208727c3655b05135a6b8f1b889881ce31b8b1a6471",
+    "operationCount": 1,
+    "operations": [
+      {
+        "id": "op_1",
+        "kind": "assign_designator",
+        "componentId": "4e502427ceb5d885",
+        "expectedBefore": "?",
+        "after": "C2",
+        "findingId": "fnd_88f8656cae"
+      }
+    ],
+    "unapprovedRejected": true,
+    "runId": "run_mxah3zy8_ecda6912e834",
+    "state": "SUCCEEDED",
+    "appliedOperationIds": [
+      "op_1"
+    ],
+    "sourceUnchanged": true,
+    "verifyResult": {
+      "status": "PASS",
+      "sourceUnchanged": true,
+      "beforeScanId": "scan_mxah3zxw_482cec1f69c4",
+      "afterScanId": "scan_mxah4pcp_c47286e8f725",
+      "resolved": [
+        "DFM-UNANNOTATED-DESIGNATOR|dfm|?[CL05B104KO5NNNC]|"
+      ],
+      "newFindings": [],
+      "regressions": [],
+      "limitations": []
+    },
+    "secondPlanOperationCount": 0
+  },
+  "realLlmApiKeysConfigured": true
+}

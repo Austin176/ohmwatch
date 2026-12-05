@@ -125,9 +125,17 @@ export async function executeVerify(options: ExecuteVerifyOptions): Promise<Veri
   }
 
   const afterById = new Map(afterScan.snapshot.components.map((c) => [c.uniqueId, c]));
+  const afterByDes = new Map(
+    afterScan.snapshot.components.map((c) => [c.designator.trim().toUpperCase(), c]),
+  );
   for (const op of plan.operations) {
-    const comp = afterById.get(op.componentId);
-    if (!comp || comp.designator.trim().toUpperCase() !== op.after.toUpperCase()) {
+    const compById = afterById.get(op.componentId);
+    const matchedById = compById && compById.designator.trim().toUpperCase() === op.after.toUpperCase();
+    const matchedByUniqueAfter =
+      !compById &&
+      afterByDes.has(op.after.toUpperCase()) &&
+      !(afterScan.snapshot.unannotatedFromSource ?? []).some((u) => u.includes(op.expectedBefore));
+    if (!matchedById && !matchedByUniqueAfter) {
       regressions.push(`OPERATION_NOT_REFLECTED:${op.componentId}:${op.after}`);
     }
   }

@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { closeSession, invokeCode, openProjectSession } from '../cli/lceda.ts';
 import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import {
@@ -69,7 +72,8 @@ export const defaultLcedaDesignatorExecutor: DesignatorExecutor = async ({ eprj3
             throw new Error('Target component not found: ' + op.componentId);
           }
           const currentDes = String(comp.getState_Designator?.() || '').trim() || '?';
-          if (currentDes !== op.expectedBefore) {
+          const bothUnannotated = (currentDes === '?' || currentDes.includes('?')) && (op.expectedBefore === '?' || op.expectedBefore.includes('?'));
+          if (currentDes !== op.expectedBefore && !bothUnannotated) {
             throw new Error('Precondition mismatch for ' + op.componentId + ': expected ' + op.expectedBefore + ', got ' + currentDes);
           }
           await eda.sch_PrimitiveComponent.modify(op.componentId, { designator: op.after });
@@ -175,15 +179,22 @@ export async function executeApplyFix(options: ExecuteApplyFixOptions): Promise<
     run.updatedAt = new Date().toISOString();
     store.saveRun(run);
 
-    const verifyResult = await executeVerify({
-      plan,
-      beforeScan,
-      repairedProjectDir: isolated.rootDir,
-      store,
-      allowedRoots: options.allowedRoots,
-      stagingBaseDir: options.workspaceRootDir,
-      snapshotProvider: options.snapshotProvider,
-    });
+    // Use a separate non-overlapping temp staging root for independent re-scan verification
+    const verifyStageRoot = mkdtempSync(join(tmpdir(), 'ohmwatch-verify-stage-'));
+    let verifyResult;
+    try {
+      verifyResult = await executeVerify({
+        plan,
+        beforeScan,
+        repairedProjectDir: isolated.rootDir,
+        store,
+        allowedRoots: options.allowedRoots,
+        stagingBaseDir: verifyStageRoot,
+        snapshotProvider: options.snapshotProvider,
+      });
+    } finally {
+      rmSync(verifyStageRoot, { recursive: true, force: true });
+    }
     run.verifyResult = verifyResult;
 
     if (verifyResult.status === 'PASS') {

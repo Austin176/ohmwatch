@@ -13,8 +13,8 @@ export const POLICY_VERSION = 'v0.6.1-assign-designator-only';
 function inferPrefix(designator: string, partNumber: string): string {
   const m = designator.trim().match(/^([A-Za-z]+)\??$/);
   if (m && m[1]) return m[1].toUpperCase();
-  if (/res|ohm/i.test(partNumber)) return 'R';
-  if (/cap|uf|nf|pf/i.test(partNumber)) return 'C';
+  if (/res|ohm|^rc\d/i.test(partNumber)) return 'R';
+  if (/cap|uf|nf|pf|^cl\d|^cc\d|^c0\d/i.test(partNumber)) return 'C';
   if (/led/i.test(partNumber)) return 'LED';
   return 'U';
 }
@@ -71,20 +71,47 @@ export async function executePlanFix(options: ExecutePlanFixOptions): Promise<Fi
   const unannotatedFinding = scan.findings.find((f) => f.ruleId === 'DFM-UNANNOTATED-DESIGNATOR');
   const operations: Operation[] = [];
 
-  // Deterministic ordering by uniqueId / partNumber so planHash is reproducible
-  const unannotatedComps = scan.snapshot.components
+  // Deterministic ordering by uniqueId / componentId so planHash is reproducible.
+  // Combine snapshot components with '?' AND raw .esch2 unannotated source components
+  // (in case headless getNetlist() auto-annotated the staged copy during scan).
+  const unannotatedFromSnap = scan.snapshot.components
     .filter((c) => !c.designator.trim() || c.designator.includes('?'))
-    .sort((a, b) => a.uniqueId.localeCompare(b.uniqueId));
+    .map((c) => ({
+      componentId: c.uniqueId,
+      partNumber: c.partNumber,
+      expectedBefore: c.designator.trim() || '?',
+    }));
 
-  for (let i = 0; i < unannotatedComps.length; i++) {
-    const comp = unannotatedComps[i];
-    const prefix = inferPrefix(comp.designator, comp.partNumber);
+  const sourceUnann =
+    (
+      scan.snapshot as typeof scan.snapshot & {
+        unannotatedSourceComponents?: Array<{ componentId: string; partId: string; designator: string }>;
+      }
+    ).unannotatedSourceComponents ?? [];
+
+  const seenIds = new Set(unannotatedFromSnap.map((u) => u.componentId));
+  const combinedUnannotated = [...unannotatedFromSnap];
+  for (const s of sourceUnann) {
+    if (!seenIds.has(s.componentId)) {
+      seenIds.add(s.componentId);
+      combinedUnannotated.push({
+        componentId: s.componentId,
+        partNumber: s.partId,
+        expectedBefore: s.designator || '?',
+      });
+    }
+  }
+  combinedUnannotated.sort((a, b) => a.componentId.localeCompare(b.componentId));
+
+  for (let i = 0; i < combinedUnannotated.length; i++) {
+    const comp = combinedUnannotated[i];
+    const prefix = inferPrefix(comp.expectedBefore, comp.partNumber);
     const after = allocDesignator(prefix);
     operations.push({
       id: `op_${i + 1}`,
       kind: 'assign_designator',
-      componentId: comp.uniqueId,
-      expectedBefore: comp.designator.trim() || '?',
+      componentId: comp.componentId,
+      expectedBefore: comp.expectedBefore,
       after,
       findingId: unannotatedFinding?.findingId ?? 'fnd_unannotated',
     });

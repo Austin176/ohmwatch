@@ -15,6 +15,12 @@ import {
 } from '../security/workspace.ts';
 import { collectProjectSnapshot, type ProjectSnapshot } from './lcedaCollector.ts';
 
+export interface UnannotatedSourceComponent {
+  componentId: string;
+  partId: string;
+  designator: string;
+}
+
 export interface Eprj3ManifestInfo {
   rootDir: string;
   eprj3File: string;
@@ -23,18 +29,19 @@ export interface Eprj3ManifestInfo {
   pcbFiles: string[];
   formatChecks: FormatValidateResult[];
   unannotatedParts: string[];
+  unannotatedComponents: UnannotatedSourceComponent[];
 }
 
 /**
  * Directly parses .esch2 record streams on disk (100% pure read-only) to find
  * SCH_PAGE components whose Designator attribute is null, empty, or ends with '?'.
  */
-export function scanUnannotatedFromEsch2(esch2Files: string[]): string[] {
-  const result: string[] = [];
+export function scanUnannotatedComponentsFromEsch2(esch2Files: string[]): UnannotatedSourceComponent[] {
+  const result: UnannotatedSourceComponent[] = [];
   for (const file of esch2Files) {
     const lines = readFileSync(file, 'utf-8').split(/\r?\n/);
     let inSchPage = false;
-    const comps = new Map<string, { partId: string; addIntoBom: string; designator: string | null }>();
+    const comps = new Map<string, { componentId: string; partId: string; addIntoBom: string; designator: string | null }>();
 
     for (const rawLine of lines) {
       const sep = rawLine.indexOf('||');
@@ -56,7 +63,12 @@ export function scanUnannotatedFromEsch2(esch2Files: string[]): string[] {
         if (head.type === 'COMPONENT' && head.id) {
           const partId = String(body.partId || '');
           if (/^pid|drawing-symbol|frame/i.test(partId)) continue;
-          comps.set(head.id, { partId: partId.replace(/\.\d+$/, ''), addIntoBom: '', designator: null });
+          comps.set(head.id, {
+            componentId: head.id,
+            partId: partId.replace(/\.\d+$/, ''),
+            addIntoBom: '',
+            designator: null,
+          });
         } else if (head.type === 'ATTR') {
           const parentId = String(body.parentId || '');
           const rec = comps.get(parentId);
@@ -75,11 +87,19 @@ export function scanUnannotatedFromEsch2(esch2Files: string[]): string[] {
     for (const rec of comps.values()) {
       if (rec.addIntoBom === 'no') continue;
       if (!rec.designator || rec.designator.includes('?')) {
-        result.push(`${rec.designator || '?'}[${rec.partId}]`);
+        result.push({
+          componentId: rec.componentId,
+          partId: rec.partId,
+          designator: rec.designator || '?',
+        });
       }
     }
   }
   return result;
+}
+
+export function scanUnannotatedFromEsch2(esch2Files: string[]): string[] {
+  return scanUnannotatedComponentsFromEsch2(esch2Files).map((c) => `${c.designator}[${c.partId}]`);
 }
 
 function collectFilesByExt(dir: string, exts: string[]): string[] {
@@ -142,7 +162,8 @@ export async function inspectEprj3OnDisk(
     }
   }
 
-  const unannotatedParts = scanUnannotatedFromEsch2(schematicFiles);
+  const unannotatedComponents = scanUnannotatedComponentsFromEsch2(schematicFiles);
+  const unannotatedParts = unannotatedComponents.map((c) => `${c.designator}[${c.partId}]`);
 
   return {
     rootDir,
@@ -152,6 +173,7 @@ export async function inspectEprj3OnDisk(
     pcbFiles,
     formatChecks,
     unannotatedParts,
+    unannotatedComponents,
   };
 }
 
@@ -218,6 +240,8 @@ export async function collectSnapshotFromEprj3(
 
     const snapshot = await collectProjectSnapshot(sessionId);
     snapshot.unannotatedFromSource = manifest.unannotatedParts;
+    (snapshot as ProjectSnapshot & { unannotatedSourceComponents?: UnannotatedSourceComponent[] }).unannotatedSourceComponents =
+      manifest.unannotatedComponents;
     return { snapshot, manifest };
   } finally {
     if (sessionId) {
