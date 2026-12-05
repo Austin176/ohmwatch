@@ -1,0 +1,365 @@
+{
+  "projectName": "case1-555-charger",
+  "projectUuid": "0cc790ec7a1cfde06048b217cec114511291ba1a465f3fa481c5710e5b586a5f",
+  "boardName": "Board1",
+  "capturedAt": "2026-12-05T14:24:28.219Z",
+  "netlistSource": "jlceda_netlist_v2",
+  "components": [
+    {
+      "uniqueId": "gge1",
+      "designator": "U1",
+      "partNumber": "NE555P",
+      "displayName": "NE555P (555精密定时器)",
+      "manufacturer": "TI(德州仪器)",
+      "lcscId": "C46749",
+      "footprint": "DIP-8",
+      "partClass": "Extended Part",
+      "datasheetUrl": "https://www.ti.com/cn/lit/ds/symlink/ne555.pdf",
+      "supplyVoltage": "4.5V~16V",
+      "description": "这些器件是精密定时电路，能够产生精确的时间延迟或振荡。在延时或单稳态工作模式下，定时时间间隔由单个外部电阻和电容网络控制。在无稳态工作模式下，频率和占空比可通过两个外部电阻和一个外部电容分别控制",
+      "addIntoBom": true,
+      "addIntoPcb": true,
+      "pins": [
+        {
+          "number": "1",
+          "name": "GND",
+          "net": "GND"
+        },
+        {
+          "number": "2",
+          "name": "TRIG",
+          "net": ""
+        },
+        {
+          "number": "3",
+          "name": "OUT",
+          "net": ""
+        },
+        {
+          "number": "4",
+          "name": "RESET",
+          "net": ""
+        },
+        {
+          "number": "5",
+          "name": "CONT",
+          "net": ""
+        },
+        {
+          "number": "6",
+          "name": "THRES",
+          "net": ""
+        },
+        {
+          "number": "7",
+          "name": "DISCH",
+          "net": ""
+        },
+        {
+          "number": "8",
+          "name": "VCC",
+          "net": "3V3"
+        }
+      ]
+    },
+    {
+      "uniqueId": "gge2",
+      "designator": "U2",
+      "partNumber": "TP4056-42-ESOP8",
+      "displayName": "TP4056-42-ESOP8 (1A线性锂离子电池充电器)",
+      "manufacturer": "TOPPOWER(南京拓微)",
+      "lcscId": "C16581",
+      "footprint": "ESOP-8",
+      "partClass": "Extended Part",
+      "datasheetUrl": "https://item.szlcsc.com/datasheet/TP4056-42-ESOP8/17264.html",
+      "supplyVoltage": "4V~8V",
+      "description": "工作电压:4V~8V;最大充电电流:1A;电池类型:锂电池;电池节数:1;",
+      "addIntoBom": true,
+      "addIntoPcb": true,
+      "pins": [
+        {
+          "number": "1",
+          "name": "TEMP",
+          "net": ""
+        },
+        {
+          "number": "2",
+          "name": "PROG",
+          "net": ""
+        },
+        {
+          "number": "3",
+          "name": "GND",
+          "net": "GND"
+        },
+        {
+          "number": "4",
+          "name": "VCC",
+          "net": "VBUS"
+        },
+        {
+          "number": "5",
+          "name": "BAT",
+          "net": ""
+        },
+        {
+          "number": "6",
+          "name": "STDBY#",
+          "net": ""
+        },
+        {
+          "number": "7",
+          "name": "CHRG#",
+          "net": ""
+        },
+        {
+          "number": "8",
+          "name": "CE",
+          "net": ""
+        },
+        {
+          "number": "9",
+          "name": "EP",
+          "net": ""
+        }
+      ]
+    },
+    {
+      "uniqueId": "gge3",
+      "designator": "USBC1",
+      "partNumber": "TYPE-C-31-M-12",
+      "displayName": "TYPE-C-31-M-12 (Type-C 母 卧贴)",
+      "manufacturer": "韩国韩荣",
+      "lcscId": "C165948",
+      "footprint": "SMD",
+      "partClass": "Extended Part",
+      "datasheetUrl": "https://item.szlcsc.com/datasheet/TYPE-C-31-M-12/177331.html",
+      "description": "连接器类型:Type-C;协议标准:-;公母:母;安装方式:卧贴;触点数量:16P;端口数量:1;额定电流 - 电源:5A;工作温度:-30℃~+80℃;",
+      "addIntoBom": true,
+      "addIntoPcb": true,
+      "pins": [
+        {
+          "number": "1",
+          "name": "EH",
+          "net": ""
+        },
+        {
+          "number": "2",
+          "name": "EH",
+          "net": ""
+        },
+        {
+          "number": "3",
+          "name": "EH",
+          "net": ""
+        },
+        {
+          "number": "4",
+          "name": "EH",
+          "net": ""
+        },
+        {
+          "number": "A1B12",
+          "name": "GND",
+          "net": "GND"
+        },
+        {
+          "number": "A4B9",
+          "name": "VBUS",
+          "net": "VBUS"
+        },
+        {
+          "number": "B8",
+          "name": "SBU2",
+          "net": ""
+        },
+        {
+          "number": "A5",
+          "name": "CC1",
+          "net": ""
+        },
+        {
+          "number": "B7",
+          "name": "DN2",
+          "net": ""
+        },
+        {
+          "number": "A6",
+          "name": "DP1",
+          "net": ""
+        },
+        {
+          "number": "A7",
+          "name": "DN1",
+          "net": ""
+        },
+        {
+          "number": "B6",
+          "name": "DP2",
+          "net": ""
+        },
+        {
+          "number": "A8",
+          "name": "SBU1",
+          "net": ""
+        },
+        {
+          "number": "B5",
+          "name": "CC2",
+          "net": ""
+        },
+        {
+          "number": "B4A9",
+          "name": "VBUS",
+          "net": ""
+        },
+        {
+          "number": "B1A12",
+          "name": "GND",
+          "net": ""
+        }
+      ]
+    },
+    {
+      "uniqueId": "gge4",
+      "designator": "LED1",
+      "partNumber": "KT-0805Y",
+      "displayName": "KT-0805Y (0805 黄灯 高亮)",
+      "manufacturer": "KENTO",
+      "lcscId": "C2296",
+      "footprint": "0805",
+      "partClass": "Basic Part",
+      "datasheetUrl": "https://item.szlcsc.com/datasheet/KT-0805Y/2669.html",
+      "description": "灯头类型:-;发光颜色:黄色;正向压降(Vf):1.8V~2.4V;功率:40mW;正向电流:-;波长:584nm~594nm;二极管配置:独立二极管;透镜颜色:无色透明透镜;色温:-;发光强度:175mcd;发光角度:120°;载带方式:-;工作温度:-40℃~+85℃;",
+      "addIntoBom": true,
+      "addIntoPcb": true,
+      "pins": [
+        {
+          "number": "1",
+          "name": "+",
+          "net": "VBUS"
+        },
+        {
+          "number": "2",
+          "name": "-",
+          "net": "GND"
+        }
+      ]
+    },
+    {
+      "uniqueId": "gge5",
+      "designator": "R1",
+      "partNumber": "0805W8F1002T5E",
+      "displayName": "0805W8F1002T5E (厚膜电阻 10kΩ ±1%)",
+      "manufacturer": "UNI-ROYAL(厚声)",
+      "lcscId": "C17414",
+      "footprint": "0805",
+      "partClass": "Basic Part",
+      "datasheetUrl": "https://item.szlcsc.com/datasheet/0805W8F1002T5E/18102.html",
+      "value": "10kΩ",
+      "description": "电阻类型:厚膜电阻;阻值:10kΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;",
+      "addIntoBom": true,
+      "addIntoPcb": true,
+      "pins": [
+        {
+          "number": "1",
+          "name": "1",
+          "net": ""
+        },
+        {
+          "number": "2",
+          "name": "2",
+          "net": ""
+        }
+      ]
+    }
+  ],
+  "nets": [
+    {
+      "name": "GND",
+      "pins": [
+        {
+          "uniqueId": "gge1",
+          "designator": "U1",
+          "pinNumber": "1",
+          "pinName": "GND"
+        },
+        {
+          "uniqueId": "gge2",
+          "designator": "U2",
+          "pinNumber": "3",
+          "pinName": "GND"
+        },
+        {
+          "uniqueId": "gge3",
+          "designator": "USBC1",
+          "pinNumber": "A1B12",
+          "pinName": "GND"
+        },
+        {
+          "uniqueId": "gge4",
+          "designator": "LED1",
+          "pinNumber": "2",
+          "pinName": "-"
+        }
+      ]
+    },
+    {
+      "name": "3V3",
+      "pins": [
+        {
+          "uniqueId": "gge1",
+          "designator": "U1",
+          "pinNumber": "8",
+          "pinName": "VCC"
+        }
+      ]
+    },
+    {
+      "name": "VBUS",
+      "pins": [
+        {
+          "uniqueId": "gge2",
+          "designator": "U2",
+          "pinNumber": "4",
+          "pinName": "VCC"
+        },
+        {
+          "uniqueId": "gge3",
+          "designator": "USBC1",
+          "pinNumber": "A4B9",
+          "pinName": "VBUS"
+        },
+        {
+          "uniqueId": "gge4",
+          "designator": "LED1",
+          "pinNumber": "1",
+          "pinName": "+"
+        }
+      ]
+    }
+  ],
+  "schDrcPassed": true,
+  "schDrcStrictPassed": false,
+  "schDrcItems": [
+    {
+      "type": "warn",
+      "rule": "SHOWDANDLING",
+      "primitiveCount": 1
+    },
+    {
+      "type": "warn",
+      "rule": "OBJECTOUTSIDESHEET",
+      "primitiveCount": 1
+    },
+    {
+      "type": "warn",
+      "rule": "CHECKFLOATPIN",
+      "primitiveCount": 29
+    }
+  ],
+  "pcbDrcState": "empty",
+  "pcbDrcItems": [],
+  "unannotatedFromSource": [],
+  "unannotatedSourceComponents": []
+}

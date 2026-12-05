@@ -1,4 +1,4 @@
-import type { AuditFinding } from '../analyzer/rules.ts';
+import type { AuditCoverage, AuditFinding } from '../analyzer/rules.ts';
 import type { AutoFixClosedLoopReport } from '../fixer/autoFixer.ts';
 
 export interface ScanReportData {
@@ -28,6 +28,7 @@ export interface ScanReportData {
     hallucinationDroppedCount: number;
   } | null;
   semanticError?: string | null;
+  coverage?: AuditCoverage;
   summary: {
     total: number;
     deterministicCount: number;
@@ -61,6 +62,22 @@ export function renderScanMarkdown(report: ScanReportData): string {
       `> ⚠️ **AI 语义层未执行（已安全降级）**：${report.semanticError}`,
       `> 本报告仅包含 Layer 1 / 1.5 确定性审查结果。`,
     );
+  }
+
+  if (report.coverage) {
+    const cov = report.coverage;
+    if (cov.unknownRailNets.length > 0 || cov.unknownSupplySpecs.length > 0 || cov.unknownCapRated.length > 0) {
+      lines.push(
+        ``,
+        `## 评估覆盖范围与盲区声明`,
+        ``,
+        `| 项目 | 数量 | 明细 | 影响 |`,
+        `| --- | --- | --- | --- |`,
+        `| 电压未知的电源网络 | ${cov.unknownRailNets.length} | ${cov.unknownRailNets.join(', ') || '-'} | 过压/欠压与跨电压域规则未评估 |`,
+        `| 未能解析的供电规格 | ${cov.unknownSupplySpecs.length} | ${cov.unknownSupplySpecs.join(', ') || '-'} | 供电范围规则未评估 |`,
+        `| 未标注耐压的电容 | ${cov.unknownCapRated.length} | ${cov.unknownCapRated.join(', ') || '-'} | 电容耐压降额规则未评估 |`,
+      );
+    }
   }
 
   lines.push(

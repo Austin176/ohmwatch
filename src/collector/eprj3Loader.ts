@@ -30,13 +30,17 @@ export interface Eprj3ManifestInfo {
   formatChecks: FormatValidateResult[];
   unannotatedParts: string[];
   unannotatedComponents: UnannotatedSourceComponent[];
+  schParseMalformedLines: number;
 }
 
 /**
  * Directly parses .esch2 record streams on disk (100% pure read-only) to find
  * SCH_PAGE components whose Designator attribute is null, empty, or ends with '?'.
  */
-export function scanUnannotatedComponentsFromEsch2(esch2Files: string[]): UnannotatedSourceComponent[] {
+export function scanUnannotatedComponentsFromEsch2(
+  esch2Files: string[],
+  stats?: { malformedLines: number },
+): UnannotatedSourceComponent[] {
   const result: UnannotatedSourceComponent[] = [];
   for (const file of esch2Files) {
     const lines = readFileSync(file, 'utf-8').split(/\r?\n/);
@@ -80,7 +84,7 @@ export function scanUnannotatedComponentsFromEsch2(esch2Files: string[]): Unanno
           }
         }
       } catch {
-        // Ignore malformed lines; format validate reports them separately
+        if (stats) stats.malformedLines++;
       }
     }
 
@@ -98,8 +102,11 @@ export function scanUnannotatedComponentsFromEsch2(esch2Files: string[]): Unanno
   return result;
 }
 
-export function scanUnannotatedFromEsch2(esch2Files: string[]): string[] {
-  return scanUnannotatedComponentsFromEsch2(esch2Files).map((c) => `${c.designator}[${c.partId}]`);
+export function scanUnannotatedFromEsch2(
+  esch2Files: string[],
+  stats?: { malformedLines: number },
+): string[] {
+  return scanUnannotatedComponentsFromEsch2(esch2Files, stats).map((c) => `${c.designator}[${c.partId}]`);
 }
 
 const EXCLUDED_DISCOVERY_DIRS = new Set(['.ohmwatch-tmp', '.git', 'node_modules', 'backup', 'bak']);
@@ -165,7 +172,8 @@ export async function inspectEprj3OnDisk(
     }
   }
 
-  const unannotatedComponents = scanUnannotatedComponentsFromEsch2(schematicFiles);
+  const parseStats = { malformedLines: 0 };
+  const unannotatedComponents = scanUnannotatedComponentsFromEsch2(schematicFiles, parseStats);
   const unannotatedParts = unannotatedComponents.map((c) => `${c.designator}[${c.partId}]`);
 
   return {
@@ -177,6 +185,7 @@ export async function inspectEprj3OnDisk(
     formatChecks,
     unannotatedParts,
     unannotatedComponents,
+    schParseMalformedLines: parseStats.malformedLines,
   };
 }
 

@@ -4,8 +4,15 @@
   "description": "OhmWatch - 面向嘉立创EDA (.eprj3 / CLI) 的跨手册电气安全与 DFM 联合审查及自动修复 Agent",
   "type": "module",
   "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
   "bin": {
     "ohmwatch": "src/index.ts"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Austin176/ohmwatch.git"
   },
   "files": [
     "src",

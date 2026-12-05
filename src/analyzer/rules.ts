@@ -290,7 +290,7 @@ function isResistor(c: ProjectComponent): boolean {
   return (
     /^r([npak]?\d+|\?|_[a-z0-9_]+)$/i.test(c.designator) ||
     /^(rn|rp|ra)\?$/i.test(c.designator) ||
-    /\bres\b|resistor|res[-_ ]?array|network|排阻|电阻/i.test(`${c.partNumber} ${c.displayName}`)
+    /\bres(istor)?\b|res[-_ ]?array|network|yc164|yc124|排阻|电阻/i.test(`${c.partNumber} ${c.displayName}`)
   );
 }
 
@@ -298,7 +298,13 @@ function isLed(c: ProjectComponent): boolean {
   return /^led(\d+|\?)$/i.test(c.designator) || /\bled\b|发光二极管/i.test(`${c.partNumber} ${c.displayName}`);
 }
 
+const IC_FOOTPRINT_RE = /\b(sop|soic|tssop|msop|qfn|qfp|lqfp|bga|lga|to-252|to-263|sot-23-5|sot-223|esop|dip-\d+)\b/i;
+const CONNECTOR_FOOTPRINT_RE = /\b(hdr|header|conn|jst|xh|ph\d|kf\d|terminal|testpoint)\b/i;
+
 function isConnectorOrPassive(c: ProjectComponent): boolean {
+  if (c.footprint && CONNECTOR_FOOTPRINT_RE.test(c.footprint)) {
+    return true;
+  }
   if (/^(j|cn|p|h|x|sw|k|bt|bat|tp|mh|f|fb|l|r|rn|rp|ra|c|d|led|q|y)(\d+|\?|[a-z_]?)/i.test(c.designator)) {
     // Exclude standard connector, switch, fuse, testpoint, and passive designators from IC classification
     if (/^(j|cn|p|h|x|sw|k|bt|bat|tp|mh|f|fb|l|r|rn|rp|ra|c|d|led|y)(\d+|\?|_[a-z0-9_]+)$/i.test(c.designator)) {
@@ -315,6 +321,7 @@ function isIcOrActive(c: ProjectComponent): boolean {
   // Standard IC designator prefix (U1, U?, U_LDO1) is always an active IC regardless of "USB" in description (e.g. CH340 USB-UART)
   if (/^u(\d+|\?|_[a-z0-9_]+)$/i.test(c.designator)) return true;
   if (isConnectorOrPassive(c)) return false;
+  if (c.footprint && IC_FOOTPRINT_RE.test(c.footprint)) return true;
   return c.pins.length >= 5;
 }
 
@@ -327,15 +334,23 @@ export interface DeterministicAuditOptions {
   projectRootDir?: string;
 }
 
+export interface AuditCoverage {
+  unknownRailNets: string[];
+  unknownSupplySpecs: string[];
+  unknownCapRated: string[];
+}
+
 /**
- * Layer 1 deterministic engineering rule engine.
- * Uses Unique ID indexing to prevent unannotated designator collisions.
+ * Non-breaking coverage-aware audit entrypoint: returns both findings and structured
+ * coverage blind-spot telemetry (unknown power rails, unparsed supply specs, capacitors without rated voltage).
  */
-export function runDeterministicAudit(
+export function runDeterministicAuditWithCoverage(
   snapshot: ProjectSnapshot,
   options?: DeterministicAuditOptions,
-): AuditFinding[] {
+): { findings: AuditFinding[]; coverage: AuditCoverage } {
   const findings: AuditFinding[] = [];
+  const unknownSupplySpecsSet = new Set<string>();
+  const unknownCapRatedSet = new Set<string>();
   const profiles = loadProjectDatasheetProfiles(options?.projectRootDir);
   const compByUid = new Map<string, ProjectComponent>();
   const netToComponents = new Map<string, ProjectComponent[]>();
@@ -389,6 +404,9 @@ export function runDeterministicAudit(
     const dsProfile = matchDatasheetProfile(c, profiles);
     const parsedAttr = parseSupplySpec(c.supplyVoltage, 'component_attribute');
     const dsVc = dsProfile?.voltageConstraints;
+    if (c.supplyVoltage && parsedAttr.kind === 'unknown' && !dsVc) {
+      unknownSupplySpecsSet.add(`${formatCompLabel(c)}:${c.supplyVoltage.trim()}`);
+    }
 
     const opRange =
       parsedAttr.kind === 'operatingRange'
@@ -614,7 +632,10 @@ export function runDeterministicAudit(
     }
 
     const ratedV = extractCapacitorRatedVoltage(c);
-    if (ratedV === null) continue;
+    if (ratedV === null) {
+      unknownCapRatedSet.add(formatCompLabel(c));
+      continue;
+    }
 
     const connectedPins = c.pins.filter((p) => Boolean(p.net));
     if (connectedPins.length === 0) continue;
@@ -924,5 +945,21 @@ export function runDeterministicAudit(
   // Layer 1.5: Cross-datasheet pin & thermal specification checks (includes project datasheets/*.json)
   findings.push(...runCrossDatasheetChecks(snapshot, profiles));
 
-  return findings;
+  const coverage: AuditCoverage = {
+    unknownRailNets: Array.from(unknownVoltagePowerNets).sort(),
+    unknownSupplySpecs: Array.from(unknownSupplySpecsSet).sort(),
+    unknownCapRated: Array.from(unknownCapRatedSet).sort(),
+  };
+
+  return { findings, coverage };
+}
+
+/**
+ * Layer 1 deterministic engineering rule engine (backwards-compatible `AuditFinding[]` return).
+ */
+export function runDeterministicAudit(
+  snapshot: ProjectSnapshot,
+  options?: DeterministicAuditOptions,
+): AuditFinding[] {
+  return runDeterministicAuditWithCoverage(snapshot, options).findings;
 }
