@@ -45,7 +45,7 @@ F-03,F,真实 case2,源哈希不变，报告留存,PASS,真机 lceda-pro 实测 
 F-04,F,真实 case3,源哈希不变，报告留存,PASS,真机 lceda-pro 实测 4/4 命中+PCB DRC 6项，sourceUnchanged=true (16.5s),evidence/stage-f/case3-buck-power-scan.json,Agent
 F-05,F,真实修复复验,独立 EDA 检查通过,PASS,真机临时副本执行 assign_designator，独立复验 PASS，源不变，二次计划 0 操作,evidence/stage-f/case2-approved-fix-verify.json,Agent
 F-06,F,真实 benchmark,同 SHA 同案例，保留全记录,BLOCKED,待用户明确授权后执行真实模型 API 评测（绝不以 mock 替代）,待授权运行 npm run bench,Owner
-G-01,G,文档状态,真实能力一致,NOT_RUN,,,
-G-02,G,证据脱敏,无敏感信息,NOT_RUN,,,
-G-03,G,赛事规则,正式要求已核对,NOT_RUN,,,
-G-04,G,发布阻断,全部清零,NOT_RUN,,,
+G-01,G,文档状态,真实能力一致,PASS,README.md 与 SKILL.md 已同步为 V0.6.1 真实能力矩阵并删除旧危险 fix 示例,README.md; SKILL.md,Agent
+G-02,G,证据脱敏,无敏感信息,PASS,evidence/baseline 与 evidence/stage-f 已核查无 API Key/Token/专有工程,evidence/stage-f/manifest.json,Agent
+G-03,G,赛事规则,正式要求已核对,NOT_RUN,需项目负责人核对官方赛事资格、截止日期及多模型厂商计数规则,docs/v0.6.1/04-发布与演示清单.md,Owner
+G-04,G,发布阻断,全部清零,BLOCKED,尚余 E-05/F-06（真实模型 API 实测）与 G-03（官方赛事规则核对）待负责人确认清零；暂不修改版本号或打 v0.6.1 tag,docs/v0.6.1/03-验收矩阵.csv,Owner
