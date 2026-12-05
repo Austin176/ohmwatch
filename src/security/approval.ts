@@ -81,6 +81,7 @@ export interface VerifyResult {
   beforeScanId: string;
   afterScanId?: string;
   resolved: string[];
+  improvements?: string[];
   newFindings: string[];
   regressions: string[];
   limitations: string[];
@@ -175,7 +176,7 @@ function redactAuditValue(value: unknown): unknown {
   if (typeof value === 'string') {
     return value
       .replace(/(https?:\/\/)([^/\s:@]+:[^/\s@]+@)/gi, '$1[REDACTED]@')
-      .replace(/([?&](?:key|api[_-]?key|apikey)=)[^&\s]+/gi, '$1[REDACTED]')
+      .replace(/([?&](?:key|api[_-]?key|apikey|token|access_token)=)[^&\s]+/gi, '$1[REDACTED]')
       .replace(/(Bearer\s+|sk-|AIza|x-api-key[=:\s]+|api[_-]?key[=:\s]+)[A-Za-z0-9._-]+/gi, '$1[REDACTED]');
   }
   if (Array.isArray(value)) return value.map(redactAuditValue);

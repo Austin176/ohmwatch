@@ -7,23 +7,13 @@ import { computeDirectoryHash } from '../security/integrity.ts';
 import { generateId, WorkflowStore, type ScanRecord } from '../security/approval.ts';
 
 export function findingFingerprint(f: AuditFinding): string {
+  // P2-82 (10.3): Prefer stable componentIds (uniqueId) over mutable designators when available
+  const ids = [...(f.componentIds ?? [])].map((d) => d.trim()).filter(Boolean).sort().join(',');
   const des = [...f.designators].map((d) => d.trim().toUpperCase()).sort().join(',');
   const nets = [...f.nets].map((n) => n.trim().toUpperCase()).sort().join(',');
-  const base = `${f.ruleId}|${f.category}|${des}|${nets}`;
-  // P1-83: Aggregate DRC findings or findings without designators/nets must include a content digest
-  // so violation count or detail changes never silently collapse to the same fingerprint.
-  const isAggregate =
-    f.ruleId === 'DFM-PCB-DRC-VIOLATION' ||
-    f.ruleId === 'ELEC-SCH-DRC-ERROR' ||
-    (f.designators.length === 0 && f.nets.length === 0);
-  if (isAggregate) {
-    const digest = createHash('sha256')
-      .update(`${f.title}|${f.evidence}`, 'utf-8')
-      .digest('hex')
-      .slice(0, 8);
-    return `${base}|agg:${digest}`;
-  }
-  return base;
+  const identity = ids || des;
+  // P1-83 (10.2): Keep aggregate DRC fingerprint stable; direction of count change is evaluated via aggregate.total in verify.ts
+  return `${f.ruleId}|${f.category}|${identity}|${nets}`;
 }
 
 export function findingIdFromFingerprint(fingerprint: string, index: number): string {
