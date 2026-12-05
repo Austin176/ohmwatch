@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { closeSession, invokeCode, openProjectSession } from '../cli/lceda.ts';
+import { closeSession, invokeCode, LcedaInvokeError, openProjectSession } from '../cli/lceda.ts';
 import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import {
   assertValidPlanIntegrity,
@@ -104,7 +104,9 @@ export const defaultLcedaDesignatorExecutor: DesignatorExecutor = async ({ eprj3
     const appliedIds = await invokeCode<string[]>(opened.sessionId, '', 90_000, { codeFile: scriptFile });
     return { appliedIds };
   } catch (err) {
-    if (err instanceof Error && /REQUEST_TIMEOUT/i.test(err.message)) {
+    if (err instanceof LcedaInvokeError && err.isTimeout()) {
+      timedOut = true;
+    } else if (err instanceof Error && /REQUEST_TIMEOUT/i.test(err.message)) {
       timedOut = true;
     }
     throw err;

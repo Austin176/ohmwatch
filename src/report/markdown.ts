@@ -15,6 +15,7 @@ export interface ScanReportData {
     componentCount: number;
     netCount: number;
     schDrcPassed: boolean;
+    schDrcStrictPassed?: boolean;
     schDrcItemCount: number;
     pcbDrcState: string;
     pcbDrcCount: number;
@@ -26,6 +27,7 @@ export interface ScanReportData {
     acceptedCount: number;
     hallucinationDroppedCount: number;
   } | null;
+  semanticError?: string | null;
   summary: {
     total: number;
     deterministicCount: number;
@@ -52,6 +54,12 @@ export function renderScanMarkdown(report: ScanReportData): string {
   if (report.semanticModel) {
     lines.push(
       `- **AI 语义引擎**：\`${report.semanticModel.vendor} / ${report.semanticModel.model}\`（采纳 ${report.semanticModel.acceptedCount} 项，拦截幻觉 ${report.semanticModel.hallucinationDroppedCount} 项，耗时 ${report.semanticModel.durationMs}ms）`,
+    );
+  } else if (report.semanticError) {
+    lines.push(
+      ``,
+      `> ⚠️ **AI 语义层未执行（已安全降级）**：${report.semanticError}`,
+      `> 本报告仅包含 Layer 1 / 1.5 确定性审查结果。`,
     );
   }
 

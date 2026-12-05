@@ -165,16 +165,54 @@ export function buildInvokeArgs(
   return args;
 }
 
+export class LcedaInvokeError extends Error {
+  readonly kind: 'cli-timeout' | 'node-timeout' | 'cli-error';
+  readonly envelope?: LcedaEnvelope<unknown>;
+
+  constructor(
+    message: string,
+    kind: 'cli-timeout' | 'node-timeout' | 'cli-error',
+    envelope?: LcedaEnvelope<unknown>,
+  ) {
+    super(message);
+    this.name = 'LcedaInvokeError';
+    this.kind = kind;
+    this.envelope = envelope;
+  }
+
+  isTimeout(): boolean {
+    return this.kind === 'cli-timeout' || this.kind === 'node-timeout';
+  }
+}
+
 export async function invokeCode<T = unknown>(
   sessionId: string,
   code: string,
   timeoutMs = 60_000,
   opts?: { codeFile?: string },
 ): Promise<T> {
-  const res = await runLcedaCommand<T>(buildInvokeArgs(sessionId, code, timeoutMs, opts), timeoutMs);
+  let res: LcedaEnvelope<T>;
+  try {
+    res = await runLcedaCommand<T>(buildInvokeArgs(sessionId, code, timeoutMs, opts), timeoutMs);
+  } catch (err) {
+    const killed = (err as { killed?: boolean })?.killed === true;
+    throw new LcedaInvokeError(
+      killed
+        ? `LCEDA invoke terminated by Node timeout (${timeoutMs}ms); injected code may still be running inside editor`
+        : err instanceof Error
+          ? err.message
+          : String(err),
+      killed ? 'node-timeout' : 'cli-error',
+    );
+  }
   if (!res.ok) {
     const codeTag = res.error?.code ? `[${res.error.code}] ` : '';
-    throw new Error(`LCEDA invoke failed ${codeTag}${JSON.stringify(res.error ?? res)}`);
+    const isCliTimeout = res.error?.code === 'REQUEST_TIMEOUT';
+    throw new LcedaInvokeError(
+      `LCEDA invoke failed ${codeTag}${JSON.stringify(res.error ?? res)}`,
+      isCliTimeout ? 'cli-timeout' : 'cli-error',
+      res,
+    );
   }
   return res.value as T;
 }
