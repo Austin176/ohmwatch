@@ -1,5 +1,6 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+#!/usr/bin/env node
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { userInfo } from 'node:os';
 import { listSessions, resolveLcedaBinary } from './cli/lceda.ts';
@@ -31,7 +32,40 @@ const SEVERITY_ORDER: Record<Severity, number> = {
 
 function getArgValue(args: string[], flag: string): string | undefined {
   const idx = args.indexOf(flag);
-  return idx !== -1 && idx + 1 < args.length ? args[idx + 1] : undefined;
+  if (idx === -1) return undefined;
+  const next = args[idx + 1];
+  if (next === undefined || next.startsWith('-')) {
+    throw new Error(`参数错误：${flag} 缺少有效参数值（收到 "${next ?? ''}"）。`);
+  }
+  return next;
+}
+
+function assertKnownFlags(args: string[], valueFlags: string[], boolFlags: string[]): void {
+  const valSet = new Set(valueFlags);
+  const boolSet = new Set(boolFlags);
+  for (let i = 0; i < args.length; i++) {
+    const tok = args[i];
+    if (!tok.startsWith('-')) {
+      throw new Error(`参数错误：未识别的位置参数 "${tok}"。请使用 --help 查看用法。`);
+    }
+    if (valSet.has(tok)) {
+      const next = args[i + 1];
+      if (next === undefined || next.startsWith('-')) {
+        throw new Error(`参数错误：${tok} 缺少参数值。`);
+      }
+      i++;
+      continue;
+    }
+    if (boolSet.has(tok)) {
+      continue;
+    }
+    throw new Error(`参数错误：未知选项 "${tok}"（为防止误触发有副作用的 live-session 模式，已拒绝执行）。`);
+  }
+}
+
+function writeFileEnsuringDir(filePath: string, content: string): void {
+  mkdirSync(dirname(resolve(filePath)), { recursive: true });
+  writeFileSync(filePath, content, 'utf-8');
 }
 
 function resolveSingleModelConfig(args: string[]): LlmModelConfig {
@@ -70,6 +104,11 @@ async function cmdDoctor(): Promise<void> {
 }
 
 async function cmdScan(args: string[]): Promise<void> {
+  assertKnownFlags(
+    args,
+    ['--project', '--out', '--out-md', '--provider', '--vendor', '--protocol', '--base-url', '--model', '--api-key-env'],
+    ['--json', '--ai'],
+  );
   const projectPath = getArgValue(args, '--project');
   const outPath = getArgValue(args, '--out');
   const outMdPath = getArgValue(args, '--out-md');
@@ -97,6 +136,9 @@ async function cmdScan(args: string[]): Promise<void> {
     }
     const session = sessions[0];
     if (!asJson) {
+      console.warn(
+        '[OhmWatch] WARNING: 正在使用 live-session 模式直连活跃编辑窗口（getNetlist 可能触发编辑器自动编号并切换当前文档标签）；如需 100% 零副作用请使用 --project <dir>。',
+      );
       console.log(`[OhmWatch] Connecting to live session ${session.sessionId} (${session.title})...`);
     }
     snapshot = await collectProjectSnapshot(session.sessionId);
@@ -104,13 +146,22 @@ async function cmdScan(args: string[]): Promise<void> {
 
   const deterministicFindings = runDeterministicAudit(snapshot, { projectRootDir });
   let semanticResult: SemanticAuditResult | undefined;
+  let semanticError: string | null = null;
 
   if (enableAi) {
-    const modelCfg = resolveSingleModelConfig(args);
-    if (!asJson) {
-      console.log(`[OhmWatch] Running Layer-2 Semantic Audit via ${modelCfg.vendor} (${modelCfg.model})...`);
+    try {
+      const modelCfg = resolveSingleModelConfig(args);
+      if (!asJson) {
+        console.log(`[OhmWatch] Running Layer-2 Semantic Audit via ${modelCfg.vendor} (${modelCfg.model})...`);
+      }
+      semanticResult = await runSemanticAudit(snapshot, deterministicFindings, modelCfg);
+    } catch (err) {
+      // P1-41: AI failure degrades gracefully — deterministic Layer 1/1.5 findings and report are preserved!
+      semanticError = err instanceof Error ? err.message : String(err);
+      if (!asJson) {
+        console.warn(`[OhmWatch] WARNING: Layer-2 AI Semantic Audit failed (${semanticError}); degrading to deterministic results.`);
+      }
     }
-    semanticResult = await runSemanticAudit(snapshot, deterministicFindings, modelCfg);
   }
 
   const allFindings: AuditFinding[] = [
@@ -146,6 +197,7 @@ async function cmdScan(args: string[]): Promise<void> {
           hallucinationDroppedCount: semanticResult.hallucinationDroppedCount,
         }
       : null,
+    semanticError,
     summary: {
       total: allFindings.length,
       deterministicCount: deterministicFindings.length,
@@ -160,10 +212,10 @@ async function cmdScan(args: string[]): Promise<void> {
   };
 
   if (outPath) {
-    writeFileSync(outPath, JSON.stringify(report, null, 2), 'utf-8');
+    writeFileEnsuringDir(outPath, JSON.stringify(report, null, 2));
   }
   if (outMdPath) {
-    writeFileSync(outMdPath, renderScanMarkdown(report), 'utf-8');
+    writeFileEnsuringDir(outMdPath, renderScanMarkdown(report));
   }
 
   if (asJson) {
@@ -382,8 +434,31 @@ async function cmdVerify(args: string[]): Promise<void> {
   }
 }
 
+function printUsage(): void {
+  console.log(
+    'Usage:\n' +
+      '  node src/index.ts doctor\n' +
+      '  node src/index.ts scan [--project <dir_or_eprj3>] [--ai] [--provider <qwen|deepseek|openai|gemini|anthropic|ollama>] [--model <name>] [--json] [--out <file.json>] [--out-md <file.md>]\n' +
+      '  node src/index.ts plan --project <dir_or_eprj3> [--json]\n' +
+      '  node src/index.ts approve --plan <PLAN_ID>\n' +
+      '  node src/index.ts apply --plan <PLAN_ID> [--json]\n' +
+      '  node src/index.ts verify --run <RUN_ID> [--json]\n' +
+      '  node src/index.ts bench [--config <.ohmwatch.models.json>] [--examples <examples>] [--out-dir <reports>]\n' +
+      '  node src/index.ts mcp\n' +
+      '  node src/index.ts --help | --version',
+  );
+}
+
 async function main(): Promise<void> {
-  const [cmd = 'doctor', ...rest] = process.argv.slice(2);
+  const [cmd = '--help', ...rest] = process.argv.slice(2);
+  if (cmd === '--help' || cmd === '-h' || cmd === 'help') {
+    printUsage();
+    return;
+  }
+  if (cmd === '--version' || cmd === '-v') {
+    console.log(`ohmwatch v${TOOL_VERSION}`);
+    return;
+  }
   if (cmd === 'doctor') {
     await cmdDoctor();
   } else if (cmd === 'scan') {
@@ -403,17 +478,8 @@ async function main(): Promise<void> {
   } else if (cmd === 'mcp') {
     await startMcpStdioServer(TOOL_VERSION);
   } else {
-    console.log(
-      'Usage:\n' +
-        '  node src/index.ts doctor\n' +
-        '  node src/index.ts scan [--project <dir_or_eprj3>] [--ai] [--provider <qwen|deepseek|openai|gemini|anthropic|ollama>] [--model <name>] [--json] [--out <file.json>] [--out-md <file.md>]\n' +
-        '  node src/index.ts plan --project <dir_or_eprj3> [--json]\n' +
-        '  node src/index.ts approve --plan <PLAN_ID>\n' +
-        '  node src/index.ts apply --plan <PLAN_ID> [--json]\n' +
-        '  node src/index.ts verify --run <RUN_ID> [--json]\n' +
-        '  node src/index.ts bench [--config <.ohmwatch.models.json>] [--examples <examples>] [--out-dir <reports>]\n' +
-        '  node src/index.ts mcp',
-    );
+    printUsage();
+    throw new Error(`未知命令："${cmd}"。请使用 --help 查看可用命令。`);
   }
 }
 

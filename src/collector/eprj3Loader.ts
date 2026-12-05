@@ -109,9 +109,17 @@ export function resolveEprj3Target(
     return { rootDir: dirname(abs), eprj3File: abs };
   }
 
-  const eprj3Candidates = readdirSync(abs).filter((n) => n.toLowerCase().endsWith('.eprj3'));
+  const eprj3Candidates = readdirSync(abs)
+    .filter((n) => n.toLowerCase().endsWith('.eprj3'))
+    .sort();
   if (eprj3Candidates.length === 0) {
     throw new Error(`No .eprj3 manifest file found inside directory: ${abs}`);
+  }
+  // P2-44: Reject ambiguous directories with multiple .eprj3 manifests instead of silently picking [0]
+  if (eprj3Candidates.length > 1) {
+    throw new Error(
+      `Ambiguous project directory (${abs}): found multiple .eprj3 files (${eprj3Candidates.join(', ')}). Please pass the exact .eprj3 file path.`,
+    );
   }
   return { rootDir: abs, eprj3File: join(abs, eprj3Candidates[0]) };
 }
@@ -123,8 +131,9 @@ export async function inspectEprj3OnDisk(
 ): Promise<Eprj3ManifestInfo> {
   const { rootDir, eprj3File } = resolveEprj3Target(inputPath, pathOptions);
   const rawJson = JSON.parse(readFileSync(eprj3File, 'utf-8')) as { name?: string };
-  const schematicFiles = collectFilesByExt(join(rootDir, 'sch'), ['.esch2']);
-  const pcbFiles = collectFilesByExt(join(rootDir, 'pcb'), ['.epcb2']);
+  // P2-45: Recursively discover .esch2 / .epcb2 across the whole project root instead of hardcoding sch/ & pcb/
+  const schematicFiles = collectFilesByExt(rootDir, ['.esch2']);
+  const pcbFiles = collectFilesByExt(rootDir, ['.epcb2']);
 
   const formatChecks: FormatValidateResult[] = [];
   if (runFormatValidate) {
