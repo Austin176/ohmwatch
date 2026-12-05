@@ -228,3 +228,80 @@ test('MCP server handles initialize, tools/list, notifications, and unknown meth
   const unknownResp = await handleMcpRequest({ jsonrpc: '2.0', id: 3, method: 'nonexistent' }, '0.5.0');
   assert.equal((unknownResp?.error as { code: number }).code, -32601);
 });
+
+test('Review Round 3 probes P1-27, P1-28, P1-29, P3-34: wrong-net pin checks, EP tied to 5V, multi-power pin max rail, and module exclusion', () => {
+  const snap: ProjectSnapshot = {
+    projectName: 'Datasheet_WrongNet_Probes',
+    capturedAt: '2026-12-05T00:00:00.000Z',
+    netlistSource: 'jlceda_netlist_v2',
+    components: [
+      // TP4056 with PROG tied to 5V and EP shorted to 5V
+      {
+        uniqueId: 'tp_bad',
+        designator: 'U1',
+        partNumber: 'TP4056-42-ESOP8',
+        displayName: 'TP4056',
+        pins: [
+          { number: '2', name: 'PROG', net: '5V' },
+          { number: '3', name: 'GND', net: 'GND' },
+          { number: '4', name: 'VCC', net: 'VBUS' },
+          { number: '9', name: 'EP', net: '5V' },
+        ],
+      },
+      // NE555 with RESET permanently tied to GND
+      {
+        uniqueId: 'ne_bad',
+        designator: 'U2',
+        partNumber: 'NE555P',
+        displayName: 'NE555P',
+        pins: [
+          { number: '1', name: 'GND', net: 'GND' },
+          { number: '4', name: 'RESET', net: 'GND' },
+          { number: '8', name: 'VCC', net: '5V' },
+        ],
+      },
+      // CH340 with VDD(3V3) BEFORE VCC(5V) and V3 wrongly tied to 5V (tests both P1-27 & P1-29)
+      {
+        uniqueId: 'ch_bad',
+        designator: 'U3',
+        partNumber: 'CH340C',
+        displayName: 'CH340C',
+        pins: [
+          { number: '1', name: 'GND', net: 'GND' },
+          { number: '2', name: 'VDD', net: '3V3' },
+          { number: '4', name: 'V3', net: '5V' },
+          { number: '16', name: 'VCC', net: '5V' },
+        ],
+      },
+      // P3-34: Assembled breakout module should NOT trigger bare-IC PROG floating rule
+      {
+        uniqueId: 'tp_mod',
+        designator: 'M1',
+        partNumber: 'TP4056-MODULE',
+        displayName: 'TP4056 Charger Module',
+        pins: [
+          { number: '1', name: 'PROG', net: '' },
+          { number: '2', name: 'VCC', net: '5V' },
+          { number: '3', name: 'GND', net: 'GND' },
+        ],
+      },
+    ],
+    nets: [],
+    schDrcPassed: true,
+    schDrcStrictPassed: true,
+    schDrcItems: [],
+    pcbDrcState: 'clean',
+    pcbDrcItems: [],
+  };
+
+  const findings = runDeterministicAudit(snap);
+  const ids = findings.map((f) => f.ruleId);
+  assert.ok(ids.includes('DS-TP4056-PROG-WRONG-NET'), 'P1-27: PROG tied to 5V must be caught');
+  assert.ok(ids.includes('DS-EP-WRONG-NET'), 'P1-28: TP4056 EP tied to 5V must be caught');
+  assert.ok(ids.includes('DS-NE555-RESET-TIED-GND'), 'P1-27: NE555 RESET tied to GND must be caught');
+  assert.ok(ids.includes('DS-CH340-V3-WRONG-NET'), 'P1-27 & P1-29: CH340 V3 tied to 5V with VDD(3V3) before VCC(5V) must be caught');
+  assert.ok(
+    !findings.some((f) => f.ruleId === 'DS-TP4056-PROG-OPEN' && f.designators.includes('M1')),
+    'P3-34: TP4056-MODULE must not match bare TP4056 IC profile',
+  );
+});
