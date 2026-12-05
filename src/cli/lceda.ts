@@ -148,18 +148,33 @@ export async function validateSourceFile(filePath: string): Promise<FormatValida
   };
 }
 
-export function buildInvokeArgs(sessionId: string, code: string, timeoutMs = 60_000): string[] {
-  return ['invoke', '--session', sessionId, '--ext-uuid', 'eda', '--timeout', String(timeoutMs), '--code', code];
+export function buildInvokeArgs(
+  sessionId: string,
+  code: string,
+  timeoutMs = 60_000,
+  opts?: { codeFile?: string },
+): string[] {
+  // P1-55: Keep CLI internal budget slightly smaller than Node execFile timeout so CLI returns controlled REQUEST_TIMEOUT
+  const cliBudget = Math.max(1_000, timeoutMs - 5_000);
+  const args = ['invoke', '--session', sessionId, '--ext-uuid', 'eda', '--timeout', String(cliBudget)];
+  if (opts?.codeFile) {
+    args.push('--code-file', toPosixPath(opts.codeFile));
+  } else {
+    args.push('--code', code);
+  }
+  return args;
 }
 
 export async function invokeCode<T = unknown>(
   sessionId: string,
   code: string,
   timeoutMs = 60_000,
+  opts?: { codeFile?: string },
 ): Promise<T> {
-  const res = await runLcedaCommand<T>(buildInvokeArgs(sessionId, code, timeoutMs), timeoutMs);
+  const res = await runLcedaCommand<T>(buildInvokeArgs(sessionId, code, timeoutMs, opts), timeoutMs);
   if (!res.ok) {
-    throw new Error(`LCEDA invoke failed: ${JSON.stringify(res.error ?? res)}`);
+    const codeTag = res.error?.code ? `[${res.error.code}] ` : '';
+    throw new Error(`LCEDA invoke failed ${codeTag}${JSON.stringify(res.error ?? res)}`);
   }
   return res.value as T;
 }

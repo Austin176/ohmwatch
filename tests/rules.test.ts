@@ -360,11 +360,13 @@ test('D-01 ~ D-08: explicit electrical constraints, role/domain checks, cap pola
 });
 
 test('Review fixes P1-1, P1-3, P1-4: unknown power net coverage notice, custom project datasheets/*.json loading, and invoke --timeout passthrough', () => {
-  // P1-4: invokeCode must pass --timeout to lceda-pro CLI
+  // P1-4 & P1-55 & P2-19: invokeCode passes --timeout (budget < Node timeout) and supports --code-file
   const invokeArgs = buildInvokeArgs('sess-1', 'return 1;', 90_000);
   const tIdx = invokeArgs.indexOf('--timeout');
   assert.notEqual(tIdx, -1, 'lceda-pro invoke must receive --timeout flag');
-  assert.equal(invokeArgs[tIdx + 1], '90000');
+  assert.equal(invokeArgs[tIdx + 1], '85000');
+  const fileArgs = buildInvokeArgs('sess-1', '', 90_000, { codeFile: 'C:\\tmp\\a.js' });
+  assert.ok(fileArgs.includes('--code-file') && !fileArgs.includes('--code'));
 
   // P1-1 & P1-3: Unknown voltage power net (V_SYS) surfaces coverage notice & custom datasheets/*.json loads
   const tmpProj = mkdtempSync(join(tmpdir(), 'ohmwatch-ds-custom-'));

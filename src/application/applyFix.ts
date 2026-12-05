@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { closeSession, invokeCode, openProjectSession } from '../cli/lceda.ts';
@@ -28,11 +28,11 @@ export const defaultLcedaDesignatorExecutor: DesignatorExecutor = async ({ eprj3
   if (operations.length === 0) return { appliedIds: [] };
 
   const opened = await openProjectSession(eprj3File, true);
+  const scriptDir = mkdtempSync(join(tmpdir(), 'ohmwatch-script-'));
+  let timedOut = false;
   try {
     const opsJson = JSON.stringify(operations);
-    const appliedIds = await invokeCode<string[]>(
-      opened.sessionId,
-      `
+    const scriptSource = `
         const ops = ${opsJson};
         const sleep = (ms) => new Promise(r => eda.sys_Timer.setTimeoutTimer('ap-' + Math.random(), ms, r));
         let proj = null;
@@ -43,19 +43,24 @@ export const defaultLcedaDesignatorExecutor: DesignatorExecutor = async ({ eprj3
         }
         if (!proj || !proj.uuid) throw new Error('Timed out loading project for approved apply');
         await eda.dmt_Project.waitForReady().catch(() => false);
-        const boards = (await eda.dmt_Board.getAllBoardsInfo().catch(() => [])) || [];
-        const schUuid = boards[0]?.schematic?.uuid;
+
+        // P2-56: Do NOT swallow critical EDA API failures into empty arrays
+        const boards = await eda.dmt_Board.getAllBoardsInfo();
+        const schUuid = boards?.[0]?.schematic?.uuid;
         if (!schUuid) throw new Error('No schematic found in project');
         const schInfo = await eda.dmt_Schematic.getSchematicInfo(schUuid);
         const pageUuid = schInfo?.page?.[0]?.uuid;
         if (!pageUuid) throw new Error('No schematic page found');
         const tabId = await eda.dmt_EditorControl.openDocument(pageUuid);
         if (tabId && eda.dmt_EditorControl.waitForDocumentReady) {
-          await eda.dmt_EditorControl.waitForDocumentReady(tabId).catch(() => false);
+          await eda.dmt_EditorControl.waitForDocumentReady(tabId);
         }
         await sleep(800);
 
-        const compsRaw = (await eda.sch_PrimitiveComponent.getAll().catch(() => [])) || [];
+        const compsRaw = await eda.sch_PrimitiveComponent.getAll();
+        if (!Array.isArray(compsRaw)) {
+          throw new Error('sch_PrimitiveComponent.getAll() returned non-array');
+        }
         const byId = new Map();
         for (const c of compsRaw) {
           const pid = String(c.getState_PrimitiveId?.() || '');
@@ -76,19 +81,38 @@ export const defaultLcedaDesignatorExecutor: DesignatorExecutor = async ({ eprj3
           if (currentDes !== op.expectedBefore && !bothUnannotated) {
             throw new Error('Precondition mismatch for ' + op.componentId + ': expected ' + op.expectedBefore + ', got ' + currentDes);
           }
-          await eda.sch_PrimitiveComponent.modify(op.componentId, { designator: op.after });
+          const modRes = await eda.sch_PrimitiveComponent.modify(op.componentId, { designator: op.after });
+          if (modRes === false) {
+            throw new Error('sch_PrimitiveComponent.modify returned false for ' + op.componentId);
+          }
           applied.push(op.id);
         }
 
-        await eda.sch_Document.save();
+        // P0-54: Explicitly verify save() exists and did not return false
+        if (typeof eda.sch_Document?.save !== 'function') {
+          throw new Error('sch_Document.save() is unavailable');
+        }
+        const saved = await eda.sch_Document.save();
+        if (saved === false) {
+          throw new Error('sch_Document.save() returned false; aborting apply');
+        }
         await sleep(500);
         return applied;
-      `,
-      90_000,
-    );
+      `;
+    const scriptFile = join(scriptDir, 'apply-designator.js');
+    writeFileSync(scriptFile, scriptSource, 'utf-8');
+    const appliedIds = await invokeCode<string[]>(opened.sessionId, '', 90_000, { codeFile: scriptFile });
     return { appliedIds };
+  } catch (err) {
+    if (err instanceof Error && /REQUEST_TIMEOUT/i.test(err.message)) {
+      timedOut = true;
+    }
+    throw err;
   } finally {
-    await closeSession(opened.sessionId, true);
+    rmSync(scriptDir, { recursive: true, force: true });
+    if (!timedOut) {
+      await closeSession(opened.sessionId, true);
+    }
   }
 };
 
