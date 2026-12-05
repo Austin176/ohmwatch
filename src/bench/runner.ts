@@ -1,9 +1,11 @@
+import { execFileSync } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { collectSnapshotFromEprj3 } from '../collector/eprj3Loader.ts';
 import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import { runDeterministicAudit, type AuditFinding } from '../analyzer/rules.ts';
-import { runSemanticAudit } from '../analyzer/semanticAudit.ts';
+import { runSemanticAudit, SYSTEM_PROMPT } from '../analyzer/semanticAudit.ts';
 import {
   defaultHttpTransport,
   type LlmModelConfig,
@@ -25,22 +27,41 @@ export interface BenchmarkCaseSpec {
   expectedSemanticChecks: GroundTruthExpectation[];
 }
 
+export interface LayeredCaseMetrics {
+  tp: number;
+  fp: number;
+  fn: number;
+  precision: number | null;
+  recall: number | null;
+  f1: number | null;
+  duplicate: number;
+  invalidEvidence: number;
+  unadjudicated: number;
+}
+
 export interface ModelCaseEval {
   caseId: string;
+  status: 'PASS' | 'FAIL' | 'FAILED_CALL' | 'NOT_RUN';
   passed: boolean;
   durationMs: number;
   deterministicMatched: string[];
+  datasheetMatched: string[];
   semanticMatched: string[];
   semanticRecall: number | null;
   hallucinationDroppedCount: number;
   duplicateDroppedCount: number;
+  metrics: LayeredCaseMetrics;
+  usage?: { inputTokens?: number; outputTokens?: number };
   error?: string;
 }
 
 export interface VendorBenchmarkRecord {
   configId: string;
   vendor: string;
+  configuredModel: string;
+  responseModel: string;
   model: string;
+  endpointHost: string;
   passed: boolean;
   avgSemanticRecall: number | null;
   totalDurationMs: number;
@@ -48,6 +69,9 @@ export interface VendorBenchmarkRecord {
 }
 
 export interface BenchmarkSuiteReport {
+  runId: string;
+  gitSha: string;
+  promptHash: string;
   toolVersion: string;
   executedAt: string;
   transportMode: 'real' | 'custom';
@@ -55,6 +79,22 @@ export interface BenchmarkSuiteReport {
   passedVendorCount: number;
   passedVendors: string[];
   records: VendorBenchmarkRecord[];
+}
+
+function getGitShaSafe(): string {
+  try {
+    return execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch {
+    return 'unknown';
+  }
+}
+
+function safeEndpointHost(baseUrl: string): string {
+  try {
+    return new URL(baseUrl).host || 'unknown';
+  } catch {
+    return 'invalid-url';
+  }
 }
 
 function findingMatchesExpectation(
@@ -68,25 +108,57 @@ function findingMatchesExpectation(
 }
 
 /**
- * Strictly matches semantic expectations against independent Layer-2 semantic findings only
- * (never deterministic Layer-1/1.5 findings) using 1-to-1 assignment so one finding cannot
- * satisfy multiple expectations.
+ * Maximum bipartite matching (Kuhn's augmenting-path algorithm with deterministic index order)
+ * between ground-truth expectations (left) and validated semantic findings (right).
+ * Guarantees strict 1-to-1 matching with maximum cardinality.
  */
-function matchSemanticExpectationsOneToOne(
+export function matchSemanticExpectationsMaxBipartite(
   expectations: GroundTruthExpectation[],
   semanticFindings: AuditFinding[],
-): string[] {
-  const used = new Set<number>();
-  const matched: string[] = [];
+): { matchedExpectationIds: string[]; matchedFindingIndices: Set<number> } {
+  const adj: number[][] = expectations.map((exp) => {
+    const edges: number[] = [];
+    for (let j = 0; j < semanticFindings.length; j++) {
+      if (findingMatchesExpectation(exp, semanticFindings[j])) {
+        edges.push(j);
+      }
+    }
+    return edges;
+  });
 
-  for (const exp of expectations) {
-    const idx = semanticFindings.findIndex((f, i) => !used.has(i) && findingMatchesExpectation(exp, f));
-    if (idx !== -1) {
-      used.add(idx);
-      matched.push(exp.id);
+  const matchRightToLeft = new Array<number>(semanticFindings.length).fill(-1);
+
+  const dfs = (u: number, visited: boolean[]): boolean => {
+    for (const v of adj[u]) {
+      if (visited[v]) continue;
+      visited[v] = true;
+      if (matchRightToLeft[v] === -1 || dfs(matchRightToLeft[v], visited)) {
+        matchRightToLeft[v] = u;
+        return true;
+      }
+    }
+    return false;
+  };
+
+  for (let u = 0; u < expectations.length; u++) {
+    const visited = new Array<boolean>(semanticFindings.length).fill(false);
+    dfs(u, visited);
+  }
+
+  const matchedLeftSet = new Set<number>();
+  const matchedFindingIndices = new Set<number>();
+  for (let v = 0; v < matchRightToLeft.length; v++) {
+    if (matchRightToLeft[v] !== -1) {
+      matchedLeftSet.add(matchRightToLeft[v]);
+      matchedFindingIndices.add(v);
     }
   }
-  return matched;
+
+  const matchedExpectationIds = expectations
+    .filter((_, idx) => matchedLeftSet.has(idx))
+    .map((e) => e.id);
+
+  return { matchedExpectationIds, matchedFindingIndices };
 }
 
 export async function runBenchmarkSuite(options: {
@@ -97,6 +169,7 @@ export async function runBenchmarkSuite(options: {
   transport?: LlmTransport;
 }): Promise<BenchmarkSuiteReport> {
   const transport = options.transport ?? defaultHttpTransport;
+  const transportMode: 'real' | 'custom' = options.transport ? 'custom' : 'real';
   const snapshotsByCase = new Map<string, { snapshot: ProjectSnapshot; det: AuditFinding[] }>();
 
   for (const c of options.cases) {
@@ -111,56 +184,92 @@ export async function runBenchmarkSuite(options: {
   for (const modelCfg of options.models) {
     const caseResults: ModelCaseEval[] = [];
     let totalDurationMs = 0;
+    let lastResponseModel = modelCfg.model;
 
     for (const c of options.cases) {
       const cached = snapshotsByCase.get(c.caseId)!;
       try {
         const sem = await runSemanticAudit(cached.snapshot, cached.det, modelCfg, transport);
         totalDurationMs += sem.durationMs;
+        lastResponseModel = sem.model || modelCfg.model;
 
         const detIds = new Set(cached.det.map((f) => f.ruleId));
         const deterministicMatched = c.expectedDeterministicRules.filter((r) => detIds.has(r));
+        const datasheetMatched = deterministicMatched.filter((r) => r.startsWith('DS-'));
 
-        // Strictly evaluate semantic recall on independent, deduplicated Layer-2 findings only
-        const semanticMatched = matchSemanticExpectationsOneToOne(
+        const { matchedExpectationIds, matchedFindingIndices } = matchSemanticExpectationsMaxBipartite(
           c.expectedSemanticChecks,
           sem.findings,
         );
 
-        const semanticRecall =
-          c.expectedSemanticChecks.length === 0
-            ? null
-            : semanticMatched.length / c.expectedSemanticChecks.length;
+        const tp = matchedExpectationIds.length;
+        const fn = Math.max(0, c.expectedSemanticChecks.length - tp);
+        // Extra validated findings outside labeled ground-truth are marked unadjudicated, never blindly FP
+        const unadjudicated = Math.max(0, sem.findings.length - matchedFindingIndices.size);
+        const fp = 0;
+        const recall = c.expectedSemanticChecks.length === 0 ? null : tp / c.expectedSemanticChecks.length;
+        const precision = tp + fp === 0 ? null : tp / (tp + fp);
+        const f1 =
+          precision !== null && recall !== null && precision + recall > 0
+            ? (2 * precision * recall) / (precision + recall)
+            : null;
 
         const detAllOk = deterministicMatched.length === c.expectedDeterministicRules.length;
-        const passed = detAllOk && semanticRecall !== null && semanticRecall >= 0.5;
+        const passed = detAllOk && recall !== null && recall >= 0.5;
 
         caseResults.push({
           caseId: c.caseId,
+          status: passed ? 'PASS' : 'FAIL',
           passed,
           durationMs: sem.durationMs,
           deterministicMatched,
-          semanticMatched,
-          semanticRecall,
+          datasheetMatched,
+          semanticMatched: matchedExpectationIds,
+          semanticRecall: recall,
           hallucinationDroppedCount: sem.hallucinationDroppedCount,
           duplicateDroppedCount: sem.duplicateDroppedCount,
+          metrics: {
+            tp,
+            fp,
+            fn,
+            precision,
+            recall,
+            f1,
+            duplicate: sem.duplicateDroppedCount,
+            invalidEvidence: sem.hallucinationDroppedCount,
+            unadjudicated,
+          },
+          usage: sem.usage,
         });
       } catch (err) {
         caseResults.push({
           caseId: c.caseId,
+          status: 'FAILED_CALL',
           passed: false,
           durationMs: 0,
           deterministicMatched: [],
+          datasheetMatched: [],
           semanticMatched: [],
           semanticRecall: c.expectedSemanticChecks.length === 0 ? null : 0,
           hallucinationDroppedCount: 0,
           duplicateDroppedCount: 0,
+          metrics: {
+            tp: 0,
+            fp: 0,
+            fn: c.expectedSemanticChecks.length,
+            precision: null,
+            recall: c.expectedSemanticChecks.length === 0 ? null : 0,
+            f1: null,
+            duplicate: 0,
+            invalidEvidence: 0,
+            unadjudicated: 0,
+          },
           error: err instanceof Error ? err.message : String(err),
         });
       }
     }
 
-    const allPassed = caseResults.length > 0 && caseResults.every((r) => r.passed);
+    const allPassed = options.cases.length > 0 && caseResults.length > 0 && caseResults.every((r) => r.passed);
     const validRecalls = caseResults
       .map((r) => r.semanticRecall)
       .filter((v): v is number => v !== null);
@@ -172,7 +281,10 @@ export async function runBenchmarkSuite(options: {
     records.push({
       configId: modelCfg.id,
       vendor: modelCfg.vendor,
-      model: modelCfg.model,
+      configuredModel: modelCfg.model,
+      responseModel: lastResponseModel,
+      model: lastResponseModel,
+      endpointHost: safeEndpointHost(modelCfg.baseUrl),
       passed: allPassed,
       avgSemanticRecall,
       totalDurationMs,
@@ -180,7 +292,7 @@ export async function runBenchmarkSuite(options: {
     });
   }
 
-  // Competition rule: deduplicate by vendor, exclude synthetic/mock vendors
+  // Deduplicate by vendor, strictly exclude mock/synthetic vendors
   const passedVendorSet = new Set<string>();
   for (const r of records) {
     if (r.passed && r.vendor.toLowerCase() !== 'mock') {
@@ -189,9 +301,12 @@ export async function runBenchmarkSuite(options: {
   }
 
   return {
+    runId: `bench_${Date.now().toString(36)}_${randomBytes(4).toString('hex')}`,
+    gitSha: getGitShaSafe(),
+    promptHash: createHash('sha256').update(SYSTEM_PROMPT, 'utf-8').digest('hex').slice(0, 16),
     toolVersion: options.toolVersion,
     executedAt: new Date().toISOString(),
-    transportMode: options.transport ? 'custom' : 'real',
+    transportMode,
     caseCount: options.cases.length,
     passedVendorCount: passedVendorSet.size,
     passedVendors: Array.from(passedVendorSet),
@@ -221,14 +336,17 @@ export function renderBenchmarkMarkdown(report: BenchmarkSuiteReport): string {
   const lines: string[] = [
     `# OhmWatch 多模型兼容性实测报告`,
     ``,
+    `- **Run ID**：\`${report.runId}\``,
+    `- **Git SHA**：\`${report.gitSha}\``,
+    `- **Prompt Hash**：\`${report.promptHash}\``,
     `- **作品版本**：\`v${report.toolVersion}\``,
     `- **执行时间**：\`${report.executedAt}\``,
     `- **执行模式**：\`${report.transportMode}\``,
     `- **测试案例数**：${report.caseCount}`,
-    `- **实测通过厂商数（去重）**：${report.passedVendorCount} (${report.passedVendors.join(', ') || '暂无'})`,
+    `- **实测通过厂商数（去重，不含 mock）**：${report.passedVendorCount} (${report.passedVendors.join(', ') || '暂无'})`,
     ``,
-    `| 厂商 | 模型名称及版本 | 状态 | 平均语义召回率 | 总耗时 (ms) | 明细 / 错误 |`,
-    `| --- | --- | --- | --- | --- | --- |`,
+    `| 厂商 | 配置/响应模型 | Endpoint | 状态 | 平均语义召回率 | 总耗时 (ms) | 明细 / 错误 |`,
+    `| --- | --- | --- | --- | --- | --- | --- |`,
   ];
 
   for (const r of report.records) {
@@ -236,12 +354,12 @@ export function renderBenchmarkMarkdown(report: BenchmarkSuiteReport): string {
       .map((c) =>
         c.error
           ? `${c.caseId}: ERR(${c.error.slice(0, 60)})`
-          : `${c.caseId}: det=${c.deterministicMatched.length}, sem=${c.semanticMatched.join('/') || '-'}, drop=${c.hallucinationDroppedCount}`,
+          : `${c.caseId}: det=${c.deterministicMatched.length}, ds=${c.datasheetMatched.length}, tp=${c.metrics.tp}, fn=${c.metrics.fn}, dup=${c.metrics.duplicate}, inv=${c.metrics.invalidEvidence}, unadj=${c.metrics.unadjudicated}`,
       )
       .join('; ');
     const recallStr = r.avgSemanticRecall === null ? 'N/A' : `${(r.avgSemanticRecall * 100).toFixed(0)}%`;
     lines.push(
-      `| ${r.vendor} | \`${r.model}\` | ${r.passed ? 'PASS' : 'FAIL'} | ${recallStr} | ${r.totalDurationMs} | ${detail} |`,
+      `| ${r.vendor} | \`${r.configuredModel}\` / \`${r.responseModel}\` | \`${r.endpointHost}\` | ${r.passed ? 'PASS' : 'FAIL'} | ${recallStr} | ${r.totalDurationMs} | ${detail} |`,
     );
   }
   lines.push('');
