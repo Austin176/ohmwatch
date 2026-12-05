@@ -314,3 +314,144 @@ test('E-06: when model provider fails, deterministic baseline scan findings rema
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('Phase 1 Runtime Compatibility: runBoundedAgent preserves toolAudit status, nested schema rejection, L4 validate_findings, and handler error mapping', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ohmwatch-p1-rt-'));
+  try {
+    const srcDir = makeFixture(root, 'proj-p1-rt');
+    const store = new WorkflowStore(join(root, 'ws', 'state'));
+
+    let turn = 0;
+    let advertisedTools: string[] = [];
+    let capturedScanId = '';
+    let invalidArgsPayload: Record<string, unknown> | undefined;
+    let validL4Payload: Record<string, unknown> | undefined;
+    let missingScanPayload: Record<string, unknown> | undefined;
+
+    const compatProvider: TypedLlmProvider = {
+      id: 'phase1-compat-provider',
+      vendor: 'Mock',
+      capabilities: { toolCalling: true, jsonSchema: true, streaming: false },
+      async chat(req) {
+        turn++;
+        if (turn === 1) {
+          advertisedTools = (req.tools ?? []).map((t) => t.name);
+          return {
+            text: '',
+            toolCalls: [{ id: 'rt_1', name: 'scan', arguments: { projectPath: srcDir } }],
+            finishReason: 'tool_calls',
+            modelIdentity: { configuredModel: 'm', responseModel: 'm', endpointHost: 'mock' },
+            durationMs: 2,
+          };
+        }
+        if (turn === 2) {
+          const scanMsg = req.messages.find((m) => m.role === 'tool' && m.toolCallId === 'rt_1');
+          capturedScanId = (JSON.parse(scanMsg?.content ?? '{}') as { scanId: string }).scanId;
+          return {
+            text: '',
+            toolCalls: [
+              // 1) Nested schema rejection (additionalProperties: false)
+              {
+                id: 'rt_2',
+                name: 'validate_findings',
+                arguments: {
+                  scanId: capturedScanId,
+                  findings: [
+                    {
+                      title: 'Extra field test',
+                      evidence: 'BOOT0 check',
+                      designators: ['U1'],
+                      unexpectedNestedField: true,
+                    },
+                  ],
+                },
+              },
+              // 2) Valid controlled datasheet citation -> L4
+              {
+                id: 'rt_3',
+                name: 'validate_findings',
+                arguments: {
+                  scanId: capturedScanId,
+                  findings: [
+                    {
+                      title: 'STM32 BOOT0 configuration check',
+                      evidence: 'U1 pin 44 BOOT0 tied to GND per AN2586',
+                      designators: ['U1'],
+                      nets: ['GND'],
+                      document: {
+                        partNumber: 'STM32F103C8T6',
+                        section: 'ST AN2586 §4.1 Boot Configuration (BOOT0)',
+                      },
+                    },
+                  ],
+                },
+              },
+              // 3) Handler runtime error (non-existent runId) -> rejected=false with errorCode
+              {
+                id: 'rt_4',
+                name: 'verify',
+                arguments: { runId: 'run_nonexistent_999' },
+              },
+              // 4) MCP-only tool name via agent channel -> policy rejected=true
+              {
+                id: 'rt_5',
+                name: 'ohmwatch_doctor',
+                arguments: {},
+              },
+            ],
+            finishReason: 'tool_calls',
+            modelIdentity: { configuredModel: 'm', responseModel: 'm', endpointHost: 'mock' },
+            durationMs: 2,
+          };
+        }
+
+        const msg2 = req.messages.find((m) => m.role === 'tool' && m.toolCallId === 'rt_2');
+        const msg3 = req.messages.find((m) => m.role === 'tool' && m.toolCallId === 'rt_3');
+        const msg4 = req.messages.find((m) => m.role === 'tool' && m.toolCallId === 'rt_4');
+        invalidArgsPayload = JSON.parse(msg2?.content ?? '{}') as Record<string, unknown>;
+        validL4Payload = JSON.parse(msg3?.content ?? '{}') as Record<string, unknown>;
+        missingScanPayload = JSON.parse(msg4?.content ?? '{}') as Record<string, unknown>;
+
+        return {
+          text: 'Phase 1 runtime compatibility checks complete.',
+          toolCalls: [],
+          finishReason: 'stop',
+          modelIdentity: { configuredModel: 'm', responseModel: 'm', endpointHost: 'mock' },
+          durationMs: 2,
+        };
+      },
+    };
+
+    const res = await runBoundedAgent({
+      projectPath: srcDir,
+      task: 'Verify Phase 1 tool registry compatibility in bounded agent runtime',
+      provider: compatProvider,
+      store,
+      allowedRoots: [root],
+      snapshotProvider: async () => makeAgentSnapshot(false),
+    });
+
+    assert.equal(res.state, 'SUCCEEDED');
+    assert.equal(res.terminationReason, 'COMPLETED_READONLY');
+    assert.ok(advertisedTools.includes('validate_findings'), 'Agent must advertise validate_findings');
+    assert.ok(!advertisedTools.includes('ohmwatch_doctor'), 'Agent must not advertise MCP-only tools');
+
+    const auditById = new Map(res.toolAudit.map((a) => [a.toolCallId, a]));
+    assert.equal(auditById.get('rt_1')?.rejected, false);
+    assert.equal(auditById.get('rt_2')?.rejected, true);
+    assert.ok(auditById.get('rt_2')?.errorCode, 'Schema rejection must record errorCode');
+    assert.equal(auditById.get('rt_3')?.rejected, false);
+    assert.equal(auditById.get('rt_4')?.rejected, false, 'Handler exception must not be classified as policy rejection');
+    assert.ok(auditById.get('rt_4')?.errorCode, 'Handler exception must record errorCode');
+    assert.equal(auditById.get('rt_5')?.rejected, true, 'MCP-only tool must be rejected on agent channel');
+    assert.ok(auditById.get('rt_5')?.errorCode, 'Unauthorized tool must record errorCode');
+
+    assert.ok(invalidArgsPayload?.errorCode, 'Tool message must return errorCode on schema rejection');
+    assert.ok(missingScanPayload?.errorCode, 'Tool message must return errorCode on handler error');
+    const validated = (validL4Payload?.findings as Array<{ validationLevel?: string }> | undefined) ?? [];
+    assert.equal(validated.length, 1);
+    assert.equal(validated[0]?.validationLevel, 'L4');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
