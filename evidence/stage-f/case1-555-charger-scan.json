@@ -1,0 +1,154 @@
+{
+  "summary": {
+    "caseId": "case1-555-charger",
+    "scanId": "scan_mxah2x4o_3cdf896bab97",
+    "durationMs": 13643,
+    "sourceHashBefore": "556f97a326417564a8274017866b1734a6c8f53193c5964bb2216c6542a3640c",
+    "sourceHashAfter": "556f97a326417564a8274017866b1734a6c8f53193c5964bb2216c6542a3640c",
+    "sourceUnchanged": true,
+    "edaExecuted": true,
+    "componentCount": 5,
+    "netCount": 3,
+    "pcbDrcState": "empty",
+    "pcbDrcCount": 0,
+    "findingCount": 7,
+    "expectedDeterministicCount": 7,
+    "matchedExpected": [
+      "ELEC-IC-UNCONNECTED-POWER",
+      "PROTO-USBC-CC-PULLDOWN",
+      "ELEC-POWER-VOLTAGE-RANGE",
+      "ELEC-LED-CURRENT-LIMIT",
+      "ELEC-ISOLATED-COMPONENT",
+      "DS-TP4056-PROG-OPEN",
+      "DS-NE555-RESET-FLOAT"
+    ],
+    "missingExpected": [],
+    "allExpectedHit": true
+  },
+  "findings": [
+    {
+      "ruleId": "PROTO-USBC-CC-PULLDOWN",
+      "category": "protocol",
+      "severity": "high",
+      "title": "Type-C 受电端 (Sink) CC 引脚未连接 5.1kΩ 下拉电阻",
+      "designators": [
+        "USBC1"
+      ],
+      "nets": [
+        "USBC1.CC1",
+        "USBC1.CC2"
+      ],
+      "evidence": "检测到 Type-C 受电端口 USBC1 的 CC1, CC2 引脚悬空，C-to-C 线缆供电时无法触发上游 5V 输出。",
+      "suggestion": "若确认为纯 5V 受电端 (Sink/UFP)，请在 CC1 与 CC2 各自独立串联 5.1kΩ (Rd) 电阻至 GND（禁止两脚共用单颗电阻）。",
+      "autoFixable": false,
+      "reviewStatus": "CONFIRMED",
+      "fingerprint": "PROTO-USBC-CC-PULLDOWN|protocol|USBC1|USBC1.CC1,USBC1.CC2",
+      "findingId": "fnd_9cfb25558d"
+    },
+    {
+      "ruleId": "ELEC-POWER-VOLTAGE-RANGE",
+      "category": "electrical",
+      "severity": "high",
+      "title": "器件供电电压低于推荐工作范围下限（欠压异常风险）",
+      "designators": [
+        "U1"
+      ],
+      "nets": [
+        "3V3"
+      ],
+      "evidence": "[component_attribute] 器件 U1 推荐工作电压为 4.5V~16V，但其电源引脚 VCC 接入了 3V3 (3.3V)，低于最小工作电压 4.5V。",
+      "suggestion": "请将供电改至 4.5V~16V 范围内的电源轨，或更换宽压型号。",
+      "autoFixable": false,
+      "reviewStatus": "CONFIRMED",
+      "fingerprint": "ELEC-POWER-VOLTAGE-RANGE|electrical|U1|3V3",
+      "findingId": "fnd_36e4d128e1"
+    },
+    {
+      "ruleId": "ELEC-LED-CURRENT-LIMIT",
+      "category": "electrical",
+      "severity": "high",
+      "title": "LED 两端直连电源与地（缺少串联限流电阻）",
+      "designators": [
+        "LED1"
+      ],
+      "nets": [
+        "VBUS",
+        "GND"
+      ],
+      "evidence": "检测到 LED LED1 引脚直接接入了 VBUS 与 GND，回路中未串联限流电阻。",
+      "suggestion": "请确认 LED 正向压降 Vf、目标电流 I 与电阻功耗后，按简化直流模型 R=(Vdrive-Vf)/I 串联合适限流电阻。",
+      "autoFixable": false,
+      "fingerprint": "ELEC-LED-CURRENT-LIMIT|electrical|LED1|GND,VBUS",
+      "findingId": "fnd_7a87796514"
+    },
+    {
+      "ruleId": "ELEC-IC-UNCONNECTED-POWER",
+      "category": "electrical",
+      "severity": "critical",
+      "title": "芯片供电/接地或受控手册规定的散热焊盘悬空未连接",
+      "designators": [
+        "U2"
+      ],
+      "nets": [
+        "U2.EP(#9)"
+      ],
+      "evidence": "器件 U2 的关键电源/地引脚 EP(#9) 尚未接入网络（依据 TP4056 Datasheet §Package Thermal Pad (ESOP-8 Exposed Pad -> GND)）。",
+      "suggestion": "请按芯片规格书将 VCC/VDD、GND 及明确要求接地的散热焊盘连接至对应网络，并就近配置去耦电容。",
+      "autoFixable": false,
+      "reviewStatus": "CONFIRMED",
+      "fingerprint": "ELEC-IC-UNCONNECTED-POWER|electrical|U2|U2.EP(#9)",
+      "findingId": "fnd_9b500da8c2"
+    },
+    {
+      "ruleId": "ELEC-ISOLATED-COMPONENT",
+      "category": "electrical",
+      "severity": "high",
+      "title": "存在完全孤立器件（所有引脚均未连线）",
+      "designators": [
+        "R1"
+      ],
+      "nets": [],
+      "evidence": "共有 1 个器件的所有引脚均未连接任何导线或网络标签，疑似漏连或冗余放置。",
+      "suggestion": "核实这些器件是否遗漏连线，或将其从原理图中移除。",
+      "autoFixable": false,
+      "fingerprint": "ELEC-ISOLATED-COMPONENT|electrical|R1|",
+      "findingId": "fnd_53b126403b"
+    },
+    {
+      "ruleId": "DS-NE555-RESET-FLOAT",
+      "category": "electrical",
+      "severity": "medium",
+      "title": "规格书约束违规：555 定时器低有效 RESET 引脚悬空",
+      "designators": [
+        "U1"
+      ],
+      "nets": [
+        "U1.RESET(#4)"
+      ],
+      "evidence": "[TI NE555 Datasheet §7.4 Functional Modes (Pin 4 RESET)] U1(NE555P) 的 RESET(#4) 引脚悬空。RESET 引脚阈值约 0.7V，悬空易误复位，误接 GND 将强制永久复位导致无法起振。",
+      "suggestion": "不使用外部复位时，请将 RESET(#4) 直接连接至 VCC。",
+      "datasheetUrl": "https://www.ti.com/cn/lit/ds/symlink/ne555.pdf",
+      "autoFixable": false,
+      "fingerprint": "DS-NE555-RESET-FLOAT|electrical|U1|U1.RESET(#4)",
+      "findingId": "fnd_21447c64f3"
+    },
+    {
+      "ruleId": "DS-TP4056-PROG-OPEN",
+      "category": "electrical",
+      "severity": "high",
+      "title": "规格书约束违规：TP4056 PROG 充电电流设定脚悬空",
+      "designators": [
+        "U2"
+      ],
+      "nets": [
+        "U2.PROG(#2)"
+      ],
+      "evidence": "[TP4056 Datasheet §Pin Description (Pin 2 PROG)] U2(TP4056-42-ESOP8) 的 PROG(#2) 引脚悬空。PROG 引脚通过 Rprog 对地电阻设定恒流充电电流 I_BAT = 1200V / Rprog，悬空或误接电源将导致无法正常充电或芯片异常。",
+      "suggestion": "在 PROG(#2) 与 GND 之间串联 1.2kΩ（1A）~ 10kΩ（130mA）精度 1% 电阻。",
+      "datasheetUrl": "https://item.szlcsc.com/datasheet/TP4056-42-ESOP8/17264.html",
+      "autoFixable": false,
+      "fingerprint": "DS-TP4056-PROG-OPEN|electrical|U2|U2.PROG(#2)",
+      "findingId": "fnd_34265471fa"
+    }
+  ]
+}

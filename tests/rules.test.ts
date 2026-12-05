@@ -553,4 +553,45 @@ test('Review Round 2 probes P0-12 ~ P1-16: connectors, GPIO LED drive, resistor 
     !findings.some((f) => f.ruleId === 'PROTO-I2C-MISSING-PULLUP'),
     'P1-14: resistor array RN1 must be recognized as valid I2C pull-up',
   );
+
+  // P2-52: Cross-voltage-domain still triggers when net.pins[] omits uniqueId (designator fallback)
+  const snapNoUid = makeBaseSnapshot();
+  snapNoUid.components = [
+    {
+      uniqueId: 'u_5v_only',
+      designator: 'U1',
+      partNumber: 'ATMEGA328P',
+      displayName: 'ATMEGA328P',
+      pins: [
+        { number: '1', name: 'VCC', net: '5V' },
+        { number: '2', name: 'GND', net: 'GND' },
+        { number: '3', name: 'TX', net: 'BUS_TX' },
+      ],
+    },
+    {
+      uniqueId: 'u_3v3_only',
+      designator: 'U2',
+      partNumber: 'STM32F103',
+      displayName: 'STM32F103',
+      pins: [
+        { number: '1', name: 'VDD', net: '3V3' },
+        { number: '2', name: 'VSS', net: 'GND' },
+        { number: '3', name: 'RX', net: 'BUS_TX' },
+        { number: '44', name: 'BOOT0', net: 'GND' },
+      ],
+    },
+  ];
+  snapNoUid.nets = [
+    {
+      name: 'BUS_TX',
+      pins: [
+        { designator: 'U1', pinNumber: '3', pinName: 'TX' },
+        { designator: 'U2', pinNumber: '3', pinName: 'RX' },
+      ],
+    },
+  ];
+  assert.ok(
+    runDeterministicAudit(snapNoUid).some((f) => f.ruleId === 'ELEC-CROSS-VOLTAGE-DOMAIN'),
+    'P2-52: cross-voltage-domain must fall back to designator when net.pins[].uniqueId is missing',
+  );
 });

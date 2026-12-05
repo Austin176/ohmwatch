@@ -1,0 +1,98 @@
+{
+  "summary": {
+    "caseId": "case3-buck-power",
+    "scanId": "scan_mxah3lat_e8e0da46ddd3",
+    "durationMs": 16495,
+    "sourceHashBefore": "3d7ec4a5f5a2fc49613014e0a069e3985d961bad3a09e5277100453c2f6c1fa7",
+    "sourceHashAfter": "3d7ec4a5f5a2fc49613014e0a069e3985d961bad3a09e5277100453c2f6c1fa7",
+    "sourceUnchanged": true,
+    "edaExecuted": true,
+    "componentCount": 4,
+    "netCount": 3,
+    "pcbDrcState": "failed",
+    "pcbDrcCount": 6,
+    "findingCount": 4,
+    "expectedDeterministicCount": 4,
+    "matchedExpected": [
+      "DERATE-CAP-VOLTAGE",
+      "DFM-PCB-DRC-VIOLATION",
+      "DFM-JLCPCB-SMT-EXTENDED",
+      "DS-LDO-THERMAL-DISSIPATION"
+    ],
+    "missingExpected": [],
+    "allExpectedHit": true
+  },
+  "findings": [
+    {
+      "ruleId": "DERATE-CAP-VOLTAGE",
+      "category": "derating",
+      "severity": "critical",
+      "title": "电容耐压裕量不足（DC-Bias 容值衰减或击穿风险）",
+      "designators": [
+        "C1"
+      ],
+      "nets": [
+        "12V",
+        "GND"
+      ],
+      "evidence": "电容 C1 标称耐压 10V，两端实际电势差 12V（12V ↔ GND），低于 1.5x 工程降额要求（需 >= 18.0V）。",
+      "suggestion": "建议结合纹波与瞬态尖峰更换为耐压 >= 24V 的 X5R/X7R 电容。",
+      "autoFixable": false,
+      "reviewStatus": "CONFIRMED",
+      "fingerprint": "DERATE-CAP-VOLTAGE|derating|C1|12V,GND",
+      "findingId": "fnd_fe0aaf749e"
+    },
+    {
+      "ruleId": "DFM-JLCPCB-SMT-EXTENDED",
+      "category": "dfm",
+      "severity": "low",
+      "title": "被动阻容器件使用了立创 SMT 扩展库（可替换基础库降本）",
+      "designators": [
+        "R1(C7463372)"
+      ],
+      "nets": [],
+      "evidence": "检测到 1 颗常规阻容属于 JLCPCB Extended Part，SMT 贴片将产生额外换料费（每款约 ¥15~20）。",
+      "suggestion": "建议替换为同参数同封装的立创基础库（Basic Part）料号以显著降低打样贴片成本。",
+      "autoFixable": false,
+      "fingerprint": "DFM-JLCPCB-SMT-EXTENDED|dfm|R1(C7463372)|",
+      "findingId": "fnd_b66e39949e"
+    },
+    {
+      "ruleId": "DFM-PCB-DRC-VIOLATION",
+      "category": "dfm",
+      "severity": "high",
+      "title": "PCB DRC 检测到 6 项物理/工艺违规",
+      "designators": [
+        "Track↔Track",
+        "Board Outline↔Track",
+        "Track",
+        "Schematic Netlist↔PCB Netlist"
+      ],
+      "nets": [],
+      "evidence": "Safe Spacing[copperThickness1oz] Track↔Track@(1200,1304)mil | Safe Spacing[copperThickness1oz] Board Outline↔Track@(1100,1001)mil | No Connection[Common] Track@(1450,1300)mil | No Connection[Common] Track@(1450,1308)mil | No Connection[Common] Track@(1450,1002)mil",
+      "suggestion": "V0.6.1 仅提供 PCB 规则审查建议（不自动推挤高速/阻抗/铜皮/走线），请在嘉立创EDA PCB 编辑器中人工调整线距、线宽或板框间距并重新运行完整 DRC。",
+      "autoFixable": false,
+      "fingerprint": "DFM-PCB-DRC-VIOLATION|dfm|BOARD OUTLINE↔TRACK,SCHEMATIC NETLIST↔PCB NETLIST,TRACK,TRACK↔TRACK|",
+      "findingId": "fnd_39dbe23dbf"
+    },
+    {
+      "ruleId": "DS-LDO-THERMAL-DISSIPATION",
+      "category": "derating",
+      "severity": "medium",
+      "title": "规格书热降额预警：线性稳压器压差较高（ΔV=8.7V）存在热耗散风险",
+      "designators": [
+        "U1"
+      ],
+      "nets": [
+        "12V"
+      ],
+      "evidence": "[AMS1117 Datasheet §Thermal Considerations (SOT-223 RθJA≈90°C/W)] U1(AMS1117-3.3) 输入 12V、输出 3.3V，压差 8.7V；按简化线性稳压模型 P≈(Vin-Vout)*Iout，假设负载电流 Iout=150mA 且典型热阻 RθJA≈90°C/W 时，估算功耗约 1.30W、估算温升约 +117°C（基于工况假设的理论估算，实际温升取决于真实负载电流与 PCB 敷铜面积）。",
+      "suggestion": "请结合真实负载电流与铜皮散热面积复核温升；若持续电流较大，建议改用同步降压 DC-DC 或增加散热过孔阵。",
+      "datasheetUrl": "https://item.szlcsc.com/datasheet/AMS1117-3.3/6652.html",
+      "autoFixable": false,
+      "reviewStatus": "REVIEW_REQUIRED",
+      "fingerprint": "DS-LDO-THERMAL-DISSIPATION|derating|U1|12V",
+      "findingId": "fnd_fd5c7e3add"
+    }
+  ]
+}

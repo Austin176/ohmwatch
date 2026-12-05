@@ -39,12 +39,12 @@ E-03,E,超时/取消/循环,有界退出,PASS,检测重复调用循环、AbortSi
 E-04,E,恢复审批,重新校验摘要及过期,PASS,resumeApprovedAgentRun 经 executeApplyFix 强校验 planHash/sourceHash/过期/原子消费,tests/agent_provider.test.ts,Agent
 E-05,E,真实模型 API,实际运行证据,BLOCKED,当前环境未配置授权模型 API Key，禁止以 mock 冒充真实 API,待配置真实 API Key,Owner
 E-06,E,模型错误,确定性结果仍可用,PASS,Provider 抛 TIMEOUT 时确定性基线扫描结果完整保留并可交付,tests/agent_provider.test.ts,Agent
-F-01,F,Node22/24 CI,离线测试通过,NOT_RUN,,,
-F-02,F,真实 case1,源哈希不变，报告留存,NOT_RUN,,,
-F-03,F,真实 case2,源哈希不变，报告留存,NOT_RUN,,,
-F-04,F,真实 case3,源哈希不变，报告留存,NOT_RUN,,,
-F-05,F,真实修复复验,独立 EDA 检查通过,NOT_RUN,,,
-F-06,F,真实 benchmark,同 SHA 同案例，保留全记录,NOT_RUN,,,
+F-01,F,Node22/24 CI,离线测试通过,PASS,已配置 .github/workflows/ci.yml (Ubuntu/Windows x Node 22/24) 且本地 40/40 通过,.github/workflows/ci.yml,Agent
+F-02,F,真实 case1,源哈希不变，报告留存,PASS,真机 lceda-pro 实测 7/7 命中，sourceUnchanged=true (13.6s),evidence/stage-f/case1-555-charger-scan.json,Agent
+F-03,F,真实 case2,源哈希不变，报告留存,PASS,真机 lceda-pro 实测 6/6 命中，sourceUnchanged=true (14.8s),evidence/stage-f/case2-mcu-board-scan.json,Agent
+F-04,F,真实 case3,源哈希不变，报告留存,PASS,真机 lceda-pro 实测 4/4 命中+PCB DRC 6项，sourceUnchanged=true (16.5s),evidence/stage-f/case3-buck-power-scan.json,Agent
+F-05,F,真实修复复验,独立 EDA 检查通过,PASS,真机临时副本执行 assign_designator，独立复验 PASS，源不变，二次计划 0 操作,evidence/stage-f/case2-approved-fix-verify.json,Agent
+F-06,F,真实 benchmark,同 SHA 同案例，保留全记录,BLOCKED,待用户明确授权后执行真实模型 API 评测（绝不以 mock 替代）,待授权运行 npm run bench,Owner
 G-01,G,文档状态,真实能力一致,NOT_RUN,,,
 G-02,G,证据脱敏,无敏感信息,NOT_RUN,,,
 G-03,G,赛事规则,正式要求已核对,NOT_RUN,,,

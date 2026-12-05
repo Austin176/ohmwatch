@@ -1,0 +1,37 @@
+name: OhmWatch Offline CI
+
+on:
+  push:
+    branches: [main, 'feat/**']
+  pull_request:
+    branches: [main]
+
+jobs:
+  offline-test:
+    name: ${{ matrix.os }} / Node ${{ matrix.node }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: ['22', '24']
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ matrix.node }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Verify Node version
+        run: node --version
+
+      - name: Run offline unit, security, workflow, evidence, and agent test suite
+        run: npm test
+
+      - name: CLI smoke check (--help and --version)
+        run: |
+          node src/index.ts --version
+          node src/index.ts --help

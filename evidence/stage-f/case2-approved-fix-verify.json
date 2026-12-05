@@ -1,0 +1,36 @@
+{
+  "fixtureBase": "examples/case2-mcu-board (temp copy)",
+  "planId": "plan_mxah3zxy_28010a45c569",
+  "planHash": "9cf550440e7b66196216c208727c3655b05135a6b8f1b889881ce31b8b1a6471",
+  "operationCount": 1,
+  "operations": [
+    {
+      "id": "op_1",
+      "kind": "assign_designator",
+      "componentId": "4e502427ceb5d885",
+      "expectedBefore": "?",
+      "after": "C2",
+      "findingId": "fnd_88f8656cae"
+    }
+  ],
+  "unapprovedRejected": true,
+  "runId": "run_mxah3zy8_ecda6912e834",
+  "state": "SUCCEEDED",
+  "appliedOperationIds": [
+    "op_1"
+  ],
+  "sourceUnchanged": true,
+  "verifyResult": {
+    "status": "PASS",
+    "sourceUnchanged": true,
+    "beforeScanId": "scan_mxah3zxw_482cec1f69c4",
+    "afterScanId": "scan_mxah4pcp_c47286e8f725",
+    "resolved": [
+      "DFM-UNANNOTATED-DESIGNATOR|dfm|?[CL05B104KO5NNNC]|"
+    ],
+    "newFindings": [],
+    "regressions": [],
+    "limitations": []
+  },
+  "secondPlanOperationCount": 0
+}
