@@ -37,23 +37,49 @@ export interface AutoFixClosedLoopReport {
  *  5. ELEC-LED-CURRENT-LIMIT -> inserts 1kΩ (C21190) series current-limiting resistor
  *  6. DFM-PCB-DRC-VIOLATION -> nudges simple horizontal tracks violating safe spacing
  */
+const ALLOWED_AUTO_FIX_KEYS = new Set(['projectPath', 'outProjectDir', 'inPlace', 'workspaceRootDir']);
+
 export async function runAutoFixClosedLoop(options: {
   projectPath: string;
   outProjectDir?: string;
   inPlace?: boolean;
   workspaceRootDir?: string;
 }): Promise<AutoFixClosedLoopReport> {
-  if (options.inPlace) {
-    throw new Error(
-      'Security error: inPlace modification is disabled. OhmWatch always writes repairs to a new isolated copy.',
-    );
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new Error('Security error [INVALID_INPUT]: options must be a plain object.');
   }
-  if (options.outProjectDir) {
+  for (const key of Object.keys(options)) {
+    if (!ALLOWED_AUTO_FIX_KEYS.has(key)) {
+      throw new Error(`Security error [INVALID_INPUT]: unexpected option "${key}".`);
+    }
+  }
+  if (typeof options.projectPath !== 'string' || !options.projectPath.trim()) {
+    throw new Error('Security error [INVALID_INPUT]: projectPath must be a non-empty string.');
+  }
+  if (options.inPlace !== undefined) {
+    if (typeof options.inPlace !== 'boolean') {
+      throw new Error('Security error [INVALID_INPUT]: inPlace must be a boolean (and is disabled).');
+    }
+    if (options.inPlace) {
+      throw new Error(
+        'Security error: inPlace modification is disabled. OhmWatch always writes repairs to a new isolated copy.',
+      );
+    }
+  }
+  if (options.outProjectDir !== undefined) {
     throw new Error(
       'Security error: caller-specified outProjectDir is disabled to prevent accidental overwrite/deletion. Output is always created in a unique isolated directory.',
     );
   }
 
+  // Stage A security lockdown: direct unapproved auto-fix is disabled until the
+  // deterministic plan + independent human approval + isolated apply workflow (Stage B) is active.
+  throw new Error(
+    'Security error [WRITE_DISABLED_UNTIL_APPROVED]: MIGRATION_REQUIRED — direct unapproved auto-fix is disabled. Read-only scan remains available; repairs require the approved plan/apply workflow.',
+  );
+
+  // Legacy implementation retained below only as reference until Stage B replaces it with
+  // approval-gated assign_designator execution.
   const srcResolved = resolveEprj3Target(options.projectPath);
   const isolated = createIsolatedProjectCopy(srcResolved.rootDir, options.workspaceRootDir);
   const target = { rootDir: isolated.rootDir, eprj3File: isolated.eprj3File };

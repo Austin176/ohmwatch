@@ -1,0 +1,75 @@
+{
+  "capturedAt": "2026-12-05T16:56:00+08:00",
+  "repoPath": "E:/antigravity/ohmwatch",
+  "branch": "main",
+  "headSha": "457b9b08921358106ea2ab170a9ce5e9eec2cd88",
+  "packageVersion": "0.6.0",
+  "environment": {
+    "os": "Microsoft Windows NT 10.0.26300.0",
+    "node": "v26.14.0",
+    "npm": "11.21.3",
+    "lcedaBinary": "E:/lceda-pro/lceda-pro.exe",
+    "lcedaActiveSessions": 0
+  },
+  "baselineCommands": [
+    {
+      "command": "npm test",
+      "exitCode": 0,
+      "summary": "14/14 tests passed (131.6ms)"
+    },
+    {
+      "command": "npm run doctor",
+      "exitCode": 0,
+      "summary": "v0.6.0, LCEDA binary detected at E:\\lceda-pro\\lceda-pro.exe, 0 active sessions"
+    }
+  ],
+  "specVsCodeDelta": {
+    "specAssumedVersion": "0.5.0",
+    "actualVersion": "0.6.0",
+    "alreadyPartiallyImplementedIn060": [
+      "src/security/workspace.ts: isSameOrInside, assertNoSymlinksRecursive, computeDirectoryHash, createIsolatedProjectCopy (mkdtemp)",
+      "src/fixer/autoFixer.ts: rejects inPlace and outProjectDir",
+      "src/mcp/server.ts: assertAllowedKeys, rejects unknown args",
+      "src/analyzer/semanticAudit.ts: strips markdown fences, validates designators/nets/pins, deduplicates Layer-1",
+      "src/bench/runner.ts: independent Layer-2 matching, 1-to-1 greedy matching, null on zero expectations, excludes mock vendor",
+      "src/analyzer/rules.ts: parseSupplySpec (operatingRange/discreteRails/maxOnly/unknown), parsePotentialFromNetName (differential cap voltage)"
+    ],
+    "remainingP0P1Gaps": [
+      {
+        "stage": "A",
+        "location": "src/index.ts:228-281, src/mcp/server.ts:41-55 & 154-169, src/fixer/autoFixer.ts:40-511",
+        "gap": "旧 fix 入口（CLI fix、MCP ohmwatch_fix、runAutoFixClosedLoop）仍可无审批直接写入并执行 6 类自动修复；缺少可信项目根（pathGuard）白名单约束、复制后源哈希复验与自有临时目录清理保护；eprj3Loader.ts:154-211 临时目录未走 pathGuard/安全隔离校验。"
+      },
+      {
+        "stage": "B",
+        "location": "src/application/ (缺失), src/security/approval.ts (缺失), src/index.ts, src/mcp/server.ts",
+        "gap": "缺少统一的 application 用例层（scan/planFix/applyFix/verify）、确定性 FixPlan 与 canonical planHash、独立人工审批与原子一次性消费、状态机（RunState）、仅允许 assign_designator 的受控执行、独立复验与违规指纹对比；MCP 仍暴露 ohmwatch_fix 而非 MIGRATION_REQUIRED + 新工具集。"
+      },
+      {
+        "stage": "C",
+        "location": "src/evidence/ (缺失), src/analyzer/semanticAudit.ts:138-254, src/bench/runner.ts:75-200",
+        "gap": "semanticAudit 未校验引脚与网络的实际连接关系（真 net 错连接）、未接入受控规格书注册表验证、未禁止模型提升 severity、未做输出大小/数量上限与 prompt injection 防护；runner.ts 使用贪心匹配而非最大二分匹配、缺少 TP/FP/FN/precision/F1/invalidEvidence/unadjudicated 分层报告、mock/real/failed/not_run 记录及 gitSha/fixtureHash/promptHash 元数据。"
+      },
+      {
+        "stage": "D",
+        "location": "src/analyzer/rules.ts:61-93, src/datasheet/specs.ts",
+        "gap": "parseSupplySpec 将单值字符串标为 maxOnly 而非按规格书要求无来源语义标 unknown；缺少 absoluteMaximum 独立类型与校验；Type-C/I2C/LED/电容/散热焊盘/热设计/PCB 的条件边界与 REVIEW_REQUIRED 策略待按规格书第 6 节补全。"
+      },
+      {
+        "stage": "E",
+        "location": "src/llm/provider.ts, src/agent/ (缺失)",
+        "gap": "Provider 仅支持单轮 system/user，缺少 messages/tools/capabilities/错误分类/重试退避/endpoint SSRF 防护；缺少有界 Agent 状态机与工具注册表。"
+      },
+      {
+        "stage": "F",
+        "location": ".github/workflows/ci.yml (缺失)",
+        "gap": "缺少 GitHub Actions 离线 CI（Ubuntu/Windows x Node 22/24）与三案例真实 EDA 集成验证证据。"
+      },
+      {
+        "stage": "G",
+        "location": "README.md, SKILL.md, package.json, evidence/",
+        "gap": "待所有发布阻断项清零后统一文档、版本 0.6.1、脱敏证据包与演示核对。"
+      }
+    ]
+  }
+}

@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   cpSync,
   existsSync,
@@ -11,89 +10,31 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, join, relative, resolve, sep } from 'node:path';
+import { basename, join, resolve } from 'node:path';
+import { computeDirectoryHash, verifyDirectoryUnchanged } from './integrity.ts';
+import {
+  assertNoSymlinksRecursive,
+  isSameOrInside,
+  resolveSafeWorkspaceRoot,
+  resolveTrustedProjectPath,
+} from './pathGuard.ts';
 
-function normalizeForCompare(p: string): string {
-  const resolved = resolve(p);
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-}
+export { computeDirectoryHash, verifyDirectoryUnchanged } from './integrity.ts';
+export {
+  assertNoSymlinksRecursive,
+  getTrustedProjectRoots,
+  isSameOrInside,
+  resolveSafeWorkspaceRoot,
+  resolveTrustedProjectPath,
+} from './pathGuard.ts';
 
-/**
- * Returns true if `childPath` is identical to or nested inside `parentDir`.
- */
-export function isSameOrInside(parentDir: string, childPath: string): boolean {
-  const rel = relative(normalizeForCompare(parentDir), normalizeForCompare(childPath));
-  return rel === '' || (!rel.startsWith('..') && rel !== '..' && !/^[a-zA-Z]:/.test(rel) && !rel.startsWith(sep));
-}
+const OWNED_MARKER_FILE = '.ohmwatch-owned.json';
+const OWNED_DIR_PREFIXES = ['ohmwatch-fix-', 'ohmwatch-stage-'] as const;
 
-/**
- * Rejects symlinks / NTFS junctions anywhere inside `rootDir`.
- */
-export function assertNoSymlinksRecursive(rootDir: string): void {
-  const rootStat = lstatSync(rootDir);
-  if (rootStat.isSymbolicLink()) {
-    throw new Error(`Security error: symbolic link / junction is not allowed: ${rootDir}`);
-  }
-  if (!rootStat.isDirectory()) {
-    throw new Error(`Expected a project directory: ${rootDir}`);
-  }
-
-  const stack: string[] = [rootDir];
-  while (stack.length > 0) {
-    const cur = stack.pop()!;
-    for (const entry of readdirSync(cur, { withFileTypes: true })) {
-      const full = join(cur, entry.name);
-      const st = lstatSync(full);
-      if (entry.isSymbolicLink() || st.isSymbolicLink()) {
-        throw new Error(`Security error: symbolic link / junction detected inside project: ${full}`);
-      }
-      if (st.isDirectory()) {
-        stack.push(full);
-      } else if (!st.isFile()) {
-        throw new Error(`Security error: unsupported non-regular file inside project: ${full}`);
-      }
-    }
-  }
-}
-
-/**
- * Computes a deterministic SHA-256 content digest of all regular files in `rootDir`.
- * Encodes sorted POSIX relative path + byte length + file contents unambiguously.
- */
-export function computeDirectoryHash(rootDir: string): string {
-  assertNoSymlinksRecursive(rootDir);
-
-  const files: string[] = [];
-  const walk = (dir: string): void => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const full = join(dir, entry.name);
-      if (entry.isDirectory()) {
-        walk(full);
-      } else {
-        files.push(full);
-      }
-    }
-  };
-  walk(rootDir);
-
-  const normalized = files
-    .map((abs) => ({
-      abs,
-      rel: relative(rootDir, abs).split(sep).join('/'),
-    }))
-    .sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
-
-  const hash = createHash('sha256');
-  for (const f of normalized) {
-    const buf = readFileSync(f.abs);
-    hash.update(f.rel, 'utf-8');
-    hash.update('\0');
-    hash.update(String(buf.byteLength), 'utf-8');
-    hash.update('\0');
-    hash.update(buf);
-    hash.update('\0');
-  }
-  return hash.digest('hex');
+export interface WorkspaceCopyOptions {
+  baseTmpDir?: string;
+  allowedRoots?: string[];
+  enforceAllowedRoots?: boolean;
 }
 
 export interface IsolatedProjectCopy {
@@ -101,48 +42,183 @@ export interface IsolatedProjectCopy {
   rootDir: string;
   eprj3File: string;
   sourceHash: string;
+  copyHashBeforeManifestAlign: string;
+  sourceVerifiedAfterCopy: boolean;
+}
+
+function normalizeCopyOptions(opt?: string | WorkspaceCopyOptions): WorkspaceCopyOptions {
+  if (typeof opt === 'string') {
+    return { baseTmpDir: opt };
+  }
+  return opt ?? {};
+}
+
+function writeOwnedMarker(containerDir: string, kind: 'fix' | 'stage'): void {
+  const markerPath = join(containerDir, OWNED_MARKER_FILE);
+  writeFileSync(
+    markerPath,
+    JSON.stringify(
+      {
+        owner: 'ohmwatch',
+        kind,
+        createdAt: new Date().toISOString(),
+        pid: process.pid,
+      },
+      null,
+      2,
+    ),
+    'utf-8',
+  );
+}
+
+/**
+ * Safely deletes ONLY a verified program-owned temporary container directory created by
+ * `createIsolatedProjectCopy` or `createIsolatedStageCopy`.
+ * Rejects any arbitrary, unowned, overlapping, or symlink path so user directories can never be deleted.
+ */
+export function cleanupOwnedTempDir(containerDir: string, baseTmpDir?: string): void {
+  if (typeof containerDir !== 'string' || !containerDir.trim()) {
+    throw new Error('Security error [UNOWNED_CLEANUP_REJECTED]: containerDir must be a non-empty string.');
+  }
+  const absContainer = resolve(containerDir);
+  if (!existsSync(absContainer)) {
+    return;
+  }
+  const st = lstatSync(absContainer);
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new Error(`Security error [UNOWNED_CLEANUP_REJECTED]: target is not a regular directory: ${absContainer}`);
+  }
+
+  const expectedBase = resolve(
+    baseTmpDir || process.env.OHMWATCH_TMP_DIR || join(process.cwd(), '.ohmwatch-tmp'),
+  );
+  const realBase = existsSync(expectedBase) ? realpathSync(expectedBase) : expectedBase;
+  const realContainer = realpathSync(absContainer);
+
+  if (
+    !isSameOrInside(realBase, realContainer) ||
+    realBase.toLowerCase() === realContainer.toLowerCase()
+  ) {
+    throw new Error(
+      `Security error [UNOWNED_CLEANUP_REJECTED]: target (${realContainer}) is outside or equal to workspace root (${realBase}).`,
+    );
+  }
+
+  const dirName = basename(realContainer);
+  if (!OWNED_DIR_PREFIXES.some((prefix) => dirName.startsWith(prefix))) {
+    throw new Error(
+      `Security error [UNOWNED_CLEANUP_REJECTED]: directory name (${dirName}) does not match OhmWatch temp prefix.`,
+    );
+  }
+
+  const markerPath = join(realContainer, OWNED_MARKER_FILE);
+  if (!existsSync(markerPath) || lstatSync(markerPath).isSymbolicLink()) {
+    throw new Error(
+      `Security error [UNOWNED_CLEANUP_REJECTED]: missing ownership marker inside ${realContainer}.`,
+    );
+  }
+  let parsed: { owner?: string; kind?: string } | null = null;
+  try {
+    parsed = JSON.parse(readFileSync(markerPath, 'utf-8')) as { owner?: string; kind?: string };
+  } catch {
+    throw new Error(
+      `Security error [UNOWNED_CLEANUP_REJECTED]: corrupted ownership marker inside ${realContainer}.`,
+    );
+  }
+  if (!parsed || parsed.owner !== 'ohmwatch' || (parsed.kind !== 'fix' && parsed.kind !== 'stage')) {
+    throw new Error(
+      `Security error [UNOWNED_CLEANUP_REJECTED]: invalid ownership marker inside ${realContainer}.`,
+    );
+  }
+
+  rmSync(realContainer, { recursive: true, force: true });
+}
+
+/**
+ * Creates a brand-new, program-owned isolated read-only staging copy of a `.eprj3` project
+ * for headless scanning, with full pathGuard, symlink rejection, and pre/post source hash verification.
+ */
+export function createIsolatedStageCopy(
+  sourceRootDir: string,
+  options?: string | WorkspaceCopyOptions,
+): IsolatedProjectCopy {
+  const opts = normalizeCopyOptions(options);
+  const { realPath: sourceReal } = resolveTrustedProjectPath(sourceRootDir, {
+    allowedRoots: opts.allowedRoots,
+    enforceAllowedRoots: opts.enforceAllowedRoots ?? true,
+  });
+
+  const sourceHash = computeDirectoryHash(sourceReal);
+  const baseTmp = resolveSafeWorkspaceRoot(sourceReal, opts.baseTmpDir);
+
+  mkdirSync(baseTmp, { recursive: true });
+  const containerDir = mkdtempSync(join(baseTmp, 'ohmwatch-stage-'));
+  writeOwnedMarker(containerDir, 'stage');
+
+  const targetRoot = join(containerDir, basename(sourceReal));
+  cpSync(sourceReal, targetRoot, { recursive: true, verbatimSymlinks: true });
+
+  const copyHash = computeDirectoryHash(targetRoot);
+  const sourceCheck = verifyDirectoryUnchanged(sourceReal, sourceHash);
+  if (copyHash !== sourceHash || !sourceCheck.unchanged) {
+    cleanupOwnedTempDir(containerDir, baseTmp);
+    throw new Error('Security error [SOURCE_MODIFIED_DURING_COPY]: source directory changed or copy digest mismatch.');
+  }
+
+  const eprjFiles = readdirSync(targetRoot).filter((f) => f.toLowerCase().endsWith('.eprj3'));
+  if (eprjFiles.length === 0) {
+    cleanupOwnedTempDir(containerDir, baseTmp);
+    throw new Error(`No .eprj3 manifest found inside staged project: ${targetRoot}`);
+  }
+
+  return {
+    containerDir,
+    rootDir: targetRoot,
+    eprj3File: join(targetRoot, eprjFiles[0]),
+    sourceHash,
+    copyHashBeforeManifestAlign: copyHash,
+    sourceVerifiedAfterCopy: true,
+  };
 }
 
 /**
  * Creates a brand-new, program-owned isolated copy of a `.eprj3` project directory
  * using `mkdtempSync`. Never deletes or overwrites any caller-supplied or existing directory.
+ * Verifies source digest before and after copying, and marks container ownership for safe cleanup.
  */
 export function createIsolatedProjectCopy(
   sourceRootDir: string,
-  baseTmpDir?: string,
+  options?: string | WorkspaceCopyOptions,
 ): IsolatedProjectCopy {
-  if (!existsSync(sourceRootDir)) {
-    throw new Error(`Project directory does not exist: ${sourceRootDir}`);
-  }
-  const sourceStat = lstatSync(sourceRootDir);
-  if (sourceStat.isSymbolicLink()) {
-    throw new Error(`Security error: source project cannot be a symbolic link or junction: ${sourceRootDir}`);
-  }
-  const sourceReal = realpathSync(sourceRootDir);
-  const sourceHash = computeDirectoryHash(sourceReal);
+  const opts = normalizeCopyOptions(options);
+  const { realPath: sourceReal } = resolveTrustedProjectPath(sourceRootDir, {
+    allowedRoots: opts.allowedRoots,
+    enforceAllowedRoots: opts.enforceAllowedRoots ?? true,
+  });
 
-  const baseTmp = resolve(
-    baseTmpDir || process.env.OHMWATCH_TMP_DIR || join(process.cwd(), '.ohmwatch-tmp'),
-  );
-  if (existsSync(baseTmp) && lstatSync(baseTmp).isSymbolicLink()) {
-    throw new Error(`Security error: temporary workspace root cannot be a symbolic link: ${baseTmp}`);
-  }
-  if (isSameOrInside(sourceReal, baseTmp) || isSameOrInside(baseTmp, sourceReal)) {
-    throw new Error(
-      `Security error: workspace root (${baseTmp}) cannot overlap with source project (${sourceReal})`,
-    );
-  }
+  const sourceHash = computeDirectoryHash(sourceReal);
+  const baseTmp = resolveSafeWorkspaceRoot(sourceReal, opts.baseTmpDir);
 
   mkdirSync(baseTmp, { recursive: true });
   const containerDir = mkdtempSync(join(baseTmp, 'ohmwatch-fix-'));
+  writeOwnedMarker(containerDir, 'fix');
+
   const targetName = `fixed-${basename(sourceReal)}`;
   const targetRoot = join(containerDir, targetName);
 
   cpSync(sourceReal, targetRoot, { recursive: true, verbatimSymlinks: true });
 
+  const copyHashBeforeManifestAlign = computeDirectoryHash(targetRoot);
+  const sourceCheck = verifyDirectoryUnchanged(sourceReal, sourceHash);
+  if (copyHashBeforeManifestAlign !== sourceHash || !sourceCheck.unchanged) {
+    cleanupOwnedTempDir(containerDir, baseTmp);
+    throw new Error('Security error [SOURCE_MODIFIED_DURING_COPY]: source directory changed or copy digest mismatch.');
+  }
+
   // Align .eprj3 filename and internal "name" with targetRoot folder name (required by EasyEDA Pro .eprj3 spec)
   const oldEprjFiles = readdirSync(targetRoot).filter((f) => f.toLowerCase().endsWith('.eprj3'));
   if (oldEprjFiles.length === 0) {
+    cleanupOwnedTempDir(containerDir, baseTmp);
     throw new Error(`No .eprj3 manifest found inside copied project: ${targetRoot}`);
   }
   const oldEprjPath = join(targetRoot, oldEprjFiles[0]);
@@ -160,5 +236,7 @@ export function createIsolatedProjectCopy(
     rootDir: targetRoot,
     eprj3File: newEprjPath,
     sourceHash,
+    copyHashBeforeManifestAlign,
+    sourceVerifiedAfterCopy: true,
   };
 }

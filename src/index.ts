@@ -12,9 +12,8 @@ import {
   runBenchmarkSuite,
   saveBenchmarkArtifacts,
 } from './bench/runner.ts';
-import { runAutoFixClosedLoop } from './fixer/autoFixer.ts';
 import { startMcpStdioServer } from './mcp/server.ts';
-import { renderFixMarkdown, renderScanMarkdown } from './report/markdown.ts';
+import { renderScanMarkdown } from './report/markdown.ts';
 
 export const TOOL_VERSION = '0.6.0';
 
@@ -226,58 +225,19 @@ async function cmdBench(args: string[]): Promise<void> {
 }
 
 async function cmdFix(args: string[]): Promise<void> {
-  const projectPath = getArgValue(args, '--project');
-  if (!projectPath) {
-    throw new Error('请通过 --project <dir_or_eprj3> 指定待自动修复并复验的 .eprj3 工程。');
-  }
   const outProjectDir = getArgValue(args, '--out-project');
-  const outJsonPath = getArgValue(args, '--out');
-  const outMdPath = getArgValue(args, '--out-md');
   const inPlace = args.includes('--in-place');
-  const asJson = args.includes('--json');
 
   if (inPlace) {
-    throw new Error('安全限制：已禁用 --in-place 原地修改，OhmWatch 始终输出到独立隔离副本目录。');
+    throw new Error('安全限制 [IN_PLACE_DISABLED]：已禁用 --in-place 原地修改，OhmWatch 严禁原地改写工程。');
   }
   if (outProjectDir) {
-    throw new Error('安全限制：已禁用 --out-project 自定义覆盖目录，以防误删现有文件；输出目录将由程序自动在 .ohmwatch-tmp/ohmwatch-fix-* 下唯一创建。');
+    throw new Error('安全限制 [OUT_PROJECT_DISABLED]：已禁用 --out-project 自定义输出目录，以防覆盖或误删现有目录。');
   }
 
-  if (!asJson) {
-    console.log(`[OhmWatch] Starting CLI auto-fix & closed-loop re-verification on: ${resolve(projectPath)}`);
-  }
-
-  const res = await runAutoFixClosedLoop({
-    projectPath,
-  });
-
-  if (outJsonPath) {
-    writeFileSync(outJsonPath, JSON.stringify(res, null, 2), 'utf-8');
-  }
-  if (outMdPath) {
-    writeFileSync(outMdPath, renderFixMarkdown(res), 'utf-8');
-  }
-
-  if (asJson) {
-    console.log(JSON.stringify(res, null, 2));
-    return;
-  }
-
-  console.log(`\n[OhmWatch] Fixed Project Output (isolated copy): ${res.outputProjectDir}`);
-  console.log(`[OhmWatch] Source Integrity: SHA-256 ${res.sourceHashBefore.slice(0, 12)}... unchanged=${res.sourceUnchanged}`);
-  console.log(`[OhmWatch] Applied Patch Actions: ${res.appliedActions.length}`);
-  for (const act of res.appliedActions) {
-    console.log(`  + [${act.ruleId}] ${act.action}: ${act.details}`);
-  }
-  console.log(
-    `[OhmWatch] Re-Verification Summary: findings ${res.beforeCount} -> ${res.afterCount} | pcbViolations ${res.beforePcbViolations} -> ${res.afterPcbViolations} | resolvedRules=[${res.resolvedRuleIds.join(', ') || 'none'}]`,
+  throw new Error(
+    'MIGRATION_REQUIRED：旧版无审批 `ohmwatch fix` 写入入口已在 V0.6.1 阶段 A 安全封堵。请使用只读 `ohmwatch scan`，或待阶段 B 审批闭环就绪后使用 `plan -> approve -> apply -> verify` 流程。',
   );
-  if (res.afterFindings.length > 0) {
-    console.log(`[OhmWatch] Remaining Findings Requiring Engineer Decision (${res.afterFindings.length}):`);
-    for (const f of res.afterFindings) {
-      console.log(`  - [${f.severity.toUpperCase()}] ${f.ruleId}: ${f.title} (${f.designators.join(', ')})`);
-    }
-  }
 }
 
 async function main(): Promise<void> {
