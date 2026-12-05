@@ -6,6 +6,7 @@ import type {
   ToolError,
   ToolErrorCode,
   ToolJsonSchema,
+  ToolJsonSchemaProperty,
 } from './types.ts';
 
 /**
@@ -78,8 +79,133 @@ export function assertDescriptorSafe(descriptor: ToolDescriptor): void {
   }
 }
 
+function validateValueAgainstProperty(
+  val: unknown,
+  propSpec: ToolJsonSchemaProperty,
+  path: string,
+  toolName: string,
+): PolicyDecision {
+  if (propSpec.type === 'string') {
+    if (typeof val !== 'string' || !val.trim()) {
+      return {
+        allowed: false,
+        code: 'INVALID_ARGUMENTS',
+        reason: `${path} must be a non-empty string`,
+      };
+    }
+    // Strict exact enum match (no case folding or implicit mutation)
+    if (propSpec.enum && !propSpec.enum.includes(val)) {
+      return {
+        allowed: false,
+        code: 'INVALID_ARGUMENTS',
+        reason: `${path} must strictly match one of: ${propSpec.enum.join(', ')} (got "${val}")`,
+      };
+    }
+    return { allowed: true };
+  }
+
+  if (propSpec.type === 'array') {
+    if (!Array.isArray(val)) {
+      return {
+        allowed: false,
+        code: 'INVALID_ARGUMENTS',
+        reason: `${path} must be an array`,
+      };
+    }
+    if (propSpec.minItems !== undefined && val.length < propSpec.minItems) {
+      return {
+        allowed: false,
+        code: 'INVALID_ARGUMENTS',
+        reason: `${path} requires at least ${propSpec.minItems} item(s) (got ${val.length})`,
+      };
+    }
+    if (propSpec.maxItems !== undefined && val.length > propSpec.maxItems) {
+      return {
+        allowed: false,
+        code: 'INVALID_ARGUMENTS',
+        reason: `${path} exceeds maximum allowed length of ${propSpec.maxItems} items (got ${val.length})`,
+      };
+    }
+    if (propSpec.items) {
+      for (let i = 0; i < val.length; i++) {
+        const itemDecision = validateValueAgainstProperty(val[i], propSpec.items, `${path}[${i}]`, toolName);
+        if (!itemDecision.allowed) return itemDecision;
+      }
+    }
+    return { allowed: true };
+  }
+
+  if (propSpec.type === 'boolean') {
+    if (typeof val !== 'boolean') {
+      return {
+        allowed: false,
+        code: 'INVALID_ARGUMENTS',
+        reason: `${path} must be a boolean`,
+      };
+    }
+    return { allowed: true };
+  }
+
+  if (propSpec.type === 'number') {
+    if (typeof val !== 'number' || !Number.isFinite(val)) {
+      return {
+        allowed: false,
+        code: 'INVALID_ARGUMENTS',
+        reason: `${path} must be a finite number`,
+      };
+    }
+    return { allowed: true };
+  }
+
+  if (propSpec.type === 'object') {
+    if (val === null || typeof val !== 'object' || Array.isArray(val)) {
+      return {
+        allowed: false,
+        code: 'INVALID_ARGUMENTS',
+        reason: `${path} must be a JSON object`,
+      };
+    }
+    const obj = val as Record<string, unknown>;
+    const allowedKeys = new Set(Object.keys(propSpec.properties ?? {}));
+    // Enforce additionalProperties=false even when `properties` is omitted
+    if (propSpec.additionalProperties === false) {
+      for (const k of Object.keys(obj)) {
+        if (!allowedKeys.has(k)) {
+          const allowedList = Array.from(allowedKeys).join(', ') || '(none)';
+          return {
+            allowed: false,
+            code: 'INVALID_ARGUMENTS',
+            reason: `Invalid argument "${path}.${k}" for ${toolName}. Allowed properties: ${allowedList}`,
+          };
+        }
+      }
+    }
+    // Use Object.hasOwn so prototype-inherited properties cannot satisfy required
+    for (const reqKey of propSpec.required ?? []) {
+      if (!Object.hasOwn(obj, reqKey) || obj[reqKey] === undefined) {
+        return {
+          allowed: false,
+          code: 'INVALID_ARGUMENTS',
+          reason: `Missing required property "${path}.${reqKey}" for ${toolName}.`,
+        };
+      }
+    }
+    if (propSpec.properties) {
+      for (const [k, childSpec] of Object.entries(propSpec.properties)) {
+        if (!Object.hasOwn(obj, k) || obj[k] === undefined) continue;
+        const childDecision = validateValueAgainstProperty(obj[k], childSpec, `${path}.${k}`, toolName);
+        if (!childDecision.allowed) return childDecision;
+      }
+    }
+    return { allowed: true };
+  }
+
+  return { allowed: true };
+}
+
 /**
- * Runtime strict JSON-Schema validator for tool arguments.
+ * Runtime strict JSON-Schema validator for tool arguments (supports nested objects,
+ * array items, minItems, maxItems, strict enum, Object.hasOwn required checks, and additionalProperties=false).
  */
 export function validateArgsAgainstSchema(
   rawArgs: unknown,
@@ -108,9 +234,8 @@ export function validateArgsAgainstSchema(
     }
   }
 
-  const requiredSet = new Set(schema.required ?? []);
-  for (const reqKey of requiredSet) {
-    if (!(reqKey in args) || args[reqKey] === undefined) {
+  for (const reqKey of schema.required ?? []) {
+    if (!Object.hasOwn(args, reqKey) || args[reqKey] === undefined) {
       return {
         allowed: false,
         code: 'INVALID_ARGUMENTS',
@@ -120,50 +245,9 @@ export function validateArgsAgainstSchema(
   }
 
   for (const [key, propSpec] of Object.entries(schema.properties)) {
-    if (!(key in args) || args[key] === undefined) continue;
-    const val = args[key];
-
-    if (propSpec.type === 'string') {
-      if (typeof val !== 'string' || !val.trim()) {
-        return {
-          allowed: false,
-          code: 'INVALID_ARGUMENTS',
-          reason: `${key} must be a non-empty string`,
-        };
-      }
-    } else if (propSpec.type === 'array') {
-      if (!Array.isArray(val)) {
-        return {
-          allowed: false,
-          code: 'INVALID_ARGUMENTS',
-          reason: `${key} must be an array`,
-        };
-      }
-    } else if (propSpec.type === 'boolean') {
-      if (typeof val !== 'boolean') {
-        return {
-          allowed: false,
-          code: 'INVALID_ARGUMENTS',
-          reason: `${key} must be a boolean`,
-        };
-      }
-    } else if (propSpec.type === 'number') {
-      if (typeof val !== 'number' || !Number.isFinite(val)) {
-        return {
-          allowed: false,
-          code: 'INVALID_ARGUMENTS',
-          reason: `${key} must be a finite number`,
-        };
-      }
-    } else if (propSpec.type === 'object') {
-      if (val === null || typeof val !== 'object' || Array.isArray(val)) {
-        return {
-          allowed: false,
-          code: 'INVALID_ARGUMENTS',
-          reason: `${key} must be a JSON object`,
-        };
-      }
-    }
+    if (!Object.hasOwn(args, key) || args[key] === undefined) continue;
+    const decision = validateValueAgainstProperty(args[key], propSpec, key, toolName);
+    if (!decision.allowed) return decision;
   }
 
   return { allowed: true };

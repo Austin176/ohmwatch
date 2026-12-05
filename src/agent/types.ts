@@ -20,13 +20,19 @@ export type ToolPermission =
 export interface ToolJsonSchemaProperty {
   type: 'string' | 'array' | 'object' | 'boolean' | 'number';
   description?: string;
-  items?: Record<string, unknown>;
+  enum?: readonly string[];
+  minItems?: number;
+  maxItems?: number;
+  items?: ToolJsonSchemaProperty;
+  properties?: Record<string, ToolJsonSchemaProperty>;
+  required?: readonly string[];
+  additionalProperties?: boolean;
 }
 
 export interface ToolJsonSchema {
   type: 'object';
   properties: Record<string, ToolJsonSchemaProperty>;
-  required?: string[];
+  required?: readonly string[];
   additionalProperties: false;
 }
 
