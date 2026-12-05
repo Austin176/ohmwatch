@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { runDeterministicAudit } from '../src/analyzer/rules.ts';
+import {
+  computeI2cPullupBounds,
+  computeLedSeriesResistor,
+  inferUsbCRole,
+  runDeterministicAudit,
+} from '../src/analyzer/rules.ts';
 import type { ProjectSnapshot } from '../src/collector/lcedaCollector.ts';
 
 function makeBaseSnapshot(): ProjectSnapshot {
@@ -212,4 +217,139 @@ test('Case 3 regression: sense signal net and encoded cap MPN do not cause false
   assert.ok(ids.includes('DFM-UNANNOTATED-DESIGNATOR'));
   assert.ok(ids.includes('ELEC-SCH-DRC-ERROR'));
   assert.ok(ids.includes('DFM-PCB-DRC-VIOLATION'));
+});
+
+test('D-01 ~ D-08: explicit electrical constraints, role/domain checks, cap polarity/diff, EP review, thermal assumptions, and advice-only policy', () => {
+  // D-05: NXP UM10204 I2C pull-up bounds & missing-parameter refusal (never fallback to 3.3V)
+  const incompleteI2c = computeI2cPullupBounds({ vPullup: undefined, mode: 'fast' });
+  assert.equal(incompleteI2c.status, 'INCOMPLETE_PARAMS');
+
+  const validI2c = computeI2cPullupBounds({ vPullup: 3.3, mode: 'fast', cbPf: 100 });
+  assert.equal(validI2c.status, 'OK');
+  // Rp_min = (3.3 - 0.4) / 0.003 = 966.67 ohm; Rp_max = 300e-9 / (0.8473 * 100e-12) = 3540.66 ohm
+  assert.ok(validI2c.rpMinOhm! > 960 && validI2c.rpMinOhm! < 970);
+  assert.ok(validI2c.rpMaxOhm! > 3535 && validI2c.rpMaxOhm! < 3545);
+
+  // Heavy bus capacitance causing Rp_min > Rp_max conflict
+  const conflictI2c = computeI2cPullupBounds({ vPullup: 5.0, mode: 'fast', cbPf: 450 });
+  assert.equal(conflictI2c.status, 'CONFLICT');
+
+  // D-07: LED DC resistor model requires known Vdrive, Vf, I
+  assert.equal(computeLedSeriesResistor({ vDrive: 5, vfMin: 2.0, vfMax: 2.2 }).status, 'INCOMPLETE_PARAMS');
+  const ledOk = computeLedSeriesResistor({ vDrive: 5, vfMin: 2.0, vfMax: 2.2, targetCurrentMa: 5 });
+  assert.equal(ledOk.status, 'OK');
+  assert.ok(ledOk.nominalOhm! >= 550 && ledOk.nominalOhm! <= 600);
+
+  // D-04, D-06, D-07, D-08 full snapshot checks
+  const snap = makeBaseSnapshot();
+  snap.components = [
+    // D-04: Type-C with ambiguous/unknown role (no VBUS sink load, CC tied to mysterious net)
+    {
+      uniqueId: 'usbc_unk',
+      designator: 'USB1',
+      partNumber: 'TYPE-C-16P',
+      displayName: 'TYPE-C-16P',
+      pins: [
+        { number: 'A5', name: 'CC1', net: '' },
+        { number: 'B5', name: 'CC2', net: '' },
+        { number: 'A4', name: 'VBUS', net: 'USB_PORT_PWR' },
+      ],
+    },
+    // D-06: Polarized capacitor with reversed polarity (anode at GND=0V, cathode at 5V)
+    {
+      uniqueId: 'cap_rev',
+      designator: 'C_POL1',
+      partNumber: 'TAJA106K016RNJ',
+      displayName: '10uF 16V Tantalum',
+      ratedVoltage: '16V',
+      pins: [
+        { number: '1', name: '+', net: 'GND' },
+        { number: '2', name: '-', net: '5V' },
+      ],
+    },
+    // D-06: Capacitor with one known high rail (24V) and one unknown non-GND net -> REVIEW_REQUIRED, not silently passed
+    {
+      uniqueId: 'cap_unk',
+      designator: 'C_UNK1',
+      partNumber: 'CL10B104KB8NNNC',
+      displayName: '100nF 16V',
+      ratedVoltage: '16V',
+      pins: [
+        { number: '1', name: '1', net: '24V' },
+        { number: '2', name: '2', net: 'SW_BOOT_NODE' },
+      ],
+    },
+    // D-07: Unknown IC with floating EP pad -> must NOT assume EP=GND, must emit REVIEW_REQUIRED
+    {
+      uniqueId: 'ic_ep_unk',
+      designator: 'U_EP1',
+      partNumber: 'MYSTERY_BUCK_QFN',
+      displayName: 'MYSTERY_BUCK_QFN',
+      supplyVoltage: '4.5V~18V',
+      pins: [
+        { number: '1', name: 'VIN', net: '12V' },
+        { number: '2', name: 'GND', net: 'GND' },
+        { number: '3', name: 'SW', net: 'SW_NODE' },
+        { number: '4', name: 'FB', net: 'FB_NODE' },
+        { number: '9', name: 'EP', net: '' },
+      ],
+    },
+    // D-08: LDO high dropout -> thermal finding must explicitly state assumed current, never claim measured overheating
+    {
+      uniqueId: 'ldo_1',
+      designator: 'U_LDO1',
+      partNumber: 'AMS1117-3.3',
+      displayName: 'AMS1117-3.3',
+      lcscId: 'C6186',
+      pins: [
+        { number: '1', name: 'GND', net: 'GND' },
+        { number: '2', name: 'VOUT', net: '3V3' },
+        { number: '3', name: 'VIN', net: '12V' },
+      ],
+    },
+  ];
+  snap.pcbDrcState = 'failed';
+  snap.pcbDrcItems = [
+    { ruleName: 'Clearance', errorType: 'Safe Spacing', explanation: 'Track spacing violation', obj1: 'Track#1' },
+  ];
+
+  assert.equal(inferUsbCRole(snap.components[0], snap), 'unknown');
+
+  const findings = runDeterministicAudit(snap);
+  const byRule = new Map(findings.map((f) => [f.ruleId, f]));
+
+  // D-04: Unknown Type-C role is REVIEW_REQUIRED and autoFixable=false
+  const usbcFinding = byRule.get('PROTO-USBC-CC-PULLDOWN');
+  assert.ok(usbcFinding);
+  assert.equal(usbcFinding.reviewStatus, 'REVIEW_REQUIRED');
+  assert.equal(usbcFinding.autoFixable, false);
+
+  // D-06: Polarized cap reverse bias caught & unknown potential flagged for review
+  assert.ok(byRule.has('ELEC-CAP-POLARITY-REVERSED'));
+  const capUnk = byRule.get('DERATE-CAP-UNKNOWN-POTENTIAL');
+  assert.ok(capUnk);
+  assert.equal(capUnk.reviewStatus, 'REVIEW_REQUIRED');
+
+  // D-07: Unknown IC floating EP emits ELEC-EP-CONNECTION-REVIEW (never assumes GND)
+  const epFinding = byRule.get('ELEC-EP-CONNECTION-REVIEW');
+  assert.ok(epFinding);
+  assert.equal(epFinding.reviewStatus, 'REVIEW_REQUIRED');
+  assert.equal(epFinding.autoFixable, false);
+
+  // D-08: Thermal message states assumed load current explicitly & PCB DRC is advice-only (autoFixable=false)
+  const thermal = byRule.get('DS-LDO-THERMAL-DISSIPATION');
+  assert.ok(thermal);
+  assert.match(thermal.evidence, /假设|assumed/i);
+  assert.doesNotMatch(thermal.evidence, /实测/);
+
+  const pcbFinding = byRule.get('DFM-PCB-DRC-VIOLATION');
+  assert.ok(pcbFinding);
+  assert.equal(pcbFinding.autoFixable, false, 'PCB DRC violations must be advice-only in V0.6.1');
+
+  // Global policy check: ONLY DFM-UNANNOTATED-DESIGNATOR may be autoFixable
+  for (const f of findings) {
+    if (f.ruleId !== 'DFM-UNANNOTATED-DESIGNATOR') {
+      assert.equal(f.autoFixable, false, `${f.ruleId} must have autoFixable=false in V0.6.1`);
+    }
+  }
 });
