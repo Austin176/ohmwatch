@@ -1,16 +1,16 @@
 {
-  "capturedAt": "2026-12-05T13:54:21.920Z",
-  "gitSha": "489140f3c9cd13eb54fcb8aced398cbe55e7dbfe",
+  "capturedAt": "2026-12-05T14:42:22.982Z",
+  "gitSha": "76dae9a2c87268e32cb294ae06409f7b4b4b9480",
   "nodeVersion": "v26.14.0",
   "platform": "win32",
   "lcedaBinary": "E:/lceda-pro/lceda-pro.exe",
   "cases": [
     {
       "caseId": "case1-555-charger",
-      "scanId": "scan_mxah2x4o_3cdf896bab97",
-      "durationMs": 13643,
-      "sourceHashBefore": "556f97a326417564a8274017866b1734a6c8f53193c5964bb2216c6542a3640c",
-      "sourceHashAfter": "556f97a326417564a8274017866b1734a6c8f53193c5964bb2216c6542a3640c",
+      "scanId": "scan_mxaisehh_e8d7b7c94551",
+      "durationMs": 15587,
+      "sourceHashBefore": "96a65d1a5964d531a73bfe6bd80f094d6939a40e98989508f028e5d3e046b1d4",
+      "sourceHashAfter": "96a65d1a5964d531a73bfe6bd80f094d6939a40e98989508f028e5d3e046b1d4",
       "sourceUnchanged": true,
       "edaExecuted": true,
       "componentCount": 5,
@@ -33,10 +33,10 @@
     },
     {
       "caseId": "case2-mcu-board",
-      "scanId": "scan_mxah38kh_850c8a878345",
-      "durationMs": 14819,
-      "sourceHashBefore": "1c1b296add2870aaa57400a2560fa8fbfe09c42cbf177772c662ac6add429c67",
-      "sourceHashAfter": "1c1b296add2870aaa57400a2560fa8fbfe09c42cbf177772c662ac6add429c67",
+      "scanId": "scan_mxaisvxp_d1b507945c27",
+      "durationMs": 22609,
+      "sourceHashBefore": "cd00aaa37ccb989ab249d5690dad387920af6461f9714f106b675cfe591b7ad1",
+      "sourceHashAfter": "cd00aaa37ccb989ab249d5690dad387920af6461f9714f106b675cfe591b7ad1",
       "sourceUnchanged": true,
       "edaExecuted": true,
       "componentCount": 4,
@@ -58,10 +58,10 @@
     },
     {
       "caseId": "case3-buck-power",
-      "scanId": "scan_mxah3lat_e8e0da46ddd3",
-      "durationMs": 16495,
-      "sourceHashBefore": "3d7ec4a5f5a2fc49613014e0a069e3985d961bad3a09e5277100453c2f6c1fa7",
-      "sourceHashAfter": "3d7ec4a5f5a2fc49613014e0a069e3985d961bad3a09e5277100453c2f6c1fa7",
+      "scanId": "scan_mxaitbam_8e9145b5b861",
+      "durationMs": 19899,
+      "sourceHashBefore": "63bc415c6c5bf6c2ea355498ce9010dd03aec9e65274f774af8b19c053eb1833",
+      "sourceHashAfter": "63bc415c6c5bf6c2ea355498ce9010dd03aec9e65274f774af8b19c053eb1833",
       "sourceUnchanged": true,
       "edaExecuted": true,
       "componentCount": 4,
@@ -82,8 +82,8 @@
   ],
   "realFixLoop": {
     "fixtureBase": "examples/case2-mcu-board (temp copy)",
-    "planId": "plan_mxah3zxy_28010a45c569",
-    "planHash": "9cf550440e7b66196216c208727c3655b05135a6b8f1b889881ce31b8b1a6471",
+    "planId": "plan_mxaitrpy_1cb5071b4d80",
+    "planHash": "e7461f2a9161dfb85bd8048191f1ca83c15a92237b91993a8310d4975343e279",
     "operationCount": 1,
     "operations": [
       {
@@ -96,7 +96,7 @@
       }
     ],
     "unapprovedRejected": true,
-    "runId": "run_mxah3zy8_ecda6912e834",
+    "runId": "run_mxaitrq9_4a7e33e56177",
     "state": "SUCCEEDED",
     "appliedOperationIds": [
       "op_1"
@@ -105,8 +105,8 @@
     "verifyResult": {
       "status": "PASS",
       "sourceUnchanged": true,
-      "beforeScanId": "scan_mxah3zxw_482cec1f69c4",
-      "afterScanId": "scan_mxah4pcp_c47286e8f725",
+      "beforeScanId": "scan_mxaitrpx_9aa8aecff100",
+      "afterScanId": "scan_mxaiuge6_d307e389266b",
       "resolved": [
         "DFM-UNANNOTATED-DESIGNATOR|dfm|?[CL05B104KO5NNNC]|"
       ],

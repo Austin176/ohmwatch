@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { invokeCode } from '../cli/lceda.ts';
 
 export interface ComponentPin {
@@ -21,7 +24,6 @@ export interface ProjectComponent {
   ratedVoltage?: string;
   description?: string;
   addIntoBom?: boolean;
-  addIntoPcb?: boolean;
   pins: ComponentPin[];
 }
 
@@ -63,9 +65,17 @@ export interface ProjectSnapshot {
   nets: ProjectNet[];
   schDrcPassed: boolean;
   schDrcStrictPassed: boolean;
+  schDrcDegraded?: boolean;
   schDrcItems: SchDrcItem[];
   pcbDrcState: string;
+  pcbDrcApiFailures?: string[];
   pcbDrcItems: PcbDrcItem[];
+  coverage?: {
+    boardsTotal: number;
+    boardsScanned: number;
+    pagesTotal: number;
+    pagesScanned: number;
+  };
   unannotatedFromSource?: string[];
 }
 
@@ -73,14 +83,57 @@ const COLLECT_SCRIPT = `
 const proj = await eda.dmt_Project.getCurrentProjectInfo();
 const boards = (await eda.dmt_Board.getAllBoardsInfo().catch(() => [])) || [];
 
-// 1. Read raw canvas components on active page to preserve unannotated '?' designators
+// 1. Read raw canvas components across all schematic pages to preserve unannotated '?' designators (P2-22 / P2-63)
 const rawDesignatorByUid = new Map();
-const compsRaw = (await eda.sch_PrimitiveComponent.getAll().catch(() => [])) || [];
-for (const c of compsRaw) {
-  const uid = String(c.getState_UniqueId?.() || '').trim();
-  const des = String(c.getState_Designator?.() || '').trim();
-  if (uid && des) {
-    rawDesignatorByUid.set(uid, des);
+const schPageUuids = [];
+for (const b of boards) {
+  const schUuid = b?.schematic?.uuid;
+  if (!schUuid) continue;
+  const schInfo = await eda.dmt_Schematic.getSchematicInfo(schUuid).catch(() => null);
+  for (const pg of schInfo?.page || []) {
+    if (pg?.uuid && !schPageUuids.includes(pg.uuid)) {
+      schPageUuids.push(pg.uuid);
+    }
+  }
+}
+
+const coverage = {
+  boardsTotal: boards.length,
+  boardsScanned: 0,
+  pagesTotal: schPageUuids.length,
+  pagesScanned: 0
+};
+
+let compsRaw = [];
+if (schPageUuids.length > 0) {
+  for (const pageUuid of schPageUuids) {
+    const tabId = await eda.dmt_EditorControl.openDocument(pageUuid).catch(() => null);
+    if (tabId && eda.dmt_EditorControl.waitForDocumentReady) {
+      await eda.dmt_EditorControl.waitForDocumentReady(tabId).catch(() => false);
+    }
+    const pageComps = (await eda.sch_PrimitiveComponent.getAll().catch(() => [])) || [];
+    compsRaw.push(...pageComps);
+    coverage.pagesScanned++;
+    for (const c of pageComps) {
+      const uid = String(c.getState_UniqueId?.() || '').trim();
+      const des = String(c.getState_Designator?.() || '').trim();
+      if (uid && des) {
+        rawDesignatorByUid.set(uid, des);
+      }
+    }
+  }
+} else {
+  compsRaw = (await eda.sch_PrimitiveComponent.getAll().catch(() => [])) || [];
+  if (compsRaw.length > 0) {
+    coverage.pagesTotal = 1;
+    coverage.pagesScanned = 1;
+  }
+  for (const c of compsRaw) {
+    const uid = String(c.getState_UniqueId?.() || '').trim();
+    const des = String(c.getState_Designator?.() || '').trim();
+    if (uid && des) {
+      rawDesignatorByUid.set(uid, des);
+    }
   }
 }
 
@@ -163,7 +216,6 @@ if (netlistJson && netlistJson.components && typeof netlistJson.components === '
       ratedVoltage: ratedVoltage || undefined,
       description: String(props['Description'] || '').trim() || undefined,
       addIntoBom: props['Add into BOM'] ? props['Add into BOM'] === 'yes' : undefined,
-      addIntoPcb: props['Convert to PCB'] ? props['Convert to PCB'] === 'yes' : undefined,
       pins
     });
   }
@@ -202,10 +254,11 @@ if (netlistJson && netlistJson.components && typeof netlistJson.components === '
 
 const nets = Array.from(netMap.entries()).map(([name, pins]) => ({ name, pins }));
 
-// 3. Collect verbose Schematic DRC items (ISCH_DrcError[])
+// 3. Collect verbose Schematic DRC items (ISCH_DrcError[]) with explicit degradation flag (P2-61)
 let schDrcItems = [];
 let schDrcStrictPassed = true;
 let schDrcPassed = true;
+let schDrcDegraded = false;
 try {
   const verbose = await eda.sch_Drc.check(true, false, true);
   if (Array.isArray(verbose)) {
@@ -219,51 +272,80 @@ try {
     schDrcPassed = !schDrcItems.some(i => i.type === 'fatalError' || i.type === 'error');
   }
 } catch {
+  schDrcDegraded = true;
   schDrcStrictPassed = Boolean(await eda.sch_Drc.check(false, false, false).catch(() => false));
   schDrcPassed = schDrcStrictPassed;
 }
 
-// 4. Collect PCB DRC result aligned with IPCB_DrcResult & IPCB_DrcViolation
+// 4. Collect PCB DRC result across all boards with tri-state error detection (P2-22 / P2-61)
 let pcbDrcState = 'notChecked';
 let pcbDrcItems = [];
+const pcbDrcApiFailures = [];
+const readPcbSafe = async (label, fn) => {
+  try {
+    return (await fn()) || [];
+  } catch (e) {
+    pcbDrcApiFailures.push(label + ': ' + String(e?.message ?? e));
+    return [];
+  }
+};
+
 try {
-  const pcbUuid = boards[0]?.pcb?.uuid;
-  if (pcbUuid) {
+  const pcbUuids = boards.map(b => b?.pcb?.uuid).filter(Boolean);
+  for (const pcbUuid of pcbUuids) {
     const pcbTab = await eda.dmt_EditorControl.openDocument(pcbUuid).catch(() => null);
     if (pcbTab && eda.dmt_EditorControl.waitForDocumentReady) {
       await eda.dmt_EditorControl.waitForDocumentReady(pcbTab).catch(() => false);
     }
-    const pcbLines = (await eda.pcb_PrimitiveLine.getAll().catch(() => [])) || [];
-    const pcbPolys = (await eda.pcb_PrimitivePolyline.getAll().catch(() => [])) || [];
-    const pcbComps = (await eda.pcb_PrimitiveComponent?.getAll?.().catch(() => [])) || [];
+    const failCountBefore = pcbDrcApiFailures.length;
+    const pcbLines = await readPcbSafe('pcb_PrimitiveLine.getAll', () => eda.pcb_PrimitiveLine.getAll());
+    const pcbPolys = await readPcbSafe('pcb_PrimitivePolyline.getAll', () => eda.pcb_PrimitivePolyline.getAll());
+    const pcbComps = await readPcbSafe('pcb_PrimitiveComponent.getAll', () => eda.pcb_PrimitiveComponent?.getAll?.());
+    const newFails = pcbDrcApiFailures.length - failCountBefore;
+
+    if (newFails >= 3) {
+      pcbDrcState = 'apiFailed';
+      continue;
+    }
+
+    coverage.boardsScanned++;
     if (pcbLines.length + pcbPolys.length + pcbComps.length > 0) {
       let pcbRes = null;
       try {
         pcbRes = await eda.pcb_Drc.checkDetailed({ includeGroups: false });
       } catch (e) {
-        pcbRes = await eda.pcb_Drc.getDrcResult?.();
+        pcbDrcApiFailures.push('pcb_Drc.checkDetailed: ' + String(e?.message ?? e));
+        pcbRes = await eda.pcb_Drc.getDrcResult?.().catch(() => null);
       }
       if (pcbRes && typeof pcbRes === 'object') {
-        pcbDrcState = String(pcbRes.state || 'unknown');
-        if (Array.isArray(pcbRes.violations)) {
-          pcbDrcItems = pcbRes.violations.map(v => ({
-            ruleName: String(v?.ruleName || 'PCB_DRC'),
-            errorType: String(v?.errorType || 'violation'),
-            explanation: String(v?.explanation || ''),
-            obj1: v?.obj1 ? String(v.obj1) : undefined,
-            obj1Type: v?.obj1Type ? String(v.obj1Type) : undefined,
-            obj2: v?.obj2 ? String(v.obj2) : undefined,
-            obj2Type: v?.obj2Type ? String(v.obj2Type) : undefined,
-            position: v?.position
-          }));
+        const curState = String(pcbRes.state || 'unknown');
+        if (pcbDrcState === 'notChecked' || pcbDrcState === 'empty' || curState === 'fail' || curState === 'error') {
+          pcbDrcState = curState;
         }
+        if (Array.isArray(pcbRes.violations)) {
+          for (const v of pcbRes.violations) {
+            pcbDrcItems.push({
+              ruleName: String(v?.ruleName || 'PCB_DRC'),
+              errorType: String(v?.errorType || 'violation'),
+              explanation: String(v?.explanation || ''),
+              obj1: v?.obj1 ? String(v.obj1) : undefined,
+              obj1Type: v?.obj1Type ? String(v.obj1Type) : undefined,
+              obj2: v?.obj2 ? String(v.obj2) : undefined,
+              obj2Type: v?.obj2Type ? String(v.obj2Type) : undefined,
+              position: v?.position
+            });
+          }
+        }
+      } else if (pcbDrcState === 'notChecked') {
+        pcbDrcState = 'apiFailed';
       }
-    } else {
+    } else if (pcbDrcState === 'notChecked') {
       pcbDrcState = 'empty';
     }
   }
-} catch {
-  // PCB document not active or unavailable; degrade cleanly
+} catch (e) {
+  pcbDrcApiFailures.push('pcb_collect: ' + String(e?.message ?? e));
+  if (pcbDrcState === 'notChecked') pcbDrcState = 'apiFailed';
 }
 
 return {
@@ -276,12 +358,22 @@ return {
   nets,
   schDrcPassed,
   schDrcStrictPassed,
+  schDrcDegraded,
   schDrcItems,
   pcbDrcState,
-  pcbDrcItems
+  pcbDrcApiFailures: pcbDrcApiFailures.length > 0 ? pcbDrcApiFailures : undefined,
+  pcbDrcItems,
+  coverage
 };
 `;
 
 export async function collectProjectSnapshot(sessionId: string): Promise<ProjectSnapshot> {
-  return invokeCode<ProjectSnapshot>(sessionId, COLLECT_SCRIPT, 60_000);
+  const scriptDir = mkdtempSync(join(tmpdir(), 'ohmwatch-collect-'));
+  try {
+    const scriptFile = join(scriptDir, 'collect.js');
+    writeFileSync(scriptFile, COLLECT_SCRIPT, 'utf-8');
+    return await invokeCode<ProjectSnapshot>(sessionId, '', 60_000, { codeFile: scriptFile });
+  } finally {
+    rmSync(scriptDir, { recursive: true, force: true });
+  }
 }

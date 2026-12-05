@@ -1,6 +1,6 @@
 import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import {
-  loadProjectDatasheetProfiles,
+  loadProjectDatasheetProfilesWithWarnings,
   matchDatasheetProfile,
   runCrossDatasheetChecks,
 } from '../datasheet/specs.ts';
@@ -20,6 +20,12 @@ export interface AuditFinding {
   /** V0.6.1 policy: true ONLY for DFM-UNANNOTATED-DESIGNATOR; all electrical/PCB rules are false. */
   autoFixable: boolean;
   reviewStatus?: 'CONFIRMED' | 'REVIEW_REQUIRED';
+  /** P1-66: LCSC IDs / part numbers kept separate from component designators. */
+  relatedParts?: string[];
+  /** P1-66: PCB object type pairs (e.g. "Track↔Track") kept separate from component designators. */
+  objectTypes?: string[];
+  /** P3-69: Explicit truncation notice when evidence shows only a prefix of violations. */
+  truncated?: { shown: number; total: number };
 }
 
 const CORE_POWER_PIN_RE = /^(vcc|vdd|vin|vbus|vbat|avdd|dvdd|vdda|vddd|gnd|vss|agnd|dgnd|pgnd)$/i;
@@ -338,6 +344,9 @@ export interface AuditCoverage {
   unknownRailNets: string[];
   unknownSupplySpecs: string[];
   unknownCapRated: string[];
+  netlistUnavailable?: boolean;
+  datasheetLoadWarnings?: string[];
+  skippedRules?: string[];
 }
 
 /**
@@ -351,7 +360,8 @@ export function runDeterministicAuditWithCoverage(
   const findings: AuditFinding[] = [];
   const unknownSupplySpecsSet = new Set<string>();
   const unknownCapRatedSet = new Set<string>();
-  const profiles = loadProjectDatasheetProfiles(options?.projectRootDir);
+  const { profiles, warnings: datasheetLoadWarnings } = loadProjectDatasheetProfilesWithWarnings(options?.projectRootDir);
+  const netlistAvailable = snapshot.netlistSource !== 'canvas_fallback';
   const compByUid = new Map<string, ProjectComponent>();
   const netToComponents = new Map<string, ProjectComponent[]>();
 
@@ -830,29 +840,31 @@ export function runDeterministicAuditWithCoverage(
     }
   }
 
-  // Rule 8: ELEC-ISOLATED-COMPONENT
-  const isolated = snapshot.components.filter((c) => c.pins.length > 0 && c.pins.every((p) => !p.net));
-  if (isolated.length > 0) {
-    findings.push({
-      ruleId: 'ELEC-ISOLATED-COMPONENT',
-      category: 'electrical',
-      severity: 'high',
-      title: '存在完全孤立器件（所有引脚均未连线）',
-      designators: isolated.map((c) => formatCompLabel(c)),
-      nets: [],
-      evidence: `共有 ${isolated.length} 个器件的所有引脚均未连接任何导线或网络标签，疑似漏连或冗余放置。`,
-      suggestion: '核实这些器件是否遗漏连线，或将其从原理图中移除。',
-      autoFixable: false,
-    });
+  // Rule 8: ELEC-ISOLATED-COMPONENT (P2-62/P2-68: skip under canvas_fallback where pin nets are always empty)
+  if (netlistAvailable) {
+    const isolated = snapshot.components.filter((c) => c.pins.length > 0 && c.pins.every((p) => !p.net));
+    if (isolated.length > 0) {
+      findings.push({
+        ruleId: 'ELEC-ISOLATED-COMPONENT',
+        category: 'electrical',
+        severity: 'high',
+        title: '存在完全孤立器件（所有引脚均未连线）',
+        designators: isolated.map((c) => formatCompLabel(c)),
+        nets: [],
+        evidence: `共有 ${isolated.length} 个器件的所有引脚均未连接任何导线或网络标签，疑似漏连或冗余放置。`,
+        suggestion: '核实这些器件是否遗漏连线，或将其从原理图中移除。',
+        autoFixable: false,
+      });
+    }
   }
 
-  // Rule 9: DFM-UNANNOTATED-DESIGNATOR (the ONLY autoFixable rule in V0.6.1)
+  // Rule 9: DFM-UNANNOTATED-DESIGNATOR (the ONLY autoFixable rule in V0.6.1; P3-70 distinct evidence branch)
   const unannotatedLabels = [
     ...snapshot.components.filter((c) => /\?$/.test(c.designator)).map((c) => formatCompLabel(c)),
     ...(snapshot.unannotatedFromSource ?? []),
   ].filter((v, idx, arr) => arr.indexOf(v) === idx);
-  const hasAutoRefDesWarn = snapshot.schDrcItems.some((i) => i.rule === 'AUTOREFDES');
-  if (unannotatedLabels.length > 0 || hasAutoRefDesWarn) {
+  const autoRefDesItems = snapshot.schDrcItems.filter((i) => i.rule === 'AUTOREFDES');
+  if (unannotatedLabels.length > 0) {
     findings.push({
       ruleId: 'DFM-UNANNOTATED-DESIGNATOR',
       category: 'dfm',
@@ -860,13 +872,26 @@ export function runDeterministicAuditWithCoverage(
       title: '存在未编号位号（含 "?" 或空位号），影响 BOM 与 SMT 贴片坐标对应',
       designators: unannotatedLabels,
       nets: [],
-      evidence: `共有 ${unannotatedLabels.length || '若干'} 个器件尚未完成位号自动编号。`,
+      evidence: `共有 ${unannotatedLabels.length} 个器件尚未完成位号自动编号。`,
       suggestion: '可通过 OhmWatch 受控审批计划（plan -> approve -> apply）在隔离副本中安全分配唯一位号。',
       autoFixable: true,
     });
+  } else if (autoRefDesItems.length > 0) {
+    findings.push({
+      ruleId: 'DFM-UNANNOTATED-DESIGNATOR',
+      category: 'dfm',
+      severity: 'medium',
+      title: '原理图 DRC 报告存在未编号器件（AUTOREFDES）',
+      designators: [],
+      nets: [],
+      evidence: `原理图 DRC 报告 ${autoRefDesItems.length} 项 AUTOREFDES 警告，但已采集器件中未发现 "?" 位号（可能位于未采集的图纸页或非 BOM 图元）。`,
+      suggestion: '请检查全部原理图图纸页的位号编号状态，或在嘉立创EDA中执行自动编号检查。',
+      autoFixable: false,
+      reviewStatus: 'REVIEW_REQUIRED',
+    });
   }
 
-  // Rule 10: DFM-JLCPCB-SMT-EXTENDED + Hard SCH/PCB DRC violations (PCB advice-only)
+  // Rule 10: DFM-JLCPCB-SMT-EXTENDED + Hard SCH/PCB DRC violations (P1-66 pure designators + P3-69 truncation notice)
   const extendedParts = snapshot.components.filter(
     (c) => /extended/i.test(c.partClass ?? '') && (isResistor(c) || isCapacitor(c)),
   );
@@ -876,9 +901,10 @@ export function runDeterministicAuditWithCoverage(
       category: 'dfm',
       severity: 'low',
       title: '被动阻容器件使用了立创 SMT 扩展库（可替换基础库降本）',
-      designators: extendedParts.map((c) => `${formatCompLabel(c)}(${c.lcscId || c.partNumber})`),
+      designators: extendedParts.map((c) => formatCompLabel(c)),
+      relatedParts: extendedParts.map((c) => c.lcscId || c.partNumber).filter(Boolean),
       nets: [],
-      evidence: `检测到 ${extendedParts.length} 颗常规阻容属于 JLCPCB Extended Part，SMT 贴片将产生额外换料费（每款约 ¥15~20）。`,
+      evidence: `检测到 ${extendedParts.length} 颗常规阻容属于 JLCPCB Extended Part（${extendedParts.map((c) => `${formatCompLabel(c)}=${c.lcscId || c.partNumber}`).join('、')}），SMT 贴片将产生额外换料费（每款约 ¥15~20）。`,
       suggestion: '建议替换为同参数同封装的立创基础库（Basic Part）料号以显著降低打样贴片成本。',
       autoFixable: false,
     });
@@ -886,6 +912,11 @@ export function runDeterministicAuditWithCoverage(
 
   const hardSchErrors = snapshot.schDrcItems.filter((i) => i.type === 'fatalError' || i.type === 'error');
   if (hardSchErrors.length > 0) {
+    const shownSch = hardSchErrors.slice(0, 5);
+    const schTrunc =
+      hardSchErrors.length > shownSch.length
+        ? { shown: shownSch.length, total: hardSchErrors.length }
+        : undefined;
     findings.push({
       ruleId: 'ELEC-SCH-DRC-ERROR',
       category: 'electrical',
@@ -893,36 +924,44 @@ export function runDeterministicAuditWithCoverage(
       title: `原理图 DRC 检测到 ${hardSchErrors.length} 项电气错误`,
       designators: [],
       nets: hardSchErrors.map((e) => e.net).filter((n): n is string => Boolean(n)),
-      evidence: hardSchErrors
-        .slice(0, 5)
-        .map((e) => `${e.rule}${e.net ? `(${e.net})` : ''}`)
-        .join(', '),
+      evidence:
+        shownSch.map((e) => `${e.rule}${e.net ? `(${e.net})` : ''}`).join(', ') +
+        (schTrunc ? `（仅显示前 ${schTrunc.shown} 项，共 ${schTrunc.total} 项）` : ''),
       suggestion: '请修复原理图引脚冲突（如 OUT-OUT 输出短路）或非法位号错误。',
       autoFixable: false,
+      truncated: schTrunc,
     });
   }
 
   if (snapshot.pcbDrcItems.length > 0) {
+    const typePairs = snapshot.pcbDrcItems
+      .map((i) => (i.obj2Type ? `${i.obj1Type || 'Obj'}↔${i.obj2Type}` : i.obj1Type || i.obj1 || 'PCB'))
+      .filter((v, idx, arr) => arr.indexOf(v) === idx);
+    const shownPcb = snapshot.pcbDrcItems.slice(0, 5);
+    const pcbTrunc =
+      snapshot.pcbDrcItems.length > shownPcb.length
+        ? { shown: shownPcb.length, total: snapshot.pcbDrcItems.length }
+        : undefined;
     findings.push({
       ruleId: 'DFM-PCB-DRC-VIOLATION',
       category: 'dfm',
       severity: 'high',
       title: `PCB DRC 检测到 ${snapshot.pcbDrcItems.length} 项物理/工艺违规`,
-      designators: snapshot.pcbDrcItems
-        .map((i) => (i.obj2Type ? `${i.obj1Type || 'Obj'}↔${i.obj2Type}` : i.obj1Type || i.obj1 || 'PCB'))
-        .filter((v, idx, arr) => arr.indexOf(v) === idx)
-        .slice(0, 6),
+      designators: [],
+      objectTypes: typePairs.slice(0, 6),
       nets: [],
-      evidence: snapshot.pcbDrcItems
-        .slice(0, 5)
-        .map((i) => {
-          const pair = i.obj2Type ? `${i.obj1Type || 'Obj'}↔${i.obj2Type}` : i.obj1Type || '';
-          const pos = i.position ? `@(${i.position.x},${i.position.y})mil` : '';
-          return `${i.errorType}[${i.ruleName}] ${pair}${pos}`.trim();
-        })
-        .join(' | '),
+      evidence:
+        shownPcb
+          .map((i) => {
+            const pair = i.obj2Type ? `${i.obj1Type || 'Obj'}↔${i.obj2Type}` : i.obj1Type || '';
+            const pos = i.position ? `@(${i.position.x},${i.position.y})mil` : '';
+            return `${i.errorType}[${i.ruleName}] ${pair}${pos}`.trim();
+          })
+          .join(' | ') +
+        (pcbTrunc ? `（仅显示前 ${pcbTrunc.shown} 项，共 ${pcbTrunc.total} 项）` : ''),
       suggestion: 'V0.6.1 仅提供 PCB 规则审查建议（不自动推挤高速/阻抗/铜皮/走线），请在嘉立创EDA PCB 编辑器中人工调整线距、线宽或板框间距并重新运行完整 DRC。',
       autoFixable: false,
+      truncated: pcbTrunc,
     });
   }
 
@@ -949,6 +988,21 @@ export function runDeterministicAuditWithCoverage(
     unknownRailNets: Array.from(unknownVoltagePowerNets).sort(),
     unknownSupplySpecs: Array.from(unknownSupplySpecsSet).sort(),
     unknownCapRated: Array.from(unknownCapRatedSet).sort(),
+    ...(netlistAvailable
+      ? {}
+      : {
+          netlistUnavailable: true,
+          skippedRules: [
+            'ELEC-ISOLATED-COMPONENT',
+            'ELEC-POWER-VOLTAGE-RANGE',
+            'ELEC-CROSS-VOLTAGE-DOMAIN',
+            'DERATE-CAP-VOLTAGE',
+            'ELEC-LED-CURRENT-LIMIT',
+            'PROTO-I2C-MISSING-PULLUP',
+            'ELEC-IC-UNCONNECTED-POWER',
+          ],
+        }),
+    ...(datasheetLoadWarnings.length > 0 ? { datasheetLoadWarnings } : {}),
   };
 
   return { findings, coverage };

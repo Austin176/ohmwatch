@@ -19,7 +19,8 @@
     "README.md",
     "SKILL.md",
     "LICENSE",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "models.example.json"
   ],
   "scripts": {
     "doctor": "node src/index.ts doctor",

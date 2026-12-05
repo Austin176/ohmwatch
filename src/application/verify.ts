@@ -71,8 +71,8 @@ export async function executeVerify(options: ExecuteVerifyOptions): Promise<Veri
     };
   }
 
-  if (!afterScan.edaExecuted || afterScan.snapshot.pcbDrcState === 'error') {
-    limitations.push('EDA DRC/verification did not complete cleanly (pcbDrcState=error or EDA unavailable).');
+  if (!afterScan.edaExecuted || afterScan.snapshot.pcbDrcState === 'error' || afterScan.snapshot.pcbDrcState === 'apiFailed') {
+    limitations.push('EDA DRC/verification did not complete cleanly (pcbDrcState=error/apiFailed or EDA unavailable).');
     return {
       status: 'INCOMPLETE',
       sourceUnchanged: sourceCheck.unchanged,

@@ -133,6 +133,7 @@ async function cmdScan(args: string[]): Promise<void> {
 
   let snapshot;
   let formatValidationProblems = 0;
+  let formatValidationWarnings = 0;
   let modeLabel = 'live-session';
   let projectRootDir: string | undefined;
 
@@ -145,6 +146,7 @@ async function cmdScan(args: string[]): Promise<void> {
     snapshot = loaded.snapshot;
     projectRootDir = loaded.manifest.rootDir;
     formatValidationProblems = loaded.manifest.formatChecks.reduce((acc, c) => acc + c.problemCount, 0);
+    formatValidationWarnings = loaded.manifest.formatChecks.reduce((acc, c) => acc + (c.warningCount ?? 0), 0);
   } else {
     const sessions = await listSessions(true);
     if (sessions.length === 0) {
@@ -200,13 +202,17 @@ async function cmdScan(args: string[]): Promise<void> {
       capturedAt: snapshot.capturedAt,
       netlistSource: snapshot.netlistSource,
       formatValidationProblems,
+      formatValidationWarnings,
       componentCount: snapshot.components.length,
       netCount: snapshot.nets.length,
       schDrcPassed: snapshot.schDrcPassed,
       schDrcStrictPassed: snapshot.schDrcStrictPassed,
+      schDrcDegraded: snapshot.schDrcDegraded,
       schDrcItemCount: snapshot.schDrcItems.length,
       pcbDrcState: snapshot.pcbDrcState,
+      pcbDrcApiFailures: snapshot.pcbDrcApiFailures,
       pcbDrcCount: snapshot.pcbDrcItems.length,
+      coverage: snapshot.coverage,
     },
     semanticModel: semanticResult
       ? {
@@ -215,6 +221,7 @@ async function cmdScan(args: string[]): Promise<void> {
           durationMs: semanticResult.durationMs,
           acceptedCount: semanticResult.findings.length,
           hallucinationDroppedCount: semanticResult.hallucinationDroppedCount,
+          unrelatedNetDroppedCount: semanticResult.unrelatedNetDroppedCount,
         }
       : null,
     semanticError,

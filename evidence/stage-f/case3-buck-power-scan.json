@@ -1,10 +1,10 @@
 {
   "summary": {
     "caseId": "case3-buck-power",
-    "scanId": "scan_mxah3lat_e8e0da46ddd3",
-    "durationMs": 16495,
-    "sourceHashBefore": "3d7ec4a5f5a2fc49613014e0a069e3985d961bad3a09e5277100453c2f6c1fa7",
-    "sourceHashAfter": "3d7ec4a5f5a2fc49613014e0a069e3985d961bad3a09e5277100453c2f6c1fa7",
+    "scanId": "scan_mxaitbam_8e9145b5b861",
+    "durationMs": 19899,
+    "sourceHashBefore": "63bc415c6c5bf6c2ea355498ce9010dd03aec9e65274f774af8b19c053eb1833",
+    "sourceHashAfter": "63bc415c6c5bf6c2ea355498ce9010dd03aec9e65274f774af8b19c053eb1833",
     "sourceUnchanged": true,
     "edaExecuted": true,
     "componentCount": 4,
@@ -48,32 +48,40 @@
       "severity": "low",
       "title": "被动阻容器件使用了立创 SMT 扩展库（可替换基础库降本）",
       "designators": [
-        "R1(C7463372)"
+        "R1"
+      ],
+      "relatedParts": [
+        "C7463372"
       ],
       "nets": [],
-      "evidence": "检测到 1 颗常规阻容属于 JLCPCB Extended Part，SMT 贴片将产生额外换料费（每款约 ¥15~20）。",
+      "evidence": "检测到 1 颗常规阻容属于 JLCPCB Extended Part（R1=C7463372），SMT 贴片将产生额外换料费（每款约 ¥15~20）。",
       "suggestion": "建议替换为同参数同封装的立创基础库（Basic Part）料号以显著降低打样贴片成本。",
       "autoFixable": false,
-      "fingerprint": "DFM-JLCPCB-SMT-EXTENDED|dfm|R1(C7463372)|",
-      "findingId": "fnd_b66e39949e"
+      "fingerprint": "DFM-JLCPCB-SMT-EXTENDED|dfm|R1|",
+      "findingId": "fnd_493c3c25e1"
     },
     {
       "ruleId": "DFM-PCB-DRC-VIOLATION",
       "category": "dfm",
       "severity": "high",
       "title": "PCB DRC 检测到 6 项物理/工艺违规",
-      "designators": [
+      "designators": [],
+      "objectTypes": [
         "Track↔Track",
         "Board Outline↔Track",
         "Track",
         "Schematic Netlist↔PCB Netlist"
       ],
       "nets": [],
-      "evidence": "Safe Spacing[copperThickness1oz] Track↔Track@(1200,1304)mil | Safe Spacing[copperThickness1oz] Board Outline↔Track@(1100,1001)mil | No Connection[Common] Track@(1450,1300)mil | No Connection[Common] Track@(1450,1308)mil | No Connection[Common] Track@(1450,1002)mil",
+      "evidence": "Safe Spacing[copperThickness1oz] Track↔Track@(1200,1304)mil | Safe Spacing[copperThickness1oz] Board Outline↔Track@(1100,1001)mil | No Connection[Common] Track@(1450,1300)mil | No Connection[Common] Track@(1450,1308)mil | No Connection[Common] Track@(1450,1002)mil（仅显示前 5 项，共 6 项）",
       "suggestion": "V0.6.1 仅提供 PCB 规则审查建议（不自动推挤高速/阻抗/铜皮/走线），请在嘉立创EDA PCB 编辑器中人工调整线距、线宽或板框间距并重新运行完整 DRC。",
       "autoFixable": false,
-      "fingerprint": "DFM-PCB-DRC-VIOLATION|dfm|BOARD OUTLINE↔TRACK,SCHEMATIC NETLIST↔PCB NETLIST,TRACK,TRACK↔TRACK|",
-      "findingId": "fnd_39dbe23dbf"
+      "truncated": {
+        "shown": 5,
+        "total": 6
+      },
+      "fingerprint": "DFM-PCB-DRC-VIOLATION|dfm||",
+      "findingId": "fnd_a05a982162"
     },
     {
       "ruleId": "DS-LDO-THERMAL-DISSIPATION",

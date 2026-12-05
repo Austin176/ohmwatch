@@ -16,6 +16,7 @@ export interface SemanticAuditResult {
   durationMs: number;
   findings: VerifiedAuditFinding[];
   hallucinationDroppedCount: number;
+  unrelatedNetDroppedCount: number;
   duplicateDroppedCount: number;
   rawItemCount: number;
   usage?: {
@@ -75,6 +76,7 @@ export function buildSemanticPrompt(
       return {
         designator: c.designator,
         partNumber: c.partNumber,
+        manufacturer: c.manufacturer,
         lcscId: c.lcscId,
         footprint: c.footprint,
         supplyVoltage: c.supplyVoltage,
@@ -129,6 +131,7 @@ export function verifyAndNormalizeSemanticFindings(
 ): {
   findings: VerifiedAuditFinding[];
   hallucinationDroppedCount: number;
+  unrelatedNetDroppedCount: number;
   duplicateDroppedCount: number;
   rawItemCount: number;
 } {
@@ -137,7 +140,7 @@ export function verifyAndNormalizeSemanticFindings(
     throw new Error('JSON object missing "findings" array');
   }
 
-  const { validFindings, invalidCount } = validateSemanticCandidates(obj.findings, snapshot);
+  const { validFindings, invalidCount, unrelatedNetDroppedCount } = validateSemanticCandidates(obj.findings, snapshot);
   const { uniqueFindings, duplicateDroppedCount } = deduplicateSemanticFindings(
     validFindings,
     deterministicFindings,
@@ -146,6 +149,7 @@ export function verifyAndNormalizeSemanticFindings(
   return {
     findings: uniqueFindings,
     hallucinationDroppedCount: invalidCount,
+    unrelatedNetDroppedCount,
     duplicateDroppedCount,
     rawItemCount: obj.findings.length,
   };
@@ -184,6 +188,7 @@ export async function runSemanticAudit(
     durationMs: res.durationMs,
     findings: verified.findings,
     hallucinationDroppedCount: verified.hallucinationDroppedCount,
+    unrelatedNetDroppedCount: verified.unrelatedNetDroppedCount,
     duplicateDroppedCount: verified.duplicateDroppedCount,
     rawItemCount: verified.rawItemCount,
     usage: res.usage,

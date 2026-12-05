@@ -174,8 +174,12 @@ export const BUILTIN_DATASHEET_PROFILES: DatasheetConstraintProfile[] = [
   },
 ];
 
-export function loadProjectDatasheetProfiles(projectRootDir?: string): DatasheetConstraintProfile[] {
+export function loadProjectDatasheetProfilesWithWarnings(projectRootDir?: string): {
+  profiles: DatasheetConstraintProfile[];
+  warnings: string[];
+} {
   const custom: DatasheetConstraintProfile[] = [];
+  const warnings: string[] = [];
   if (projectRootDir) {
     const dsDir = join(projectRootDir, 'datasheets');
     if (existsSync(dsDir)) {
@@ -185,13 +189,17 @@ export function loadProjectDatasheetProfiles(projectRootDir?: string): Datasheet
           const parsed = JSON.parse(readFileSync(join(dsDir, fn), 'utf-8'));
           if (Array.isArray(parsed)) custom.push(...parsed);
           else if (parsed && typeof parsed === 'object') custom.push(parsed as DatasheetConstraintProfile);
-        } catch {
-          // Ignore malformed custom profile
+        } catch (err) {
+          warnings.push(`${fn}: ${err instanceof Error ? err.message : String(err)}`);
         }
       }
     }
   }
-  return [...custom, ...BUILTIN_DATASHEET_PROFILES];
+  return { profiles: [...custom, ...BUILTIN_DATASHEET_PROFILES], warnings };
+}
+
+export function loadProjectDatasheetProfiles(projectRootDir?: string): DatasheetConstraintProfile[] {
+  return loadProjectDatasheetProfilesWithWarnings(projectRootDir).profiles;
 }
 
 export function matchDatasheetProfile(

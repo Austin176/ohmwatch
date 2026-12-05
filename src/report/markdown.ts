@@ -12,13 +12,22 @@ export interface ScanReportData {
     capturedAt: string;
     netlistSource: string;
     formatValidationProblems: number;
+    formatValidationWarnings?: number;
     componentCount: number;
     netCount: number;
     schDrcPassed: boolean;
     schDrcStrictPassed?: boolean;
+    schDrcDegraded?: boolean;
     schDrcItemCount: number;
     pcbDrcState: string;
+    pcbDrcApiFailures?: string[];
     pcbDrcCount: number;
+    coverage?: {
+      boardsTotal: number;
+      boardsScanned: number;
+      pagesTotal: number;
+      pagesScanned: number;
+    };
   };
   semanticModel: {
     vendor: string;
@@ -26,6 +35,7 @@ export interface ScanReportData {
     durationMs: number;
     acceptedCount: number;
     hallucinationDroppedCount: number;
+    unrelatedNetDroppedCount?: number;
   } | null;
   semanticError?: string | null;
   coverage?: AuditCoverage;
@@ -43,18 +53,47 @@ export interface ScanReportData {
 }
 
 export function renderScanMarkdown(report: ScanReportData): string {
+  const strictSuffix =
+    report.project.schDrcStrictPassed !== undefined
+      ? ` · 严格模式 \`${report.project.schDrcStrictPassed ? 'PASS' : 'FAIL'}\``
+      : '';
+  const schDegradedSuffix = report.project.schDrcDegraded
+    ? '（⚠️ 详细模式调用失败，已降级为布尔模式）'
+    : '';
+  const warnSuffix =
+    report.project.formatValidationWarnings !== undefined
+      ? ` / 警告 ${report.project.formatValidationWarnings} 项`
+      : '';
+
   const lines: string[] = [
     `# OhmWatch 硬件工程审查报告 — ${report.project.name}`,
     ``,
     `- **工具版本**：\`${report.tool} v${report.version}\` (\`${report.mode}\`)`,
     `- **采集时间**：\`${report.project.capturedAt}\``,
     `- **工程规模**：器件 ${report.project.componentCount} 个 · 网络 ${report.project.netCount} 条（网表源：\`${report.project.netlistSource}\`）`,
-    `- **嘉立创原生 DRC**：原理图 \`${report.project.schDrcPassed ? 'PASS' : 'FAIL'}\` (${report.project.schDrcItemCount} 项) · PCB \`${report.project.pcbDrcState}\` (${report.project.pcbDrcCount} 项违规) · 格式错误 ${report.project.formatValidationProblems} 项`,
+    `- **嘉立创原生 DRC**：原理图 \`${report.project.schDrcPassed ? 'PASS' : 'FAIL'}\` (${report.project.schDrcItemCount} 项${strictSuffix}${schDegradedSuffix}) · PCB \`${report.project.pcbDrcState}\` (${report.project.pcbDrcCount} 项违规) · 格式错误 ${report.project.formatValidationProblems} 项${warnSuffix}`,
   ];
 
-  if (report.semanticModel) {
+  if (report.project.coverage) {
+    const c = report.project.coverage;
     lines.push(
-      `- **AI 语义引擎**：\`${report.semanticModel.vendor} / ${report.semanticModel.model}\`（采纳 ${report.semanticModel.acceptedCount} 项，拦截幻觉 ${report.semanticModel.hallucinationDroppedCount} 项，耗时 ${report.semanticModel.durationMs}ms）`,
+      `- **采集覆盖范围**：板 ${c.boardsScanned}/${c.boardsTotal} · 原理图页 ${c.pagesScanned}/${c.pagesTotal}`,
+    );
+  }
+
+  if (report.project.pcbDrcApiFailures && report.project.pcbDrcApiFailures.length > 0) {
+    lines.push(
+      `- **PCB 采集接口异常**：${report.project.pcbDrcApiFailures.join('；')}`,
+    );
+  }
+
+  if (report.semanticModel) {
+    const unrelatedNote =
+      report.semanticModel.unrelatedNetDroppedCount && report.semanticModel.unrelatedNetDroppedCount > 0
+        ? `，其中无关网络 ${report.semanticModel.unrelatedNetDroppedCount} 项`
+        : '';
+    lines.push(
+      `- **AI 语义引擎**：\`${report.semanticModel.vendor} / ${report.semanticModel.model}\`（采纳 ${report.semanticModel.acceptedCount} 项，拦截无效证据 ${report.semanticModel.hallucinationDroppedCount} 项${unrelatedNote}，耗时 ${report.semanticModel.durationMs}ms）`,
     );
   } else if (report.semanticError) {
     lines.push(
@@ -66,17 +105,35 @@ export function renderScanMarkdown(report: ScanReportData): string {
 
   if (report.coverage) {
     const cov = report.coverage;
-    if (cov.unknownRailNets.length > 0 || cov.unknownSupplySpecs.length > 0 || cov.unknownCapRated.length > 0) {
-      lines.push(
-        ``,
-        `## 评估覆盖范围与盲区声明`,
-        ``,
-        `| 项目 | 数量 | 明细 | 影响 |`,
-        `| --- | --- | --- | --- |`,
-        `| 电压未知的电源网络 | ${cov.unknownRailNets.length} | ${cov.unknownRailNets.join(', ') || '-'} | 过压/欠压与跨电压域规则未评估 |`,
-        `| 未能解析的供电规格 | ${cov.unknownSupplySpecs.length} | ${cov.unknownSupplySpecs.join(', ') || '-'} | 供电范围规则未评估 |`,
-        `| 未标注耐压的电容 | ${cov.unknownCapRated.length} | ${cov.unknownCapRated.join(', ') || '-'} | 电容耐压降额规则未评估 |`,
-      );
+    const hasBlindSpots =
+      cov.netlistUnavailable ||
+      cov.unknownRailNets.length > 0 ||
+      cov.unknownSupplySpecs.length > 0 ||
+      cov.unknownCapRated.length > 0 ||
+      (cov.datasheetLoadWarnings && cov.datasheetLoadWarnings.length > 0);
+    if (hasBlindSpots) {
+      lines.push(``, `## 评估覆盖范围与盲区声明`, ``);
+      if (cov.netlistUnavailable) {
+        lines.push(
+          `> ⚠️ **网表不可用（\`canvas_fallback\`）**：已跳过孤立器件检测以避免误报，且电源/跨压域/耐压/I2C 等依赖连通性的规则未评估。`,
+          ``,
+        );
+      }
+      if (cov.unknownRailNets.length > 0 || cov.unknownSupplySpecs.length > 0 || cov.unknownCapRated.length > 0) {
+        lines.push(
+          `| 项目 | 数量 | 明细 | 影响 |`,
+          `| --- | --- | --- | --- |`,
+          `| 电压未知的电源网络 | ${cov.unknownRailNets.length} | ${cov.unknownRailNets.join(', ') || '-'} | 过压/欠压与跨电压域规则未评估 |`,
+          `| 未能解析的供电规格 | ${cov.unknownSupplySpecs.length} | ${cov.unknownSupplySpecs.join(', ') || '-'} | 供电范围规则未评估 |`,
+          `| 未标注耐压的电容 | ${cov.unknownCapRated.length} | ${cov.unknownCapRated.join(', ') || '-'} | 电容耐压降额规则未评估 |`,
+        );
+      }
+      if (cov.datasheetLoadWarnings && cov.datasheetLoadWarnings.length > 0) {
+        lines.push(
+          ``,
+          `- **自定义规格书加载告警**：${cov.datasheetLoadWarnings.join('；')}`,
+        );
+      }
     }
   }
 
@@ -100,13 +157,19 @@ export function renderScanMarkdown(report: ScanReportData): string {
   report.findings.forEach((f, idx) => {
     lines.push(`### ${idx + 1}. [${f.severity.toUpperCase()}] \`${f.ruleId}\` — ${f.title}`);
     if (f.designators.length > 0) lines.push(`- **涉事器件**：\`${f.designators.join(', ')}\``);
+    if (f.relatedParts && f.relatedParts.length > 0) {
+      lines.push(`- **关联料号**：\`${f.relatedParts.join(', ')}\``);
+    }
+    if (f.objectTypes && f.objectTypes.length > 0) {
+      lines.push(`- **涉事对象类型**：\`${f.objectTypes.join(', ')}\``);
+    }
     if (f.nets.length > 0) lines.push(`- **涉事网络/引脚**：\`${f.nets.join(', ')}\``);
     lines.push(`- **判定依据**：${f.evidence}`);
     lines.push(`- **修改建议**：${f.suggestion}`);
     if (f.datasheetUrl) {
       lines.push(`- **器件规格书**：[查看立创/官方 Datasheet](${f.datasheetUrl})`);
     }
-    lines.push(`- **CLI 自动修复**：${f.autoFixable ? '支持 (`ohmwatch fix`)' : '需人工设计决策'}`);
+    lines.push(`- **受控自动修复**：${f.autoFixable ? '支持 (`plan -> approve -> apply`)' : '需人工设计决策'}`);
     lines.push(``);
   });
 
