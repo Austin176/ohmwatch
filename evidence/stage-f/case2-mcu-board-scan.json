@@ -1,8 +1,8 @@
 {
   "summary": {
     "caseId": "case2-mcu-board",
-    "scanId": "scan_mxaisvxp_d1b507945c27",
-    "durationMs": 22609,
+    "scanId": "scan_mxaj6w6j_c1d4f3572b15",
+    "durationMs": 21214,
     "sourceHashBefore": "cd00aaa37ccb989ab249d5690dad387920af6461f9714f106b675cfe591b7ad1",
     "sourceHashAfter": "cd00aaa37ccb989ab249d5690dad387920af6461f9714f106b675cfe591b7ad1",
     "sourceUnchanged": true,

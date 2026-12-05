@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runDeterministicAuditWithCoverage } from '../src/analyzer/rules.ts';
 import { buildSemanticPrompt, verifyAndNormalizeSemanticFindings } from '../src/analyzer/semanticAudit.ts';
-import { executeApplyFix } from '../src/application/applyFix.ts';
+import { ApplyTimeoutError, executeApplyFix, executeCleanupOrphanedRuns } from '../src/application/applyFix.ts';
 import { executePlanFix } from '../src/application/planFix.ts';
 import { executeScan } from '../src/application/scan.ts';
 import { executeVerify } from '../src/application/verify.ts';
@@ -166,13 +166,14 @@ test('P1-57: executePlanFix skips unannotated components with addIntoBom=false',
 
     assert.equal(plan.operations.length, 1);
     assert.equal(plan.operations[0].componentId, 'bom_1');
+    assert.deepEqual(plan.excluded, [{ componentId: 'non_bom_1', reason: 'Add into BOM = no' }]);
   } finally {
     rmSync(projDir, { recursive: true, force: true });
     rmSync(stateDir, { recursive: true, force: true });
   }
 });
 
-test('Timeout safety: executeApplyFix preserves isolated directory on invoke timeout instead of racing cleanup', async () => {
+test('N1 timeout safety & cleanup: ApplyTimeoutError transitions to TIMED_OUT, preserves container, and cleanup reclaims both', async () => {
   const projDir = makeTempProjectDir();
   const stateDir = mkdtempSync(join(tmpdir(), 'ohmwatch-r8-state-'));
   const workDir = mkdtempSync(join(tmpdir(), 'ohmwatch-r8-work-'));
@@ -213,19 +214,121 @@ test('Timeout safety: executeApplyFix preserves isolated directory on invoke tim
       allowedRoots: [projDir],
       workspaceRootDir: workDir,
       executor: async () => {
-        throw new LcedaInvokeError('REQUEST_TIMEOUT', 'cli-timeout');
+        throw new ApplyTimeoutError('sess_orphan_123', new LcedaInvokeError('REQUEST_TIMEOUT', 'cli-timeout'));
       },
     });
 
-    assert.equal(run.state, 'ROLLED_BACK');
-    assert.equal(run.errorCode, 'EXECUTION_TIMEOUT');
+    assert.equal(run.state, 'TIMED_OUT');
+    assert.equal(run.errorCode, 'APPLY_TIMEOUT');
     assert.equal(run.publishedOutputDir, undefined);
-    assert.ok(run.isolatedContainerDir && existsSync(run.isolatedContainerDir));
+    assert.equal(run.orphanedSessionId, 'sess_orphan_123');
+    assert.ok(run.orphanedContainerDir && existsSync(run.orphanedContainerDir));
+
+    const closedSessions: string[] = [];
+    const cleaned = await executeCleanupOrphanedRuns({
+      store,
+      workspaceRootDir: workDir,
+      closeSessionFn: async (sid) => {
+        closedSessions.push(sid);
+      },
+    });
+
+    assert.deepEqual(cleaned.cleanedRunIds, [run.runId]);
+    assert.deepEqual(closedSessions, ['sess_orphan_123']);
+    assert.equal(existsSync(run.orphanedContainerDir!), false);
+    assert.equal(store.getRun(run.runId)?.state, 'CLEANED');
   } finally {
     rmSync(projDir, { recursive: true, force: true });
     rmSync(stateDir, { recursive: true, force: true });
     rmSync(workDir, { recursive: true, force: true });
   }
+});
+
+test('N4 & 9.7: VERIFY_INCOMPLETE cleans up orphaned isolated directory, and planFix uses objectTypes in manualSuggestions', async () => {
+  const projDir = makeTempProjectDir();
+  const stateDir = mkdtempSync(join(tmpdir(), 'ohmwatch-r8-state-'));
+  const workDir = mkdtempSync(join(tmpdir(), 'ohmwatch-r8-work-'));
+  try {
+    const store = new WorkflowStore(stateDir);
+    const beforeSnap = makeSnapshot({
+      components: [
+        {
+          uniqueId: 'r_unann',
+          designator: 'R?',
+          partNumber: '0603WAF1002T5E',
+          displayName: '10k',
+          addIntoBom: true,
+          pins: [{ number: '1', name: '1', net: '3V3' }],
+        },
+      ],
+      nets: [{ name: '3V3', pins: [{ uniqueId: 'r_unann', designator: 'R?', pinNumber: '1', pinName: '1' }] }],
+      pcbDrcState: 'failed',
+      pcbDrcItems: [
+        {
+          ruleName: 'SafeSpacing',
+          errorType: 'Safe Spacing',
+          explanation: 'Track too close',
+          obj1: 't1',
+          obj1Type: 'Track',
+          obj2: 't2',
+          obj2Type: 'Track',
+        },
+      ],
+    });
+
+    const plan = await executePlanFix({
+      projectPath: projDir,
+      store,
+      scanOptions: {
+        allowedRoots: [projDir],
+        snapshotProvider: async () => beforeSnap,
+      },
+    });
+    assert.ok(plan.manualSuggestions.some((s) => s.includes('Track↔Track')));
+
+    recordHumanApproval(store, {
+      plan,
+      actorId: 'tester',
+      sessionId: 'tty-test',
+      decision: 'APPROVED',
+    });
+
+    const run = await executeApplyFix({
+      planId: plan.planId,
+      store,
+      allowedRoots: [projDir],
+      workspaceRootDir: workDir,
+      executor: async ({ operations }) => ({ appliedIds: operations.map((o) => o.id) }),
+      snapshotProvider: async () => makeSnapshot({ pcbDrcState: 'apiFailed' }),
+    });
+
+    assert.equal(run.state, 'VERIFY_INCOMPLETE');
+    assert.equal(run.publishedOutputDir, undefined);
+    assert.ok(run.isolatedContainerDir);
+    assert.equal(existsSync(run.isolatedContainerDir!), false);
+  } finally {
+    rmSync(projDir, { recursive: true, force: true });
+    rmSync(stateDir, { recursive: true, force: true });
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('P3-71: max-only absoluteMaximum supply spec records unknownMinVoltage in coverage', () => {
+  const snap = makeSnapshot({
+    components: [
+      {
+        uniqueId: 'u_abs',
+        designator: 'U5',
+        partNumber: 'CUSTOM_REG',
+        displayName: 'Custom Reg',
+        supplyVoltage: 'Abs Max 18V',
+        pins: [{ number: '1', name: 'VIN', net: '12V' }],
+      },
+    ],
+    nets: [{ name: '12V', pins: [{ uniqueId: 'u_abs', designator: 'U5', pinNumber: '1', pinName: 'VIN' }] }],
+  });
+  const { coverage } = runDeterministicAuditWithCoverage(snap);
+  assert.ok(coverage.unknownMinVoltage?.some((s) => s.includes('U5:Abs Max 18V')));
 });
 
 test('P2-61: pcbDrcState=apiFailed marks executeVerify as INCOMPLETE', async () => {

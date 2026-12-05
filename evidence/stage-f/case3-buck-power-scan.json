@@ -1,8 +1,8 @@
 {
   "summary": {
     "caseId": "case3-buck-power",
-    "scanId": "scan_mxaitbam_8e9145b5b861",
-    "durationMs": 19899,
+    "scanId": "scan_mxaj7a89_caa5ad5941bd",
+    "durationMs": 18185,
     "sourceHashBefore": "63bc415c6c5bf6c2ea355498ce9010dd03aec9e65274f774af8b19c053eb1833",
     "sourceHashAfter": "63bc415c6c5bf6c2ea355498ce9010dd03aec9e65274f774af8b19c053eb1833",
     "sourceUnchanged": true,

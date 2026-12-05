@@ -1,6 +1,6 @@
 {
   "name": "ohmwatch",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "OhmWatch - 面向嘉立创EDA (.eprj3 / CLI) 的跨手册电气安全与 DFM 联合审查及自动修复 Agent",
   "type": "module",
   "main": "src/index.ts",

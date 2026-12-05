@@ -1,7 +1,7 @@
 {
   "fixtureBase": "examples/case2-mcu-board (temp copy)",
-  "planId": "plan_mxaitrpy_1cb5071b4d80",
-  "planHash": "e7461f2a9161dfb85bd8048191f1ca83c15a92237b91993a8310d4975343e279",
+  "planId": "plan_mxaj7pn2_0c92ee9dfadf",
+  "planHash": "e377ed91c4923df01c50e8069fea7ab7ac80832834e12ad151ec62f0a342ba9e",
   "operationCount": 1,
   "operations": [
     {
@@ -14,7 +14,7 @@
     }
   ],
   "unapprovedRejected": true,
-  "runId": "run_mxaitrq9_4a7e33e56177",
+  "runId": "run_mxaj7png_68f7f2aefe8b",
   "state": "SUCCEEDED",
   "appliedOperationIds": [
     "op_1"
@@ -23,8 +23,8 @@
   "verifyResult": {
     "status": "PASS",
     "sourceUnchanged": true,
-    "beforeScanId": "scan_mxaitrpx_9aa8aecff100",
-    "afterScanId": "scan_mxaiuge6_d307e389266b",
+    "beforeScanId": "scan_mxaj7pn0_8a314932ed61",
+    "afterScanId": "scan_mxaj8fdf_8560d9c2eb63",
     "resolved": [
       "DFM-UNANNOTATED-DESIGNATOR|dfm|?[CL05B104KO5NNNC]|"
     ],

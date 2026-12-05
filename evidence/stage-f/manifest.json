@@ -1,14 +1,14 @@
 {
-  "capturedAt": "2026-12-05T14:42:22.982Z",
-  "gitSha": "76dae9a2c87268e32cb294ae06409f7b4b4b9480",
+  "capturedAt": "2026-12-05T14:53:14.842Z",
+  "gitSha": "eba17319cf8b329b86381daf1135e3181553a108",
   "nodeVersion": "v26.14.0",
   "platform": "win32",
   "lcedaBinary": "E:/lceda-pro/lceda-pro.exe",
   "cases": [
     {
       "caseId": "case1-555-charger",
-      "scanId": "scan_mxaisehh_e8d7b7c94551",
-      "durationMs": 15587,
+      "scanId": "scan_mxaj6fsj_21a9db246e6e",
+      "durationMs": 17233,
       "sourceHashBefore": "96a65d1a5964d531a73bfe6bd80f094d6939a40e98989508f028e5d3e046b1d4",
       "sourceHashAfter": "96a65d1a5964d531a73bfe6bd80f094d6939a40e98989508f028e5d3e046b1d4",
       "sourceUnchanged": true,
@@ -33,8 +33,8 @@
     },
     {
       "caseId": "case2-mcu-board",
-      "scanId": "scan_mxaisvxp_d1b507945c27",
-      "durationMs": 22609,
+      "scanId": "scan_mxaj6w6j_c1d4f3572b15",
+      "durationMs": 21214,
       "sourceHashBefore": "cd00aaa37ccb989ab249d5690dad387920af6461f9714f106b675cfe591b7ad1",
       "sourceHashAfter": "cd00aaa37ccb989ab249d5690dad387920af6461f9714f106b675cfe591b7ad1",
       "sourceUnchanged": true,
@@ -58,8 +58,8 @@
     },
     {
       "caseId": "case3-buck-power",
-      "scanId": "scan_mxaitbam_8e9145b5b861",
-      "durationMs": 19899,
+      "scanId": "scan_mxaj7a89_caa5ad5941bd",
+      "durationMs": 18185,
       "sourceHashBefore": "63bc415c6c5bf6c2ea355498ce9010dd03aec9e65274f774af8b19c053eb1833",
       "sourceHashAfter": "63bc415c6c5bf6c2ea355498ce9010dd03aec9e65274f774af8b19c053eb1833",
       "sourceUnchanged": true,
@@ -82,8 +82,8 @@
   ],
   "realFixLoop": {
     "fixtureBase": "examples/case2-mcu-board (temp copy)",
-    "planId": "plan_mxaitrpy_1cb5071b4d80",
-    "planHash": "e7461f2a9161dfb85bd8048191f1ca83c15a92237b91993a8310d4975343e279",
+    "planId": "plan_mxaj7pn2_0c92ee9dfadf",
+    "planHash": "e377ed91c4923df01c50e8069fea7ab7ac80832834e12ad151ec62f0a342ba9e",
     "operationCount": 1,
     "operations": [
       {
@@ -96,7 +96,7 @@
       }
     ],
     "unapprovedRejected": true,
-    "runId": "run_mxaitrq9_4a7e33e56177",
+    "runId": "run_mxaj7png_68f7f2aefe8b",
     "state": "SUCCEEDED",
     "appliedOperationIds": [
       "op_1"
@@ -105,8 +105,8 @@
     "verifyResult": {
       "status": "PASS",
       "sourceUnchanged": true,
-      "beforeScanId": "scan_mxaitrpx_9aa8aecff100",
-      "afterScanId": "scan_mxaiuge6_d307e389266b",
+      "beforeScanId": "scan_mxaj7pn0_8a314932ed61",
+      "afterScanId": "scan_mxaj8fdf_8560d9c2eb63",
       "resolved": [
         "DFM-UNANNOTATED-DESIGNATOR|dfm|?[CL05B104KO5NNNC]|"
       ],

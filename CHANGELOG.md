@@ -4,6 +4,19 @@
 
 ---
 
+## [v0.6.1] — 2026-12-05（受控审批闭环、多页采集与第九轮审查全量修复）
+
+### 变更与安全加固 (Changed & Security)
+- **受控审批修复架构**：彻底移除旧版无审批 `autoFixer.ts` 死代码，`ohmwatch fix` / `ohmwatch_fix` 统一拒绝并返回 `MIGRATION_REQUIRED`；写入能力收口至 `plan -> approve -> apply -> verify` 仅位号分配（`assign_designator`）闭环。
+- **超时孤儿治理（N1）与 `INCOMPLETE` 清理（N4）**：新增 `ApplyTimeoutError`、`TIMED_OUT` / `CLEANED` 状态与 `ohmwatch cleanup` 回收命令；超时保留无头会话与隔离目录避免竞态，回收后再安全清理；`VERIFY_INCOMPLETE` 自动清理未发布临时目录。
+- **多板多页全覆盖（N2 / P2-22 / P2-63）**：`applyFix.ts` 先跨页只读定位全部目标器件，再按页分组修改并逐页保存；`lcedaCollector.ts` 遍历全部原理图页与主板并输出覆盖范围（`板 X/Y · 原理图页 M/N`）。
+- **报告字段语义与盲区透明（P1-57 / P1-59 / P1-66 / P2-61 / P2-62 / P2-68 / P3-69~71）**：`planFix` 过滤并记录非 BOM 排除项；`designators` 与 `relatedParts` / `objectTypes` 彻底分离；`canvas_fallback` 下跳过孤立器件误报并登记覆盖盲区；PCB 采集区分 `apiFailed` 与 `empty`，原理图 DRC 标记降级；`format validate` 上限提升至 `200` 并分列 warning；新增 `unknownMinVoltage` 与 `unrelatedNetDroppedCount`。
+
+### 验证 (Verified)
+- 离线单元测试 `npm test` 全部通过；本机真机集成 `npm run test:integration`（Case 1~3 扫描 + Case 2 受控修复闭环）全部通过，证据见 [evidence/stage-f/manifest.json](./evidence/stage-f/manifest.json)。
+
+---
+
 ## [v0.6.0] — 2026-12-05（迭代 5：安全隔离护栏、规则精度与严格评测）
 
 ### 新增 (Added)

@@ -74,7 +74,7 @@ export async function executePlanFix(options: ExecutePlanFixOptions): Promise<Fi
   // Deterministic ordering by uniqueId / componentId so planHash is reproducible.
   // Combine snapshot components with '?' AND raw .esch2 unannotated source components
   // (in case headless getNetlist() auto-annotated the staged copy during scan).
-  // P1-57: Align BOM filtering with eprj3Loader (.esch2 scanner skips Add into BOM = no)
+  // P1-57 (9.6): Align BOM filtering with eprj3Loader and record excluded non-BOM components
   const unannotatedFromSnap = scan.snapshot.components
     .filter((c) => c.addIntoBom !== false && (!c.designator.trim() || c.designator.includes('?')))
     .map((c) => ({
@@ -82,6 +82,10 @@ export async function executePlanFix(options: ExecutePlanFixOptions): Promise<Fi
       partNumber: c.partNumber,
       expectedBefore: c.designator.trim() || '?',
     }));
+
+  const excluded = scan.snapshot.components
+    .filter((c) => c.addIntoBom === false && (!c.designator.trim() || c.designator.includes('?')))
+    .map((c) => ({ componentId: c.uniqueId, reason: 'Add into BOM = no' }));
 
   const sourceUnann =
     (
@@ -121,9 +125,11 @@ export async function executePlanFix(options: ExecutePlanFixOptions): Promise<Fi
   const manualSuggestions: string[] = [];
   for (const f of scan.findings) {
     if (f.ruleId === 'DFM-UNANNOTATED-DESIGNATOR') continue;
-    manualSuggestions.push(
-      `[${f.severity.toUpperCase()}] ${f.ruleId} (${f.designators.join(', ') || 'board'}): ${f.suggestion}`,
-    );
+    const subject =
+      f.designators.length > 0
+        ? f.designators.join(', ')
+        : f.objectTypes?.join(', ') || f.relatedParts?.join(', ') || 'board';
+    manualSuggestions.push(`[${f.severity.toUpperCase()}] ${f.ruleId} (${subject}): ${f.suggestion}`);
   }
 
   const now = new Date();
@@ -136,6 +142,7 @@ export async function executePlanFix(options: ExecutePlanFixOptions): Promise<Fi
     sourceHash: scan.sourceHash,
     baselineScanId: scan.scanId,
     operations,
+    ...(excluded.length > 0 ? { excluded } : {}),
     manualSuggestions,
     createdAt: now.toISOString(),
     expiresAt: new Date(now.getTime() + ttlMs).toISOString(),
