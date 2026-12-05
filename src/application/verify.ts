@@ -7,7 +7,7 @@ import {
   type ScanRecord,
   type VerifyResult,
 } from '../security/approval.ts';
-import { executeScan } from './scan.ts';
+import { executeScan, findingFingerprint } from './scan.ts';
 
 const SEVERITY_RANK: Record<Severity, number> = {
   low: 1,
@@ -16,6 +16,7 @@ const SEVERITY_RANK: Record<Severity, number> = {
   critical: 4,
 };
 
+// P2-85: Include footprint and value alongside pin/net connectivity so accidental attribute changes are caught
 function topologySignature(snapshot: ProjectSnapshot): string[] {
   return snapshot.components
     .map((c) => {
@@ -23,7 +24,7 @@ function topologySignature(snapshot: ProjectSnapshot): string[] {
         .map((p) => `${p.number}:${p.name}=${p.net || ''}`)
         .sort()
         .join(',');
-      return `${c.uniqueId}|${c.partNumber}|${pins}`;
+      return `${c.uniqueId}|${c.partNumber}|${c.footprint || ''}|${c.value || ''}|${pins}`;
     })
     .sort();
 }
@@ -71,8 +72,18 @@ export async function executeVerify(options: ExecuteVerifyOptions): Promise<Veri
     };
   }
 
-  if (!afterScan.edaExecuted || afterScan.snapshot.pcbDrcState === 'error' || afterScan.snapshot.pcbDrcState === 'apiFailed') {
-    limitations.push('EDA DRC/verification did not complete cleanly (pcbDrcState=error/apiFailed or EDA unavailable).');
+  // P2-84: Treat any silent collector degradation (apiFailed / unknown / schDrcDegraded / uncollected boards) as INCOMPLETE
+  const pcbState = afterScan.snapshot.pcbDrcState;
+  const badPcbState =
+    pcbState === 'error' ||
+    pcbState === 'apiFailed' ||
+    pcbState === 'unknown' ||
+    (pcbState === 'notChecked' &&
+      Boolean(afterScan.snapshot.coverage && afterScan.snapshot.coverage.boardsTotal > 0 && afterScan.snapshot.coverage.boardsScanned === 0));
+  if (!afterScan.edaExecuted || badPcbState || afterScan.snapshot.schDrcDegraded) {
+    limitations.push(
+      `EDA DRC/verification did not complete cleanly (pcbDrcState=${pcbState}, schDrcDegraded=${Boolean(afterScan.snapshot.schDrcDegraded)}, edaExecuted=${afterScan.edaExecuted}).`,
+    );
     return {
       status: 'INCOMPLETE',
       sourceUnchanged: sourceCheck.unchanged,
@@ -85,13 +96,56 @@ export async function executeVerify(options: ExecuteVerifyOptions): Promise<Veri
     };
   }
 
-  const beforeMap = new Map<string, Severity>();
-  for (const f of beforeScan.findings) {
-    beforeMap.set(f.fingerprint, f.severity);
+  // P1-82: Build rename map from approved assign_designator operations so existing findings on renamed
+  // components are recognized as the same pre-existing issue rather than falsely flagged as newFindings.
+  const beforeCompById = new Map(beforeScan.snapshot.components.map((c) => [c.uniqueId, c]));
+  const designatorRenameMap = new Map<string, string>();
+  for (const op of plan.operations) {
+    if (op.kind !== 'assign_designator') continue;
+    const beforeComp = beforeCompById.get(op.componentId);
+    const afterDes = op.after.trim().toUpperCase();
+    designatorRenameMap.set(op.expectedBefore.trim().toUpperCase(), afterDes);
+    if (beforeComp) {
+      const label = /\?$/.test(beforeComp.designator)
+        ? `${beforeComp.designator}[${beforeComp.partNumber}]`
+        : beforeComp.designator;
+      designatorRenameMap.set(beforeComp.designator.trim().toUpperCase(), afterDes);
+      designatorRenameMap.set(label.trim().toUpperCase(), afterDes);
+    }
   }
-  const afterMap = new Map<string, Severity>();
+
+  // P3-86: Track count + maxSeverity per fingerprint so multiple findings with the same fingerprint never overwrite each other
+  const addToMap = (
+    map: Map<string, { count: number; maxSeverity: Severity }>,
+    fp: string,
+    sev: Severity,
+  ): void => {
+    const prev = map.get(fp);
+    if (!prev) {
+      map.set(fp, { count: 1, maxSeverity: sev });
+    } else {
+      prev.count++;
+      if (SEVERITY_RANK[sev] > SEVERITY_RANK[prev.maxSeverity]) {
+        prev.maxSeverity = sev;
+      }
+    }
+  };
+
+  const beforeMap = new Map<string, { count: number; maxSeverity: Severity }>();
+  const beforeOriginalKeys = new Set<string>();
+  for (const f of beforeScan.findings) {
+    beforeOriginalKeys.add(f.fingerprint);
+    if (f.ruleId !== 'DFM-UNANNOTATED-DESIGNATOR' && designatorRenameMap.size > 0 && f.designators.length > 0) {
+      const mappedDes = f.designators.map((d) => designatorRenameMap.get(d.trim().toUpperCase()) ?? d);
+      const renamedFp = findingFingerprint({ ...f, designators: mappedDes });
+      addToMap(beforeMap, renamedFp, f.severity);
+    } else {
+      addToMap(beforeMap, f.fingerprint, f.severity);
+    }
+  }
+  const afterMap = new Map<string, { count: number; maxSeverity: Severity }>();
   for (const f of afterScan.findings) {
-    afterMap.set(f.fingerprint, f.severity);
+    addToMap(afterMap, f.fingerprint, f.severity);
   }
 
   const resolved: string[] = [];
@@ -101,13 +155,16 @@ export async function executeVerify(options: ExecuteVerifyOptions): Promise<Veri
 
   const newFindings: string[] = [];
   const regressions: string[] = [];
-  for (const [fp, afterSev] of afterMap.entries()) {
-    if (!beforeMap.has(fp)) {
+  for (const [fp, afterEntry] of afterMap.entries()) {
+    const beforeEntry = beforeMap.get(fp);
+    if (!beforeEntry) {
       newFindings.push(fp);
     } else {
-      const beforeSev = beforeMap.get(fp)!;
-      if (SEVERITY_RANK[afterSev] > SEVERITY_RANK[beforeSev]) {
-        regressions.push(`${fp} (${beforeSev} -> ${afterSev})`);
+      if (SEVERITY_RANK[afterEntry.maxSeverity] > SEVERITY_RANK[beforeEntry.maxSeverity]) {
+        regressions.push(`${fp} (${beforeEntry.maxSeverity} -> ${afterEntry.maxSeverity})`);
+      }
+      if (afterEntry.count > beforeEntry.count) {
+        regressions.push(`${fp} (count ${beforeEntry.count} -> ${afterEntry.count})`);
       }
     }
   }
@@ -131,9 +188,14 @@ export async function executeVerify(options: ExecuteVerifyOptions): Promise<Veri
   for (const op of plan.operations) {
     const compById = afterById.get(op.componentId);
     const matchedById = compById && compById.designator.trim().toUpperCase() === op.after.toUpperCase();
+    // P3-87: When falling back to matchedByUniqueAfter, also verify partNumber matches the original component
+    const afterCompByDes = afterByDes.get(op.after.toUpperCase());
+    const beforeComp = beforeCompById.get(op.componentId);
+    const partMatches = !beforeComp || !afterCompByDes || afterCompByDes.partNumber === beforeComp.partNumber;
     const matchedByUniqueAfter =
       !compById &&
-      afterByDes.has(op.after.toUpperCase()) &&
+      Boolean(afterCompByDes) &&
+      partMatches &&
       !(afterScan.snapshot.unannotatedFromSource ?? []).some((u) => u.includes(op.expectedBefore));
     if (!matchedById && !matchedByUniqueAfter) {
       regressions.push(`OPERATION_NOT_REFLECTED:${op.componentId}:${op.after}`);

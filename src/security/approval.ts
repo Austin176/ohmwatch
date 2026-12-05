@@ -7,6 +7,8 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  renameSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -56,6 +58,7 @@ export interface FixPlan {
   createdAt: string;
   expiresAt: string;
   policyVersion: string;
+  plannedBy?: string;
   planHash: string;
 }
 
@@ -123,6 +126,10 @@ export function generateId(prefix: string): string {
  * array order preserved (operation order is semantically significant).
  */
 export function canonicalJson(value: unknown): string {
+  // P3-81: Reject NaN / Infinity so non-finite numbers never silently collide with null
+  if (typeof value === 'number' && !Number.isFinite(value)) {
+    throw new Error('Security error [INVALID_PLAN]: non-finite number (NaN/Infinity) is prohibited in canonicalJson.');
+  }
   if (value === null || typeof value !== 'object') {
     return JSON.stringify(value);
   }
@@ -145,6 +152,10 @@ export function assertValidPlanIntegrity(plan: FixPlan): void {
   if (!plan || plan.schemaVersion !== 1) {
     throw new Error('Security error [INVALID_PLAN]: unsupported plan schema version.');
   }
+  // P3-80: Explicitly verify operations is an array before iterating
+  if (!Array.isArray(plan.operations)) {
+    throw new Error('Security error [INVALID_PLAN]: operations must be an array.');
+  }
   for (const op of plan.operations) {
     if (op.kind !== 'assign_designator') {
       throw new Error(`Security error [UNSUPPORTED_OPERATION]: operation kind "${String((op as { kind?: unknown }).kind)}" is prohibited.`);
@@ -159,15 +170,19 @@ export function assertValidPlanIntegrity(plan: FixPlan): void {
   }
 }
 
+// P2-79: Redact Bearer tokens, API keys, URL userinfo credentials, and query ?key= parameters
 function redactAuditValue(value: unknown): unknown {
   if (typeof value === 'string') {
-    return value.replace(/(Bearer\s+|sk-|api[_-]?key[=:\s]+)[A-Za-z0-9._-]+/gi, '$1[REDACTED]');
+    return value
+      .replace(/(https?:\/\/)([^/\s:@]+:[^/\s@]+@)/gi, '$1[REDACTED]@')
+      .replace(/([?&](?:key|api[_-]?key|apikey)=)[^&\s]+/gi, '$1[REDACTED]')
+      .replace(/(Bearer\s+|sk-|AIza|x-api-key[=:\s]+|api[_-]?key[=:\s]+)[A-Za-z0-9._-]+/gi, '$1[REDACTED]');
   }
   if (Array.isArray(value)) return value.map(redactAuditValue);
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (/token|secret|apikey|password|authorization/i.test(k)) {
+      if (/token|secret|apikey|api_key|x-api-key|password|authorization/i.test(k)) {
         out[k] = '[REDACTED]';
       } else {
         out[k] = redactAuditValue(v);
@@ -176,6 +191,23 @@ function redactAuditValue(value: unknown): unknown {
     return out;
   }
   return value;
+}
+
+// P1-74: Atomic write (temp file + rename) and safe JSON parsing to prevent truncated state files on crash
+function atomicWriteJson(filePath: string, data: unknown): void {
+  const tmpPath = `${filePath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+  writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf-8');
+  renameSync(tmpPath, filePath);
+}
+
+function safeReadJson<T>(filePath: string): T {
+  try {
+    return JSON.parse(readFileSync(filePath, 'utf-8')) as T;
+  } catch (err) {
+    throw new Error(
+      `Security error [STATE_CORRUPTED]: failed to parse state file "${filePath}" (${err instanceof Error ? err.message : String(err)}).`,
+    );
+  }
 }
 
 export class WorkflowStore {
@@ -214,46 +246,64 @@ export class WorkflowStore {
 
   saveScan(scan: ScanRecord): void {
     const file = join(this.scansDir, `${this.safeId(scan.scanId)}.json`);
-    writeFileSync(file, JSON.stringify(scan, null, 2), 'utf-8');
+    atomicWriteJson(file, scan);
   }
 
   getScan(scanId: string): ScanRecord | null {
     const file = join(this.scansDir, `${this.safeId(scanId)}.json`);
     if (!existsSync(file)) return null;
-    return JSON.parse(readFileSync(file, 'utf-8')) as ScanRecord;
+    return safeReadJson<ScanRecord>(file);
   }
 
   savePlan(plan: FixPlan): void {
     const file = join(this.plansDir, `${this.safeId(plan.planId)}.json`);
-    writeFileSync(file, JSON.stringify(plan, null, 2), 'utf-8');
+    atomicWriteJson(file, plan);
   }
 
   getPlan(planId: string): FixPlan | null {
     const file = join(this.plansDir, `${this.safeId(planId)}.json`);
     if (!existsSync(file)) return null;
-    return JSON.parse(readFileSync(file, 'utf-8')) as FixPlan;
+    return safeReadJson<FixPlan>(file);
   }
 
+  // P1-75: Store approvals append-only by approvalId so history and consumedAt are never overwritten
   saveApproval(approval: ApprovalRecord): void {
-    const file = join(this.approvalsDir, `${this.safeId(approval.planId)}.json`);
-    writeFileSync(file, JSON.stringify(approval, null, 2), 'utf-8');
+    const file = join(this.approvalsDir, `${this.safeId(approval.approvalId)}.json`);
+    atomicWriteJson(file, approval);
+  }
+
+  listApprovalsForPlan(planId: string): ApprovalRecord[] {
+    this.safeId(planId);
+    if (!existsSync(this.approvalsDir)) return [];
+    const matched: ApprovalRecord[] = [];
+    for (const name of readdirSync(this.approvalsDir)) {
+      if (!name.endsWith('.json')) continue;
+      const rec = safeReadJson<ApprovalRecord>(join(this.approvalsDir, name));
+      if (rec.planId === planId) {
+        matched.push(rec);
+      }
+    }
+    return matched.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.approvalId.localeCompare(b.approvalId));
   }
 
   getApproval(planId: string): ApprovalRecord | null {
-    const file = join(this.approvalsDir, `${this.safeId(planId)}.json`);
-    if (!existsSync(file)) return null;
-    return JSON.parse(readFileSync(file, 'utf-8')) as ApprovalRecord;
+    const history = this.listApprovalsForPlan(planId);
+    if (history.length === 0) return null;
+    // If any approval for this plan was already consumed, return it so one-time semantics cannot be bypassed
+    const consumed = history.find((a) => Boolean(a.consumedAt));
+    if (consumed) return consumed;
+    return history[history.length - 1];
   }
 
   saveRun(run: RunRecord): void {
     const file = join(this.runsDir, `${this.safeId(run.runId)}.json`);
-    writeFileSync(file, JSON.stringify(run, null, 2), 'utf-8');
+    atomicWriteJson(file, run);
   }
 
   getRun(runId: string): RunRecord | null {
     const file = join(this.runsDir, `${this.safeId(runId)}.json`);
     if (!existsSync(file)) return null;
-    return JSON.parse(readFileSync(file, 'utf-8')) as RunRecord;
+    return safeReadJson<RunRecord>(file);
   }
 
   listRuns(): RunRecord[] {
@@ -292,12 +342,34 @@ export function recordHumanApproval(
     decision: 'APPROVED' | 'REJECTED' | 'CANCELLED';
     ttlMs?: number;
     now?: Date;
+    enforceIndependentActor?: boolean;
   },
 ): ApprovalRecord {
   assertValidPlanIntegrity(params.plan);
-  if (!params.actorId.trim()) {
+  const actorId = params.actorId.trim();
+  if (!actorId) {
     throw new Error('Security error [INVALID_ACTOR]: actorId is required for human approval.');
   }
+  // P2-78: Require explicit non-empty sessionId instead of silently substituting 'cli-tty'
+  const sessionId = params.sessionId.trim();
+  if (!sessionId) {
+    throw new Error('Security error [INVALID_SESSION]: sessionId is required for human approval.');
+  }
+  // P1-75: Never allow re-approving a plan that already has a consumed approval
+  const existingHistory = store.listApprovalsForPlan(params.plan.planId);
+  if (existingHistory.some((a) => Boolean(a.consumedAt))) {
+    throw new Error(
+      `Security error [APPROVAL_ALREADY_CONSUMED]: plan ${params.plan.planId} already has a consumed approval and cannot be re-approved.`,
+    );
+  }
+  // P2-77: Track whether approver matches planner and optionally enforce independent actor
+  const sameActorAsPlanner = Boolean(params.plan.plannedBy && params.plan.plannedBy === actorId);
+  if (params.enforceIndependentActor && sameActorAsPlanner) {
+    throw new Error(
+      `Security error [SAME_ACTOR_FORBIDDEN]: approver "${actorId}" must be independent from planner "${params.plan.plannedBy}".`,
+    );
+  }
+
   const now = params.now ?? new Date();
   const ttlMs = params.ttlMs ?? 10 * 60 * 1000;
   const expiresAt = new Date(now.getTime() + ttlMs).toISOString();
@@ -307,8 +379,8 @@ export function recordHumanApproval(
     planId: params.plan.planId,
     planHash: params.plan.planHash,
     sourceHash: params.plan.sourceHash,
-    actorId: params.actorId.trim(),
-    sessionId: params.sessionId.trim() || 'cli-tty',
+    actorId,
+    sessionId,
     decision: params.decision,
     createdAt: now.toISOString(),
     expiresAt,
@@ -321,15 +393,42 @@ export function recordHumanApproval(
     planHash: record.planHash,
     sourceHash: record.sourceHash,
     actorId: record.actorId,
+    sessionId: record.sessionId,
     decision: record.decision,
+    sameActorAsPlanner,
+    priorDecisionsCount: existingHistory.length,
     expiresAt: record.expiresAt,
   });
   return record;
 }
 
+const DEFAULT_STALE_LOCK_MS = 60_000;
+
+function isLockStale(lockPath: string, nowMs: number, staleLockMs: number): boolean {
+  try {
+    const raw = readFileSync(lockPath, 'utf-8').trim();
+    if (raw) {
+      const parsed = JSON.parse(raw) as { createdAt?: string };
+      if (parsed.createdAt) {
+        const age = nowMs - Date.parse(parsed.createdAt);
+        if (Number.isFinite(age)) return age > staleLockMs;
+      }
+    }
+  } catch {
+    // Fall through to mtime check
+  }
+  try {
+    const st = statSync(lockPath);
+    return nowMs - st.mtimeMs > staleLockMs;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Atomically consumes a one-time human approval using an OS-level exclusive lock file (`wx`)
- * plus persisted `consumedAt`. Under concurrent attempts, strictly one caller succeeds.
+ * with stale-lock recovery (P1-73), token-verified lock release (P2-76), plus persisted `consumedAt`.
+ * Under concurrent attempts, strictly one caller succeeds.
  */
 export function consumeApprovalAtomic(
   store: WorkflowStore,
@@ -338,14 +437,57 @@ export function consumeApprovalAtomic(
     expectedPlanHash: string;
     expectedSourceHash: string;
     now?: Date;
+    staleLockMs?: number;
   },
 ): ApprovalRecord {
   const lockPath = store.lockPathForPlan(params.planId);
+  const now = params.now ?? new Date();
+  const staleLockMs = params.staleLockMs ?? DEFAULT_STALE_LOCK_MS;
+  const lockToken = generateId('lck');
+
+  const acquireLock = (): number => {
+    const fd = openSync(lockPath, 'wx');
+    try {
+      writeFileSync(
+        fd,
+        JSON.stringify({ token: lockToken, pid: process.pid, createdAt: now.toISOString() }),
+        'utf-8',
+      );
+      return fd;
+    } catch (err) {
+      closeSync(fd);
+      throw err;
+    }
+  };
+
   let fd: number;
   try {
-    fd = openSync(lockPath, 'wx');
+    fd = acquireLock();
   } catch {
-    throw new Error(`Security error [APPROVAL_ALREADY_CONSUMED]: approval for plan ${params.planId} is locked or already being consumed.`);
+    // P1-73: Reclaim stale lock left behind by a crashed process
+    if (isLockStale(lockPath, now.getTime(), staleLockMs)) {
+      try {
+        unlinkSync(lockPath);
+      } catch {
+        // Another process may have already removed it
+      }
+      store.appendAudit({
+        event: 'STALE_LOCK_RECLAIMED',
+        planId: params.planId,
+        lockPath,
+      });
+      try {
+        fd = acquireLock();
+      } catch {
+        throw new Error(
+          `Security error [APPROVAL_ALREADY_CONSUMED]: approval for plan ${params.planId} is locked or already being consumed.`,
+        );
+      }
+    } else {
+      throw new Error(
+        `Security error [APPROVAL_ALREADY_CONSUMED]: approval for plan ${params.planId} is locked or already being consumed.`,
+      );
+    }
   }
 
   try {
@@ -359,7 +501,6 @@ export function consumeApprovalAtomic(
     if (approval.consumedAt) {
       throw new Error(`Security error [APPROVAL_ALREADY_CONSUMED]: approval ${approval.approvalId} was already consumed.`);
     }
-    const now = params.now ?? new Date();
     if (now.getTime() > Date.parse(approval.expiresAt)) {
       throw new Error(`Security error [APPROVAL_EXPIRED]: approval ${approval.approvalId} expired at ${approval.expiresAt}.`);
     }
@@ -385,8 +526,14 @@ export function consumeApprovalAtomic(
     return consumed;
   } finally {
     closeSync(fd);
-    if (existsSync(lockPath)) {
-      unlinkSync(lockPath);
+    // P2-76: Only unlink if the lock file still carries our own token (eliminates TOCTOU)
+    try {
+      const current = JSON.parse(readFileSync(lockPath, 'utf-8')) as { token?: string };
+      if (current.token === lockToken) {
+        unlinkSync(lockPath);
+      }
+    } catch {
+      // Already removed or unreadable
     }
   }
 }
