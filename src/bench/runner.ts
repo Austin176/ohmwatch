@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { collectSnapshotFromEprj3 } from '../collector/eprj3Loader.ts';
 import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
@@ -340,7 +340,10 @@ export function loadBenchmarkCases(examplesRootDir: string): BenchmarkCaseSpec[]
   const absRoot = resolve(examplesRootDir);
   if (!existsSync(absRoot)) return [];
   const specs: BenchmarkCaseSpec[] = [];
-  const entries = ['case1-555-charger', 'case2-mcu-board', 'case3-buck-power'];
+  const entries = readdirSync(absRoot, { withFileTypes: true })
+    .filter((d) => d.isDirectory())
+    .map((d) => d.name)
+    .sort();
   for (const dirName of entries) {
     const gtFile = join(absRoot, dirName, 'ground-truth.json');
     if (existsSync(gtFile)) {

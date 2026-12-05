@@ -131,12 +131,18 @@ function requireNonEmptyString(args: Record<string, unknown>, key: string): stri
   return val.trim();
 }
 
+const SUPPORTED_MCP_PROTOCOLS = new Set(['2024-11-05', '2025-03-26', '2025-06-18']);
+
 export async function handleMcpRequest(
   req: JsonRpcRequest,
   toolVersion: string,
   store?: WorkflowStore,
 ): Promise<Record<string, unknown> | null> {
-  if (req.method === 'notifications/initialized' || req.id === undefined) {
+  if (
+    req.method === 'notifications/initialized' ||
+    req.method === 'notifications/cancelled' ||
+    req.id === undefined
+  ) {
     return null;
   }
 
@@ -144,11 +150,16 @@ export async function handleMcpRequest(
 
   try {
     if (req.method === 'initialize') {
+      const requestedVersion =
+        typeof req.params?.protocolVersion === 'string' ? req.params.protocolVersion.trim() : '';
+      const negotiatedVersion = SUPPORTED_MCP_PROTOCOLS.has(requestedVersion)
+        ? requestedVersion
+        : '2024-11-05';
       return {
         jsonrpc: '2.0',
         id: req.id,
         result: {
-          protocolVersion: '2024-11-05',
+          protocolVersion: negotiatedVersion,
           capabilities: { tools: {} },
           serverInfo: { name: 'ohmwatch', version: toolVersion },
         },

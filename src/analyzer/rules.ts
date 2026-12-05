@@ -98,18 +98,28 @@ export function parseSupplySpec(rangeStr?: string, source = 'component_attribute
     }
   }
 
-  // Multi-rail discrete list e.g. "3.3V；5V" or "3.3V/5V" — never expand into envelope, no invented tolerance
-  if (/[;；/,،]/.test(trimmed)) {
-    const nums = Array.from(trimmed.matchAll(/(-?\d+(?:\.\d+)?)\s*V/gi))
-      .map((m) => Number(m[1]))
-      .filter((v) => Number.isFinite(v));
-    if (nums.length >= 2) {
-      return {
-        kind: 'discreteRails',
-        values: Array.from(new Set(nums)).sort((a, b) => a - b),
-        source,
-      };
+  // Tolerance syntax e.g. "5V ±5%" or "3.3V +/-10%" -> operatingRange
+  const tolMatch = trimmed.match(/^(-?\d+(?:\.\d+)?)\s*V\s*(?:±|\+\/-)\s*(\d+(?:\.\d+)?)\s*%$/i);
+  if (tolMatch) {
+    const nominal = Number(tolMatch[1]);
+    const pct = Number(tolMatch[2]) / 100;
+    if (Number.isFinite(nominal) && Number.isFinite(pct) && pct > 0 && pct < 1) {
+      const min = Number((nominal * (1 - pct)).toFixed(4));
+      const max = Number((nominal * (1 + pct)).toFixed(4));
+      return { kind: 'operatingRange', min, max, source };
     }
+  }
+
+  // Multi-rail discrete list e.g. "3.3V；5V", "3.3V/5V", or space-separated "3.3V 5V"
+  const multiVoltMatches = Array.from(trimmed.matchAll(/(-?\d+(?:\.\d+)?)\s*V\b/gi))
+    .map((m) => Number(m[1]))
+    .filter((v) => Number.isFinite(v));
+  if (multiVoltMatches.length >= 2 && (/[;；/,،]/.test(trimmed) || /^\s*(-?\d+(?:\.\d+)?\s*V\s+)+-?\d+(?:\.\d+)?\s*V\s*$/i.test(trimmed))) {
+    return {
+      kind: 'discreteRails',
+      values: Array.from(new Set(multiVoltMatches)).sort((a, b) => a - b),
+      source,
+    };
   }
 
   // Single raw voltage string (e.g. "15V") without semantic qualifier -> unknown (do NOT infer 0..max)
@@ -277,18 +287,33 @@ function isPolarizedCapacitor(c: ProjectComponent): boolean {
 }
 
 function isResistor(c: ProjectComponent): boolean {
-  return /^r(\d+|\?)$/i.test(c.designator) || /res|电阻/i.test(`${c.partNumber} ${c.displayName}`);
+  return (
+    /^r([npak]?\d+|\?|_[a-z0-9_]+)$/i.test(c.designator) ||
+    /^(rn|rp|ra)\?$/i.test(c.designator) ||
+    /\bres\b|resistor|res[-_ ]?array|network|排阻|电阻/i.test(`${c.partNumber} ${c.displayName}`)
+  );
 }
 
 function isLed(c: ProjectComponent): boolean {
   return /^led(\d+|\?)$/i.test(c.designator) || /\bled\b|发光二极管/i.test(`${c.partNumber} ${c.displayName}`);
 }
 
-function isIcOrActive(c: ProjectComponent): boolean {
-  return (
-    /^u(\d+|\?|[a-z0-9_]+)$/i.test(c.designator) ||
-    (c.pins.length >= 5 && !/type[-_ ]?c|usb|conn|header|sw/i.test(`${c.designator} ${c.partNumber}`))
+function isConnectorOrPassive(c: ProjectComponent): boolean {
+  if (/^(j|cn|p|h|x|sw|k|bt|bat|tp|mh|f|fb|l|r|rn|rp|ra|c|d|led|q|y)(\d+|\?|[a-z_]?)/i.test(c.designator)) {
+    // Exclude standard connector, switch, fuse, testpoint, and passive designators from IC classification
+    if (/^(j|cn|p|h|x|sw|k|bt|bat|tp|mh|f|fb|l|r|rn|rp|ra|c|d|led|y)(\d+|\?|_[a-z0-9_]+)$/i.test(c.designator)) {
+      return true;
+    }
+  }
+  const desc = `${c.designator} ${c.partNumber} ${c.displayName} ${c.description ?? ''}`;
+  return /\b(type[-_ ]?c|usbc|usb|conn|connector|header|pinheader|socket|terminal|jst|xh|ph2?\.?0?|kf\d+|gh1\.25|sh1\.0|molex|fpc|ffc|sw|switch|button)\b|排针|排母|端子|连接器|插座|电池座|开关/i.test(
+    desc,
   );
+}
+
+function isIcOrActive(c: ProjectComponent): boolean {
+  if (isConnectorOrPassive(c)) return false;
+  return /^u(\d+|\?|_[a-z0-9_]+)$/i.test(c.designator) || c.pins.length >= 5;
 }
 
 function formatCompLabel(c: ProjectComponent): string {
@@ -465,46 +490,68 @@ export function runDeterministicAudit(
     }
   }
 
-  // Rule 3: ELEC-CROSS-VOLTAGE-DOMAIN (indexed by uniqueId to avoid U? collisions)
-  const compDomainByUid = new Map<string, { comp: ProjectComponent; v: number }>();
+  // Rule 3: ELEC-CROSS-VOLTAGE-DOMAIN (indexed by uniqueId; collects ALL power rails per IC to avoid multi-rail false positives)
+  const compDomainsByUid = new Map<string, { comp: ProjectComponent; rails: number[] }>();
   snapshot.components.forEach((c, idx) => {
     if (!isIcOrActive(c)) return;
     const uid = c.uniqueId || `idx_${idx}`;
+    const rails = new Set<number>();
     for (const p of c.pins) {
       if (!p.net || !POSITIVE_POWER_PIN_RE.test(p.name)) continue;
       const v = parseVoltageFromNetName(p.net);
-      if (v !== null) {
-        compDomainByUid.set(uid, { comp: c, v });
-        break;
-      }
+      if (v !== null) rails.add(v);
+    }
+    if (rails.size > 0) {
+      compDomainsByUid.set(uid, { comp: c, rails: Array.from(rails).sort((a, b) => a - b) });
     }
   });
 
   for (const net of snapshot.nets) {
     if (parseVoltageFromNetName(net.name) !== null || /^(gnd|vss|agnd|dgnd|pgnd)$/i.test(net.name)) continue;
     const seenUids = new Set<string>();
-    const connectedDomains: Array<{ comp: ProjectComponent; v: number }> = [];
+    const connectedDomains: Array<{ comp: ProjectComponent; rails: number[] }> = [];
     for (const pinRef of net.pins) {
       const uid = pinRef.uniqueId;
       if (!uid || seenUids.has(uid)) continue;
-      const domain = compDomainByUid.get(uid);
+      const domain = compDomainsByUid.get(uid);
       if (domain) {
         seenUids.add(uid);
         connectedDomains.push(domain);
       }
     }
     if (connectedDomains.length < 2) continue;
-    const minV = Math.min(...connectedDomains.map((x) => x.v));
-    const maxV = Math.max(...connectedDomains.map((x) => x.v));
-    if (maxV - minV >= 1.2) {
+
+    // Check pairwise rail compatibility: if two ICs share a compatible rail (within 0.6V, e.g. multi-rail 5V+3.3V IC talking to 3.3V MCU), do NOT false-positive
+    let maxMinGap = 0;
+    let worstPair: [typeof connectedDomains[number], typeof connectedDomains[number]] | null = null;
+    for (let i = 0; i < connectedDomains.length; i++) {
+      for (let j = i + 1; j < connectedDomains.length; j++) {
+        const a = connectedDomains[i];
+        const b = connectedDomains[j];
+        let minPairDiff = Infinity;
+        for (const ra of a.rails) {
+          for (const rb of b.rails) {
+            const diff = Math.abs(ra - rb);
+            if (diff < minPairDiff) minPairDiff = diff;
+          }
+        }
+        if (minPairDiff >= 1.2 && minPairDiff > maxMinGap) {
+          maxMinGap = minPairDiff;
+          worstPair = [a, b];
+        }
+      }
+    }
+
+    if (worstPair) {
+      const [a, b] = worstPair;
       findings.push({
         ruleId: 'ELEC-CROSS-VOLTAGE-DOMAIN',
         category: 'electrical',
         severity: 'critical',
         title: '不同供电电压域 IC 信号线直接互联（电平冲突/IO 击穿风险）',
-        designators: connectedDomains.map((x) => formatCompLabel(x.comp)),
+        designators: [formatCompLabel(a.comp), formatCompLabel(b.comp)],
         nets: [net.name],
-        evidence: `信号网络 ${net.name} 同时直连了 ${connectedDomains.map((x) => `${formatCompLabel(x.comp)}(${x.v}V)`).join(' 与 ')}，电压域差异达 ${(maxV - minV).toFixed(1)}V。`,
+        evidence: `信号网络 ${net.name} 同时直连了 ${formatCompLabel(a.comp)}(${a.rails.map((v) => `${v}V`).join('/')}) 与 ${formatCompLabel(b.comp)}(${b.rails.map((v) => `${v}V`).join('/')})，供电域无交集且最小压差达 ${maxMinGap.toFixed(1)}V。`,
         suggestion: '请确认低压侧引脚是否支持 5V-Tolerant，否则必须增加电平转换芯片或电阻分压/钳位保护。',
         autoFixable: false,
       });
@@ -608,12 +655,14 @@ export function runDeterministicAudit(
     }
   }
 
-  // Rule 5: ELEC-LED-CURRENT-LIMIT (advice-only, autoFixable=false)
+  // Rule 5: ELEC-LED-CURRENT-LIMIT (covers direct power-to-GND AND direct GPIO/active-driver connections without series resistor)
   for (const c of snapshot.components) {
     if (!isLed(c)) continue;
     const connectedNets = c.pins.map((p) => p.net).filter(Boolean);
+    if (connectedNets.length < 2) continue;
     const hasPower = connectedNets.some((n) => parseVoltageFromNetName(n) !== null);
     const hasGnd = connectedNets.some((n) => /^(gnd|vss|pgnd|agnd)$/i.test(n));
+
     if (hasPower && hasGnd) {
       const label = formatCompLabel(c);
       findings.push({
@@ -627,6 +676,36 @@ export function runDeterministicAudit(
         suggestion: '请确认 LED 正向压降 Vf、目标电流 I 与电阻功耗后，按简化直流模型 R=(Vdrive-Vf)/I 串联合适限流电阻。',
         autoFixable: false,
       });
+      continue;
+    }
+
+    // Check high-side (VCC -> LED -> GPIO/active pin) or low-side (GPIO/active pin -> LED -> GND) direct drive
+    if (hasPower || hasGnd) {
+      const signalNet = connectedNets.find(
+        (n) => parseVoltageFromNetName(n) === null && !/^(gnd|vss|pgnd|agnd)$/i.test(n),
+      );
+      if (signalNet) {
+        const compsOnSig = (netToComponents.get(signalNet) ?? []).filter((other) => other !== c);
+        const hasSeriesResistor = compsOnSig.some((other) => isResistor(other));
+        const hasDirectIcOrGpio =
+          compsOnSig.some((other) => isIcOrActive(other)) ||
+          /(gpio|io|pa\d|pb\d|pc\d|pd\d|pe\d|pin|led_?ctrl|led_?drv)/i.test(signalNet);
+        if (!hasSeriesResistor && hasDirectIcOrGpio) {
+          const label = formatCompLabel(c);
+          findings.push({
+            ruleId: 'ELEC-LED-CURRENT-LIMIT',
+            category: 'electrical',
+            severity: 'high',
+            title: 'LED 与驱动信号直连且未检测到串联限流电阻（过流/IO 损坏风险）',
+            designators: [label],
+            nets: connectedNets,
+            evidence: `检测到 LED ${label} 一端接 ${hasPower ? '电源轨' : '地'}，另一端直连信号网络 ${signalNet}，节点上未发现串联限流电阻。`,
+            suggestion: '请确认驱动芯片是否内置恒流源，否则必须在 LED 支路串联限流电阻（R=(Vdrive-Vf)/I）以防烧毁 LED 或 MCU IO 口。',
+            autoFixable: false,
+            reviewStatus: 'REVIEW_REQUIRED',
+          });
+        }
+      }
     }
   }
 
