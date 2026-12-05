@@ -15,16 +15,16 @@ B-07,B,EDA 未运行,INCOMPLETE,PASS,pcbDrcState=error 或采集失败标 VERIFY
 B-08,B,位号修复,唯一且拓扑不变,PASS,仅允许 assign_designator，验证位号全局唯一与拓扑签名不变,tests/workflow.test.ts,Agent
 B-09,B,二次计划,无重复操作,PASS,复验后二次 plan operations.length=0,tests/workflow.test.ts,Agent
 B-10,B,MCP 审批隔离,模型无签发能力,PASS,MCP 不暴露 approve，默认不注册 apply，ohmwatch_fix 返回 MIGRATION_REQUIRED,tests/workflow.test.ts,Agent
-C-01,C,空模型,正例召回0且失败,NOT_RUN,,,
-C-02,C,重复确定性发现,不计新增,NOT_RUN,,,
-C-03,C,一对一匹配,一个预测不重复计数,NOT_RUN,,,
-C-04,C,零分母/空 suite,N/A且不虚假通过,NOT_RUN,,,
-C-05,C,假位号/型号冒充,拒绝,NOT_RUN,,,
-C-06,C,假网络/引脚,拒绝,NOT_RUN,,,
-C-07,C,真实但错误连接,拒绝,NOT_RUN,,,
-C-08,C,假规格书/等级升级,不标确认,NOT_RUN,,,
-C-09,C,非法 JSON/注入,拒绝或安全降级,NOT_RUN,,,
-C-10,C,mock 厂商,不计真实厂商,NOT_RUN,,,
+C-01,C,空模型,正例召回0且失败,PASS,确定性命中但空语义响应时 semanticRecall=0 且 passed=false,tests/semantic.test.ts,Agent
+C-02,C,重复确定性发现,不计新增,PASS,deduplicator 过滤与 Layer-1/1.5 重复项并记录 duplicateDroppedCount,tests/semantic.test.ts,Agent
+C-03,C,一对一匹配,一个预测不重复计数,PASS,Kuhn 最大二分匹配保证严格一对一且最优基数,tests/semantic.test.ts,Agent
+C-04,C,零分母/空 suite,N/A且不虚假通过,PASS,零期望返 null 且 passed=false，空 suite 失败,tests/semantic.test.ts,Agent
+C-05,C,假位号/型号冒充,拒绝,PASS,拒绝不存在位号 U99 及以型号 NE555P 冒充位号,tests/semantic.test.ts,Agent
+C-06,C,假网络/引脚,拒绝,PASS,拒绝不存在网络 FAKE_NET 及引脚归属错误 U1->U2.PROG,tests/semantic.test.ts,Agent
+C-07,C,真实但错误连接,拒绝,PASS,拒绝真实组件 U1 引用未连接的真实网络 VBUS,tests/semantic.test.ts,Agent
+C-08,C,假规格书/等级升级,不标确认,PASS,伪造手册不标 CONFIRMED，未确认结论禁止拉高至 critical/high,tests/semantic.test.ts,Agent
+C-09,C,非法 JSON/注入,拒绝或安全降级,PASS,非法 JSON 拒绝解析，prompt injection 结论直接丢弃,tests/semantic.test.ts,Agent
+C-10,C,mock 厂商,不计真实厂商,PASS,transportMode 区分 real/custom，mock 厂商排除在 passedVendorCount 外,tests/semantic.test.ts,Agent
 D-01,D,离散电压,不扩为连续区间,NOT_RUN,,,
 D-02,D,单值无语义,unknown,NOT_RUN,,,
 D-03,D,绝对最大值,不当推荐范围,NOT_RUN,,,
