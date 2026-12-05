@@ -102,13 +102,16 @@ export function scanUnannotatedFromEsch2(esch2Files: string[]): string[] {
   return scanUnannotatedComponentsFromEsch2(esch2Files).map((c) => `${c.designator}[${c.partId}]`);
 }
 
-function collectFilesByExt(dir: string, exts: string[]): string[] {
-  if (!existsSync(dir)) return [];
+const EXCLUDED_DISCOVERY_DIRS = new Set(['.ohmwatch-tmp', '.git', 'node_modules', 'backup', 'bak']);
+
+function collectFilesByExt(dir: string, exts: string[], depth = 0): string[] {
+  if (!existsSync(dir) || depth > 8) return [];
   const out: string[] = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
-      out.push(...collectFilesByExt(full, exts));
+      if (EXCLUDED_DISCOVERY_DIRS.has(entry.name.toLowerCase())) continue;
+      out.push(...collectFilesByExt(full, exts, depth + 1));
     } else if (exts.some((ext) => entry.name.toLowerCase().endsWith(ext))) {
       out.push(full);
     }
