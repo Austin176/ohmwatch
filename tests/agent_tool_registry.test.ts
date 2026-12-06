@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import {
   AGENT_TOOL_DEFINITIONS,
   DEFAULT_TOOL_REGISTRY,
@@ -106,7 +106,9 @@ test('Phase 1 Exposure Boundary: Agent vs MCP expose independent tool sets and b
     assert.deepEqual(agentNames, [
       'explain',
       'get_plan',
+      'inspect_project',
       'plan_fix',
+      'query_datasheet',
       'scan',
       'validate_findings',
       'verify',
@@ -138,10 +140,11 @@ test('Phase 1 Exposure Boundary: Agent vs MCP expose independent tool sets and b
     assert.equal(agentReport.ok, false);
     assert.equal(agentReport.errorCode, 'EXPOSURE_DENIED');
 
-    // Agent cannot call scan without projectPath (no live-session access for Agent)
+    // Agent cannot call scan without projectPath or trusted project authorization (P1-1: POLICY_VIOLATION)
     const agentLiveScan = await dispatchWhitelistedTool('scan', {}, { store });
     assert.equal(agentLiveScan.ok, false);
-    assert.equal(agentLiveScan.errorCode, 'INVALID_ARGUMENTS');
+    assert.equal(agentLiveScan.rejected, true);
+    assert.equal(agentLiveScan.errorCode, 'POLICY_VIOLATION');
 
     // Both channels block shell / exec / approve / apply with FORBIDDEN_TOOL
     for (const forbidden of ['shell', 'exec', 'approve', 'apply']) {
@@ -323,7 +326,7 @@ test('Phase 1 MCP live-session regression: ohmwatch_scan without projectPath pre
     const valTool = tools.find((t) => t.name === 'ohmwatch_validate_findings');
     assert.ok(valTool);
     assert.equal(valTool.inputSchema.additionalProperties, false);
-    assert.equal(DEFAULT_TOOL_REGISTRY.listDescriptors().length, 8);
+    assert.equal(DEFAULT_TOOL_REGISTRY.listDescriptors().length, 10);
   } finally {
     rmSync(stateDir, { recursive: true, force: true });
   }
@@ -341,12 +344,15 @@ test('Phase 1 Round 2 Audit status classification: unauthorized -> REJECTED, exe
     assert.equal(denied.rejected, true);
 
     // 2. Scan execution exception -> ERROR (not REJECTED)
+    const projId = basename(projDir);
     const errored = await dispatchWhitelistedTool(
       'scan',
       { projectPath: projDir },
       {
         store,
         allowedRoots: [projDir],
+        authorizedProjectId: projId,
+        authorizedProjectPath: projDir,
         snapshotProvider: async () => {
           throw new Error('EDA_BACKEND_CRASH');
         },
@@ -363,6 +369,8 @@ test('Phase 1 Round 2 Audit status classification: unauthorized -> REJECTED, exe
       {
         store,
         allowedRoots: [projDir],
+        authorizedProjectId: projId,
+        authorizedProjectPath: projDir,
         snapshotProvider: async () => makeSnapshot(),
       },
     );

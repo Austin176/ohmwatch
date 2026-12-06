@@ -7,14 +7,107 @@ import type {
   ToolErrorCode,
   ToolJsonSchema,
   ToolJsonSchemaProperty,
+  TrustedPlanFixCapability,
 } from './types.ts';
+
+/**
+ * Unforgeable runtime registry of PlanValidator-minted `plan_fix` capability tokens.
+ * Plain objects crafted by untrusted callers or models are not in this WeakSet and fail closed.
+ */
+const VERIFIED_PLAN_FIX_CAPABILITIES = new WeakSet<TrustedPlanFixCapability>();
+
+function normalizePathForPolicyCompare(p: string): string {
+  const trimmed = p.trim();
+  return process.platform === 'win32' ? trimmed.toLowerCase() : trimmed;
+}
+
+/**
+ * Internal mint helper invoked strictly by `authorizeValidatedPlanFixStep` in `planner.ts`
+ * after `PlanValidator` approves the plan against its `TrustedPlanEnvelope`.
+ */
+export function mintTrustedPlanFixCapability(params: {
+  planId: string;
+  authorizedProjectId: string;
+  authorizedProjectPath: string;
+}): TrustedPlanFixCapability {
+  const cap: TrustedPlanFixCapability = Object.freeze({
+    planId: params.planId,
+    trustedPlanStepId: 'step_plan_fix',
+    authorizedProjectId: params.authorizedProjectId.trim(),
+    authorizedProjectPath: params.authorizedProjectPath.trim(),
+    validatedAt: new Date().toISOString(),
+  });
+  VERIFIED_PLAN_FIX_CAPABILITIES.add(cap);
+  return cap;
+}
+
+/**
+ * Verifies that a capability token was genuinely minted by `PlanValidator` and matches
+ * the runtime-bound authorized project identity and path.
+ */
+export function verifyTrustedPlanFixCapability(
+  cap: TrustedPlanFixCapability | undefined,
+  authorizedProjectId?: string,
+  authorizedProjectPath?: string,
+): boolean {
+  if (!cap || typeof cap !== 'object') return false;
+  if (!VERIFIED_PLAN_FIX_CAPABILITIES.has(cap)) return false;
+  if (cap.trustedPlanStepId !== 'step_plan_fix') return false;
+  const authId = typeof authorizedProjectId === 'string' ? authorizedProjectId.trim() : '';
+  const authPath = typeof authorizedProjectPath === 'string' ? authorizedProjectPath.trim() : '';
+  if (!authId || !authPath) return false;
+  if (cap.authorizedProjectId !== authId) return false;
+  if (normalizePathForPolicyCompare(cap.authorizedProjectPath) !== normalizePathForPolicyCompare(authPath)) {
+    return false;
+  }
+  return true;
+}
+
+export interface ImmutableStringSetView {
+  readonly size: number;
+  has(value: string): boolean;
+  values(): IterableIterator<string>;
+  keys(): IterableIterator<string>;
+  entries(): IterableIterator<[string, string]>;
+  forEach(callbackfn: (value: string, value2: string) => void): void;
+  [Symbol.iterator](): IterableIterator<string>;
+}
+
+function createImmutableStringSetView(source: Set<string>): Readonly<ImmutableStringSetView> {
+  return Object.freeze({
+    get size(): number {
+      return source.size;
+    },
+    has(value: string): boolean {
+      return source.has(value);
+    },
+    values(): IterableIterator<string> {
+      return source.values();
+    },
+    keys(): IterableIterator<string> {
+      return source.keys();
+    },
+    entries(): IterableIterator<[string, string]> {
+      return source.entries();
+    },
+    forEach(callbackfn: (value: string, value2: string) => void): void {
+      for (const v of source) {
+        callbackfn(v, v);
+      }
+    },
+    [Symbol.iterator](): IterableIterator<string> {
+      return source[Symbol.iterator]();
+    },
+  });
+}
 
 /**
  * Tools that are strictly forbidden from ever being registered or invoked through
  * either the Agent or MCP adapter (no arbitrary code execution, no autonomous approval,
  * no direct project mutation).
+ * Underlying Set is module-private so external code cannot mutate it via Set.prototype.
  */
-export const PROHIBITED_TOOL_NAMES = new Set<string>([
+const INTERNAL_PROHIBITED_TOOL_NAMES = new Set<string>([
   'shell',
   'exec',
   'eval',
@@ -34,7 +127,35 @@ export const PROHIBITED_TOOL_NAMES = new Set<string>([
   'modify_project',
 ]);
 
-export const LEGACY_DISABLED_FIX_TOOLS = new Set<string>(['fix', 'ohmwatch_fix']);
+const INTERNAL_LEGACY_DISABLED_FIX_TOOLS = new Set<string>(['fix', 'ohmwatch_fix']);
+
+export function isProhibitedToolName(toolName: string): boolean {
+  if (typeof toolName !== 'string') return false;
+  return INTERNAL_PROHIBITED_TOOL_NAMES.has(toolName.trim().toLowerCase());
+}
+
+export function listProhibitedToolNames(): readonly string[] {
+  return Object.freeze(Array.from(INTERNAL_PROHIBITED_TOOL_NAMES));
+}
+
+export function isLegacyDisabledFixTool(toolName: string): boolean {
+  if (typeof toolName !== 'string') return false;
+  return INTERNAL_LEGACY_DISABLED_FIX_TOOLS.has(toolName.trim().toLowerCase());
+}
+
+export function listLegacyDisabledFixTools(): readonly string[] {
+  return Object.freeze(Array.from(INTERNAL_LEGACY_DISABLED_FIX_TOOLS));
+}
+
+/**
+ * Backward-compatible frozen non-Set read-only views backed by private internal Sets.
+ * Cannot be mutated via `.add/.delete/.clear` or `Set.prototype.*.call(...)`.
+ */
+export const PROHIBITED_TOOL_NAMES: Readonly<ImmutableStringSetView> =
+  createImmutableStringSetView(INTERNAL_PROHIBITED_TOOL_NAMES);
+
+export const LEGACY_DISABLED_FIX_TOOLS: Readonly<ImmutableStringSetView> =
+  createImmutableStringSetView(INTERNAL_LEGACY_DISABLED_FIX_TOOLS);
 
 const PROHIBITED_PERMISSION_STRINGS = new Set<string>([
   'exec:code',
@@ -53,7 +174,7 @@ export function assertDescriptorSafe(descriptor: ToolDescriptor): void {
     .map((n) => n.trim().toLowerCase());
 
   for (const n of namesToCheck) {
-    if (PROHIBITED_TOOL_NAMES.has(n) || LEGACY_DISABLED_FIX_TOOLS.has(n)) {
+    if (isProhibitedToolName(n) || isLegacyDisabledFixTool(n)) {
       throw new Error(`Policy error [FORBIDDEN_TOOL]: cannot register prohibited tool "${n}".`);
     }
   }
@@ -268,10 +389,15 @@ export function evaluateToolCallPolicy(params: {
   descriptor?: ToolDescriptor;
   schema?: ToolJsonSchema;
   args: unknown;
+  authContext?: {
+    authorizedProjectId?: string;
+    authorizedProjectPath?: string;
+    trustedPlanFixCapability?: TrustedPlanFixCapability;
+  };
 }): PolicyDecision {
   const normalized = params.rawToolName.trim().toLowerCase();
 
-  if (LEGACY_DISABLED_FIX_TOOLS.has(normalized)) {
+  if (isLegacyDisabledFixTool(normalized)) {
     // Still validate legacy `ohmwatch_fix` args shape so strict schema tests (A-01b) get clean errors
     if (params.channel === 'mcp' && params.args !== undefined) {
       const argCheck = validateArgsAgainstSchema(
@@ -295,7 +421,7 @@ export function evaluateToolCallPolicy(params: {
     };
   }
 
-  if (PROHIBITED_TOOL_NAMES.has(normalized)) {
+  if (isProhibitedToolName(normalized)) {
     return {
       allowed: false,
       code: 'FORBIDDEN_TOOL',
@@ -329,11 +455,59 @@ export function evaluateToolCallPolicy(params: {
     };
   }
 
+  // P1-1: Agent-channel `scan` requires trusted project identity/path and an explicit non-empty projectPath
+  // (never allowed to fall back to live-session scanning on the Agent channel).
+  if (params.channel === 'agent' && params.descriptor.name === 'scan') {
+    const authId = params.authContext?.authorizedProjectId?.trim() ?? '';
+    const authPath = params.authContext?.authorizedProjectPath?.trim() ?? '';
+    if (!authId || !authPath) {
+      return {
+        allowed: false,
+        code: 'POLICY_VIOLATION',
+        reason:
+          'POLICY_VIOLATION: Agent scan requires trusted authorizedProjectId and authorizedProjectPath (fail-closed).',
+      };
+    }
+    const rawPath =
+      params.args && typeof params.args === 'object' && !Array.isArray(params.args)
+        ? (params.args as Record<string, unknown>).projectPath
+        : undefined;
+    if (typeof rawPath !== 'string' || !rawPath.trim()) {
+      return {
+        allowed: false,
+        code: 'POLICY_VIOLATION',
+        reason:
+          'POLICY_VIOLATION: Agent scan requires an explicit non-empty projectPath; live-session fallback is forbidden on the Agent channel.',
+      };
+    }
+  }
+
+  // P1-2: Agent-channel `plan_fix` requires a PlanValidator-minted trusted capability bound to the authorized project.
+  // Checked BEFORE schema validation so forged model arguments (e.g. trustedPlanStepId) still audit as POLICY_VIOLATION.
+  if (params.channel === 'agent' && params.descriptor.name === 'plan_fix') {
+    const hasValidCap = verifyTrustedPlanFixCapability(
+      params.authContext?.trustedPlanFixCapability,
+      params.authContext?.authorizedProjectId,
+      params.authContext?.authorizedProjectPath,
+    );
+    if (!hasValidCap) {
+      return {
+        allowed: false,
+        code: 'POLICY_VIOLATION',
+        reason:
+          'POLICY_VIOLATION: Direct Agent invocation of plan_fix is forbidden without a PlanValidator-verified step_plan_fix capability.',
+      };
+    }
+  }
+
   return validateArgsAgainstSchema(params.args, params.schema, params.rawToolName);
 }
 
 export function defaultToolErrorMapper(err: unknown, toolName: string): ToolError {
   const message = err instanceof Error ? err.message : String(err);
+  if (/POLICY_VIOLATION|AUTHORIZATION_REQUIRED|CROSS_PROJECT_DENIED|Security error/i.test(message)) {
+    return { code: 'POLICY_VIOLATION', message, toolName };
+  }
   if (/not found/i.test(message)) {
     return { code: 'NOT_FOUND', message, toolName };
   }

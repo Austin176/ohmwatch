@@ -70,15 +70,15 @@ function makeUnannotatedSnapshot(projectName: string, assigned = false, extraVio
       {
         name: '3V3',
         pins: [
-          { designator: 'U1', pinNumber: '1', pinName: 'VDD' },
-          { designator: assigned ? 'U2' : 'U?', pinNumber: '1', pinName: 'VCC' },
+          { uniqueId: 'comp_u1', designator: 'U1', pinNumber: '1', pinName: 'VDD' },
+          { uniqueId: 'comp_u_unann', designator: assigned ? 'U2' : 'U?', pinNumber: '1', pinName: 'VCC' },
         ],
       },
       {
         name: 'GND',
         pins: [
-          { designator: 'U1', pinNumber: '2', pinName: 'VSS' },
-          { designator: assigned ? 'U2' : 'U?', pinNumber: '2', pinName: 'GND' },
+          { uniqueId: 'comp_u1', designator: 'U1', pinNumber: '2', pinName: 'VSS' },
+          { uniqueId: 'comp_u_unann', designator: assigned ? 'U2' : 'U?', pinNumber: '2', pinName: 'GND' },
         ],
       },
     ],

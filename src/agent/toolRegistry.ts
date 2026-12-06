@@ -1,31 +1,305 @@
-import { runDeterministicAuditWithCoverage } from '../analyzer/rules.ts';
+import { existsSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { runDeterministicAuditWithCoverage, type AuditCoverage } from '../analyzer/rules.ts';
 import { executePlanFix } from '../application/planFix.ts';
 import { executeScan } from '../application/scan.ts';
 import { listSessions, resolveLcedaBinary } from '../cli/lceda.ts';
-import { collectProjectSnapshot, type ProjectSnapshot } from '../collector/lcedaCollector.ts';
+import { resolveEprj3Target } from '../collector/eprj3Loader.ts';
+import { collectProjectSnapshot, type ProjectComponent, type ProjectSnapshot } from '../collector/lcedaCollector.ts';
+import {
+  BUILTIN_DATASHEET_PROFILES,
+  loadProjectDatasheetProfilesWithWarnings,
+  matchDatasheetProfile,
+  type DatasheetConstraintProfile,
+} from '../datasheet/specs.ts';
 import { deduplicateSemanticFindings } from '../evidence/deduplicator.ts';
 import { MAX_FINDINGS_PER_RESPONSE } from '../evidence/schema.ts';
 import { validateSemanticCandidates } from '../evidence/validator.ts';
 import type { ToolDefinition } from '../llm/provider.ts';
-import { WorkflowStore } from '../security/approval.ts';
+import { WorkflowStore, type ScanRecord } from '../security/approval.ts';
+import {
+  assertNoSymlinksRecursive,
+  isSameOrInside,
+  resolveTrustedProjectPath,
+} from '../security/pathGuard.ts';
 import {
   assertDescriptorSafe,
   defaultToolErrorMapper,
   evaluateToolCallPolicy,
   recordToolAudit,
+  verifyTrustedPlanFixCapability,
 } from './policy.ts';
 import type {
   ToolChannel,
   ToolDescriptor,
   ToolDispatchOutcome,
   ToolExecutionContext,
+  ToolExecutionSemantics,
   ToolJsonSchema,
+  ToolRetrySafety,
+  TrustedPlanFixCapability,
 } from './types.ts';
 
 export interface AgentToolContext {
   store: WorkflowStore;
   allowedRoots?: string[];
+  /** Trusted project authorization identity (never sourced from model arguments). */
+  authorizedProjectId?: string;
+  /** Trusted canonical project root path bound at runtime initialization. */
+  authorizedProjectPath?: string;
+  /** PlanValidator-minted capability required for Agent-channel `plan_fix` execution. */
+  trustedPlanFixCapability?: TrustedPlanFixCapability;
   snapshotProvider?: (rootDir: string) => Promise<ProjectSnapshot>;
+}
+
+export const MAX_INSPECT_COMPONENTS = 60;
+export const MAX_INSPECT_NETS = 100;
+export const MAX_INSPECT_PINS_PER_COMPONENT = 16;
+export const MAX_INSPECT_CONNECTIONS_PER_NET = 16;
+export const MAX_INSPECT_COVERAGE_ITEMS = 20;
+export const MAX_DATASHEET_FACTS = 50;
+export const MAX_DATASHEET_WARNINGS = 20;
+export const MAX_DATASHEET_QUERY_PART_NUMBERS = 100;
+export const MAX_DATASHEET_UNMATCHED_PART_NUMBERS = 100;
+export const MAX_DATASHEET_UNMATCHED_DESIGNATORS = 100;
+export const MAX_DATASHEET_UNMATCHED_COMPONENT_REFS = 100;
+export const MAX_DATASHEET_FACT_SECTIONS = 20;
+export const MAX_DATASHEET_FACT_PIN_RULES = 32;
+export const MAX_DATASHEET_FACT_LCSC_IDS = 20;
+export const MAX_DATASHEET_SUMMARY_CHARS = 2000;
+export const MAX_DATASHEET_WARNING_CHARS = 1000;
+
+export const DEFAULT_UNAUDITED_EXECUTION_SEMANTICS: Readonly<ToolExecutionSemantics> = Object.freeze({
+  retrySafety: 'UNSAFE',
+  businessSideEffect: 'external_process',
+  auditSideEffect: 'appends_audit_log',
+});
+
+/**
+ * Only explicitly audited `SAFE` tools may be auto-retried by Recovery.
+ * `UNSAFE`, `IDEMPOTENCY_KEY_REQUIRED`, and missing/unaudited metadata always return `false`.
+ */
+export function isToolSafeToAutoRetry(retrySafety?: ToolRetrySafety): boolean {
+  return retrySafety === 'SAFE';
+}
+
+function sameCanonicalPath(a: string, b: string): boolean {
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+function assertAuthorizedScanTarget(requestedProjectPath: string, ctx: ToolExecutionContext): void {
+  const authPathRaw = typeof ctx.authorizedProjectPath === 'string' ? ctx.authorizedProjectPath.trim() : '';
+  const authIdRaw = typeof ctx.authorizedProjectId === 'string' ? ctx.authorizedProjectId.trim() : '';
+  if (!authPathRaw && !authIdRaw) {
+    return;
+  }
+
+  const target = resolveEprj3Target(requestedProjectPath, { allowedRoots: ctx.allowedRoots });
+  const targetReal = resolveTrustedProjectPath(target.rootDir, { allowedRoots: ctx.allowedRoots }).realPath;
+  const targetProjectId = basename(targetReal);
+
+  if (authPathRaw) {
+    const authResolved = resolveEprj3Target(authPathRaw, { allowedRoots: ctx.allowedRoots });
+    const authReal = resolveTrustedProjectPath(authResolved.rootDir, { allowedRoots: ctx.allowedRoots }).realPath;
+    if (!sameCanonicalPath(targetReal, authReal)) {
+      throw new Error(
+        `Policy error [POLICY_VIOLATION]: CROSS_PROJECT_DENIED — scan target "${requestedProjectPath}" does not match authorized project path.`,
+      );
+    }
+  }
+
+  if (authIdRaw && targetProjectId !== authIdRaw) {
+    throw new Error(
+      `Policy error [POLICY_VIOLATION]: CROSS_PROJECT_DENIED — scan target project "${targetProjectId}" does not match authorized project "${authIdRaw}".`,
+    );
+  }
+}
+
+export interface BoundedAuditCoverage {
+  unknownRailNets: string[];
+  unknownSupplySpecs: string[];
+  unknownCapRated: string[];
+  unknownMinVoltage?: string[];
+  netlistUnavailable?: boolean;
+  skippedRules?: string[];
+  skippedByRule?: Record<string, number>;
+  datasheetLoadWarnings?: string[];
+  totals: {
+    unknownRailNets: number;
+    unknownSupplySpecs: number;
+    unknownCapRated: number;
+    unknownMinVoltage: number;
+    skippedRules: number;
+    skippedByRule: number;
+    datasheetLoadWarnings: number;
+  };
+  returned: {
+    unknownRailNets: number;
+    unknownSupplySpecs: number;
+    unknownCapRated: number;
+    unknownMinVoltage: number;
+    skippedRules: number;
+    skippedByRule: number;
+    datasheetLoadWarnings: number;
+  };
+  truncated: boolean;
+  truncationReasons: string[];
+}
+
+function boundAuditCoverage(raw: AuditCoverage, maxItems = MAX_INSPECT_COVERAGE_ITEMS): BoundedAuditCoverage {
+  const truncationReasons: string[] = [];
+
+  const sliceList = (name: string, list: readonly string[] | undefined): { items: string[]; total: number } => {
+    const src = list ?? [];
+    const items = src.slice(0, maxItems);
+    if (src.length > items.length) {
+      truncationReasons.push(`${name}: returned ${items.length} of ${src.length}`);
+    }
+    return { items, total: src.length };
+  };
+
+  const rail = sliceList('unknownRailNets', raw.unknownRailNets);
+  const supply = sliceList('unknownSupplySpecs', raw.unknownSupplySpecs);
+  const cap = sliceList('unknownCapRated', raw.unknownCapRated);
+  const minV = sliceList('unknownMinVoltage', raw.unknownMinVoltage);
+  const skippedRules = sliceList('skippedRules', raw.skippedRules);
+  const dsWarnings = sliceList('datasheetLoadWarnings', raw.datasheetLoadWarnings);
+
+  const skippedEntries = Object.entries(raw.skippedByRule ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  const boundedSkippedEntries = skippedEntries.slice(0, maxItems);
+  if (skippedEntries.length > boundedSkippedEntries.length) {
+    truncationReasons.push(`skippedByRule: returned ${boundedSkippedEntries.length} of ${skippedEntries.length}`);
+  }
+
+  return {
+    unknownRailNets: rail.items,
+    unknownSupplySpecs: supply.items,
+    unknownCapRated: cap.items,
+    ...(minV.total > 0 ? { unknownMinVoltage: minV.items } : {}),
+    ...(raw.netlistUnavailable ? { netlistUnavailable: true } : {}),
+    ...(skippedRules.total > 0 ? { skippedRules: skippedRules.items } : {}),
+    ...(skippedEntries.length > 0 ? { skippedByRule: Object.fromEntries(boundedSkippedEntries) } : {}),
+    ...(dsWarnings.total > 0 ? { datasheetLoadWarnings: dsWarnings.items } : {}),
+    totals: {
+      unknownRailNets: rail.total,
+      unknownSupplySpecs: supply.total,
+      unknownCapRated: cap.total,
+      unknownMinVoltage: minV.total,
+      skippedRules: skippedRules.total,
+      skippedByRule: skippedEntries.length,
+      datasheetLoadWarnings: dsWarnings.total,
+    },
+    returned: {
+      unknownRailNets: rail.items.length,
+      unknownSupplySpecs: supply.items.length,
+      unknownCapRated: cap.items.length,
+      unknownMinVoltage: minV.items.length,
+      skippedRules: skippedRules.items.length,
+      skippedByRule: boundedSkippedEntries.length,
+      datasheetLoadWarnings: dsWarnings.items.length,
+    },
+    truncated: truncationReasons.length > 0,
+    truncationReasons,
+  };
+}
+
+export interface DatasheetFact {
+  partNumber: string;
+  profileId: string;
+  source: 'builtin_profile' | 'project_datasheet_json';
+  section: string;
+  sections: string[];
+  totalSectionCount: number;
+  returnedSectionCount: number;
+  sectionsTruncated: boolean;
+  summary: string;
+  summaryTruncated: boolean;
+  lcscIds?: string[];
+  totalLcscIdCount?: number;
+  returnedLcscIdCount?: number;
+  lcscIdsTruncated?: boolean;
+  epConnection?: 'GND' | 'VIN' | 'VOUT' | 'FLOAT';
+  voltageConstraints?: DatasheetConstraintProfile['voltageConstraints'];
+  pinRules?: Array<{
+    ruleCode: string;
+    pinNameRegex: string;
+    sectionRef: string;
+    requirement: string;
+    suggestion: string;
+  }>;
+  totalPinRuleCount?: number;
+  returnedPinRuleCount?: number;
+  pinRulesTruncated?: boolean;
+  truncated: boolean;
+}
+
+function truncateTextBounded(text: string, maxChars: number): { text: string; truncated: boolean } {
+  if (text.length <= maxChars) return { text, truncated: false };
+  const suffix = '...';
+  const cut = Math.max(0, maxChars - suffix.length);
+  return { text: text.slice(0, cut) + suffix, truncated: true };
+}
+
+function requireAuthorizedProjectId(ctx: ToolExecutionContext, expectedProjectId?: string): string {
+  const authorized = typeof ctx.authorizedProjectId === 'string' ? ctx.authorizedProjectId.trim() : '';
+  if (!authorized) {
+    throw new Error(
+      'Policy error [POLICY_VIOLATION]: AUTHORIZATION_REQUIRED — authorizedProjectId is missing (fail-closed).',
+    );
+  }
+  if (expectedProjectId !== undefined && expectedProjectId.trim() !== authorized) {
+    throw new Error(
+      `Policy error [POLICY_VIOLATION]: CROSS_PROJECT_DENIED — expectedProjectId "${expectedProjectId.trim()}" does not match authorized project "${authorized}".`,
+    );
+  }
+  return authorized;
+}
+
+function assertAuthorizedScanAccess(
+  scan: ScanRecord,
+  ctx: ToolExecutionContext,
+  expectedProjectId?: string,
+): { authorizedProjectId: string; trustedProjectDir: string } {
+  const authorizedProjectId = requireAuthorizedProjectId(ctx, expectedProjectId);
+  if (scan.projectId !== authorizedProjectId) {
+    throw new Error(
+      `Policy error [POLICY_VIOLATION]: CROSS_PROJECT_DENIED — scanId "${scan.scanId}" belongs to project "${scan.projectId}", not authorized project "${authorizedProjectId}".`,
+    );
+  }
+  const { realPath } = resolveTrustedProjectPath(scan.projectPath, { allowedRoots: ctx.allowedRoots });
+  if (typeof ctx.authorizedProjectPath === 'string' && ctx.authorizedProjectPath.trim()) {
+    const authResolved = resolveEprj3Target(ctx.authorizedProjectPath.trim(), { allowedRoots: ctx.allowedRoots });
+    const authReal = resolveTrustedProjectPath(authResolved.rootDir, { allowedRoots: ctx.allowedRoots }).realPath;
+    if (!sameCanonicalPath(realPath, authReal)) {
+      throw new Error(
+        `Policy error [POLICY_VIOLATION]: CROSS_PROJECT_DENIED — scanId "${scan.scanId}" project path does not match authorized project path.`,
+      );
+    }
+  }
+  return { authorizedProjectId, trustedProjectDir: realPath };
+}
+
+function collectProfileSections(profile: DatasheetConstraintProfile): string[] {
+  const sections: string[] = [];
+  if (profile.voltageConstraints?.operatingRange?.source) {
+    sections.push(profile.voltageConstraints.operatingRange.source);
+  }
+  if (profile.voltageConstraints?.discreteRails?.source) {
+    sections.push(profile.voltageConstraints.discreteRails.source);
+  }
+  if (profile.voltageConstraints?.absoluteMaximum?.source) {
+    sections.push(profile.voltageConstraints.absoluteMaximum.source);
+  }
+  if (profile.epSectionRef) {
+    sections.push(profile.epSectionRef);
+  }
+  for (const pr of profile.pinRules ?? []) {
+    if (pr.sectionRef) sections.push(pr.sectionRef);
+  }
+  if (profile.linearRegulator?.sectionRef) {
+    sections.push(profile.linearRegulator.sectionRef);
+  }
+  return Array.from(new Set(sections));
 }
 
 export interface ToolExecutionOutcome {
@@ -57,6 +331,11 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
     permissions: ['read:eda_session'],
     exposure: 'mcp',
     readonlyProject: true,
+    executionSemantics: {
+      retrySafety: 'SAFE',
+      businessSideEffect: 'none',
+      auditSideEffect: 'appends_audit_log',
+    },
     errorMapping: defaultToolErrorMapper,
     executionHandler: async (_args, ctx) => {
       const resolveBin = ctx.resolveLcedaBinaryFn ?? resolveLcedaBinary;
@@ -110,11 +389,36 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
     permissions: ['read:project', 'read:eda_session'],
     exposure: 'both',
     readonlyProject: true,
+    executionSemantics: {
+      retrySafety: 'IDEMPOTENCY_KEY_REQUIRED',
+      businessSideEffect: 'writes_scan_record',
+      auditSideEffect: 'appends_audit_log',
+    },
     errorMapping: defaultToolErrorMapper,
     executionHandler: async (args, ctx) => {
       const projectPath = typeof args.projectPath === 'string' ? args.projectPath.trim() : '';
 
+      // P1-1 Defense-in-depth: Agent channel MUST have trusted project identity/path and non-empty projectPath;
+      // Agent may NEVER fall back to the live-session branch.
+      if (ctx.channel === 'agent') {
+        const authId = typeof ctx.authorizedProjectId === 'string' ? ctx.authorizedProjectId.trim() : '';
+        const authPath = typeof ctx.authorizedProjectPath === 'string' ? ctx.authorizedProjectPath.trim() : '';
+        if (!authId || !authPath) {
+          throw new Error(
+            'Policy error [POLICY_VIOLATION]: AUTHORIZATION_REQUIRED — Agent scan requires trusted authorizedProjectId and authorizedProjectPath (fail-closed).',
+          );
+        }
+        if (!projectPath) {
+          throw new Error(
+            'Policy error [POLICY_VIOLATION]: Agent scan requires an explicit non-empty projectPath; live-session fallback is forbidden on the Agent channel.',
+          );
+        }
+      }
+
       if (projectPath) {
+        // P1-4: Bind scan to the runtime-authorized project path/id BEFORE executing scan or persisting ScanRecord
+        assertAuthorizedScanTarget(projectPath, ctx);
+
         const scan = await executeScan({
           projectPath,
           store: ctx.store,
@@ -198,6 +502,11 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
     permissions: ['read:state'],
     exposure: 'both',
     readonlyProject: true,
+    executionSemantics: {
+      retrySafety: 'SAFE',
+      businessSideEffect: 'none',
+      auditSideEffect: 'appends_audit_log',
+    },
     errorMapping: defaultToolErrorMapper,
     executionHandler: async (args, ctx) => {
       const scanId = (args.scanId as string).trim();
@@ -230,9 +539,30 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
     permissions: ['read:state', 'write:plan'],
     exposure: 'both',
     readonlyProject: true,
+    executionSemantics: {
+      retrySafety: 'UNSAFE',
+      businessSideEffect: 'writes_fix_plan',
+      auditSideEffect: 'appends_audit_log',
+    },
     errorMapping: defaultToolErrorMapper,
     executionHandler: async (args, ctx) => {
       const scanId = (args.scanId as string).trim();
+      if (ctx.channel === 'agent') {
+        if (
+          !verifyTrustedPlanFixCapability(
+            ctx.trustedPlanFixCapability,
+            ctx.authorizedProjectId,
+            ctx.authorizedProjectPath,
+          )
+        ) {
+          throw new Error(
+            'Policy error [POLICY_VIOLATION]: PLAN_FIX_CAPABILITY_REQUIRED — direct Agent invocation of plan_fix is forbidden without a PlanValidator-verified step_plan_fix capability.',
+          );
+        }
+        const scan = ctx.store.getScan(scanId);
+        if (!scan) throw new Error(`Scan not found: ${scanId}`);
+        assertAuthorizedScanAccess(scan, ctx);
+      }
       const plan = await executePlanFix({ scanId, store: ctx.store });
       if (ctx.channel === 'agent') {
         return {
@@ -273,6 +603,11 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
     permissions: ['read:state'],
     exposure: 'both',
     readonlyProject: true,
+    executionSemantics: {
+      retrySafety: 'SAFE',
+      businessSideEffect: 'none',
+      auditSideEffect: 'appends_audit_log',
+    },
     errorMapping: defaultToolErrorMapper,
     executionHandler: async (args, ctx) => {
       const planId = (args.planId as string).trim();
@@ -318,6 +653,11 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
     permissions: ['read:state'],
     exposure: 'both',
     readonlyProject: true,
+    executionSemantics: {
+      retrySafety: 'SAFE',
+      businessSideEffect: 'none',
+      auditSideEffect: 'appends_audit_log',
+    },
     errorMapping: defaultToolErrorMapper,
     executionHandler: async (args, ctx) => {
       const runId = (args.runId as string).trim();
@@ -379,6 +719,11 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
     permissions: ['read:state', 'validate:findings'],
     exposure: 'both',
     readonlyProject: true,
+    executionSemantics: {
+      retrySafety: 'SAFE',
+      businessSideEffect: 'none',
+      auditSideEffect: 'appends_audit_log',
+    },
     errorMapping: defaultToolErrorMapper,
     executionHandler: async (args, ctx) => {
       const scanId = (args.scanId as string).trim();
@@ -417,6 +762,467 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
     },
   },
   {
+    name: 'inspect_project',
+    agentName: 'inspect_project',
+    description:
+      'Read a bounded component, net, and coverage summary from an already-persisted scanId belonging to the authorized project (no rescan, no arbitrary disk reads).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        scanId: { type: 'string', description: 'Persisted scanId belonging to the authorized project.' },
+        expectedProjectId: {
+          type: 'string',
+          description: 'Optional caller-asserted projectId; cross-checked against trusted authorizedProjectId.',
+        },
+        maxComponents: {
+          type: 'number',
+          description: `Optional maximum components to return (1..${MAX_INSPECT_COMPONENTS}).`,
+        },
+        maxNets: {
+          type: 'number',
+          description: `Optional maximum nets to return (1..${MAX_INSPECT_NETS}).`,
+        },
+      },
+      required: ['scanId'],
+      additionalProperties: false,
+    },
+    permissions: ['read:state'],
+    exposure: 'agent',
+    readonlyProject: true,
+    executionSemantics: {
+      retrySafety: 'SAFE',
+      businessSideEffect: 'none',
+      auditSideEffect: 'appends_audit_log',
+    },
+    errorMapping: defaultToolErrorMapper,
+    executionHandler: async (args, ctx) => {
+      const expectedProjectId =
+        typeof args.expectedProjectId === 'string' ? args.expectedProjectId.trim() : undefined;
+      // Fail-closed BEFORE reading state if trusted authorization context is absent
+      requireAuthorizedProjectId(ctx, expectedProjectId);
+
+      const scanId = (args.scanId as string).trim();
+      const scan = ctx.store.getScan(scanId);
+      if (!scan) throw new Error(`Scan not found: ${scanId}`);
+
+      assertAuthorizedScanAccess(scan, ctx, expectedProjectId);
+
+      const rawMaxComponents = args.maxComponents as number | undefined;
+      const rawMaxNets = args.maxNets as number | undefined;
+      if (rawMaxComponents !== undefined && (!Number.isInteger(rawMaxComponents) || rawMaxComponents < 1)) {
+        throw new Error('Invalid argument "maxComponents": must be a positive integer.');
+      }
+      if (rawMaxNets !== undefined && (!Number.isInteger(rawMaxNets) || rawMaxNets < 1)) {
+        throw new Error('Invalid argument "maxNets": must be a positive integer.');
+      }
+
+      const maxComponents = Math.min(rawMaxComponents ?? MAX_INSPECT_COMPONENTS, MAX_INSPECT_COMPONENTS);
+      const maxNets = Math.min(rawMaxNets ?? MAX_INSPECT_NETS, MAX_INSPECT_NETS);
+
+      const totalComponentCount = scan.snapshot.components.length;
+      const totalNetCount = scan.snapshot.nets.length;
+
+      let componentPinsTruncatedCount = 0;
+      const components = scan.snapshot.components.slice(0, maxComponents).map((c) => {
+        const pinsTruncated = c.pins.length > MAX_INSPECT_PINS_PER_COMPONENT;
+        if (pinsTruncated) componentPinsTruncatedCount++;
+        return {
+          designator: c.designator,
+          partNumber: c.partNumber,
+          displayName: c.displayName,
+          ...(c.lcscId ? { lcscId: c.lcscId } : {}),
+          ...(c.footprint ? { footprint: c.footprint } : {}),
+          ...(c.value ? { value: c.value } : {}),
+          ...(c.supplyVoltage ? { supplyVoltage: c.supplyVoltage } : {}),
+          ...(c.ratedVoltage ? { ratedVoltage: c.ratedVoltage } : {}),
+          pinCount: c.pins.length,
+          pinsTruncated,
+          pins: c.pins
+            .slice(0, MAX_INSPECT_PINS_PER_COMPONENT)
+            .map((p) => `${p.name}(#${p.number})->${p.net || 'OPEN'}`),
+        };
+      });
+
+      let netConnectionsTruncatedCount = 0;
+      const nets = scan.snapshot.nets.slice(0, maxNets).map((n) => {
+        const connectionsTruncated = n.pins.length > MAX_INSPECT_CONNECTIONS_PER_NET;
+        if (connectionsTruncated) netConnectionsTruncatedCount++;
+        return {
+          name: n.name,
+          pinCount: n.pins.length,
+          connectionsTruncated,
+          connections: n.pins
+            .slice(0, MAX_INSPECT_CONNECTIONS_PER_NET)
+            .map((p) => `${p.designator}.${p.pinName}(#${p.pinNumber})`),
+        };
+      });
+
+      // Pure in-memory bounded coverage computation from persisted snapshot (no rescan, no disk reads)
+      const { coverage: rawCoverage } = runDeterministicAuditWithCoverage(scan.snapshot);
+      const coverage = boundAuditCoverage(rawCoverage, MAX_INSPECT_COVERAGE_ITEMS);
+
+      const componentsTruncated = totalComponentCount > components.length;
+      const netsTruncated = totalNetCount > nets.length;
+      const truncated =
+        componentsTruncated ||
+        netsTruncated ||
+        componentPinsTruncatedCount > 0 ||
+        netConnectionsTruncatedCount > 0 ||
+        coverage.truncated;
+
+      return {
+        scanId,
+        output: {
+          scanId: scan.scanId,
+          projectId: scan.projectId,
+          sourceHash: scan.sourceHash,
+          totalComponentCount,
+          totalNetCount,
+          returnedComponentCount: components.length,
+          returnedNetCount: nets.length,
+          truncated,
+          truncationDetails: {
+            componentsTruncated,
+            netsTruncated,
+            componentPinsTruncatedCount,
+            netConnectionsTruncatedCount,
+            coverageTruncated: coverage.truncated,
+            coverageTruncationReasons: coverage.truncationReasons,
+          },
+          pcbDrcState: scan.snapshot.pcbDrcState,
+          schDrcPassed: scan.snapshot.schDrcPassed,
+          coverage,
+          components,
+          nets,
+        },
+        auditSummary: {
+          projectId: scan.projectId,
+          totalComponentCount,
+          totalNetCount,
+          truncated,
+        },
+      };
+    },
+  },
+  {
+    name: 'query_datasheet',
+    agentName: 'query_datasheet',
+    description:
+      'Query controlled built-in datasheet profiles and (when scanId is provided) safe project-local datasheets/*.json within the authorized project directory.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        partNumber: { type: 'string', description: 'Optional component part number (MPN) to look up.' },
+        scanId: {
+          type: 'string',
+          description: 'Optional persisted scanId belonging to the authorized project.',
+        },
+        expectedProjectId: {
+          type: 'string',
+          description: 'Optional caller-asserted projectId; cross-checked against trusted authorizedProjectId.',
+        },
+        maxFacts: {
+          type: 'number',
+          description: `Optional maximum datasheet facts to return (1..${MAX_DATASHEET_FACTS}).`,
+        },
+        maxWarnings: {
+          type: 'number',
+          description: `Optional maximum warnings to return (1..${MAX_DATASHEET_WARNINGS}).`,
+        },
+      },
+      additionalProperties: false,
+    },
+    permissions: ['read:state'],
+    exposure: 'agent',
+    readonlyProject: true,
+    executionSemantics: {
+      retrySafety: 'SAFE',
+      businessSideEffect: 'none',
+      auditSideEffect: 'appends_audit_log',
+    },
+    errorMapping: defaultToolErrorMapper,
+    executionHandler: async (args, ctx) => {
+      const expectedProjectId =
+        typeof args.expectedProjectId === 'string' ? args.expectedProjectId.trim() : undefined;
+      requireAuthorizedProjectId(ctx, expectedProjectId);
+
+      const rawPartNumber = typeof args.partNumber === 'string' ? args.partNumber.trim() : '';
+      const rawScanId = typeof args.scanId === 'string' ? args.scanId.trim() : '';
+      if (!rawPartNumber && !rawScanId) {
+        throw new Error('Invalid argument: provide at least one of "partNumber" or "scanId".');
+      }
+
+      const rawMaxFacts = args.maxFacts as number | undefined;
+      const rawMaxWarnings = args.maxWarnings as number | undefined;
+      if (rawMaxFacts !== undefined && (!Number.isInteger(rawMaxFacts) || rawMaxFacts < 1)) {
+        throw new Error('Invalid argument "maxFacts": must be a positive integer.');
+      }
+      if (rawMaxWarnings !== undefined && (!Number.isInteger(rawMaxWarnings) || rawMaxWarnings < 1)) {
+        throw new Error('Invalid argument "maxWarnings": must be a positive integer.');
+      }
+      const maxFacts = Math.min(rawMaxFacts ?? MAX_DATASHEET_FACTS, MAX_DATASHEET_FACTS);
+      const maxWarnings = Math.min(rawMaxWarnings ?? MAX_DATASHEET_WARNINGS, MAX_DATASHEET_WARNINGS);
+
+      const taggedProfiles: Array<{
+        profile: DatasheetConstraintProfile;
+        source: 'builtin_profile' | 'project_datasheet_json';
+      }> = [];
+      const allWarnings: string[] = [];
+      let scan: ScanRecord | null = null;
+
+      if (rawScanId) {
+        scan = ctx.store.getScan(rawScanId);
+        if (!scan) throw new Error(`Scan not found: ${rawScanId}`);
+        const { trustedProjectDir } = assertAuthorizedScanAccess(scan, ctx, expectedProjectId);
+
+        const dsDir = join(trustedProjectDir, 'datasheets');
+        if (existsSync(dsDir)) {
+          if (!isSameOrInside(trustedProjectDir, dsDir)) {
+            throw new Error(
+              'Policy error [POLICY_VIOLATION]: datasheets directory escapes authorized project directory.',
+            );
+          }
+          // Reject any symlink/junction inside datasheets/ before reading JSON files
+          assertNoSymlinksRecursive(dsDir);
+          const loaded = loadProjectDatasheetProfilesWithWarnings(trustedProjectDir);
+          const customCount = loaded.profiles.length - BUILTIN_DATASHEET_PROFILES.length;
+          for (const p of loaded.profiles.slice(0, Math.max(0, customCount))) {
+            taggedProfiles.push({ profile: p, source: 'project_datasheet_json' });
+          }
+          allWarnings.push(...loaded.warnings);
+        }
+      }
+
+      for (const p of BUILTIN_DATASHEET_PROFILES) {
+        taggedProfiles.push({ profile: p, source: 'builtin_profile' });
+      }
+
+      const allProfiles = taggedProfiles.map((t) => t.profile);
+      const sourceByProfile = new Map(taggedProfiles.map((t) => [t.profile, t.source]));
+
+      const targetComponents: ProjectComponent[] = rawPartNumber
+        ? [
+            {
+              uniqueId: 'query_pn',
+              designator: 'QUERY',
+              partNumber: rawPartNumber,
+              displayName: rawPartNumber,
+              pins: [],
+            },
+          ]
+        : (scan?.snapshot.components ?? []);
+
+      const seenPartProfile = new Set<string>();
+      const queryPartNumberSet = new Set<string>();
+      const unmatchedPartNumberSet = new Set<string>();
+      const unmatchedDesignatorSet = new Set<string>();
+      const seenUnmatchedCompRefKeys = new Set<string>();
+      const allUnmatchedComponentRefs: Array<{ uniqueId: string; designator: string; partNumber?: string }> = [];
+      const allFacts: DatasheetFact[] = [];
+      let queriedComponentCount = 0;
+      let matchedComponentCount = 0;
+      let unmatchedComponentCount = 0;
+      let missingPartNumberComponentCount = 0;
+
+      for (let compIdx = 0; compIdx < targetComponents.length; compIdx++) {
+        const comp = targetComponents[compIdx];
+        const pn = comp.partNumber.trim();
+        const designatorLabel = comp.designator?.trim() || comp.uniqueId || '(unknown)';
+        const uniqueIdLabel = comp.uniqueId?.trim() || `idx_${compIdx}`;
+        const refKey = `${uniqueIdLabel}::${designatorLabel}`;
+        queriedComponentCount++;
+        if (!pn) {
+          unmatchedComponentCount++;
+          missingPartNumberComponentCount++;
+          unmatchedDesignatorSet.add(designatorLabel);
+          if (!seenUnmatchedCompRefKeys.has(refKey)) {
+            seenUnmatchedCompRefKeys.add(refKey);
+            allUnmatchedComponentRefs.push({ uniqueId: uniqueIdLabel, designator: designatorLabel });
+          }
+          continue;
+        }
+        queryPartNumberSet.add(pn);
+
+        const matched = matchDatasheetProfile(comp, allProfiles);
+        if (!matched) {
+          unmatchedComponentCount++;
+          unmatchedPartNumberSet.add(pn);
+          unmatchedDesignatorSet.add(designatorLabel);
+          if (!seenUnmatchedCompRefKeys.has(refKey)) {
+            seenUnmatchedCompRefKeys.add(refKey);
+            allUnmatchedComponentRefs.push({
+              uniqueId: uniqueIdLabel,
+              designator: designatorLabel,
+              partNumber: pn,
+            });
+          }
+          continue;
+        }
+        matchedComponentCount++;
+
+        const dedupKey = `${pn.toUpperCase()}::${matched.profileId}`;
+        if (seenPartProfile.has(dedupKey)) continue;
+        seenPartProfile.add(dedupKey);
+
+        const allSections = collectProfileSections(matched);
+        const boundedSections = allSections.slice(0, MAX_DATASHEET_FACT_SECTIONS);
+        const sectionsTruncated = allSections.length > boundedSections.length;
+
+        const boundedSummary = truncateTextBounded(matched.summary, MAX_DATASHEET_SUMMARY_CHARS);
+
+        const allLcscIds = matched.lcscIds ? [...matched.lcscIds] : undefined;
+        const boundedLcscIds = allLcscIds ? allLcscIds.slice(0, MAX_DATASHEET_FACT_LCSC_IDS) : undefined;
+        const lcscIdsTruncated = allLcscIds ? allLcscIds.length > (boundedLcscIds?.length ?? 0) : false;
+
+        const allPinRules = matched.pinRules
+          ? matched.pinRules.map((r) => ({
+              ruleCode: r.ruleCode,
+              pinNameRegex: r.pinNameRegex,
+              sectionRef: r.sectionRef,
+              requirement: r.requirement,
+              suggestion: r.suggestion,
+            }))
+          : undefined;
+        const boundedPinRules = allPinRules ? allPinRules.slice(0, MAX_DATASHEET_FACT_PIN_RULES) : undefined;
+        const pinRulesTruncated = allPinRules ? allPinRules.length > (boundedPinRules?.length ?? 0) : false;
+
+        const factTruncated =
+          sectionsTruncated || boundedSummary.truncated || lcscIdsTruncated || pinRulesTruncated;
+
+        allFacts.push({
+          partNumber: pn,
+          profileId: matched.profileId,
+          source: sourceByProfile.get(matched) ?? 'builtin_profile',
+          section: allSections[0] ?? `${matched.profileId} Summary`,
+          sections: boundedSections,
+          totalSectionCount: allSections.length,
+          returnedSectionCount: boundedSections.length,
+          sectionsTruncated,
+          summary: boundedSummary.text,
+          summaryTruncated: boundedSummary.truncated,
+          ...(boundedLcscIds
+            ? {
+                lcscIds: boundedLcscIds,
+                totalLcscIdCount: allLcscIds!.length,
+                returnedLcscIdCount: boundedLcscIds.length,
+                lcscIdsTruncated,
+              }
+            : {}),
+          ...(matched.epConnection ? { epConnection: matched.epConnection } : {}),
+          ...(matched.voltageConstraints ? { voltageConstraints: matched.voltageConstraints } : {}),
+          ...(boundedPinRules
+            ? {
+                pinRules: boundedPinRules,
+                totalPinRuleCount: allPinRules!.length,
+                returnedPinRuleCount: boundedPinRules.length,
+                pinRulesTruncated,
+              }
+            : {}),
+          truncated: factTruncated,
+        });
+      }
+
+      const queryPartNumbers = Array.from(queryPartNumberSet);
+      const boundedQueryPartNumbers = queryPartNumbers.slice(0, MAX_DATASHEET_QUERY_PART_NUMBERS);
+      const totalQueryPartNumberCount = queryPartNumbers.length;
+      const returnedQueryPartNumberCount = boundedQueryPartNumbers.length;
+      const queryPartNumbersTruncated = totalQueryPartNumberCount > returnedQueryPartNumberCount;
+
+      const allUnmatchedPartNumbers = Array.from(unmatchedPartNumberSet);
+      const boundedUnmatchedPartNumbers = allUnmatchedPartNumbers.slice(0, MAX_DATASHEET_UNMATCHED_PART_NUMBERS);
+      const totalUnmatchedPartNumberCount = allUnmatchedPartNumbers.length;
+      const returnedUnmatchedPartNumberCount = boundedUnmatchedPartNumbers.length;
+      const unmatchedPartNumbersTruncated = totalUnmatchedPartNumberCount > returnedUnmatchedPartNumberCount;
+
+      const allUnmatchedDesignators = Array.from(unmatchedDesignatorSet);
+      const boundedUnmatchedDesignators = allUnmatchedDesignators.slice(0, MAX_DATASHEET_UNMATCHED_DESIGNATORS);
+      const totalUnmatchedDesignatorCount = allUnmatchedDesignators.length;
+      const returnedUnmatchedDesignatorCount = boundedUnmatchedDesignators.length;
+      const unmatchedDesignatorsTruncated = totalUnmatchedDesignatorCount > returnedUnmatchedDesignatorCount;
+
+      const boundedUnmatchedComponentRefs = allUnmatchedComponentRefs.slice(0, MAX_DATASHEET_UNMATCHED_COMPONENT_REFS);
+      const totalUnmatchedComponentRefCount = allUnmatchedComponentRefs.length;
+      const returnedUnmatchedComponentRefCount = boundedUnmatchedComponentRefs.length;
+      const unmatchedComponentRefsTruncated = totalUnmatchedComponentRefCount > returnedUnmatchedComponentRefCount;
+
+      const facts = allFacts.slice(0, maxFacts);
+      let warningTextTruncatedCount = 0;
+      const warnings = allWarnings.slice(0, maxWarnings).map((w) => {
+        const res = truncateTextBounded(w, MAX_DATASHEET_WARNING_CHARS);
+        if (res.truncated) warningTextTruncatedCount++;
+        return res.text;
+      });
+      const nestedFactFieldsTruncatedCount = facts.filter((f) => f.truncated).length;
+
+      const totalFactCount = allFacts.length;
+      const returnedFactCount = facts.length;
+      const totalWarningCount = allWarnings.length;
+      const returnedWarningCount = warnings.length;
+      const factsTruncated = totalFactCount > returnedFactCount;
+      const warningsTruncated = totalWarningCount > returnedWarningCount;
+      const truncated =
+        queryPartNumbersTruncated ||
+        unmatchedPartNumbersTruncated ||
+        unmatchedDesignatorsTruncated ||
+        unmatchedComponentRefsTruncated ||
+        factsTruncated ||
+        warningsTruncated ||
+        warningTextTruncatedCount > 0 ||
+        nestedFactFieldsTruncatedCount > 0;
+
+      return {
+        ...(rawScanId ? { scanId: rawScanId } : {}),
+        output: {
+          found: totalFactCount > 0,
+          queriedComponentCount,
+          matchedComponentCount,
+          unmatchedComponentCount,
+          missingPartNumberComponentCount,
+          unmatchedPartNumbers: boundedUnmatchedPartNumbers,
+          totalUnmatchedPartNumberCount,
+          returnedUnmatchedPartNumberCount,
+          unmatchedPartNumbersTruncated,
+          unmatchedDesignators: boundedUnmatchedDesignators,
+          totalUnmatchedDesignatorCount,
+          returnedUnmatchedDesignatorCount,
+          unmatchedDesignatorsTruncated,
+          unmatchedComponentRefs: boundedUnmatchedComponentRefs,
+          totalUnmatchedComponentRefCount,
+          returnedUnmatchedComponentRefCount,
+          unmatchedComponentRefsTruncated,
+          queryPartNumbers: boundedQueryPartNumbers,
+          totalQueryPartNumberCount,
+          returnedQueryPartNumberCount,
+          queryPartNumbersTruncated,
+          totalFactCount,
+          returnedFactCount,
+          totalWarningCount,
+          returnedWarningCount,
+          factsTruncated,
+          warningsTruncated,
+          warningTextTruncatedCount,
+          nestedFactFieldsTruncatedCount,
+          truncated,
+          facts,
+          warnings,
+        },
+        auditSummary: {
+          found: totalFactCount > 0,
+          queriedComponentCount,
+          matchedComponentCount,
+          unmatchedComponentCount,
+          missingPartNumberComponentCount,
+          totalFactCount,
+          returnedFactCount,
+          totalWarningCount,
+          returnedWarningCount,
+          truncated,
+          queryCount: totalQueryPartNumberCount,
+        },
+      };
+    },
+  },
+  {
     name: 'report',
     mcpName: 'ohmwatch_report',
     description: 'Retrieve a summary report for a persisted runId.',
@@ -431,6 +1237,11 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
     permissions: ['read:state'],
     exposure: 'mcp',
     readonlyProject: true,
+    executionSemantics: {
+      retrySafety: 'SAFE',
+      businessSideEffect: 'none',
+      auditSideEffect: 'appends_audit_log',
+    },
     errorMapping: defaultToolErrorMapper,
     executionHandler: async (args, ctx) => {
       const runId = (args.runId as string).trim();
@@ -464,6 +1275,9 @@ function freezeDescriptor(descriptor: ToolDescriptor): ToolDescriptor {
     permissions: Object.freeze([...descriptor.permissions]),
     exposure: descriptor.exposure,
     readonlyProject: descriptor.readonlyProject,
+    ...(descriptor.executionSemantics
+      ? { executionSemantics: Object.freeze({ ...descriptor.executionSemantics }) }
+      : {}),
     executionHandler: descriptor.executionHandler,
     errorMapping: descriptor.errorMapping,
   });
@@ -568,6 +1382,21 @@ export class UnifiedToolRegistry {
     );
   }
 
+  getToolExecutionSemantics(
+    toolName: string,
+    channel: ToolChannel = 'agent',
+  ): Readonly<ToolExecutionSemantics> {
+    const { descriptor } = this.resolve(channel, toolName);
+    if (!descriptor || !descriptor.executionSemantics) {
+      return DEFAULT_UNAUDITED_EXECUTION_SEMANTICS;
+    }
+    return descriptor.executionSemantics;
+  }
+
+  getToolRetrySafety(toolName: string, channel: ToolChannel = 'agent'): ToolRetrySafety {
+    return this.getToolExecutionSemantics(toolName, channel).retrySafety;
+  }
+
   resolve(
     channel: ToolChannel,
     rawToolName: string,
@@ -606,6 +1435,11 @@ export class UnifiedToolRegistry {
       descriptor,
       schema,
       args: rawArgs,
+      authContext: {
+        authorizedProjectId: ctx.authorizedProjectId,
+        authorizedProjectPath: ctx.authorizedProjectPath,
+        trustedPlanFixCapability: ctx.trustedPlanFixCapability,
+      },
     });
 
     if (!decision.allowed) {
@@ -660,18 +1494,20 @@ export class UnifiedToolRegistry {
     } catch (err) {
       const durationMs = Date.now() - t0;
       const mapped = descriptor!.errorMapping(err, rawToolName);
-      // Handler runtime exception is recorded as ERROR (not REJECTED, which is reserved for policy/schema/auth denials)
+      // Policy / project-isolation denials thrown during execution are recorded as REJECTED;
+      // runtime exceptions (e.g. NOT_FOUND / EXECUTION_ERROR) are recorded as ERROR.
+      const isPolicyDenial = mapped.code === 'POLICY_VIOLATION';
       recordToolAudit(ctx.store, {
         channel,
         toolName: rawToolName,
         ok: false,
-        rejected: false,
+        rejected: isPolicyDenial,
         durationMs,
         errorCode: mapped.code,
       });
       return {
         ok: false,
-        rejected: false,
+        rejected: isPolicyDenial,
         error: mapped,
         output: { error: mapped.message, errorCode: mapped.code },
         durationMs,
@@ -707,6 +1543,9 @@ export async function dispatchWhitelistedTool(
   const res = await DEFAULT_TOOL_REGISTRY.dispatch('agent', toolName, args, {
     store: ctx.store,
     allowedRoots: ctx.allowedRoots,
+    authorizedProjectId: ctx.authorizedProjectId,
+    authorizedProjectPath: ctx.authorizedProjectPath,
+    trustedPlanFixCapability: ctx.trustedPlanFixCapability,
     snapshotProvider: ctx.snapshotProvider,
   });
   return {

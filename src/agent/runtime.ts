@@ -4,6 +4,7 @@ import { WorkflowStore, type RunRecord, type RunState } from '../security/approv
 import { executeScan } from '../application/scan.ts';
 import { executeApplyFix, type DesignatorExecutor } from '../application/applyFix.ts';
 import { AGENT_TOOL_DEFINITIONS, dispatchWhitelistedTool } from './toolRegistry.ts';
+import type { TrustedPlanFixCapability } from './types.ts';
 
 export type AgentTerminationReason =
   | 'AWAITING_APPROVAL'
@@ -47,6 +48,11 @@ export interface RunBoundedAgentOptions {
   budgetMs?: number;
   signal?: AbortSignal;
   snapshotProvider?: (rootDir: string) => Promise<ProjectSnapshot>;
+  /**
+   * Optional PlanValidator-minted capability authorizing `plan_fix` on the Agent channel.
+   * Absent by default: ordinary Agent LLM sessions cannot directly invoke `plan_fix`.
+   */
+  trustedPlanFixCapability?: TrustedPlanFixCapability;
 }
 
 /**
@@ -248,6 +254,9 @@ export async function runBoundedAgent(options: RunBoundedAgentOptions): Promise<
       const outcome = await dispatchWhitelistedTool(tc.name, tc.arguments, {
         store,
         allowedRoots: options.allowedRoots,
+        authorizedProjectId: baselineScan.projectId,
+        authorizedProjectPath: baselineScan.projectPath,
+        trustedPlanFixCapability: options.trustedPlanFixCapability,
         snapshotProvider: options.snapshotProvider,
       });
 

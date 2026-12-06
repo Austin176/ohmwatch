@@ -6,6 +6,41 @@ export type ToolExposure = 'agent' | 'mcp' | 'both';
 export type ToolChannel = 'agent' | 'mcp';
 
 /**
+ * Trusted execution/retry safety classification registered by trusted code (never model-controlled).
+ * - `SAFE`: Pure read / in-memory computation with zero business-state writes (only appends audit log).
+ * - `IDEMPOTENCY_KEY_REQUIRED`: Persists business records (e.g. ScanRecord); automatic retry is forbidden
+ *   until durable idempotency-key deduplication is implemented.
+ * - `UNSAFE`: Mutates workflow state (e.g. creates FixPlan) or is unaudited; automatic retry is forbidden.
+ */
+export type ToolRetrySafety = 'SAFE' | 'UNSAFE' | 'IDEMPOTENCY_KEY_REQUIRED';
+
+export type ToolBusinessSideEffect =
+  | 'none'
+  | 'writes_scan_record'
+  | 'writes_fix_plan'
+  | 'writes_run_record'
+  | 'external_process';
+
+export interface ToolExecutionSemantics {
+  retrySafety: ToolRetrySafety;
+  businessSideEffect: ToolBusinessSideEffect;
+  auditSideEffect: 'appends_audit_log';
+}
+
+/**
+ * Opaque, unforgeable trusted capability token authorizing Agent-channel execution of `plan_fix`.
+ * May ONLY be minted after `PlanValidator` verifies a trusted baseline `step_plan_fix` against its
+ * `TrustedPlanEnvelope`. Plain forged objects or model arguments are rejected fail-closed.
+ */
+export interface TrustedPlanFixCapability {
+  readonly planId: string;
+  readonly trustedPlanStepId: 'step_plan_fix';
+  readonly authorizedProjectId: string;
+  readonly authorizedProjectPath: string;
+  readonly validatedAt: string;
+}
+
+/**
  * Allowed fine-grained permissions for registered tools.
  * Arbitrary code execution (`exec:code`), direct project mutation (`write:project`),
  * and autonomous approval (`approve:plan`) are intentionally excluded from this union.
@@ -43,7 +78,9 @@ export type ToolErrorCode =
   | 'INVALID_ARGUMENTS'
   | 'MIGRATION_REQUIRED'
   | 'NOT_FOUND'
-  | 'EXECUTION_ERROR';
+  | 'EXECUTION_ERROR'
+  | 'TOOL_TIMEOUT'
+  | 'CANCELLED';
 
 export interface ToolError {
   code: ToolErrorCode;
@@ -55,6 +92,23 @@ export interface ToolExecutionContext {
   channel: ToolChannel;
   store: WorkflowStore;
   allowedRoots?: string[];
+  /**
+   * Trusted operator/runtime-bound project identifier for fail-closed project isolation.
+   * Must NEVER be populated from untrusted model arguments (e.g. `expectedProjectId`).
+   */
+  authorizedProjectId?: string;
+  /**
+   * Trusted canonical project root path bound at runtime initialization.
+   * Prevents models from scanning sibling projects under the same `allowedRoots`.
+   */
+  authorizedProjectPath?: string;
+  /**
+   * Trusted internal capability authorizing Agent-channel `plan_fix` execution.
+   * Absent by default; never sourced from model arguments or natural language.
+   */
+  trustedPlanFixCapability?: TrustedPlanFixCapability;
+  /** Optional cancellation signal propagated by trusted Executor. */
+  signal?: AbortSignal;
   snapshotProvider?: (rootDir: string) => Promise<ProjectSnapshot>;
   /** Injectable hooks for deterministic unit testing of MCP live-session and doctor branches. */
   listSessionsFn?: (onlyAlive?: boolean) => Promise<LcedaSession[]>;
@@ -87,6 +141,11 @@ export interface ToolDescriptor {
   exposure: ToolExposure;
   /** Compile-time & runtime invariant: registered tools never mutate the original project. */
   readonlyProject: true;
+  /**
+   * Trusted execution/retry safety metadata. If omitted on an unaudited descriptor,
+   * callers MUST fail-closed to `UNSAFE` (never auto-retry).
+   */
+  executionSemantics?: ToolExecutionSemantics;
   executionHandler: (
     args: Record<string, unknown>,
     ctx: ToolExecutionContext,

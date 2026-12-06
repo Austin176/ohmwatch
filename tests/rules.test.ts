@@ -587,8 +587,8 @@ test('Review Round 2 probes P0-12 ~ P1-16: connectors, GPIO LED drive, resistor 
     {
       name: 'BUS_TX',
       pins: [
-        { designator: 'U1', pinNumber: '3', pinName: 'TX' },
-        { designator: 'U2', pinNumber: '3', pinName: 'RX' },
+        { uniqueId: '', designator: 'U1', pinNumber: '3', pinName: 'TX' },
+        { uniqueId: '', designator: 'U2', pinNumber: '3', pinName: 'RX' },
       ],
     },
   ];

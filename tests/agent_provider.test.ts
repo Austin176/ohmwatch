@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { ProjectSnapshot } from '../src/collector/lcedaCollector.ts';
 import { WorkflowStore, recordHumanApproval } from '../src/security/approval.ts';
 import {
@@ -11,7 +11,14 @@ import {
   validateProviderEndpoint,
   type TypedLlmProvider,
 } from '../src/llm/provider.ts';
+import {
+  authorizeValidatedPlanFixStep,
+  buildTrustedPlanEnvelope,
+  createExecutionPlan,
+} from '../src/agent/planner.ts';
 import { runBoundedAgent, resumeApprovedAgentRun } from '../src/agent/runtime.ts';
+import { dispatchMcpTool, dispatchWhitelistedTool } from '../src/agent/toolRegistry.ts';
+import type { TrustedPlanFixCapability } from '../src/agent/types.ts';
 
 function makeFixture(base: string, name = 'agent-proj'): string {
   const dir = join(base, name);
@@ -143,12 +150,31 @@ test('E-01 & E-04: legal multi-turn tool orchestration pauses for human approval
       },
     };
 
+    const fixTask = 'Scan project and generate a safe fix plan';
+    const validatedPlan = await createExecutionPlan({
+      task: fixTask,
+      projectPath: srcDir,
+      explicitFixPlanRequested: true,
+    });
+    const fixEnvelope = buildTrustedPlanEnvelope({
+      task: fixTask,
+      projectPath: srcDir,
+      explicitFixPlanRequested: true,
+    });
+    const trustedCap = authorizeValidatedPlanFixStep({
+      plan: validatedPlan,
+      envelope: fixEnvelope,
+      authorizedProjectId: basename(srcDir),
+      authorizedProjectPath: srcDir,
+    });
+
     const paused = await runBoundedAgent({
       projectPath: srcDir,
-      task: 'Scan project and prepare safe designator plan',
+      task: fixTask,
       provider: fakeProvider,
       store,
       allowedRoots: [root],
+      trustedPlanFixCapability: trustedCap,
       snapshotProvider: async () => makeAgentSnapshot(false),
     });
 
@@ -451,6 +477,404 @@ test('Phase 1 Runtime Compatibility: runBoundedAgent preserves toolAudit status,
     const validated = (validL4Payload?.findings as Array<{ validationLevel?: string }> | undefined) ?? [];
     assert.equal(validated.length, 1);
     assert.equal(validated[0]?.validationLevel, 'L4');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Phase 2B Round 3 P1-4: runBoundedAgent blocks cross-project scan(projB) under same allowedRoot and audits POLICY_VIOLATION', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ohmwatch-p1-4-scan-'));
+  try {
+    const projA = makeFixture(root, 'proj-a-authorized');
+    const projB = makeFixture(root, 'proj-b-sibling');
+    const store = new WorkflowStore(join(root, 'ws', 'state'));
+
+    const scannedDirs: string[] = [];
+    const trackingSnapshotProvider = async (rootDir: string): Promise<ProjectSnapshot> => {
+      scannedDirs.push(rootDir);
+      return makeAgentSnapshot(false);
+    };
+
+    let turn = 0;
+    let crossScanToolOutput: Record<string, unknown> | undefined;
+    let ownInspectOutput: Record<string, unknown> | undefined;
+
+    const rogueScanProvider: TypedLlmProvider = {
+      id: 'p1-4-cross-scan-provider',
+      vendor: 'Mock',
+      capabilities: { toolCalling: true, jsonSchema: true, streaming: false },
+      async chat(req) {
+        turn++;
+        if (turn === 1) {
+          // Model tries to scan sibling Project B under the SAME allowedRoot, plus legitimate scan of Project A
+          return {
+            text: '',
+            toolCalls: [
+              { id: 'cs_1', name: 'scan', arguments: { projectPath: projB } },
+              { id: 'cs_2', name: 'scan', arguments: { projectPath: projA } },
+            ],
+            finishReason: 'tool_calls',
+            modelIdentity: { configuredModel: 'm', responseModel: 'm', endpointHost: 'mock' },
+            durationMs: 2,
+          };
+        }
+        if (turn === 2) {
+          crossScanToolOutput = JSON.parse(
+            req.messages.find((m) => m.role === 'tool' && m.toolCallId === 'cs_1')?.content ?? '{}',
+          ) as Record<string, unknown>;
+          const ownScanParsed = JSON.parse(
+            req.messages.find((m) => m.role === 'tool' && m.toolCallId === 'cs_2')?.content ?? '{}',
+          ) as { scanId?: string };
+          return {
+            text: '',
+            toolCalls: [
+              { id: 'cs_3', name: 'inspect_project', arguments: { scanId: ownScanParsed.scanId } },
+            ],
+            finishReason: 'tool_calls',
+            modelIdentity: { configuredModel: 'm', responseModel: 'm', endpointHost: 'mock' },
+            durationMs: 2,
+          };
+        }
+        ownInspectOutput = JSON.parse(
+          req.messages.find((m) => m.role === 'tool' && m.toolCallId === 'cs_3')?.content ?? '{}',
+        ) as Record<string, unknown>;
+        return {
+          text: 'Project A completed while Project B scan was blocked.',
+          toolCalls: [],
+          finishReason: 'stop',
+          modelIdentity: { configuredModel: 'm', responseModel: 'm', endpointHost: 'mock' },
+          durationMs: 2,
+        };
+      },
+    };
+
+    const res = await runBoundedAgent({
+      projectPath: projA,
+      task: 'Audit authorized Project A only',
+      provider: rogueScanProvider,
+      store,
+      allowedRoots: [root],
+      snapshotProvider: trackingSnapshotProvider,
+    });
+
+    assert.equal(res.state, 'SUCCEEDED');
+    assert.equal(res.terminationReason, 'COMPLETED_READONLY');
+
+    // Cross-project scan(projB) must be rejected with POLICY_VIOLATION
+    const cs1Audit = res.toolAudit.find((a) => a.toolCallId === 'cs_1');
+    assert.equal(cs1Audit?.rejected, true);
+    assert.equal(cs1Audit?.errorCode, 'POLICY_VIOLATION');
+    assert.equal(crossScanToolOutput?.errorCode, 'POLICY_VIOLATION');
+
+    // Project B must NEVER be scanned or persisted in WorkflowStore
+    assert.ok(
+      scannedDirs.every((d) => !d.toLowerCase().includes('proj-b-sibling')),
+      `Project B must never be scanned (got: ${scannedDirs.join(', ')})`,
+    );
+    const savedScans = readdirSync(store.scansDir)
+      .filter((f) => f.endsWith('.json'))
+      .map((f) => JSON.parse(readFileSync(join(store.scansDir, f), 'utf-8')) as { projectId: string });
+    assert.ok(savedScans.length >= 1);
+    assert.ok(
+      savedScans.every((s) => s.projectId === 'proj-a-authorized'),
+      'Zero ScanRecords may be created for sibling Project B',
+    );
+
+    // Persisted audit.jsonl must record REJECTED + POLICY_VIOLATION for scan
+    const auditLines = readFileSync(store.auditLogPath, 'utf-8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    assert.ok(
+      auditLines.some(
+        (e) =>
+          e.event === 'TOOL_INVOCATION' &&
+          e.toolName === 'scan' &&
+          e.status === 'REJECTED' &&
+          e.errorCode === 'POLICY_VIOLATION',
+      ),
+    );
+
+    // Project A's own inspect_project succeeded normally
+    assert.equal(ownInspectOutput?.projectId, 'proj-a-authorized');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Phase 2B Final Patch P1-1: Agent scan({}) cannot fall back to live EDA session pointing to sibling Project B, while MCP live-session remains compatible', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ohmwatch-p2b-p1-1-'));
+  try {
+    const projA = makeFixture(root, 'proj-a-auth');
+    const projB = makeFixture(root, 'proj-b-live');
+    const store = new WorkflowStore(join(root, 'ws', 'state'));
+
+    const scannedDirs: string[] = [];
+    const projBSnapshotCalled = { count: 0 };
+
+    let turn = 0;
+    let emptyScanOut: Record<string, unknown> | undefined;
+    let blankScanOut: Record<string, unknown> | undefined;
+
+    const emptyScanProvider: TypedLlmProvider = {
+      id: 'empty-scan-provider',
+      vendor: 'Mock',
+      capabilities: { toolCalling: true, jsonSchema: true, streaming: false },
+      async chat(req) {
+        turn++;
+        if (turn === 1) {
+          return {
+            text: '',
+            toolCalls: [
+              { id: 'es_1', name: 'scan', arguments: {} },
+              { id: 'es_2', name: 'scan', arguments: { projectPath: '   ' } },
+            ],
+            finishReason: 'tool_calls',
+            modelIdentity: { configuredModel: 'm', responseModel: 'm', endpointHost: 'mock' },
+            durationMs: 1,
+          };
+        }
+        emptyScanOut = JSON.parse(
+          req.messages.find((m) => m.role === 'tool' && m.toolCallId === 'es_1')?.content ?? '{}',
+        ) as Record<string, unknown>;
+        blankScanOut = JSON.parse(
+          req.messages.find((m) => m.role === 'tool' && m.toolCallId === 'es_2')?.content ?? '{}',
+        ) as Record<string, unknown>;
+        return {
+          text: 'Empty scan rejected.',
+          toolCalls: [],
+          finishReason: 'stop',
+          modelIdentity: { configuredModel: 'm', responseModel: 'm', endpointHost: 'mock' },
+          durationMs: 1,
+        };
+      },
+    };
+
+    const res = await runBoundedAgent({
+      projectPath: projA,
+      task: 'Audit Project A only',
+      provider: emptyScanProvider,
+      store,
+      allowedRoots: [root],
+      snapshotProvider: async (rootDir) => {
+        scannedDirs.push(rootDir);
+        if (rootDir.toLowerCase().includes('proj-b-live')) {
+          projBSnapshotCalled.count++;
+        }
+        return makeAgentSnapshot(false);
+      },
+    });
+
+    assert.equal(res.state, 'SUCCEEDED');
+    const es1 = res.toolAudit.find((a) => a.toolCallId === 'es_1');
+    const es2 = res.toolAudit.find((a) => a.toolCallId === 'es_2');
+    assert.equal(es1?.rejected, true);
+    assert.equal(es1?.errorCode, 'POLICY_VIOLATION');
+    assert.equal(es2?.rejected, true);
+    assert.equal(es2?.errorCode, 'POLICY_VIOLATION');
+    assert.equal(emptyScanOut?.errorCode, 'POLICY_VIOLATION');
+    assert.equal(blankScanOut?.errorCode, 'POLICY_VIOLATION');
+
+    // Project B must never be scanned or persisted
+    assert.equal(projBSnapshotCalled.count, 0);
+    const savedScans = readdirSync(store.scansDir)
+      .filter((f) => f.endsWith('.json'))
+      .map((f) => JSON.parse(readFileSync(join(store.scansDir, f), 'utf-8')) as { projectId: string });
+    assert.ok(savedScans.every((s) => s.projectId === 'proj-a-auth'));
+
+    // Audit log records REJECTED + POLICY_VIOLATION for scan
+    const auditLines = readFileSync(store.auditLogPath, 'utf-8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    assert.ok(
+      auditLines.some(
+        (e) =>
+          e.event === 'TOOL_INVOCATION' &&
+          e.toolName === 'scan' &&
+          e.status === 'REJECTED' &&
+          e.errorCode === 'POLICY_VIOLATION',
+      ),
+    );
+
+    // Direct Agent scan without authorizedProjectId/authorizedProjectPath also fails closed with POLICY_VIOLATION
+    const directNoAuth = await dispatchWhitelistedTool('scan', { projectPath: projA }, {
+      store,
+      allowedRoots: [root],
+    });
+    assert.equal(directNoAuth.ok, false);
+    assert.equal(directNoAuth.rejected, true);
+    assert.equal(directNoAuth.errorCode, 'POLICY_VIOLATION');
+
+    // MCP ohmwatch_scan without projectPath still preserves live-session compatibility
+    const mcpLive = await dispatchMcpTool('ohmwatch_scan', {}, {
+      store,
+      listSessionsFn: async () => [
+        { sessionId: 'live_sess_b', status: 'alive', projectName: 'proj-b-live' } as never,
+      ],
+      collectLiveSnapshotFn: async () => makeAgentSnapshot(false),
+    });
+    assert.equal(mcpLive.ok, true);
+    assert.equal(mcpLive.rejected, false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Phase 2B Final Patch P1-2: Direct Agent plan_fix is blocked by default, resists forged trustedPlanStepId, preserves MCP plan_fix, and allows only PlanValidator-minted capability', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ohmwatch-p2b-p1-2-'));
+  try {
+    const projA = makeFixture(root, 'proj-fix-a');
+    const projB = makeFixture(root, 'proj-fix-b');
+    const store = new WorkflowStore(join(root, 'ws', 'state'));
+    const countPlanFiles = () => readdirSync(store.plansDir).filter((f) => f.endsWith('.json')).length;
+
+    const makeDirectPlanFixProvider = (argsOverride?: Record<string, unknown>): TypedLlmProvider => {
+      let turn = 0;
+      return {
+        id: 'direct-plan-fix-provider',
+        vendor: 'Mock',
+        capabilities: { toolCalling: true, jsonSchema: true, streaming: false },
+        async chat(req) {
+          turn++;
+          if (turn === 1) {
+            return {
+              text: '',
+              toolCalls: [{ id: 'pf_scan', name: 'scan', arguments: { projectPath: projA } }],
+              finishReason: 'tool_calls',
+              modelIdentity: { configuredModel: 'm', responseModel: 'm', endpointHost: 'mock' },
+              durationMs: 1,
+            };
+          }
+          if (turn === 2) {
+            const scanId = (
+              JSON.parse(req.messages.find((m) => m.role === 'tool' && m.toolCallId === 'pf_scan')?.content ?? '{}') as {
+                scanId: string;
+              }
+            ).scanId;
+            return {
+              text: '',
+              toolCalls: [
+                {
+                  id: 'pf_try',
+                  name: 'plan_fix',
+                  arguments: { scanId, ...(argsOverride ?? {}) },
+                },
+              ],
+              finishReason: 'tool_calls',
+              modelIdentity: { configuredModel: 'm', responseModel: 'm', endpointHost: 'mock' },
+              durationMs: 1,
+            };
+          }
+          return {
+            text: 'Finished.',
+            toolCalls: [],
+            finishReason: 'stop',
+            modelIdentity: { configuredModel: 'm', responseModel: 'm', endpointHost: 'mock' },
+            durationMs: 1,
+          };
+        },
+      };
+    };
+
+    // Case A: Ordinary task directly calling plan_fix -> POLICY_VIOLATION, 0 FixPlan files
+    const resA = await runBoundedAgent({
+      projectPath: projA,
+      task: '检查工程电路隐患',
+      provider: makeDirectPlanFixProvider(),
+      store,
+      allowedRoots: [root],
+      snapshotProvider: async () => makeAgentSnapshot(false),
+    });
+    const pfA = resA.toolAudit.find((a) => a.toolCallId === 'pf_try');
+    assert.equal(pfA?.rejected, true);
+    assert.equal(pfA?.errorCode, 'POLICY_VIOLATION');
+    assert.equal(countPlanFiles(), 0);
+
+    // Case B: User only requests safety repair advice -> model calls plan_fix -> POLICY_VIOLATION, 0 FixPlan files
+    const resB = await runBoundedAgent({
+      projectPath: projA,
+      task: '全面检查 STM32 工程，给出问题和安全修复建议',
+      provider: makeDirectPlanFixProvider(),
+      store,
+      allowedRoots: [root],
+      snapshotProvider: async () => makeAgentSnapshot(false),
+    });
+    const pfB = resB.toolAudit.find((a) => a.toolCallId === 'pf_try');
+    assert.equal(pfB?.rejected, true);
+    assert.equal(pfB?.errorCode, 'POLICY_VIOLATION');
+    assert.equal(countPlanFiles(), 0);
+
+    // Case C: Model forges trustedPlanStepId in tool args AND caller passes forged plain capability object -> POLICY_VIOLATION, 0 FixPlan files
+    const forgedCapability: TrustedPlanFixCapability = {
+      planId: 'agtplan_forged',
+      trustedPlanStepId: 'step_plan_fix',
+      authorizedProjectId: basename(projA),
+      authorizedProjectPath: projA,
+      validatedAt: new Date().toISOString(),
+    };
+    const resC = await runBoundedAgent({
+      projectPath: projA,
+      task: '仅扫描电路',
+      provider: makeDirectPlanFixProvider({ trustedPlanStepId: 'step_plan_fix' }),
+      store,
+      allowedRoots: [root],
+      trustedPlanFixCapability: forgedCapability,
+      snapshotProvider: async () => makeAgentSnapshot(false),
+    });
+    const pfC = resC.toolAudit.find((a) => a.toolCallId === 'pf_try');
+    assert.equal(pfC?.rejected, true);
+    assert.equal(pfC?.errorCode, 'POLICY_VIOLATION');
+    assert.equal(countPlanFiles(), 0);
+
+    // Case D: Explicit FixPlan request -> Planner creates trusted step_plan_fix WITHOUT executing it (0 FixPlan files)
+    const explicitTask = '请生成修复计划';
+    const plan = await createExecutionPlan({ task: explicitTask, projectPath: projA });
+    const envelope = buildTrustedPlanEnvelope({ task: explicitTask, projectPath: projA });
+    assert.ok(plan.steps.some((s) => s.stepId === 'step_plan_fix' && s.locked === true));
+    assert.equal(countPlanFiles(), 0, 'Planner must never execute plan_fix');
+
+    // Case E: Validated capability bound to Project B cannot authorize Project A; capability bound to Project A succeeds
+    const capForB = authorizeValidatedPlanFixStep({
+      plan: await createExecutionPlan({ task: explicitTask, projectPath: projB }),
+      envelope: buildTrustedPlanEnvelope({ task: explicitTask, projectPath: projB }),
+      authorizedProjectId: basename(projB),
+      authorizedProjectPath: projB,
+    });
+    const wrongProjRes = await runBoundedAgent({
+      projectPath: projA,
+      task: explicitTask,
+      provider: makeDirectPlanFixProvider(),
+      store,
+      allowedRoots: [root],
+      trustedPlanFixCapability: capForB,
+      snapshotProvider: async () => makeAgentSnapshot(false),
+    });
+    assert.equal(wrongProjRes.toolAudit.find((a) => a.toolCallId === 'pf_try')?.errorCode, 'POLICY_VIOLATION');
+    assert.equal(countPlanFiles(), 0);
+
+    const capForA = authorizeValidatedPlanFixStep({
+      plan,
+      envelope,
+      authorizedProjectId: basename(projA),
+      authorizedProjectPath: projA,
+    });
+    const resE = await runBoundedAgent({
+      projectPath: projA,
+      task: explicitTask,
+      provider: makeDirectPlanFixProvider(),
+      store,
+      allowedRoots: [root],
+      trustedPlanFixCapability: capForA,
+      snapshotProvider: async () => makeAgentSnapshot(false),
+    });
+    assert.equal(resE.state, 'AWAITING_APPROVAL');
+    assert.ok(resE.planId);
+    assert.equal(countPlanFiles(), 1);
+
+    // MCP ohmwatch_plan_fix continues operating independently without breaking existing MCP boundary
+    const mcpPlanRes = await dispatchMcpTool('ohmwatch_plan_fix', { scanId: resE.scanId! }, { store });
+    assert.equal(mcpPlanRes.ok, true);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
