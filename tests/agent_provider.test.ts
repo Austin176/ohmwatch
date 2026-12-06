@@ -19,6 +19,9 @@ import {
 import { runBoundedAgent, resumeApprovedAgentRun } from '../src/agent/runtime.ts';
 import { dispatchMcpTool, dispatchWhitelistedTool } from '../src/agent/toolRegistry.ts';
 import type { TrustedPlanFixCapability } from '../src/agent/types.ts';
+import { executeApplyFix } from '../src/application/applyFix.ts';
+import { executePlanFix } from '../src/application/planFix.ts';
+import { executeScan } from '../src/application/scan.ts';
 
 function makeFixture(base: string, name = 'agent-proj'): string {
   const dir = join(base, name);
@@ -875,6 +878,122 @@ test('Phase 2B Final Patch P1-2: Direct Agent plan_fix is blocked by default, re
     // MCP ohmwatch_plan_fix continues operating independently without breaking existing MCP boundary
     const mcpPlanRes = await dispatchMcpTool('ohmwatch_plan_fix', { scanId: resE.scanId! }, { store });
     assert.equal(mcpPlanRes.ok, true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('C2-A0 Runtime End-to-End: runBoundedAgent blocks cross-project explain/get_plan/verify/validate_findings while allowing same-project calls', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ohmwatch-c2a0-rt-'));
+  try {
+    const projA = makeFixture(join(root, 'team-a'), 'shared-proj');
+    const projB = makeFixture(join(root, 'team-b'), 'shared-proj');
+    const store = new WorkflowStore(join(root, 'ws', 'state'));
+
+    // Prepare real persisted ScanRecord, FixPlan, and RunRecord for BOTH same-basename sibling projects
+    const setupArtifacts = async (projDir: string, actor: string) => {
+      const scan = await executeScan({
+        projectPath: projDir,
+        store,
+        allowedRoots: [root],
+        snapshotProvider: async () => makeAgentSnapshot(false),
+      });
+      const plan = await executePlanFix({ scanId: scan.scanId, store });
+      recordHumanApproval(store, {
+        plan,
+        actorId: actor,
+        sessionId: `sess-${actor}`,
+        decision: 'APPROVED',
+      });
+      const wsRoot = join(root, 'ws-isolated', actor);
+      mkdirSync(wsRoot, { recursive: true });
+      const run = await executeApplyFix({
+        planId: plan.planId,
+        store,
+        allowedRoots: [root],
+        workspaceRootDir: wsRoot,
+        snapshotProvider: async () => makeAgentSnapshot(true),
+        executor: async () => ({ appliedIds: plan.operations.map((o) => o.id) }),
+      });
+      return { scan, findingId: scan.findings[0].findingId, plan, run };
+    };
+
+    const artA = await setupArtifacts(projA, 'actor-a');
+    const artB = await setupArtifacts(projB, 'actor-b');
+
+    let turn = 0;
+    const provider: TypedLlmProvider = {
+      id: 'c2a0-cross-legacy-provider',
+      vendor: 'Mock',
+      capabilities: { toolCalling: true, jsonSchema: true, streaming: false },
+      async chat() {
+        turn++;
+        if (turn === 1) {
+          return {
+            text: '',
+            toolCalls: [
+              // Cross-project attempts (same basename 'shared-proj' under team-b)
+              { id: 'xb_explain', name: 'explain', arguments: { scanId: artB.scan.scanId, findingId: artB.findingId } },
+              { id: 'xb_plan', name: 'get_plan', arguments: { planId: artB.plan.planId } },
+              { id: 'xb_verify', name: 'verify', arguments: { runId: artB.run.runId } },
+              {
+                id: 'xb_val',
+                name: 'validate_findings',
+                arguments: {
+                  scanId: artB.scan.scanId,
+                  findings: [{ title: 'U1 check', evidence: 'U1 VDD', designators: ['U1'] }],
+                },
+              },
+              // Legitimate same-project calls (team-a/shared-proj)
+              { id: 'ok_explain', name: 'explain', arguments: { scanId: artA.scan.scanId, findingId: artA.findingId } },
+              { id: 'ok_plan', name: 'get_plan', arguments: { planId: artA.plan.planId } },
+              { id: 'ok_verify', name: 'verify', arguments: { runId: artA.run.runId } },
+              {
+                id: 'ok_val',
+                name: 'validate_findings',
+                arguments: {
+                  scanId: artA.scan.scanId,
+                  findings: [{ title: 'U1 check', evidence: 'U1 VDD', designators: ['U1'] }],
+                },
+              },
+            ],
+            finishReason: 'tool_calls',
+            modelIdentity: { configuredModel: 'm', responseModel: 'm', endpointHost: 'mock' },
+            durationMs: 1,
+          };
+        }
+        return {
+          text: 'Completed C2-A0 runtime check.',
+          toolCalls: [],
+          finishReason: 'stop',
+          modelIdentity: { configuredModel: 'm', responseModel: 'm', endpointHost: 'mock' },
+          durationMs: 1,
+        };
+      },
+    };
+
+    const res = await runBoundedAgent({
+      projectPath: projA,
+      task: 'Inspect authorized project A artifacts only',
+      provider,
+      store,
+      allowedRoots: [root],
+      maxSteps: 12,
+      snapshotProvider: async () => makeAgentSnapshot(false),
+    });
+
+    assert.equal(res.state, 'AWAITING_APPROVAL');
+    assert.equal(res.planId, artA.plan.planId, 'Only authorized Project A planId may be surfaced');
+    const byId = new Map(res.toolAudit.map((a) => [a.toolCallId, a]));
+
+    for (const crossId of ['xb_explain', 'xb_plan', 'xb_verify', 'xb_val']) {
+      assert.equal(byId.get(crossId)?.rejected, true, `${crossId} must be rejected`);
+      assert.equal(byId.get(crossId)?.errorCode, 'POLICY_VIOLATION', `${crossId} must yield POLICY_VIOLATION`);
+    }
+    for (const okId of ['ok_explain', 'ok_plan', 'ok_verify', 'ok_val']) {
+      assert.equal(byId.get(okId)?.rejected, false, `${okId} must succeed`);
+      assert.equal(byId.get(okId)?.errorCode, undefined, `${okId} must have no errorCode`);
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

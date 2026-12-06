@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import {
@@ -12,11 +12,16 @@ import {
   UnifiedToolRegistry,
 } from '../src/agent/toolRegistry.ts';
 import { assertDescriptorSafe, defaultToolErrorMapper, validateArgsAgainstSchema } from '../src/agent/policy.ts';
+import { executeValidatedPlan, runPlannedAgent } from '../src/agent/executor.ts';
+import { buildTrustedPlanEnvelope, createExecutionPlan, type ExecutionPlan } from '../src/agent/planner.ts';
 import type { ToolDescriptor } from '../src/agent/types.ts';
+import { executeApplyFix } from '../src/application/applyFix.ts';
+import { executePlanFix } from '../src/application/planFix.ts';
 import { executeScan } from '../src/application/scan.ts';
 import type { ProjectSnapshot } from '../src/collector/lcedaCollector.ts';
+import type { TypedLlmProvider } from '../src/llm/provider.ts';
 import { handleMcpRequest } from '../src/mcp/server.ts';
-import { WorkflowStore } from '../src/security/approval.ts';
+import { recordHumanApproval, WorkflowStore } from '../src/security/approval.ts';
 
 function makeTempProjectDir(): string {
   const dir = mkdtempSync(join(tmpdir(), 'ohmwatch-p1-proj-'));
@@ -805,5 +810,888 @@ test('Phase 1 Final Contract Check: real controlled datasheet ref achieves L4 wi
   } finally {
     rmSync(projDir, { recursive: true, force: true });
     rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+function makeC2A0ProjectFixture(baseRoot: string, relDir: string): string {
+  const dir = join(baseRoot, relDir);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'demo.eprj3'), JSON.stringify({ name: basename(dir), relDir }), 'utf-8');
+  return dir;
+}
+
+function makeC2A0Snapshot(projectName: string, assigned = false): ProjectSnapshot {
+  return {
+    projectName,
+    capturedAt: '2026-12-06T00:00:00.000Z',
+    netlistSource: 'jlceda_netlist_v2',
+    components: [
+      {
+        uniqueId: 'u1',
+        designator: 'U1',
+        partNumber: 'STM32F103C8T6',
+        displayName: 'STM32F103C8T6',
+        pins: [
+          { number: '1', name: 'VDD', net: '3V3' },
+          { number: '2', name: 'VSS', net: 'GND' },
+        ],
+      },
+      {
+        uniqueId: 'u_unann',
+        designator: assigned ? 'U2' : 'U?',
+        partNumber: 'AMS1117-3.3',
+        displayName: 'AMS1117-3.3',
+        pins: [
+          { number: '1', name: 'GND', net: 'GND' },
+          { number: '2', name: 'VOUT', net: '3V3' },
+        ],
+      },
+    ],
+    nets: [
+      {
+        name: '3V3',
+        pins: [
+          { uniqueId: 'u1', designator: 'U1', pinNumber: '1', pinName: 'VDD' },
+          { uniqueId: 'u_unann', designator: assigned ? 'U2' : 'U?', pinNumber: '2', pinName: 'VOUT' },
+        ],
+      },
+      {
+        name: 'GND',
+        pins: [
+          { uniqueId: 'u1', designator: 'U1', pinNumber: '2', pinName: 'VSS' },
+          { uniqueId: 'u_unann', designator: assigned ? 'U2' : 'U?', pinNumber: '1', pinName: 'GND' },
+        ],
+      },
+    ],
+    schDrcPassed: true,
+    schDrcStrictPassed: true,
+    schDrcItems: [],
+    pcbDrcState: 'passed',
+    pcbDrcItems: [],
+  };
+}
+
+async function createPersistedProjectArtifacts(params: {
+  root: string;
+  relDir: string;
+  store: WorkflowStore;
+}) {
+  const projDir = makeC2A0ProjectFixture(params.root, params.relDir);
+  const projectId = basename(projDir);
+  const scan = await executeScan({
+    projectPath: projDir,
+    store: params.store,
+    allowedRoots: [params.root],
+    snapshotProvider: async () => makeC2A0Snapshot(projectId, false),
+  });
+  assert.ok(scan.findings.length >= 1, 'Fixture scan must produce at least one deterministic finding');
+  const plan = await executePlanFix({ scanId: scan.scanId, store: params.store });
+  recordHumanApproval(params.store, {
+    plan,
+    actorId: 'auditor-c2a0',
+    sessionId: `sess-${projectId}`,
+    decision: 'APPROVED',
+  });
+  const wsRoot = join(params.root, 'ws-isolated', projectId);
+  mkdirSync(wsRoot, { recursive: true });
+  const run = await executeApplyFix({
+    planId: plan.planId,
+    store: params.store,
+    allowedRoots: [params.root],
+    workspaceRootDir: wsRoot,
+    snapshotProvider: async () => makeC2A0Snapshot(projectId, true),
+    executor: async () => ({
+      appliedIds: plan.operations.map((op) => op.id),
+    }),
+  });
+  return {
+    projDir,
+    projectId,
+    scan,
+    findingId: scan.findings[0].findingId,
+    plan,
+    run,
+  };
+}
+
+test('C2-A0-01 & C2-A0-02: explain succeeds for authorized same-project scan and rejects cross-project scan with POLICY_VIOLATION', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ohmwatch-c2a0-explain-'));
+  try {
+    const store = new WorkflowStore(join(root, 'state'));
+    const projA = await createPersistedProjectArtifacts({ root, relDir: 'proj-a', store });
+    const projB = await createPersistedProjectArtifacts({ root, relDir: 'proj-b', store });
+
+    // C2-A0-01: same project succeeds
+    const okRes = await dispatchWhitelistedTool(
+      'explain',
+      { scanId: projA.scan.scanId, findingId: projA.findingId },
+      {
+        store,
+        allowedRoots: [root],
+        authorizedProjectId: projA.projectId,
+        authorizedProjectPath: projA.projDir,
+      },
+    );
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.rejected, false);
+    assert.equal((okRes.output as { findingId: string }).findingId, projA.findingId);
+
+    // C2-A0-02: cross project rejected
+    const crossRes = await dispatchWhitelistedTool(
+      'explain',
+      { scanId: projB.scan.scanId, findingId: projB.findingId },
+      {
+        store,
+        allowedRoots: [root],
+        authorizedProjectId: projA.projectId,
+        authorizedProjectPath: projA.projDir,
+      },
+    );
+    assert.equal(crossRes.ok, false);
+    assert.equal(crossRes.rejected, true);
+    assert.equal(crossRes.errorCode, 'POLICY_VIOLATION');
+
+    const auditEvents = readFileSync(store.auditLogPath, 'utf-8')
+      .trim()
+      .split(/\r?\n/)
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    assert.ok(
+      auditEvents.some(
+        (e) =>
+          e.event === 'TOOL_INVOCATION' &&
+          e.channel === 'agent' &&
+          e.toolName === 'explain' &&
+          e.status === 'REJECTED' &&
+          e.errorCode === 'POLICY_VIOLATION',
+      ),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('C2-A0-03 & C2-A0-04: get_plan succeeds for authorized same-project plan and rejects cross-project plan with POLICY_VIOLATION', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ohmwatch-c2a0-getplan-'));
+  try {
+    const store = new WorkflowStore(join(root, 'state'));
+    const projA = await createPersistedProjectArtifacts({ root, relDir: 'proj-a', store });
+    const projB = await createPersistedProjectArtifacts({ root, relDir: 'proj-b', store });
+
+    // C2-A0-03: same project succeeds
+    const okRes = await dispatchWhitelistedTool(
+      'get_plan',
+      { planId: projA.plan.planId },
+      {
+        store,
+        allowedRoots: [root],
+        authorizedProjectId: projA.projectId,
+        authorizedProjectPath: projA.projDir,
+      },
+    );
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.rejected, false);
+    assert.equal((okRes.output as { plan: { planId: string } }).plan.planId, projA.plan.planId);
+
+    // C2-A0-04: cross project rejected
+    const crossRes = await dispatchWhitelistedTool(
+      'get_plan',
+      { planId: projB.plan.planId },
+      {
+        store,
+        allowedRoots: [root],
+        authorizedProjectId: projA.projectId,
+        authorizedProjectPath: projA.projDir,
+      },
+    );
+    assert.equal(crossRes.ok, false);
+    assert.equal(crossRes.rejected, true);
+    assert.equal(crossRes.errorCode, 'POLICY_VIOLATION');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('C2-A0-05 & C2-A0-06: verify succeeds for authorized same-project run and rejects cross-project run with POLICY_VIOLATION', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ohmwatch-c2a0-verify-'));
+  try {
+    const store = new WorkflowStore(join(root, 'state'));
+    const projA = await createPersistedProjectArtifacts({ root, relDir: 'proj-a', store });
+    const projB = await createPersistedProjectArtifacts({ root, relDir: 'proj-b', store });
+
+    // C2-A0-05: same project succeeds
+    const okRes = await dispatchWhitelistedTool(
+      'verify',
+      { runId: projA.run.runId },
+      {
+        store,
+        allowedRoots: [root],
+        authorizedProjectId: projA.projectId,
+        authorizedProjectPath: projA.projDir,
+      },
+    );
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.rejected, false);
+    assert.equal((okRes.output as { runId: string }).runId, projA.run.runId);
+
+    // C2-A0-06: cross project rejected
+    const crossRes = await dispatchWhitelistedTool(
+      'verify',
+      { runId: projB.run.runId },
+      {
+        store,
+        allowedRoots: [root],
+        authorizedProjectId: projA.projectId,
+        authorizedProjectPath: projA.projDir,
+      },
+    );
+    assert.equal(crossRes.ok, false);
+    assert.equal(crossRes.rejected, true);
+    assert.equal(crossRes.errorCode, 'POLICY_VIOLATION');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('C2-A0-07 & C2-A0-08: validate_findings succeeds for authorized same-project scan (without mutating persisted findings) and rejects cross-project scan', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ohmwatch-c2a0-valfind-'));
+  try {
+    const store = new WorkflowStore(join(root, 'state'));
+    const projA = await createPersistedProjectArtifacts({ root, relDir: 'proj-a', store });
+    const projB = await createPersistedProjectArtifacts({ root, relDir: 'proj-b', store });
+    const beforeFindingCount = store.getScan(projA.scan.scanId)!.findings.length;
+
+    const candidateFindings = [
+      {
+        ruleId: 'AI-DECOUPLE',
+        category: 'electrical',
+        severity: 'high',
+        title: 'U1 VDD 缺少去耦电容',
+        designators: ['U1'],
+        nets: ['3V3'],
+        evidence: 'U1.VDD 接 3V3',
+        suggestion: '添加 100nF 去耦电容',
+      },
+    ];
+
+    // C2-A0-07: same project succeeds and never writes candidate findings into persisted ScanRecord.findings
+    const okRes = await dispatchWhitelistedTool(
+      'validate_findings',
+      { scanId: projA.scan.scanId, findings: candidateFindings },
+      {
+        store,
+        allowedRoots: [root],
+        authorizedProjectId: projA.projectId,
+        authorizedProjectPath: projA.projDir,
+      },
+    );
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.rejected, false);
+    assert.equal((okRes.output as { validatedCount: number }).validatedCount, 1);
+    assert.equal(
+      store.getScan(projA.scan.scanId)!.findings.length,
+      beforeFindingCount,
+      'validate_findings must never write AI candidate findings into official ScanRecord findings',
+    );
+
+    // C2-A0-08: cross project rejected
+    const crossRes = await dispatchWhitelistedTool(
+      'validate_findings',
+      { scanId: projB.scan.scanId, findings: candidateFindings },
+      {
+        store,
+        allowedRoots: [root],
+        authorizedProjectId: projA.projectId,
+        authorizedProjectPath: projA.projDir,
+      },
+    );
+    assert.equal(crossRes.ok, false);
+    assert.equal(crossRes.rejected, true);
+    assert.equal(crossRes.errorCode, 'POLICY_VIOLATION');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('C2-A0-09 & C2-A0-10: missing authorizedProjectId or missing/invalid authorizedProjectPath fails closed BEFORE reading store on all 4 legacy tools', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ohmwatch-c2a0-noauth-'));
+  try {
+    const store = new WorkflowStore(join(root, 'state'));
+    const projA = await createPersistedProjectArtifacts({ root, relDir: 'proj-a', store });
+
+    let storeReads = 0;
+    const origGetScan = store.getScan.bind(store);
+    const origGetPlan = store.getPlan.bind(store);
+    const origGetRun = store.getRun.bind(store);
+    store.getScan = (id: string) => {
+      storeReads++;
+      return origGetScan(id);
+    };
+    store.getPlan = (id: string) => {
+      storeReads++;
+      return origGetPlan(id);
+    };
+    store.getRun = (id: string) => {
+      storeReads++;
+      return origGetRun(id);
+    };
+
+    const calls: Array<{ name: string; args: Record<string, unknown> }> = [
+      { name: 'explain', args: { scanId: projA.scan.scanId, findingId: projA.findingId } },
+      { name: 'get_plan', args: { planId: projA.plan.planId } },
+      { name: 'verify', args: { runId: projA.run.runId } },
+      {
+        name: 'validate_findings',
+        args: {
+          scanId: projA.scan.scanId,
+          findings: [{ title: 'Check U1', evidence: 'U1 VDD', designators: ['U1'] }],
+        },
+      },
+    ];
+
+    // C2-A0-09: missing authorizedProjectId
+    for (const c of calls) {
+      const res = await dispatchWhitelistedTool(c.name, c.args, {
+        store,
+        allowedRoots: [root],
+        authorizedProjectPath: projA.projDir,
+      });
+      assert.equal(res.ok, false, `${c.name} must fail when authorizedProjectId is missing`);
+      assert.equal(res.rejected, true);
+      assert.equal(res.errorCode, 'POLICY_VIOLATION');
+    }
+
+    // C2-A0-10: missing or whitespace-only authorizedProjectPath
+    for (const c of calls) {
+      const resMissing = await dispatchWhitelistedTool(c.name, c.args, {
+        store,
+        allowedRoots: [root],
+        authorizedProjectId: projA.projectId,
+      });
+      assert.equal(resMissing.ok, false, `${c.name} must fail when authorizedProjectPath is missing`);
+      assert.equal(resMissing.rejected, true);
+      assert.equal(resMissing.errorCode, 'POLICY_VIOLATION');
+
+      const resBlank = await dispatchWhitelistedTool(c.name, c.args, {
+        store,
+        allowedRoots: [root],
+        authorizedProjectId: projA.projectId,
+        authorizedProjectPath: '   ',
+      });
+      assert.equal(resBlank.ok, false, `${c.name} must fail when authorizedProjectPath is blank`);
+      assert.equal(resBlank.rejected, true);
+      assert.equal(resBlank.errorCode, 'POLICY_VIOLATION');
+    }
+
+    assert.equal(storeReads, 0, 'Policy Engine must fail closed BEFORE any WorkflowStore data is read');
+
+    // Invalid (non-existent) authorizedProjectPath also fails closed BEFORE any store read
+    for (const c of calls) {
+      const resInvalid = await dispatchWhitelistedTool(c.name, c.args, {
+        store,
+        allowedRoots: [root],
+        authorizedProjectId: projA.projectId,
+        authorizedProjectPath: join(root, 'does-not-exist-proj'),
+      });
+      assert.equal(resInvalid.ok, false, `${c.name} must fail when authorizedProjectPath is invalid`);
+      assert.equal(resInvalid.rejected, true);
+      assert.equal(resInvalid.errorCode, 'POLICY_VIOLATION');
+    }
+    assert.equal(storeReads, 0, 'Handler pre-check must reject invalid authorizedProjectPath before reading store');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('C2-A0-11: same-basename directory collision (team-a/shared-board vs team-b/shared-board) is rejected on all 4 legacy tools', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ohmwatch-c2a0-collision-'));
+  try {
+    const store = new WorkflowStore(join(root, 'state'));
+    const teamA = await createPersistedProjectArtifacts({ root, relDir: join('team-a', 'shared-board'), store });
+    const teamB = await createPersistedProjectArtifacts({ root, relDir: join('team-b', 'shared-board'), store });
+    assert.equal(teamA.projectId, 'shared-board');
+    assert.equal(teamB.projectId, 'shared-board');
+    assert.notEqual(teamA.projDir, teamB.projDir);
+
+    const authA = {
+      store,
+      allowedRoots: [root],
+      authorizedProjectId: teamA.projectId,
+      authorizedProjectPath: teamA.projDir,
+    };
+
+    const crossCalls: Array<{ name: string; args: Record<string, unknown> }> = [
+      { name: 'explain', args: { scanId: teamB.scan.scanId, findingId: teamB.findingId } },
+      { name: 'get_plan', args: { planId: teamB.plan.planId } },
+      { name: 'verify', args: { runId: teamB.run.runId } },
+      {
+        name: 'validate_findings',
+        args: {
+          scanId: teamB.scan.scanId,
+          findings: [{ title: 'Check U1', evidence: 'U1 VDD', designators: ['U1'] }],
+        },
+      },
+    ];
+
+    for (const c of crossCalls) {
+      const res = await dispatchWhitelistedTool(c.name, c.args, authA);
+      assert.equal(res.ok, false, `${c.name} must reject same-basename sibling directory collision`);
+      assert.equal(res.rejected, true);
+      assert.equal(res.errorCode, 'POLICY_VIOLATION');
+    }
+
+    // Legitimate same-directory access continues to succeed
+    assert.equal(
+      (await dispatchWhitelistedTool('explain', { scanId: teamA.scan.scanId, findingId: teamA.findingId }, authA)).ok,
+      true,
+    );
+    assert.equal((await dispatchWhitelistedTool('get_plan', { planId: teamA.plan.planId }, authA)).ok, true);
+    assert.equal((await dispatchWhitelistedTool('verify', { runId: teamA.run.runId }, authA)).ok, true);
+    assert.equal(
+      (
+        await dispatchWhitelistedTool(
+          'validate_findings',
+          {
+            scanId: teamA.scan.scanId,
+            findings: [{ title: 'Check U1', evidence: 'U1 VDD', designators: ['U1'] }],
+          },
+          authA,
+        )
+      ).ok,
+      true,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('C2-A0-12: Agent channel cannot bypass authorization by injecting extra project/path parameters in tool arguments', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ohmwatch-c2a0-bypass-'));
+  try {
+    const store = new WorkflowStore(join(root, 'state'));
+    const projA = await createPersistedProjectArtifacts({ root, relDir: 'proj-a', store });
+    const projB = await createPersistedProjectArtifacts({ root, relDir: 'proj-b', store });
+
+    const spoofedPayloads: Array<{ name: string; args: Record<string, unknown> }> = [
+      {
+        name: 'explain',
+        args: {
+          scanId: projB.scan.scanId,
+          findingId: projB.findingId,
+          authorizedProjectId: projB.projectId,
+          authorizedProjectPath: projB.projDir,
+        },
+      },
+      {
+        name: 'get_plan',
+        args: {
+          planId: projB.plan.planId,
+          projectPath: projB.projDir,
+          expectedProjectId: projB.projectId,
+        },
+      },
+      {
+        name: 'verify',
+        args: {
+          runId: projB.run.runId,
+          authorizedProjectPath: projB.projDir,
+        },
+      },
+      {
+        name: 'validate_findings',
+        args: {
+          scanId: projB.scan.scanId,
+          findings: [{ title: 'Check', evidence: 'U1 VDD', designators: ['U1'] }],
+          authorizedProjectId: projB.projectId,
+          authorizedProjectPath: projB.projDir,
+        },
+      },
+    ];
+
+    // 1) Without trusted context -> rejected as POLICY_VIOLATION even if args forge auth fields
+    for (const p of spoofedPayloads) {
+      const noCtxRes = await dispatchWhitelistedTool(p.name, p.args, { store, allowedRoots: [root] });
+      assert.equal(noCtxRes.ok, false);
+      assert.equal(noCtxRes.rejected, true);
+      assert.equal(noCtxRes.errorCode, 'POLICY_VIOLATION');
+    }
+
+    // 2) With Project A trusted context -> extra forged args rejected strictly by schema (additionalProperties: false)
+    for (const p of spoofedPayloads) {
+      const withACtxRes = await dispatchWhitelistedTool(p.name, p.args, {
+        store,
+        allowedRoots: [root],
+        authorizedProjectId: projA.projectId,
+        authorizedProjectPath: projA.projDir,
+      });
+      assert.equal(withACtxRes.ok, false);
+      assert.equal(withACtxRes.rejected, true);
+      assert.equal(withACtxRes.errorCode, 'INVALID_ARGUMENTS');
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('C2-A0-13: MCP channel preserves existing compatibility for ohmwatch_explain, ohmwatch_get_plan, ohmwatch_verify, and ohmwatch_validate_findings', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ohmwatch-c2a0-mcp-'));
+  try {
+    const store = new WorkflowStore(join(root, 'state'));
+    const projA = await createPersistedProjectArtifacts({ root, relDir: 'proj-mcp', store });
+
+    // None of these MCP invocations supply Agent authorizedProjectId / authorizedProjectPath
+    const mcpExplain = await dispatchMcpTool(
+      'ohmwatch_explain',
+      { scanId: projA.scan.scanId, findingId: projA.findingId },
+      { store },
+    );
+    assert.equal(mcpExplain.ok, true);
+    assert.equal(mcpExplain.rejected, false);
+
+    const mcpGetPlan = await dispatchMcpTool('ohmwatch_get_plan', { planId: projA.plan.planId }, { store });
+    assert.equal(mcpGetPlan.ok, true);
+    assert.equal(mcpGetPlan.rejected, false);
+
+    const mcpVerify = await dispatchMcpTool('ohmwatch_verify', { runId: projA.run.runId }, { store });
+    assert.equal(mcpVerify.ok, true);
+    assert.equal(mcpVerify.rejected, false);
+
+    const mcpValidate = await handleMcpRequest(
+      {
+        jsonrpc: '2.0',
+        id: 201,
+        method: 'tools/call',
+        params: {
+          name: 'ohmwatch_validate_findings',
+          arguments: {
+            scanId: projA.scan.scanId,
+            findings: [
+              {
+                title: 'U1 VDD check',
+                evidence: 'U1 VDD on 3V3',
+                designators: ['U1'],
+                nets: ['3V3'],
+              },
+            ],
+          },
+        },
+      },
+      '0.6.1',
+      store,
+    );
+    const valRes = mcpValidate?.result as { isError?: boolean; content: Array<{ text: string }> };
+    assert.ok(!valRes.isError);
+    assert.equal((JSON.parse(valRes.content[0].text) as { validatedCount: number }).validatedCount, 1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('C2-A0-19 & C2-A0-20: validate_findings and llm_analysis remain blocked in C1 Executor preflight with zero tool or provider calls', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ohmwatch-c2a0-exec-'));
+  try {
+    const projDir = makeC2A0ProjectFixture(root, 'proj-exec');
+    const store = new WorkflowStore(join(root, 'state'));
+    let snapshotCalls = 0;
+    let providerCalls = 0;
+
+    const fakeProvider: TypedLlmProvider = {
+      id: 'c2a0-never-called',
+      vendor: 'Mock',
+      capabilities: { toolCalling: true, jsonSchema: true, streaming: false },
+      async chat() {
+        providerCalls++;
+        throw new Error('LLM provider must never be invoked in C2-A0');
+      },
+    };
+
+    // C2-A0-19: Optional validate_findings tool step in validated plan is blocked by C1 Executor preflight
+    const task19 = '检查电路并验证候选问题';
+    const env19 = buildTrustedPlanEnvelope({ task: task19, projectPath: projDir, enableAiReview: false });
+    const basePlan19 = await createExecutionPlan({ task: task19, projectPath: projDir, enableAiReview: false });
+    const reportStep = basePlan19.steps[basePlan19.steps.length - 1];
+    const planWithValidate: ExecutionPlan = {
+      ...basePlan19,
+      steps: [
+        ...basePlan19.steps.slice(0, -1),
+        {
+          stepId: 'opt_validate',
+          title: 'Optional validate_findings',
+          goal: 'Attempt to schedule validate_findings in C1 Executor',
+          kind: 'tool',
+          toolName: 'validate_findings',
+          allowedTools: ['validate_findings'],
+          argsTemplate: { scanId: '$context.scanId', findings: [] },
+          dependsOn: ['step_inspect'],
+          condition: { type: 'has_scan_id' },
+          status: 'PENDING',
+          retrySafety: 'SAFE',
+          idempotent: true,
+          locked: false,
+          origin: 'llm_optional',
+        },
+        {
+          ...reportStep,
+          dependsOn: [...reportStep.dependsOn, 'opt_validate'],
+        },
+      ],
+    };
+
+    const res19 = await executeValidatedPlan({
+      plan: planWithValidate,
+      envelope: env19,
+      store,
+      allowedRoots: [root],
+      provider: fakeProvider,
+      snapshotProvider: async () => {
+        snapshotCalls++;
+        return makeC2A0Snapshot('proj-exec', false);
+      },
+    });
+    assert.equal(res19.state, 'REJECTED');
+    assert.equal(res19.completeness, 'SECURITY_HALTED');
+    assert.equal(res19.errorCode, 'UNSUPPORTED_STEP_IN_PHASE_2CB');
+    assert.equal(snapshotCalls, 0, 'No tool may execute when validate_findings is present in C1 Executor');
+    assert.equal(providerCalls, 0);
+
+    // C2-A0-20: llm_analysis (enableAiReview: true) remains blocked by C1 Executor preflight
+    const res20 = await runPlannedAgent({
+      projectPath: projDir,
+      task: '执行 AI 深度审查',
+      enableAiReview: true,
+      store,
+      allowedRoots: [root],
+      provider: fakeProvider,
+      snapshotProvider: async () => {
+        snapshotCalls++;
+        return makeC2A0Snapshot('proj-exec', false);
+      },
+    });
+    assert.equal(res20.state, 'REJECTED');
+    assert.equal(res20.completeness, 'SECURITY_HALTED');
+    assert.equal(res20.errorCode, 'UNSUPPORTED_STEP_IN_PHASE_2CB');
+    assert.equal(snapshotCalls, 0, 'No tool may execute when llm_analysis is blocked');
+    assert.equal(providerCalls, 0, 'LLM provider must never be called');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('C2-A0-R1-02: non-string authorizedProjectId (number) fails closed with POLICY_VIOLATION, no TypeError, and zero store reads', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ohmwatch-c2a0-r1-02-'));
+  try {
+    const store = new WorkflowStore(join(root, 'state'));
+    const projA = await createPersistedProjectArtifacts({ root, relDir: 'proj-a', store });
+
+    let storeReads = 0;
+    const origGetScan = store.getScan.bind(store);
+    const origGetPlan = store.getPlan.bind(store);
+    const origGetRun = store.getRun.bind(store);
+    store.getScan = (id: string) => {
+      storeReads++;
+      return origGetScan(id);
+    };
+    store.getPlan = (id: string) => {
+      storeReads++;
+      return origGetPlan(id);
+    };
+    store.getRun = (id: string) => {
+      storeReads++;
+      return origGetRun(id);
+    };
+
+    const calls: Array<{ name: string; args: Record<string, unknown> }> = [
+      { name: 'explain', args: { scanId: projA.scan.scanId, findingId: projA.findingId } },
+      { name: 'get_plan', args: { planId: projA.plan.planId } },
+      { name: 'verify', args: { runId: projA.run.runId } },
+      {
+        name: 'validate_findings',
+        args: {
+          scanId: projA.scan.scanId,
+          findings: [{ title: 'Check U1', evidence: 'U1 VDD', designators: ['U1'] }],
+        },
+      },
+      { name: 'scan', args: { projectPath: projA.projDir } },
+    ];
+
+    for (const c of calls) {
+      const res = await dispatchWhitelistedTool(c.name, c.args, {
+        store,
+        allowedRoots: [root],
+        authorizedProjectId: 12345 as unknown as string,
+        authorizedProjectPath: projA.projDir,
+      });
+      assert.equal(res.ok, false, `${c.name} must reject numeric authorizedProjectId`);
+      assert.equal(res.rejected, true);
+      assert.equal(res.errorCode, 'POLICY_VIOLATION');
+    }
+
+    assert.equal(storeReads, 0, 'Malformed authorizedProjectId must fail closed before reading WorkflowStore');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('C2-A0-R1-03: non-string authorizedProjectPath (object / array) fails closed with POLICY_VIOLATION, no TypeError, and zero store reads', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ohmwatch-c2a0-r1-03-'));
+  try {
+    const store = new WorkflowStore(join(root, 'state'));
+    const projA = await createPersistedProjectArtifacts({ root, relDir: 'proj-a', store });
+
+    let storeReads = 0;
+    const origGetScan = store.getScan.bind(store);
+    const origGetPlan = store.getPlan.bind(store);
+    const origGetRun = store.getRun.bind(store);
+    store.getScan = (id: string) => {
+      storeReads++;
+      return origGetScan(id);
+    };
+    store.getPlan = (id: string) => {
+      storeReads++;
+      return origGetPlan(id);
+    };
+    store.getRun = (id: string) => {
+      storeReads++;
+      return origGetRun(id);
+    };
+
+    const calls: Array<{ name: string; args: Record<string, unknown> }> = [
+      { name: 'explain', args: { scanId: projA.scan.scanId, findingId: projA.findingId } },
+      { name: 'get_plan', args: { planId: projA.plan.planId } },
+      { name: 'verify', args: { runId: projA.run.runId } },
+      {
+        name: 'validate_findings',
+        args: {
+          scanId: projA.scan.scanId,
+          findings: [{ title: 'Check U1', evidence: 'U1 VDD', designators: ['U1'] }],
+        },
+      },
+      { name: 'scan', args: { projectPath: projA.projDir } },
+    ];
+
+    const malformedPaths: unknown[] = [{ toString: 'malicious' }, [projA.projDir]];
+    for (const badPath of malformedPaths) {
+      for (const c of calls) {
+        const res = await dispatchWhitelistedTool(c.name, c.args, {
+          store,
+          allowedRoots: [root],
+          authorizedProjectId: projA.projectId,
+          authorizedProjectPath: badPath as unknown as string,
+        });
+        assert.equal(res.ok, false, `${c.name} must reject non-string authorizedProjectPath`);
+        assert.equal(res.rejected, true);
+        assert.equal(res.errorCode, 'POLICY_VIOLATION');
+      }
+    }
+
+    assert.equal(storeReads, 0, 'Malformed authorizedProjectPath must fail closed before reading WorkflowStore');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('C2-A0-R1-04: malformed non-string authorizedProjectId AND authorizedProjectPath fail closed without entering executionHandler or reading WorkflowStore', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ohmwatch-c2a0-r1-04-'));
+  try {
+    const store = new WorkflowStore(join(root, 'state'));
+    const projA = await createPersistedProjectArtifacts({ root, relDir: 'proj-a', store });
+
+    let storeReads = 0;
+    const origGetScan = store.getScan.bind(store);
+    const origGetPlan = store.getPlan.bind(store);
+    const origGetRun = store.getRun.bind(store);
+    store.getScan = (id: string) => {
+      storeReads++;
+      return origGetScan(id);
+    };
+    store.getPlan = (id: string) => {
+      storeReads++;
+      return origGetPlan(id);
+    };
+    store.getRun = (id: string) => {
+      storeReads++;
+      return origGetRun(id);
+    };
+
+    // 1) Verify executionHandler is NEVER entered via a spy UnifiedToolRegistry descriptor for `explain`
+    let handlerCalls = 0;
+    const spyRegistry = new UnifiedToolRegistry([
+      {
+        name: 'explain',
+        agentName: 'explain',
+        mcpName: 'ohmwatch_explain',
+        description: 'Spy explain descriptor',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            scanId: { type: 'string' },
+            findingId: { type: 'string' },
+          },
+          required: ['scanId', 'findingId'],
+          additionalProperties: false,
+        },
+        permissions: ['read:state'],
+        exposure: 'both',
+        readonlyProject: true,
+        errorMapping: defaultToolErrorMapper,
+        executionHandler: async () => {
+          handlerCalls++;
+          return { output: { leaked: true } };
+        },
+      },
+    ]);
+
+    const spyRes = await spyRegistry.dispatch(
+      'agent',
+      'explain',
+      { scanId: projA.scan.scanId, findingId: projA.findingId },
+      {
+        store,
+        allowedRoots: [root],
+        authorizedProjectId: 999 as unknown as string,
+        authorizedProjectPath: { toString: 'malicious' } as unknown as string,
+      },
+    );
+    assert.equal(spyRes.ok, false);
+    assert.equal(spyRes.rejected, true);
+    assert.equal(spyRes.error?.code, 'POLICY_VIOLATION');
+    assert.equal(handlerCalls, 0, 'Policy Engine must block before entering executionHandler');
+
+    // 2) Verify all 4 legacy tools + scan on DEFAULT_TOOL_REGISTRY with paired malformed auth fields
+    const malformedPairs: Array<{ id: unknown; path: unknown }> = [
+      { id: 42, path: { path: projA.projDir } },
+      { id: null, path: [projA.projDir] },
+      { id: { toString: 'malicious' }, path: 789 },
+    ];
+    const calls: Array<{ name: string; args: Record<string, unknown> }> = [
+      { name: 'explain', args: { scanId: projA.scan.scanId, findingId: projA.findingId } },
+      { name: 'get_plan', args: { planId: projA.plan.planId } },
+      { name: 'verify', args: { runId: projA.run.runId } },
+      {
+        name: 'validate_findings',
+        args: {
+          scanId: projA.scan.scanId,
+          findings: [{ title: 'Check U1', evidence: 'U1 VDD', designators: ['U1'] }],
+        },
+      },
+      { name: 'scan', args: { projectPath: projA.projDir } },
+    ];
+
+    for (const pair of malformedPairs) {
+      for (const c of calls) {
+        const res = await dispatchWhitelistedTool(c.name, c.args, {
+          store,
+          allowedRoots: [root],
+          authorizedProjectId: pair.id as unknown as string,
+          authorizedProjectPath: pair.path as unknown as string,
+        });
+        assert.equal(res.ok, false);
+        assert.equal(res.rejected, true);
+        assert.equal(res.errorCode, 'POLICY_VIOLATION');
+      }
+    }
+
+    assert.equal(storeReads, 0, 'Malformed auth context must never read WorkflowStore');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

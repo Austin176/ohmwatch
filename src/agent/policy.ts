@@ -129,6 +129,17 @@ const INTERNAL_PROHIBITED_TOOL_NAMES = new Set<string>([
 
 const INTERNAL_LEGACY_DISABLED_FIX_TOOLS = new Set<string>(['fix', 'ohmwatch_fix']);
 
+/**
+ * Agent-channel state-reading tools that MUST fail closed when trusted project identity
+ * (`authorizedProjectId` + `authorizedProjectPath`) is absent before reading any WorkflowStore records.
+ */
+const AGENT_PROJECT_BOUND_STATE_TOOLS = new Set<string>([
+  'explain',
+  'get_plan',
+  'verify',
+  'validate_findings',
+]);
+
 export function isProhibitedToolName(toolName: string): boolean {
   if (typeof toolName !== 'string') return false;
   return INTERNAL_PROHIBITED_TOOL_NAMES.has(toolName.trim().toLowerCase());
@@ -458,8 +469,10 @@ export function evaluateToolCallPolicy(params: {
   // P1-1: Agent-channel `scan` requires trusted project identity/path and an explicit non-empty projectPath
   // (never allowed to fall back to live-session scanning on the Agent channel).
   if (params.channel === 'agent' && params.descriptor.name === 'scan') {
-    const authId = params.authContext?.authorizedProjectId?.trim() ?? '';
-    const authPath = params.authContext?.authorizedProjectPath?.trim() ?? '';
+    const rawId: unknown = params.authContext?.authorizedProjectId;
+    const rawAuthPath: unknown = params.authContext?.authorizedProjectPath;
+    const authId = typeof rawId === 'string' ? rawId.trim() : '';
+    const authPath = typeof rawAuthPath === 'string' ? rawAuthPath.trim() : '';
     if (!authId || !authPath) {
       return {
         allowed: false,
@@ -496,6 +509,22 @@ export function evaluateToolCallPolicy(params: {
         code: 'POLICY_VIOLATION',
         reason:
           'POLICY_VIOLATION: Direct Agent invocation of plan_fix is forbidden without a PlanValidator-verified step_plan_fix capability.',
+      };
+    }
+  }
+
+  // C2-A0: Agent-channel state-reading tools (explain / get_plan / verify / validate_findings)
+  // require both trusted authorizedProjectId and authorizedProjectPath BEFORE any store lookup or schema check.
+  if (params.channel === 'agent' && AGENT_PROJECT_BOUND_STATE_TOOLS.has(params.descriptor.name)) {
+    const rawId: unknown = params.authContext?.authorizedProjectId;
+    const rawPath: unknown = params.authContext?.authorizedProjectPath;
+    const authId = typeof rawId === 'string' ? rawId.trim() : '';
+    const authPath = typeof rawPath === 'string' ? rawPath.trim() : '';
+    if (!authId || !authPath) {
+      return {
+        allowed: false,
+        code: 'POLICY_VIOLATION',
+        reason: `POLICY_VIOLATION: Agent ${params.descriptor.name} requires trusted authorizedProjectId and authorizedProjectPath (fail-closed).`,
       };
     }
   }

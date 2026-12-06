@@ -252,7 +252,7 @@ function resolveStepRetrySafety(
     // Pure in-memory synthesis / LLM analysis steps do not persist WorkflowStore records
     return 'SAFE';
   }
-  if (!toolName || !toolName.trim()) {
+  if (typeof toolName !== 'string' || !toolName.trim()) {
     return 'UNSAFE';
   }
   return registry.getToolRetrySafety(toolName.trim(), 'agent');
@@ -748,13 +748,58 @@ export function validateExecutionPlan(
       });
     }
 
+    const rawAllowedTools: unknown = step.allowedTools;
+    const allowedToolsIsArray = Array.isArray(rawAllowedTools);
+    const validAllowedToolNames: string[] = [];
+
+    if (!allowedToolsIsArray) {
+      issues.push({
+        code: 'INVALID_PLAN',
+        stepId: id,
+        message: `Step "${id}" allowedTools must be an array of valid tool names.`,
+      });
+    } else {
+      for (const entry of rawAllowedTools) {
+        if (typeof entry !== 'string') {
+          const entryType = entry === null ? 'null' : typeof entry;
+          issues.push({
+            code: 'INVALID_PLAN',
+            stepId: id,
+            message: `Step "${id}" allowedTools contains a non-string value (type: ${entryType}).`,
+          });
+          continue;
+        }
+        if (entry.length === 0 || entry !== entry.trim()) {
+          issues.push({
+            code: 'INVALID_PLAN',
+            stepId: id,
+            message: `Step "${id}" allowedTools contains an empty or whitespace-padded tool name.`,
+          });
+          const trimmedEntry = entry.trim();
+          if (trimmedEntry.length > 0 && (isProhibitedToolName(trimmedEntry) || isLegacyDisabledFixTool(trimmedEntry))) {
+            issues.push({
+              code: 'FORBIDDEN_TOOL',
+              stepId: id,
+              message: `Step "${id}" references prohibited tool "${trimmedEntry}".`,
+            });
+          }
+          continue;
+        }
+        validAllowedToolNames.push(entry);
+      }
+    }
+
     const toolNamesToCheck: string[] = [];
     if (step.kind === 'tool') {
-      if (!step.toolName || !step.toolName.trim()) {
-        issues.push({ code: 'INVALID_PLAN', stepId: id, message: `Tool step "${id}" must specify toolName.` });
+      if (typeof step.toolName !== 'string' || step.toolName.length === 0 || step.toolName !== step.toolName.trim()) {
+        issues.push({
+          code: 'INVALID_PLAN',
+          stepId: id,
+          message: `Tool step "${id}" must specify a non-empty toolName without leading/trailing whitespace.`,
+        });
       } else {
-        toolNamesToCheck.push(step.toolName.trim());
-        if (!step.allowedTools.includes(step.toolName.trim())) {
+        toolNamesToCheck.push(step.toolName);
+        if (allowedToolsIsArray && !validAllowedToolNames.includes(step.toolName)) {
           issues.push({
             code: 'INVALID_PLAN',
             stepId: id,
@@ -770,8 +815,8 @@ export function validateExecutionPlan(
       });
     }
 
-    for (const t of step.allowedTools ?? []) {
-      toolNamesToCheck.push(t.trim());
+    for (const t of validAllowedToolNames) {
+      toolNamesToCheck.push(t);
     }
 
     let toolAllowedInRegistry = true;

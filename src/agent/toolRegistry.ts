@@ -255,26 +255,76 @@ function requireAuthorizedProjectId(ctx: ToolExecutionContext, expectedProjectId
   return authorized;
 }
 
+function requireTrustedProjectPath(ctx: ToolExecutionContext): string {
+  const authPathRaw = typeof ctx.authorizedProjectPath === 'string' ? ctx.authorizedProjectPath.trim() : '';
+  if (!authPathRaw) {
+    throw new Error(
+      'Policy error [POLICY_VIOLATION]: AUTHORIZATION_REQUIRED — authorizedProjectPath is missing (fail-closed).',
+    );
+  }
+  try {
+    const authResolved = resolveEprj3Target(authPathRaw, { allowedRoots: ctx.allowedRoots });
+    return resolveTrustedProjectPath(authResolved.rootDir, { allowedRoots: ctx.allowedRoots }).realPath;
+  } catch (err) {
+    throw new Error(
+      `Policy error [POLICY_VIOLATION]: AUTHORIZATION_REQUIRED — invalid authorizedProjectPath (${err instanceof Error ? err.message : String(err)}).`,
+    );
+  }
+}
+
+function requireTrustedProjectContext(
+  ctx: ToolExecutionContext,
+  expectedProjectId?: string,
+): { authorizedProjectId: string; authorizedRealPath: string } {
+  const authorizedProjectId = requireAuthorizedProjectId(ctx, expectedProjectId);
+  const authorizedRealPath = requireTrustedProjectPath(ctx);
+  if (basename(authorizedRealPath) !== authorizedProjectId) {
+    throw new Error(
+      `Policy error [POLICY_VIOLATION]: CROSS_PROJECT_DENIED — authorizedProjectId "${authorizedProjectId}" does not match canonical authorizedProjectPath.`,
+    );
+  }
+  return { authorizedProjectId, authorizedRealPath };
+}
+
 function assertAuthorizedScanAccess(
   scan: ScanRecord,
   ctx: ToolExecutionContext,
   expectedProjectId?: string,
+  options?: { requireAuthorizedProjectPath?: boolean },
 ): { authorizedProjectId: string; trustedProjectDir: string } {
   const authorizedProjectId = requireAuthorizedProjectId(ctx, expectedProjectId);
+  const requireAuthPath = options?.requireAuthorizedProjectPath === true;
+  const authPathRaw = typeof ctx.authorizedProjectPath === 'string' ? ctx.authorizedProjectPath.trim() : '';
+
+  let authReal: string | undefined;
+  if (requireAuthPath || authPathRaw) {
+    authReal = requireTrustedProjectPath(ctx);
+    if (basename(authReal) !== authorizedProjectId) {
+      throw new Error(
+        `Policy error [POLICY_VIOLATION]: CROSS_PROJECT_DENIED — authorizedProjectId "${authorizedProjectId}" does not match canonical authorizedProjectPath.`,
+      );
+    }
+  }
+
   if (scan.projectId !== authorizedProjectId) {
     throw new Error(
       `Policy error [POLICY_VIOLATION]: CROSS_PROJECT_DENIED — scanId "${scan.scanId}" belongs to project "${scan.projectId}", not authorized project "${authorizedProjectId}".`,
     );
   }
-  const { realPath } = resolveTrustedProjectPath(scan.projectPath, { allowedRoots: ctx.allowedRoots });
-  if (typeof ctx.authorizedProjectPath === 'string' && ctx.authorizedProjectPath.trim()) {
-    const authResolved = resolveEprj3Target(ctx.authorizedProjectPath.trim(), { allowedRoots: ctx.allowedRoots });
-    const authReal = resolveTrustedProjectPath(authResolved.rootDir, { allowedRoots: ctx.allowedRoots }).realPath;
-    if (!sameCanonicalPath(realPath, authReal)) {
-      throw new Error(
-        `Policy error [POLICY_VIOLATION]: CROSS_PROJECT_DENIED — scanId "${scan.scanId}" project path does not match authorized project path.`,
-      );
-    }
+
+  let realPath: string;
+  try {
+    realPath = resolveTrustedProjectPath(scan.projectPath, { allowedRoots: ctx.allowedRoots }).realPath;
+  } catch (err) {
+    throw new Error(
+      `Policy error [POLICY_VIOLATION]: CROSS_PROJECT_DENIED — scanId "${scan.scanId}" project path failed path guard (${err instanceof Error ? err.message : String(err)}).`,
+    );
+  }
+
+  if (authReal && !sameCanonicalPath(realPath, authReal)) {
+    throw new Error(
+      `Policy error [POLICY_VIOLATION]: CROSS_PROJECT_DENIED — scanId "${scan.scanId}" project path does not match authorized project path.`,
+    );
   }
   return { authorizedProjectId, trustedProjectDir: realPath };
 }
@@ -509,10 +559,16 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
     },
     errorMapping: defaultToolErrorMapper,
     executionHandler: async (args, ctx) => {
+      if (ctx.channel === 'agent') {
+        requireTrustedProjectContext(ctx);
+      }
       const scanId = (args.scanId as string).trim();
       const findingId = (args.findingId as string).trim();
       const scan = ctx.store.getScan(scanId);
       if (!scan) throw new Error(`Scan not found: ${scanId}`);
+      if (ctx.channel === 'agent') {
+        assertAuthorizedScanAccess(scan, ctx, undefined, { requireAuthorizedProjectPath: true });
+      }
       const finding = scan.findings.find((f) => f.findingId === findingId);
       if (!finding) throw new Error(`Finding not found: ${findingId} in scan ${scanId}`);
       return {
@@ -610,9 +666,46 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
     },
     errorMapping: defaultToolErrorMapper,
     executionHandler: async (args, ctx) => {
+      const agentAuth = ctx.channel === 'agent' ? requireTrustedProjectContext(ctx) : undefined;
       const planId = (args.planId as string).trim();
       const plan = ctx.store.getPlan(planId);
       if (!plan) throw new Error(`Plan not found: ${planId}`);
+
+      if (agentAuth) {
+        const baselineScanId = typeof plan.baselineScanId === 'string' ? plan.baselineScanId.trim() : '';
+        if (!baselineScanId) {
+          throw new Error(
+            `Policy error [POLICY_VIOLATION]: CROSS_PROJECT_DENIED — plan "${plan.planId}" is missing baselineScanId.`,
+          );
+        }
+        const baselineScan = ctx.store.getScan(baselineScanId);
+        if (!baselineScan) {
+          throw new Error(
+            `Policy error [POLICY_VIOLATION]: CROSS_PROJECT_DENIED — baseline scan "${baselineScanId}" for plan "${plan.planId}" not found.`,
+          );
+        }
+        assertAuthorizedScanAccess(baselineScan, ctx, undefined, { requireAuthorizedProjectPath: true });
+
+        if (plan.projectId !== agentAuth.authorizedProjectId) {
+          throw new Error(
+            `Policy error [POLICY_VIOLATION]: CROSS_PROJECT_DENIED — plan "${plan.planId}" belongs to project "${plan.projectId}", not authorized project "${agentAuth.authorizedProjectId}".`,
+          );
+        }
+        let planRealPath: string;
+        try {
+          planRealPath = resolveTrustedProjectPath(plan.projectPath, { allowedRoots: ctx.allowedRoots }).realPath;
+        } catch (err) {
+          throw new Error(
+            `Policy error [POLICY_VIOLATION]: CROSS_PROJECT_DENIED — plan "${plan.planId}" project path failed path guard (${err instanceof Error ? err.message : String(err)}).`,
+          );
+        }
+        if (!sameCanonicalPath(planRealPath, agentAuth.authorizedRealPath)) {
+          throw new Error(
+            `Policy error [POLICY_VIOLATION]: CROSS_PROJECT_DENIED — plan "${plan.planId}" project path does not match authorized project path.`,
+          );
+        }
+      }
+
       const approval = ctx.store.getApproval(planId);
       if (ctx.channel === 'agent') {
         return {
@@ -660,9 +753,67 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
     },
     errorMapping: defaultToolErrorMapper,
     executionHandler: async (args, ctx) => {
+      const agentAuth = ctx.channel === 'agent' ? requireTrustedProjectContext(ctx) : undefined;
       const runId = (args.runId as string).trim();
       const run = ctx.store.getRun(runId);
       if (!run) throw new Error(`Run not found: ${runId}`);
+
+      if (agentAuth) {
+        if (run.projectId !== agentAuth.authorizedProjectId) {
+          throw new Error(
+            `Policy error [POLICY_VIOLATION]: CROSS_PROJECT_DENIED — run "${run.runId}" belongs to project "${run.projectId}", not authorized project "${agentAuth.authorizedProjectId}".`,
+          );
+        }
+
+        const planId = typeof run.planId === 'string' ? run.planId.trim() : '';
+        const plan = planId ? ctx.store.getPlan(planId) : null;
+        if (!plan) {
+          throw new Error(
+            `Policy error [POLICY_VIOLATION]: CROSS_PROJECT_DENIED — backing plan "${planId}" for run "${run.runId}" could not be verified.`,
+          );
+        }
+        if (plan.projectId !== agentAuth.authorizedProjectId) {
+          throw new Error(
+            `Policy error [POLICY_VIOLATION]: CROSS_PROJECT_DENIED — backing plan "${plan.planId}" for run "${run.runId}" belongs to project "${plan.projectId}", not authorized project "${agentAuth.authorizedProjectId}".`,
+          );
+        }
+        let planRealPath: string;
+        try {
+          planRealPath = resolveTrustedProjectPath(plan.projectPath, { allowedRoots: ctx.allowedRoots }).realPath;
+        } catch (err) {
+          throw new Error(
+            `Policy error [POLICY_VIOLATION]: CROSS_PROJECT_DENIED — backing plan "${plan.planId}" project path failed path guard (${err instanceof Error ? err.message : String(err)}).`,
+          );
+        }
+        if (!sameCanonicalPath(planRealPath, agentAuth.authorizedRealPath)) {
+          throw new Error(
+            `Policy error [POLICY_VIOLATION]: CROSS_PROJECT_DENIED — backing plan "${plan.planId}" project path does not match authorized project path.`,
+          );
+        }
+
+        const scanIdsToVerify = new Set<string>();
+        const baselineScanId = typeof plan.baselineScanId === 'string' ? plan.baselineScanId.trim() : '';
+        if (baselineScanId) scanIdsToVerify.add(baselineScanId);
+        const beforeScanId =
+          typeof run.verifyResult?.beforeScanId === 'string' ? run.verifyResult.beforeScanId.trim() : '';
+        if (beforeScanId) scanIdsToVerify.add(beforeScanId);
+
+        if (scanIdsToVerify.size === 0) {
+          throw new Error(
+            `Policy error [POLICY_VIOLATION]: CROSS_PROJECT_DENIED — run "${run.runId}" has no verifiable baseline scanId.`,
+          );
+        }
+        for (const sid of scanIdsToVerify) {
+          const backingScan = ctx.store.getScan(sid);
+          if (!backingScan) {
+            throw new Error(
+              `Policy error [POLICY_VIOLATION]: CROSS_PROJECT_DENIED — backing scan "${sid}" for run "${run.runId}" not found.`,
+            );
+          }
+          assertAuthorizedScanAccess(backingScan, ctx, undefined, { requireAuthorizedProjectPath: true });
+        }
+      }
+
       return {
         output: { runId: run.runId, state: run.state, verifyResult: run.verifyResult },
         auditSummary: { runId: run.runId, state: run.state },
@@ -726,10 +877,16 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
     },
     errorMapping: defaultToolErrorMapper,
     executionHandler: async (args, ctx) => {
+      if (ctx.channel === 'agent') {
+        requireTrustedProjectContext(ctx);
+      }
       const scanId = (args.scanId as string).trim();
       const rawFindings = args.findings as unknown[];
       const scan = ctx.store.getScan(scanId);
       if (!scan) throw new Error(`Scan not found: ${scanId}`);
+      if (ctx.channel === 'agent') {
+        assertAuthorizedScanAccess(scan, ctx, undefined, { requireAuthorizedProjectPath: true });
+      }
 
       const { validFindings, invalidCount, unrelatedNetDroppedCount } = validateSemanticCandidates(
         rawFindings,

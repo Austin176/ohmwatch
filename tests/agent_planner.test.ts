@@ -15,6 +15,7 @@ import {
   validateExecutionPlan,
   type ExecutionPlan,
   type PlanCondition,
+  type PlanStep,
 } from '../src/agent/planner.ts';
 import {
   assertDescriptorSafe,
@@ -728,10 +729,24 @@ test('Phase 2B Round 3 P1-2: Tool executionSemantics accurately reflects real si
         scanId: s1.scanId!,
         findings: [{ title: 'BOOT0 check', evidence: 'U1 BOOT0', designators: ['U1'] }],
       },
-      { store },
+      {
+        store,
+        allowedRoots: [root],
+        authorizedProjectId: 'proj-effects',
+        authorizedProjectPath: proj,
+      },
     );
     assert.equal(vf.ok, true);
-    const vr = await dispatchWhitelistedTool('verify', { runId: 'run_missing_for_audit' }, { store });
+    const vr = await dispatchWhitelistedTool(
+      'verify',
+      { runId: 'run_missing_for_audit' },
+      {
+        store,
+        allowedRoots: [root],
+        authorizedProjectId: 'proj-effects',
+        authorizedProjectPath: proj,
+      },
+    );
     assert.equal(vr.ok, false);
     assert.equal(vr.errorCode, 'NOT_FOUND');
 
@@ -1707,5 +1722,298 @@ test('2C-C1-R2-02 (Policy Blacklist Immutability): PROHIBITED_TOOL_NAMES & LEGAC
     assert.equal(val.valid, false, `Planner must reject prohibited tool ${forbidden}`);
     assert.ok(val.issues.some((i) => i.code === 'FORBIDDEN_TOOL'), `Planner must emit FORBIDDEN_TOOL for ${forbidden}`);
     assert.deepEqual(val.topologicalOrder, []);
+  }
+});
+
+test('C2-A0-14: Planner rejects null, undefined, string, and number allowedTools with INVALID_PLAN without throwing TypeError or mutating frozen plan', async () => {
+  const projectPath = '/tmp/c2a0-allowed-tools-null';
+  const task = '检查电路并验证 allowedTools 非法标量防御';
+  const envelope = buildTrustedPlanEnvelope({ task, projectPath, enableAiReview: false });
+  const basePlan = await createExecutionPlan({ task, projectPath, enableAiReview: false });
+  const report = basePlan.steps[basePlan.steps.length - 1];
+
+  const badScalarValues: unknown[] = [null, undefined, 'explain', 123];
+  for (const [idx, badVal] of badScalarValues.entries()) {
+    const stepId = `opt_bad_scalar_${idx}`;
+    const malformedStep = Object.freeze({
+      stepId,
+      title: 'Malformed allowedTools scalar',
+      goal: 'Test runtime type defense',
+      kind: 'tool',
+      toolName: 'explain',
+      allowedTools: badVal,
+      dependsOn: Object.freeze(['step_inspect']),
+      condition: Object.freeze({ type: 'has_scan_id' }),
+      status: 'PENDING',
+      retrySafety: 'SAFE',
+      idempotent: true,
+      locked: false,
+      origin: 'llm_optional',
+    }) as unknown as PlanStep;
+
+    const badPlan = Object.freeze({
+      ...basePlan,
+      steps: Object.freeze([
+        ...basePlan.steps.slice(0, -1),
+        malformedStep,
+        Object.freeze({ ...report, dependsOn: Object.freeze([...report.dependsOn, stepId]) }),
+      ]),
+    }) as unknown as ExecutionPlan;
+
+    let res: ReturnType<typeof validateExecutionPlan> | undefined;
+    assert.doesNotThrow(() => {
+      res = validateExecutionPlan(badPlan, { envelope });
+    });
+    assert.equal(res!.valid, false);
+    assert.ok(
+      res!.issues.some((i) => i.code === 'INVALID_PLAN' && i.stepId === stepId),
+      `Expected INVALID_PLAN for allowedTools=${String(badVal)}`,
+    );
+    assert.deepEqual(res!.topologicalOrder, []);
+    assert.equal((malformedStep as unknown as { allowedTools: unknown }).allowedTools, badVal);
+  }
+});
+
+test('C2-A0-15: Planner rejects plain object and array-like object allowedTools with INVALID_PLAN without throwing TypeError', async () => {
+  const projectPath = '/tmp/c2a0-allowed-tools-obj';
+  const task = '检查电路并验证 allowedTools 对象防御';
+  const envelope = buildTrustedPlanEnvelope({ task, projectPath, enableAiReview: false });
+  const basePlan = await createExecutionPlan({ task, projectPath, enableAiReview: false });
+  const report = basePlan.steps[basePlan.steps.length - 1];
+
+  const badObjects: unknown[] = [{}, { explain: true }, { 0: 'explain', length: 1 }];
+  for (const [idx, badObj] of badObjects.entries()) {
+    const stepId = `opt_bad_obj_${idx}`;
+    const malformedStep = Object.freeze({
+      stepId,
+      title: 'Malformed allowedTools object',
+      goal: 'Test object rejection',
+      kind: 'tool',
+      toolName: 'explain',
+      allowedTools: badObj,
+      dependsOn: Object.freeze(['step_inspect']),
+      condition: Object.freeze({ type: 'has_scan_id' }),
+      status: 'PENDING',
+      retrySafety: 'SAFE',
+      idempotent: true,
+      locked: false,
+      origin: 'llm_optional',
+    }) as unknown as PlanStep;
+
+    const badPlan = Object.freeze({
+      ...basePlan,
+      steps: Object.freeze([
+        ...basePlan.steps.slice(0, -1),
+        malformedStep,
+        Object.freeze({ ...report, dependsOn: Object.freeze([...report.dependsOn, stepId]) }),
+      ]),
+    }) as unknown as ExecutionPlan;
+
+    let res: ReturnType<typeof validateExecutionPlan> | undefined;
+    assert.doesNotThrow(() => {
+      res = validateExecutionPlan(badPlan, { envelope });
+    });
+    assert.equal(res!.valid, false);
+    assert.ok(res!.issues.some((i) => i.code === 'INVALID_PLAN' && i.stepId === stepId));
+    assert.deepEqual(res!.topologicalOrder, []);
+  }
+});
+
+test('C2-A0-16: Planner rejects mixed-type allowedTools arrays with INVALID_PLAN without throwing TypeError', async () => {
+  const projectPath = '/tmp/c2a0-allowed-tools-mixed';
+  const task = '检查电路并验证 allowedTools 混合数组防御';
+  const envelope = buildTrustedPlanEnvelope({ task, projectPath, enableAiReview: false });
+  const basePlan = await createExecutionPlan({ task, projectPath, enableAiReview: false });
+  const report = basePlan.steps[basePlan.steps.length - 1];
+
+  const malformedStep = Object.freeze({
+    stepId: 'opt_mixed_array',
+    title: 'Mixed allowedTools',
+    goal: 'Test mixed array rejection',
+    kind: 'tool',
+    toolName: 'explain',
+    allowedTools: Object.freeze(['explain', 42, null, { name: 'explain' }, true]),
+    dependsOn: Object.freeze(['step_inspect']),
+    condition: Object.freeze({ type: 'has_scan_id' }),
+    status: 'PENDING',
+    retrySafety: 'SAFE',
+    idempotent: true,
+    locked: false,
+    origin: 'llm_optional',
+  }) as unknown as PlanStep;
+
+  const badPlan = Object.freeze({
+    ...basePlan,
+    steps: Object.freeze([
+      ...basePlan.steps.slice(0, -1),
+      malformedStep,
+      Object.freeze({ ...report, dependsOn: Object.freeze([...report.dependsOn, 'opt_mixed_array']) }),
+    ]),
+  }) as unknown as ExecutionPlan;
+
+  let res: ReturnType<typeof validateExecutionPlan> | undefined;
+  assert.doesNotThrow(() => {
+    res = validateExecutionPlan(badPlan, { envelope });
+  });
+  assert.equal(res!.valid, false);
+  assert.ok(res!.issues.some((i) => i.code === 'INVALID_PLAN' && i.stepId === 'opt_mixed_array'));
+  assert.deepEqual(res!.topologicalOrder, []);
+});
+
+test('C2-A0-17: Planner rejects empty and whitespace-padded tool names in allowedTools and blocks prohibited tool bypass', async () => {
+  const projectPath = '/tmp/c2a0-allowed-tools-ws';
+  const task = '检查电路并验证 allowedTools 空白名称防御';
+  const envelope = buildTrustedPlanEnvelope({ task, projectPath, enableAiReview: false });
+  const basePlan = await createExecutionPlan({ task, projectPath, enableAiReview: false });
+  const report = basePlan.steps[basePlan.steps.length - 1];
+
+  const cases: Array<{ stepId: string; allowedTools: string[]; expectForbidden?: boolean }> = [
+    { stepId: 'opt_empty_str', allowedTools: ['explain', ''] },
+    { stepId: 'opt_ws_only', allowedTools: ['explain', '   '] },
+    { stepId: 'opt_padded_valid', allowedTools: [' explain '] },
+    { stepId: 'opt_padded_shell', allowedTools: ['explain', ' shell '], expectForbidden: true },
+  ];
+
+  for (const c of cases) {
+    const malformedStep = Object.freeze({
+      stepId: c.stepId,
+      title: 'Whitespace allowedTools',
+      goal: 'Test whitespace rejection',
+      kind: 'tool',
+      toolName: 'explain',
+      allowedTools: Object.freeze(c.allowedTools),
+      dependsOn: Object.freeze(['step_inspect']),
+      condition: Object.freeze({ type: 'has_scan_id' }),
+      status: 'PENDING',
+      retrySafety: 'SAFE',
+      idempotent: true,
+      locked: false,
+      origin: 'llm_optional',
+    }) as unknown as PlanStep;
+
+    const badPlan = Object.freeze({
+      ...basePlan,
+      steps: Object.freeze([
+        ...basePlan.steps.slice(0, -1),
+        malformedStep,
+        Object.freeze({ ...report, dependsOn: Object.freeze([...report.dependsOn, c.stepId]) }),
+      ]),
+    }) as unknown as ExecutionPlan;
+
+    const res = validateExecutionPlan(badPlan, { envelope });
+    assert.equal(res.valid, false, `Must reject ${c.stepId}`);
+    assert.ok(res.issues.some((i) => i.code === 'INVALID_PLAN' && i.stepId === c.stepId));
+    if (c.expectForbidden) {
+      assert.ok(
+        res.issues.some((i) => i.code === 'FORBIDDEN_TOOL' && i.stepId === c.stepId),
+        'Whitespace-padded prohibited tool must also emit FORBIDDEN_TOOL',
+      );
+    }
+    assert.deepEqual(res.topologicalOrder, []);
+  }
+});
+
+test('C2-A0-18: Existing valid plans (baseline + optional read-only steps) preserve identical validation behavior without mutating frozen plan', async () => {
+  const projectPath = '/tmp/c2a0-valid-plan';
+  const task = '全面检查 STM32 电路并补充解释步骤';
+  const envelope = buildTrustedPlanEnvelope({ task, projectPath, enableAiReview: false });
+  const basePlan = await createExecutionPlan({ task, projectPath, enableAiReview: false });
+  const report = basePlan.steps[basePlan.steps.length - 1];
+
+  const validPlan = Object.freeze({
+    ...basePlan,
+    steps: Object.freeze([
+      ...basePlan.steps.slice(0, -1).map((s) => Object.freeze({ ...s, allowedTools: Object.freeze([...s.allowedTools]) })),
+      Object.freeze({
+        stepId: 'opt_explain_valid',
+        title: 'Valid optional explain',
+        goal: 'Read-only explanation',
+        kind: 'tool' as const,
+        toolName: 'explain',
+        allowedTools: Object.freeze(['explain']),
+        dependsOn: Object.freeze(['step_inspect']),
+        condition: Object.freeze({ type: 'has_scan_id' as const }),
+        status: 'PENDING' as const,
+        retrySafety: 'SAFE' as const,
+        idempotent: true,
+        locked: false,
+        origin: 'llm_optional' as const,
+      }),
+      Object.freeze({
+        ...report,
+        allowedTools: Object.freeze([...report.allowedTools]),
+        dependsOn: Object.freeze([...report.dependsOn, 'opt_explain_valid']),
+      }),
+    ]),
+  }) as unknown as ExecutionPlan;
+
+  const res = validateExecutionPlan(validPlan, { envelope });
+  assert.equal(res.valid, true);
+  assert.deepEqual(res.issues, []);
+  assert.equal(res.topologicalOrder[0], 'step_scan');
+  assert.equal(res.topologicalOrder[res.topologicalOrder.length - 1], 'step_report');
+  assert.ok(res.topologicalOrder.includes('opt_explain_valid'));
+});
+
+test('C2-A0-R1-01: Planner rejects malicious object entries in allowedTools (broken toString / null-prototype / throwing toPrimitive) without throwing TypeError or mutating frozen plan', async () => {
+  const projectPath = '/tmp/c2a0-r1-malicious-entry';
+  const task = '检查电路并验证恶意对象 allowedTools 防御';
+  const envelope = buildTrustedPlanEnvelope({ task, projectPath, enableAiReview: false });
+  const basePlan = await createExecutionPlan({ task, projectPath, enableAiReview: false });
+  const report = basePlan.steps[basePlan.steps.length - 1];
+
+  const maliciousToString = Object.freeze({ toString: 'malicious' });
+  const nullProtoObj = Object.freeze(Object.create(null) as Record<string, unknown>);
+  const throwingPrimitive = Object.freeze({
+    [Symbol.toPrimitive]() {
+      throw new Error('toPrimitive must never be called');
+    },
+  });
+
+  const maliciousCases: Array<{ stepId: string; entry: unknown }> = [
+    { stepId: 'opt_malicious_tostring', entry: maliciousToString },
+    { stepId: 'opt_null_proto', entry: nullProtoObj },
+    { stepId: 'opt_throwing_primitive', entry: throwingPrimitive },
+  ];
+
+  for (const c of maliciousCases) {
+    const frozenAllowedTools = Object.freeze([c.entry]);
+    const malformedStep = Object.freeze({
+      stepId: c.stepId,
+      title: 'Malicious allowedTools entry',
+      goal: 'Ensure no implicit string coercion',
+      kind: 'tool',
+      toolName: 'explain',
+      allowedTools: frozenAllowedTools,
+      dependsOn: Object.freeze(['step_inspect']),
+      condition: Object.freeze({ type: 'has_scan_id' }),
+      status: 'PENDING',
+      retrySafety: 'SAFE',
+      idempotent: true,
+      locked: false,
+      origin: 'llm_optional',
+    }) as unknown as PlanStep;
+
+    const frozenPlan = Object.freeze({
+      ...basePlan,
+      steps: Object.freeze([
+        ...basePlan.steps.slice(0, -1),
+        malformedStep,
+        Object.freeze({ ...report, dependsOn: Object.freeze([...report.dependsOn, c.stepId]) }),
+      ]),
+    }) as unknown as ExecutionPlan;
+
+    let res: ReturnType<typeof validateExecutionPlan> | undefined;
+    assert.doesNotThrow(() => {
+      res = validateExecutionPlan(frozenPlan, { envelope });
+    });
+    assert.equal(res!.valid, false);
+    assert.ok(
+      res!.issues.some((i) => i.code === 'INVALID_PLAN' && i.stepId === c.stepId),
+      `Expected INVALID_PLAN for ${c.stepId}`,
+    );
+    assert.deepEqual(res!.topologicalOrder, []);
+    assert.strictEqual((malformedStep as unknown as { allowedTools: unknown }).allowedTools, frozenAllowedTools);
+    assert.strictEqual(frozenAllowedTools[0], c.entry);
   }
 });
