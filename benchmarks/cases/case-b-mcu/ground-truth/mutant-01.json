@@ -1,0 +1,61 @@
+{
+  "caseId": "case-b-mcu",
+  "variantId": "mutant-01",
+  "derivedFromVariant": "clean",
+  "cleanSha256BeforeMutation": "7295b67647d5755ab862c10d4783056b0ebfbea2f96418328eefada703942466",
+  "mutantSha256AfterMutation": "1020d9d65bdd6a2f6c71452fb47ede38e5235ac774ea67734c5a970c9254379d",
+  "injectionMethod": "Controlled .esch2 mutation on isolated copy of clean variant: U1.VDDA 3V3->5V, U1.BOOT0 wire removed, C1 Designator set null, R1 I2C_SCL pull-up removed",
+  "expectedDeterministicFindings": [
+    {
+      "defectId": "B-M1",
+      "ruleId": "ELEC-POWER-VOLTAGE-RANGE",
+      "category": "electrical",
+      "severity": "critical",
+      "designators": [
+        "U1"
+      ],
+      "nets": [
+        "5V"
+      ],
+      "description": "U1 (STM32F103C8T6, 2.0V~3.6V, abs max 4.0V) pin 9 VDDA connected to 5V rail."
+    },
+    {
+      "defectId": "B-M2",
+      "ruleId": "DS-STM32-BOOT0-FLOAT",
+      "category": "electrical",
+      "severity": "high",
+      "designators": [
+        "U1"
+      ],
+      "nets": [
+        "U1.BOOT0(#44)"
+      ],
+      "description": "U1 (STM32F103C8T6) pin 44 BOOT0 left floating."
+    },
+    {
+      "defectId": "B-M3",
+      "ruleId": "DFM-UNANNOTATED-DESIGNATOR",
+      "category": "dfm",
+      "severity": "medium",
+      "designators": [
+        "?[CL05B104KO5NNNC]"
+      ],
+      "nets": [],
+      "description": "Capacitor component 4e502427ceb5d885 (CL05B104KO5NNNC) left unannotated (Designator=null / ?)."
+    },
+    {
+      "defectId": "B-M4",
+      "ruleId": "PROTO-I2C-MISSING-PULLUP",
+      "category": "protocol",
+      "severity": "medium",
+      "designators": [
+        "U1",
+        "U3"
+      ],
+      "nets": [
+        "I2C_SCL"
+      ],
+      "description": "I2C_SCL net between U1.PB6 and U3.SCL lacks pull-up resistor to positive rail."
+    }
+  ]
+}

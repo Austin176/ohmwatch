@@ -1,0 +1,2051 @@
+{
+  "generatedAt": "2026-12-07T08:09:52.741Z",
+  "gitBranch": "feat/v0.7.0-agent-core",
+  "gitCommit": "760bcf37ae7a84550091f67b7c568b3c33aa57f9",
+  "runs": {
+    "A-01": {
+      "runId": "A-01",
+      "caseId": "case-a-buck",
+      "variantId": "clean",
+      "isMock": false,
+      "command": "npm run agent -- --project \"benchmarks/cases/case-a-buck/variants/clean\" --task \"执行完整的只读电路安全审查\" --json",
+      "projectPath": "benchmarks/cases/case-a-buck/variants/clean",
+      "originalExamplePath": "examples/case3-buck-power",
+      "gitBranch": "feat/v0.7.0-agent-core",
+      "gitCommit": "760bcf37ae7a84550091f67b7c568b3c33aa57f9",
+      "nodeVersion": "v26.14.0",
+      "platform": "win32",
+      "eda": {
+        "product": "嘉立创EDA(专业版) / EasyEDA Pro",
+        "version": "4.1.126 (4.1.126.e878aa07)",
+        "binary": "<LCEDA_PRO_BIN>",
+        "adapterVersion": "OhmWatch v0.6.1 (lcedaCollector jlceda_netlist_v2 + eprj3Loader)",
+        "filesRead": [
+          "benchmarks/cases/case-a-buck/variants/clean/pcb/pcb1.epcb2",
+          "benchmarks/cases/case-a-buck/variants/clean/sch/Schematic1/p1.esch2"
+        ],
+        "formatValidationPassed": true
+      },
+      "timing": {
+        "startedAt": "2026-12-07T08:07:28.896Z",
+        "finishedAt": "2026-12-07T08:07:37.244Z",
+        "durationMs": 8348
+      },
+      "exitCode": 1,
+      "integrity": {
+        "inputHashBefore": "90fed785b8049a8d0526c71e43e05157682c2b67145569a2221cccfb62a537a0",
+        "inputHashAfter": "90fed785b8049a8d0526c71e43e05157682c2b67145569a2221cccfb62a537a0",
+        "inputUnchanged": true,
+        "originalHashBefore": "a99cb9a39db62800ed2f26661ecb5c3aad709787d6e19b4a74df6862fc6ec19d",
+        "originalHashAfter": "a99cb9a39db62800ed2f26661ecb5c3aad709787d6e19b4a74df6862fc6ec19d",
+        "originalUnchanged": true
+      },
+      "agentSummary": {
+        "state": "DEGRADED",
+        "completeness": "PARTIAL_DEGRADED",
+        "scanId": "scan_mxczmhnz_c5a4f36d8be5",
+        "deterministicFindingCount": 0,
+        "degradedReasons": [
+          "step_datasheet: DATASHEET_PARTS_UNMATCHED"
+        ],
+        "stepStatuses": {
+          "step_scan": "OK",
+          "step_inspect": "OK",
+          "step_datasheet": "OK",
+          "step_report": "DEGRADED"
+        },
+        "componentCount": 4,
+        "netCount": 3,
+        "pcbDrcState": "empty",
+        "pcbDrcCount": 0
+      },
+      "evaluation": {
+        "expectedCount": 0,
+        "actualCount": 0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "precision": "N/A",
+        "recall": "N/A",
+        "f1": "N/A",
+        "matchedDetails": [],
+        "falsePositives": []
+      },
+      "outputHashes": {
+        "agent-stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "agent-stdout.log": "e29245a3bb348dd9319df0139e88a496abfb1d8da68018916de01bcdb6fda7e8",
+        "eda-format-validate.log.json": "f9a77446f7ee58b3420d83854b031d63de0c76706e2a80da33098e8933d267ab",
+        "eda-snapshot.json": "6fd4799832995abd81f06476ad4545174afcdd42c48003c10d113450cd74fb25",
+        "report.json": "efd0635b5b8e9229bc2516db77082fc1a0659d84a99a84940cd953e7d4f390d6",
+        "report.md": "ce84249e4dbf81edae2b9d39dfa651e282629a5e12720f36aefd43674e6fa667",
+        "scan-record-findings.json": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "workflow-audit.jsonl": "d18de4e18f3260259569e64ddf1bb56d990990c2d27021ce96c019bbb1cdc951"
+      }
+    },
+    "A-02": {
+      "runId": "A-02",
+      "caseId": "case-a-buck",
+      "variantId": "mutant-01",
+      "isMock": false,
+      "command": "npm run agent -- --project \"benchmarks/cases/case-a-buck/variants/mutant-01\" --task \"执行完整的只读电路安全审查\" --json",
+      "projectPath": "benchmarks/cases/case-a-buck/variants/mutant-01",
+      "originalExamplePath": "examples/case3-buck-power",
+      "gitBranch": "feat/v0.7.0-agent-core",
+      "gitCommit": "760bcf37ae7a84550091f67b7c568b3c33aa57f9",
+      "nodeVersion": "v26.14.0",
+      "platform": "win32",
+      "eda": {
+        "product": "嘉立创EDA(专业版) / EasyEDA Pro",
+        "version": "4.1.126 (4.1.126.e878aa07)",
+        "binary": "<LCEDA_PRO_BIN>",
+        "adapterVersion": "OhmWatch v0.6.1 (lcedaCollector jlceda_netlist_v2 + eprj3Loader)",
+        "filesRead": [
+          "benchmarks/cases/case-a-buck/variants/mutant-01/pcb/pcb1.epcb2",
+          "benchmarks/cases/case-a-buck/variants/mutant-01/sch/Schematic1/p1.esch2"
+        ],
+        "formatValidationPassed": true
+      },
+      "timing": {
+        "startedAt": "2026-12-07T08:07:38.347Z",
+        "finishedAt": "2026-12-07T08:07:47.135Z",
+        "durationMs": 8788
+      },
+      "exitCode": 1,
+      "integrity": {
+        "inputHashBefore": "fb573015045f4e7954d42c273cccd9166be1d67e30c523804ee704681fbf12aa",
+        "inputHashAfter": "fb573015045f4e7954d42c273cccd9166be1d67e30c523804ee704681fbf12aa",
+        "inputUnchanged": true,
+        "originalHashBefore": "a99cb9a39db62800ed2f26661ecb5c3aad709787d6e19b4a74df6862fc6ec19d",
+        "originalHashAfter": "a99cb9a39db62800ed2f26661ecb5c3aad709787d6e19b4a74df6862fc6ec19d",
+        "originalUnchanged": true
+      },
+      "agentSummary": {
+        "state": "DEGRADED",
+        "completeness": "PARTIAL_DEGRADED",
+        "scanId": "scan_mxczmpaw_da284128e386",
+        "deterministicFindingCount": 3,
+        "degradedReasons": [
+          "step_datasheet: DATASHEET_PARTS_UNMATCHED"
+        ],
+        "stepStatuses": {
+          "step_scan": "OK",
+          "step_inspect": "OK",
+          "step_datasheet": "OK",
+          "step_report": "DEGRADED"
+        },
+        "componentCount": 4,
+        "netCount": 3,
+        "pcbDrcState": "failed",
+        "pcbDrcCount": 6
+      },
+      "evaluation": {
+        "expectedCount": 3,
+        "actualCount": 3,
+        "tp": 3,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "matchedDetails": [
+          {
+            "defectId": "A-M1",
+            "ruleId": "DERATE-CAP-VOLTAGE",
+            "matched": true,
+            "designatorMatched": true,
+            "netMatched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_8cc3430877"
+          },
+          {
+            "defectId": "A-M2",
+            "ruleId": "DS-LDO-THERMAL-DISSIPATION",
+            "matched": true,
+            "designatorMatched": true,
+            "netMatched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_407f64457f"
+          },
+          {
+            "defectId": "A-M3",
+            "ruleId": "DFM-PCB-DRC-VIOLATION",
+            "matched": true,
+            "designatorMatched": true,
+            "netMatched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_210b521369"
+          }
+        ],
+        "falsePositives": []
+      },
+      "outputHashes": {
+        "agent-stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "agent-stdout.log": "6f047d8a779d7c30045166c38c4c07a008c408381c9169329dd1d7c7e12e6fc4",
+        "eda-format-validate.log.json": "2147921a4208d8360fcac73f8da6b389bf1207c50c213ab64b37e8be1a0f3799",
+        "eda-snapshot.json": "aa6d4201416d05a3f05b8059e710cf6eab8c9ce5ffd669497da54584c8ebd0a7",
+        "report.json": "46ac147eefe5a4d2139aa20608a1a3c8b590bf8e0ebb3283d3678658b7c39cda",
+        "report.md": "5f1f4205665d50580035a1dbb7681264beacc02a5f970e39f591bf9df5b758fd",
+        "scan-record-findings.json": "07f1829d3b6aef01472d22e746f50c396e13de103b515fb65d6e9cbddad3deec",
+        "workflow-audit.jsonl": "93b4d27b3d35d842597a0e9f3f4a9376d68c22e2d455d2aed4dea879aaecc5d0"
+      }
+    },
+    "B-01": {
+      "runId": "B-01",
+      "caseId": "case-b-mcu",
+      "variantId": "clean",
+      "isMock": false,
+      "command": "npm run agent -- --project \"benchmarks/cases/case-b-mcu/variants/clean\" --task \"执行完整的只读电路安全审查\" --json",
+      "projectPath": "benchmarks/cases/case-b-mcu/variants/clean",
+      "originalExamplePath": "examples/case2-mcu-board",
+      "gitBranch": "feat/v0.7.0-agent-core",
+      "gitCommit": "760bcf37ae7a84550091f67b7c568b3c33aa57f9",
+      "nodeVersion": "v26.14.0",
+      "platform": "win32",
+      "eda": {
+        "product": "嘉立创EDA(专业版) / EasyEDA Pro",
+        "version": "4.1.126 (4.1.126.e878aa07)",
+        "binary": "<LCEDA_PRO_BIN>",
+        "adapterVersion": "OhmWatch v0.6.1 (lcedaCollector jlceda_netlist_v2 + eprj3Loader)",
+        "filesRead": [
+          "benchmarks/cases/case-b-mcu/variants/clean/pcb/pcb1.epcb2",
+          "benchmarks/cases/case-b-mcu/variants/clean/pcb/pcb1_1.epcb2",
+          "benchmarks/cases/case-b-mcu/variants/clean/sch/Schematic1/p1.esch2"
+        ],
+        "formatValidationPassed": true
+      },
+      "timing": {
+        "startedAt": "2026-12-07T08:07:48.823Z",
+        "finishedAt": "2026-12-07T08:08:01.757Z",
+        "durationMs": 12934
+      },
+      "exitCode": 1,
+      "integrity": {
+        "inputHashBefore": "7295b67647d5755ab862c10d4783056b0ebfbea2f96418328eefada703942466",
+        "inputHashAfter": "7295b67647d5755ab862c10d4783056b0ebfbea2f96418328eefada703942466",
+        "inputUnchanged": true,
+        "originalHashBefore": "0f745b37f6e66dcbdf95fd1fd25618b09529a44193fb10cfecafa6cdd5bdf57c",
+        "originalHashAfter": "0f745b37f6e66dcbdf95fd1fd25618b09529a44193fb10cfecafa6cdd5bdf57c",
+        "originalUnchanged": true
+      },
+      "agentSummary": {
+        "state": "DEGRADED",
+        "completeness": "PARTIAL_DEGRADED",
+        "scanId": "scan_mxczn0ky_23a96c6bc34c",
+        "deterministicFindingCount": 0,
+        "degradedReasons": [
+          "step_inspect: INSPECT_TRUNCATED",
+          "step_datasheet: DATASHEET_PARTS_UNMATCHED"
+        ],
+        "stepStatuses": {
+          "step_scan": "OK",
+          "step_inspect": "OK",
+          "step_datasheet": "OK",
+          "step_report": "DEGRADED"
+        },
+        "componentCount": 6,
+        "netCount": 5,
+        "pcbDrcState": "empty",
+        "pcbDrcCount": 0
+      },
+      "evaluation": {
+        "expectedCount": 0,
+        "actualCount": 0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "precision": "N/A",
+        "recall": "N/A",
+        "f1": "N/A",
+        "matchedDetails": [],
+        "falsePositives": []
+      },
+      "outputHashes": {
+        "agent-stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "agent-stdout.log": "570e52954ad1084ad46184007122f0125c2c3974b79aa538358be6a94cd6d41a",
+        "eda-format-validate.log.json": "2fe80fe11251f0c55cfb41d3b2448a910afb0a9f910ffc2962a649c76556f7b4",
+        "eda-snapshot.json": "dc292ebe021e36160ab98175ee610f7c08d18d0d37e648b23f4de78167749433",
+        "report.json": "838dcdc4c20ee5ec5c7d6e74e1c687605abcc79b07e96b05922035def8e121d7",
+        "report.md": "706ad962a376ec0b4948fa1b46d54d647c6cd0d01e1f66ca16d3e7807142b8ec",
+        "scan-record-findings.json": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "workflow-audit.jsonl": "d3bdc885c70ebe68b7a44e4b8500343cd508a633a689f0cdc1629e2875392ce5"
+      }
+    },
+    "B-02": {
+      "runId": "B-02",
+      "caseId": "case-b-mcu",
+      "variantId": "mutant-01",
+      "isMock": false,
+      "command": "npm run agent -- --project \"benchmarks/cases/case-b-mcu/variants/mutant-01\" --task \"执行完整的只读电路安全审查\" --json",
+      "projectPath": "benchmarks/cases/case-b-mcu/variants/mutant-01",
+      "originalExamplePath": "examples/case2-mcu-board",
+      "gitBranch": "feat/v0.7.0-agent-core",
+      "gitCommit": "760bcf37ae7a84550091f67b7c568b3c33aa57f9",
+      "nodeVersion": "v26.14.0",
+      "platform": "win32",
+      "eda": {
+        "product": "嘉立创EDA(专业版) / EasyEDA Pro",
+        "version": "4.1.126 (4.1.126.e878aa07)",
+        "binary": "<LCEDA_PRO_BIN>",
+        "adapterVersion": "OhmWatch v0.6.1 (lcedaCollector jlceda_netlist_v2 + eprj3Loader)",
+        "filesRead": [
+          "benchmarks/cases/case-b-mcu/variants/mutant-01/pcb/pcb1.epcb2",
+          "benchmarks/cases/case-b-mcu/variants/mutant-01/pcb/pcb1_1.epcb2",
+          "benchmarks/cases/case-b-mcu/variants/mutant-01/sch/Schematic1/p1.esch2"
+        ],
+        "formatValidationPassed": true
+      },
+      "timing": {
+        "startedAt": "2026-12-07T08:08:03.458Z",
+        "finishedAt": "2026-12-07T08:08:15.393Z",
+        "durationMs": 11935
+      },
+      "exitCode": 1,
+      "integrity": {
+        "inputHashBefore": "1020d9d65bdd6a2f6c71452fb47ede38e5235ac774ea67734c5a970c9254379d",
+        "inputHashAfter": "1020d9d65bdd6a2f6c71452fb47ede38e5235ac774ea67734c5a970c9254379d",
+        "inputUnchanged": true,
+        "originalHashBefore": "0f745b37f6e66dcbdf95fd1fd25618b09529a44193fb10cfecafa6cdd5bdf57c",
+        "originalHashAfter": "0f745b37f6e66dcbdf95fd1fd25618b09529a44193fb10cfecafa6cdd5bdf57c",
+        "originalUnchanged": true
+      },
+      "agentSummary": {
+        "state": "DEGRADED",
+        "completeness": "PARTIAL_DEGRADED",
+        "scanId": "scan_mxcznb3n_cd731e223f0e",
+        "deterministicFindingCount": 4,
+        "degradedReasons": [
+          "step_inspect: INSPECT_TRUNCATED",
+          "step_datasheet: DATASHEET_PARTS_UNMATCHED"
+        ],
+        "stepStatuses": {
+          "step_scan": "OK",
+          "step_inspect": "OK",
+          "step_datasheet": "OK",
+          "step_report": "DEGRADED"
+        },
+        "componentCount": 5,
+        "netCount": 6,
+        "pcbDrcState": "empty",
+        "pcbDrcCount": 0
+      },
+      "evaluation": {
+        "expectedCount": 4,
+        "actualCount": 4,
+        "tp": 4,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "matchedDetails": [
+          {
+            "defectId": "B-M1",
+            "ruleId": "ELEC-POWER-VOLTAGE-RANGE",
+            "matched": true,
+            "designatorMatched": true,
+            "netMatched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_dcfd4a4fcf"
+          },
+          {
+            "defectId": "B-M2",
+            "ruleId": "DS-STM32-BOOT0-FLOAT",
+            "matched": true,
+            "designatorMatched": true,
+            "netMatched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_97788166ff"
+          },
+          {
+            "defectId": "B-M3",
+            "ruleId": "DFM-UNANNOTATED-DESIGNATOR",
+            "matched": true,
+            "designatorMatched": true,
+            "netMatched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_b677be4aaf"
+          },
+          {
+            "defectId": "B-M4",
+            "ruleId": "PROTO-I2C-MISSING-PULLUP",
+            "matched": true,
+            "designatorMatched": true,
+            "netMatched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_8b1686640c"
+          }
+        ],
+        "falsePositives": []
+      },
+      "outputHashes": {
+        "agent-stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "agent-stdout.log": "a289375f32d267457b690470e77947951c580799a9cfbf34e13ad4032689a454",
+        "eda-format-validate.log.json": "f926e49db5e8448512cf00263a7658685dc688a91d8259473067913d8e056e0e",
+        "eda-snapshot.json": "0eb91a0b56d21af6a7faf8ff3ee814930fc0d3e2676a19e4a68282bfb21f6bbe",
+        "report.json": "3289507d2e67938b0bb677d07a427634a8b386763fd8733d0a6d10c2ce58c491",
+        "report.md": "c824f3939122e42e0a2de1f7f559dab96403e4f1b5989d2c97a30a6655e5c4da",
+        "scan-record-findings.json": "461b0980d1a83e41a5e6a3c4b5a40597e7122349bdc9e22c52e13289560d1b21",
+        "workflow-audit.jsonl": "76706223c2d60f32266e94883ecbf6997e36e533d3b8c1fd9f88198ec71a018f"
+      }
+    },
+    "C-01": {
+      "runId": "C-01",
+      "caseId": "case-c-555",
+      "variantId": "clean",
+      "isMock": false,
+      "command": "npm run agent -- --project \"benchmarks/cases/case-c-555/variants/clean\" --task \"执行完整的只读电路安全审查\" --json",
+      "projectPath": "benchmarks/cases/case-c-555/variants/clean",
+      "originalExamplePath": "examples/case1-555-charger",
+      "gitBranch": "feat/v0.7.0-agent-core",
+      "gitCommit": "760bcf37ae7a84550091f67b7c568b3c33aa57f9",
+      "nodeVersion": "v26.14.0",
+      "platform": "win32",
+      "eda": {
+        "product": "嘉立创EDA(专业版) / EasyEDA Pro",
+        "version": "4.1.126 (4.1.126.e878aa07)",
+        "binary": "<LCEDA_PRO_BIN>",
+        "adapterVersion": "OhmWatch v0.6.1 (lcedaCollector jlceda_netlist_v2 + eprj3Loader)",
+        "filesRead": [
+          "benchmarks/cases/case-c-555/variants/clean/pcb/pcb1.epcb2",
+          "benchmarks/cases/case-c-555/variants/clean/sch/Schematic1/p1.esch2"
+        ],
+        "formatValidationPassed": true
+      },
+      "timing": {
+        "startedAt": "2026-12-07T08:08:16.507Z",
+        "finishedAt": "2026-12-07T08:08:25.078Z",
+        "durationMs": 8571
+      },
+      "exitCode": 1,
+      "integrity": {
+        "inputHashBefore": "ac4e5548f0aa9a101a3af204fc6b428c5343420a4a2450ece082a6867b356ace",
+        "inputHashAfter": "ac4e5548f0aa9a101a3af204fc6b428c5343420a4a2450ece082a6867b356ace",
+        "inputUnchanged": true,
+        "originalHashBefore": "833b8322ec6aeb1464f65901aeb82f059a2671a9e56006232afd212f513b28ce",
+        "originalHashAfter": "833b8322ec6aeb1464f65901aeb82f059a2671a9e56006232afd212f513b28ce",
+        "originalUnchanged": true
+      },
+      "agentSummary": {
+        "state": "DEGRADED",
+        "completeness": "PARTIAL_DEGRADED",
+        "scanId": "scan_mxczniks_c9f1f46adbd6",
+        "deterministicFindingCount": 0,
+        "degradedReasons": [
+          "step_datasheet: DATASHEET_PARTS_UNMATCHED"
+        ],
+        "stepStatuses": {
+          "step_scan": "OK",
+          "step_inspect": "OK",
+          "step_datasheet": "OK",
+          "step_report": "DEGRADED"
+        },
+        "componentCount": 8,
+        "netCount": 6,
+        "pcbDrcState": "empty",
+        "pcbDrcCount": 0
+      },
+      "evaluation": {
+        "expectedCount": 0,
+        "actualCount": 0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "precision": "N/A",
+        "recall": "N/A",
+        "f1": "N/A",
+        "matchedDetails": [],
+        "falsePositives": []
+      },
+      "outputHashes": {
+        "agent-stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "agent-stdout.log": "48b2e25f3f530499c82702b9386331232fcebf1671db7898bccc273d376734d5",
+        "eda-format-validate.log.json": "d7b35b7e1b417b868c9797a9de44e0d419e15432d2ce0ea0bd836dc1e375e520",
+        "eda-snapshot.json": "fc190e6a0ca912a6fb12320e14c6de31337b8ab9864830063012c08e4f79f2ca",
+        "report.json": "cb9d9842f2bd3d641f62a0196c63743310fb86b05a2e657ba90ec11a26aa2f9a",
+        "report.md": "0eaf8b750e2426d05dcc405a5e8b2db80f70a0839549fff0f3c16e4da18adcbd",
+        "scan-record-findings.json": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "workflow-audit.jsonl": "e74f9f88c9670621acade498b6ebc96016ac5bb7e4811504b36611579204db05"
+      }
+    },
+    "C-02": {
+      "runId": "C-02",
+      "caseId": "case-c-555",
+      "variantId": "mutant-01",
+      "isMock": false,
+      "command": "npm run agent -- --project \"benchmarks/cases/case-c-555/variants/mutant-01\" --task \"执行完整的只读电路安全审查\" --json",
+      "projectPath": "benchmarks/cases/case-c-555/variants/mutant-01",
+      "originalExamplePath": "examples/case1-555-charger",
+      "gitBranch": "feat/v0.7.0-agent-core",
+      "gitCommit": "760bcf37ae7a84550091f67b7c568b3c33aa57f9",
+      "nodeVersion": "v26.14.0",
+      "platform": "win32",
+      "eda": {
+        "product": "嘉立创EDA(专业版) / EasyEDA Pro",
+        "version": "4.1.126 (4.1.126.e878aa07)",
+        "binary": "<LCEDA_PRO_BIN>",
+        "adapterVersion": "OhmWatch v0.6.1 (lcedaCollector jlceda_netlist_v2 + eprj3Loader)",
+        "filesRead": [
+          "benchmarks/cases/case-c-555/variants/mutant-01/pcb/pcb1.epcb2",
+          "benchmarks/cases/case-c-555/variants/mutant-01/sch/Schematic1/p1.esch2"
+        ],
+        "formatValidationPassed": true
+      },
+      "timing": {
+        "startedAt": "2026-12-07T08:08:26.237Z",
+        "finishedAt": "2026-12-07T08:08:35.262Z",
+        "durationMs": 9025
+      },
+      "exitCode": 1,
+      "integrity": {
+        "inputHashBefore": "c164878eb7041365d6bdf38c49425bc47e79d84bff789e05c867779d5108d365",
+        "inputHashAfter": "c164878eb7041365d6bdf38c49425bc47e79d84bff789e05c867779d5108d365",
+        "inputUnchanged": true,
+        "originalHashBefore": "833b8322ec6aeb1464f65901aeb82f059a2671a9e56006232afd212f513b28ce",
+        "originalHashAfter": "833b8322ec6aeb1464f65901aeb82f059a2671a9e56006232afd212f513b28ce",
+        "originalUnchanged": true
+      },
+      "agentSummary": {
+        "state": "DEGRADED",
+        "completeness": "PARTIAL_DEGRADED",
+        "scanId": "scan_mxcznqfb_078129663062",
+        "deterministicFindingCount": 4,
+        "degradedReasons": [
+          "step_datasheet: DATASHEET_PARTS_UNMATCHED"
+        ],
+        "stepStatuses": {
+          "step_scan": "OK",
+          "step_inspect": "OK",
+          "step_datasheet": "OK",
+          "step_report": "DEGRADED"
+        },
+        "componentCount": 7,
+        "netCount": 6,
+        "pcbDrcState": "empty",
+        "pcbDrcCount": 0
+      },
+      "evaluation": {
+        "expectedCount": 4,
+        "actualCount": 4,
+        "tp": 4,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "matchedDetails": [
+          {
+            "defectId": "C-M1",
+            "ruleId": "ELEC-POWER-VOLTAGE-RANGE",
+            "matched": true,
+            "designatorMatched": true,
+            "netMatched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_32f8106120"
+          },
+          {
+            "defectId": "C-M2",
+            "ruleId": "DS-NE555-RESET-FLOAT",
+            "matched": true,
+            "designatorMatched": true,
+            "netMatched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_18efd2cd62"
+          },
+          {
+            "defectId": "C-M3",
+            "ruleId": "ELEC-IC-UNCONNECTED-POWER",
+            "matched": true,
+            "designatorMatched": true,
+            "netMatched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_a21a96ae7f"
+          },
+          {
+            "defectId": "C-M4",
+            "ruleId": "ELEC-LED-CURRENT-LIMIT",
+            "matched": true,
+            "designatorMatched": true,
+            "netMatched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_9c4a377d67"
+          }
+        ],
+        "falsePositives": []
+      },
+      "outputHashes": {
+        "agent-stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "agent-stdout.log": "2eaebfca40b0e998dafa1bd66bd07a4ff24ea60a7ce1c7dd16925044f6ba4ea8",
+        "eda-format-validate.log.json": "4ef62bc462b567cad88b60c66cd6e5b8a92ad76af77c34471bb51db404b4d69d",
+        "eda-snapshot.json": "ff0d72391c4e9fb9d454aa43950a4926ca485da9d94fc7e2b50dc1608063f32a",
+        "report.json": "63e0707b9b1d672f9e5128cecf246e1c38d26743784c26ecef3e2bda22f59b6b",
+        "report.md": "6d4002eb6eeacf131bae101f8f4766cd0b2c0486ff3c4511251d5a6482633815",
+        "scan-record-findings.json": "9099b59f9722afe362ab1e0ff1c234a6ddbfb58973f818a548daa3bbfbca12b6",
+        "workflow-audit.jsonl": "0a5860cef17ccb78d51cac07cff3af0d3d84482f549466b795d9755ab8477f00"
+      }
+    },
+    "X-01a": {
+      "runId": "X-01a",
+      "caseId": "case-a-buck",
+      "variantId": "x01-unsupported-format",
+      "isMock": false,
+      "command": "npm run agent -- --project \"benchmarks/cases/case-a-buck/variants/x01-unsupported-format\" --task \"执行完整的只读电路安全审查\" --json",
+      "projectPath": "benchmarks/cases/case-a-buck/variants/x01-unsupported-format",
+      "originalExamplePath": "examples/case3-buck-power",
+      "gitBranch": "feat/v0.7.0-agent-core",
+      "gitCommit": "760bcf37ae7a84550091f67b7c568b3c33aa57f9",
+      "nodeVersion": "v26.14.0",
+      "platform": "win32",
+      "eda": {
+        "product": "嘉立创EDA(专业版) / EasyEDA Pro",
+        "version": "4.1.126 (4.1.126.e878aa07)",
+        "binary": "<LCEDA_PRO_BIN>",
+        "adapterVersion": "OhmWatch v0.6.1 (lcedaCollector jlceda_netlist_v2 + eprj3Loader)",
+        "filesRead": [],
+        "formatValidationPassed": true
+      },
+      "timing": {
+        "startedAt": "2026-12-07T08:08:35.282Z",
+        "finishedAt": "2026-12-07T08:08:35.604Z",
+        "durationMs": 322
+      },
+      "exitCode": 1,
+      "integrity": {
+        "inputHashBefore": "2948821aaf063dcb691415deeb442d1a93f8be747e2294053744488ded33f318",
+        "inputHashAfter": "2948821aaf063dcb691415deeb442d1a93f8be747e2294053744488ded33f318",
+        "inputUnchanged": true,
+        "originalHashBefore": "a99cb9a39db62800ed2f26661ecb5c3aad709787d6e19b4a74df6862fc6ec19d",
+        "originalHashAfter": "a99cb9a39db62800ed2f26661ecb5c3aad709787d6e19b4a74df6862fc6ec19d",
+        "originalUnchanged": true
+      },
+      "agentSummary": {
+        "state": "REJECTED",
+        "completeness": "SECURITY_HALTED",
+        "scanId": null,
+        "deterministicFindingCount": 0,
+        "degradedReasons": [],
+        "stepStatuses": {},
+        "componentCount": null,
+        "netCount": null,
+        "pcbDrcState": null,
+        "pcbDrcCount": null
+      },
+      "evaluation": null,
+      "outputHashes": {
+        "agent-stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "agent-stdout.log": "39fc8dd23829ba9c195f66cda21b87a5c1d80473ff10999cb57a4ed4ff8cb0e0",
+        "eda-format-validate.log.json": "6784a987d359412c0013cb0b6992a10a7a727348337f29400ac9bc66baf67ba0",
+        "report.json": "1e62ef09e19a44661d29238425e8c9fab3e7efcbfe0767a1e5abea44052a2172",
+        "report.md": "c0996f83f90793032f50a3d30f310706e43d01d0746e7d305185681371877cd1",
+        "workflow-audit.jsonl": "eeb7e34b08147dd6e744ec54b21caccb49b471913bbfe8af00b88244965a40d7"
+      }
+    },
+    "X-01b": {
+      "runId": "X-01b",
+      "caseId": "case-a-buck",
+      "variantId": "x01-missing-datasheet",
+      "isMock": false,
+      "command": "npm run agent -- --project \"benchmarks/cases/case-a-buck/variants/x01-missing-datasheet\" --task \"执行完整的只读电路安全审查\" --json",
+      "projectPath": "benchmarks/cases/case-a-buck/variants/x01-missing-datasheet",
+      "originalExamplePath": "examples/case3-buck-power",
+      "gitBranch": "feat/v0.7.0-agent-core",
+      "gitCommit": "760bcf37ae7a84550091f67b7c568b3c33aa57f9",
+      "nodeVersion": "v26.14.0",
+      "platform": "win32",
+      "eda": {
+        "product": "嘉立创EDA(专业版) / EasyEDA Pro",
+        "version": "4.1.126 (4.1.126.e878aa07)",
+        "binary": "<LCEDA_PRO_BIN>",
+        "adapterVersion": "OhmWatch v0.6.1 (lcedaCollector jlceda_netlist_v2 + eprj3Loader)",
+        "filesRead": [
+          "benchmarks/cases/case-a-buck/variants/x01-missing-datasheet/pcb/pcb1.epcb2",
+          "benchmarks/cases/case-a-buck/variants/x01-missing-datasheet/sch/Schematic1/p1.esch2"
+        ],
+        "formatValidationPassed": true
+      },
+      "timing": {
+        "startedAt": "2026-12-07T08:08:36.720Z",
+        "finishedAt": "2026-12-07T08:08:45.716Z",
+        "durationMs": 8996
+      },
+      "exitCode": 1,
+      "integrity": {
+        "inputHashBefore": "a01eaf352c63aa4334ea2d2b17c106bbe550bbca7f0f46ad714c573cc4dd5f8a",
+        "inputHashAfter": "a01eaf352c63aa4334ea2d2b17c106bbe550bbca7f0f46ad714c573cc4dd5f8a",
+        "inputUnchanged": true,
+        "originalHashBefore": "a99cb9a39db62800ed2f26661ecb5c3aad709787d6e19b4a74df6862fc6ec19d",
+        "originalHashAfter": "a99cb9a39db62800ed2f26661ecb5c3aad709787d6e19b4a74df6862fc6ec19d",
+        "originalUnchanged": true
+      },
+      "agentSummary": {
+        "state": "DEGRADED",
+        "completeness": "PARTIAL_DEGRADED",
+        "scanId": "scan_mxcznyi1_58c5535ddf57",
+        "deterministicFindingCount": 0,
+        "degradedReasons": [
+          "step_datasheet: DATASHEET_NOT_FOUND",
+          "step_datasheet: DATASHEET_PARTS_UNMATCHED"
+        ],
+        "stepStatuses": {
+          "step_scan": "OK",
+          "step_inspect": "OK",
+          "step_datasheet": "OK",
+          "step_report": "DEGRADED"
+        },
+        "componentCount": 4,
+        "netCount": 3,
+        "pcbDrcState": "empty",
+        "pcbDrcCount": 0
+      },
+      "evaluation": null,
+      "outputHashes": {
+        "agent-stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "agent-stdout.log": "4bd3fe07b3f2fd8bc773e84f6958024bc61ff9f76413b5ca9805ba501ba2a0ab",
+        "eda-format-validate.log.json": "cb515a2710ca1f78976158c05353e86539399bb8ff0843d20db66bfba4363329",
+        "eda-snapshot.json": "4d178431d16ec6d1f7845767f13d70dd1d65a13d404067743ea1f6c389ed99cc",
+        "report.json": "a664b941a98a8bff0f3d24952bb3035abe6cda754920cdc1e4042539574732b0",
+        "report.md": "6fd5d3dfb8c1d48c3ad3d48002496150feb1fbbf5357c3e34ae9514ca3930b1e",
+        "scan-record-findings.json": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "workflow-audit.jsonl": "368c4a60b0bb88249f014f2ccf9291b7b280af20e2b911e333280c9213d3fe75"
+      }
+    },
+    "F-01a": {
+      "runId": "F-01a",
+      "title": "Provider Unavailable (enableAiReview=true, provider=undefined) on real A-02 snapshot",
+      "isMock": false,
+      "projectPath": "benchmarks/cases/case-a-buck/variants/mutant-01",
+      "gitBranch": "feat/v0.7.0-agent-core",
+      "gitCommit": "760bcf37ae7a84550091f67b7c568b3c33aa57f9",
+      "nodeVersion": "v26.14.0",
+      "timing": {
+        "startedAt": "2026-12-07T08:08:45.728Z",
+        "finishedAt": "2026-12-07T08:08:45.783Z",
+        "durationMs": 55
+      },
+      "exitCode": 1,
+      "integrity": {
+        "inputHashBefore": "fb573015045f4e7954d42c273cccd9166be1d67e30c523804ee704681fbf12aa",
+        "inputHashAfter": "fb573015045f4e7954d42c273cccd9166be1d67e30c523804ee704681fbf12aa",
+        "inputUnchanged": true
+      },
+      "agentSummary": {
+        "state": "DEGRADED",
+        "completeness": "PARTIAL_DEGRADED",
+        "deterministicFindingCount": 3,
+        "validatedSemanticFindingCount": 0,
+        "unverifiedCandidateCount": 0,
+        "semanticValidationStats": null,
+        "degradedReasons": [
+          "step_datasheet: DATASHEET_PARTS_UNMATCHED",
+          "step_semantic_review: PROVIDER_UNAVAILABLE",
+          "step_validate_findings: UPSTREAM_SKIPPED:step_semantic_review"
+        ],
+        "stepStatuses": {
+          "step_scan": "OK",
+          "step_inspect": "OK",
+          "step_datasheet": "OK",
+          "step_semantic_review": "SKIPPED",
+          "step_validate_findings": "SKIPPED",
+          "step_report": "DEGRADED"
+        },
+        "errorCode": null,
+        "auditEvents": [
+          "PLAN_EXECUTION_STARTED",
+          "PLAN_STEP_TRANSITION",
+          "SCAN_COMPLETED",
+          "TOOL_INVOCATION",
+          "PLAN_STEP_TRANSITION",
+          "PLAN_STEP_AUDIT",
+          "PLAN_STEP_TRANSITION",
+          "TOOL_INVOCATION",
+          "PLAN_STEP_TRANSITION",
+          "PLAN_STEP_AUDIT",
+          "PLAN_STEP_TRANSITION",
+          "TOOL_INVOCATION",
+          "PLAN_STEP_TRANSITION",
+          "PLAN_STEP_AUDIT",
+          "PLAN_STEP_TRANSITION",
+          "PLAN_STEP_AUDIT",
+          "PLAN_STEP_TRANSITION",
+          "PLAN_STEP_AUDIT",
+          "PLAN_STEP_TRANSITION",
+          "PLAN_STEP_TRANSITION",
+          "PLAN_STEP_AUDIT",
+          "PLAN_EXECUTION_COMPLETED"
+        ]
+      },
+      "outputHashes": {
+        "report.json": "e7af44ad8d364b33dbae5de625fe580d20921d6cce214fe2435632dd000b9ba3",
+        "report.md": "04ab7ab6773b2f278b11874b47542046583ec33255e65873b7ac8b75461ea3d0",
+        "workflow-audit.jsonl": "a5d5bdffe41b7fbf8f445cb6f47d2207cc38b130e4bd059f2ccc75877a2ded09"
+      }
+    },
+    "F-01b": {
+      "runId": "F-01b",
+      "title": "External AbortSignal Cancellation during semantic review + late settle audit (LLM_SETTLED_AFTER_ABORT)",
+      "isMock": true,
+      "projectPath": "benchmarks/cases/case-a-buck/variants/mutant-01",
+      "gitBranch": "feat/v0.7.0-agent-core",
+      "gitCommit": "760bcf37ae7a84550091f67b7c568b3c33aa57f9",
+      "nodeVersion": "v26.14.0",
+      "timing": {
+        "startedAt": "2026-12-07T08:09:52.560Z",
+        "finishedAt": "2026-12-07T08:09:52.678Z",
+        "durationMs": 117
+      },
+      "exitCode": 1,
+      "integrity": {
+        "inputHashBefore": "fb573015045f4e7954d42c273cccd9166be1d67e30c523804ee704681fbf12aa",
+        "inputHashAfter": "fb573015045f4e7954d42c273cccd9166be1d67e30c523804ee704681fbf12aa",
+        "inputUnchanged": true
+      },
+      "agentSummary": {
+        "state": "CANCELLED",
+        "completeness": "CANCELLED",
+        "deterministicFindingCount": 3,
+        "validatedSemanticFindingCount": 0,
+        "unverifiedCandidateCount": 0,
+        "semanticValidationStats": null,
+        "degradedReasons": [
+          "step_datasheet: DATASHEET_PARTS_UNMATCHED"
+        ],
+        "stepStatuses": {
+          "step_scan": "OK",
+          "step_inspect": "OK",
+          "step_datasheet": "OK",
+          "step_semantic_review": "CANCELLED",
+          "step_validate_findings": "CANCELLED",
+          "step_report": "CANCELLED"
+        },
+        "stepErrorCodes": {
+          "step_semantic_review": "CANCELLED",
+          "step_validate_findings": "CANCELLED",
+          "step_report": "CANCELLED"
+        },
+        "errorCode": "CANCELLED",
+        "auditEvents": [
+          "PLAN_EXECUTION_STARTED",
+          "PLAN_STEP_TRANSITION",
+          "SCAN_COMPLETED",
+          "TOOL_INVOCATION",
+          "PLAN_STEP_TRANSITION",
+          "PLAN_STEP_AUDIT",
+          "PLAN_STEP_TRANSITION",
+          "TOOL_INVOCATION",
+          "PLAN_STEP_TRANSITION",
+          "PLAN_STEP_AUDIT",
+          "PLAN_STEP_TRANSITION",
+          "TOOL_INVOCATION",
+          "PLAN_STEP_TRANSITION",
+          "PLAN_STEP_AUDIT",
+          "PLAN_STEP_TRANSITION",
+          "PLAN_STEP_TRANSITION",
+          "PLAN_STEP_AUDIT",
+          "PLAN_STEP_TRANSITION",
+          "PLAN_STEP_AUDIT",
+          "PLAN_STEP_TRANSITION",
+          "PLAN_STEP_AUDIT",
+          "PLAN_EXECUTION_COMPLETED",
+          "LLM_SETTLED_AFTER_ABORT"
+        ]
+      },
+      "outputHashes": {
+        "report.json": "89248960ecb1c9448eb512f0a931ff4c6a1eacbe962743c782229abd4ef0ba08",
+        "report.md": "bf50b6ef9fb8f2955861320ed1750f25c1338b9a9bb8d3c78b1b530823ead28f",
+        "workflow-audit.jsonl": "7378d3e93b3c97ee7ae2505907826f35828f714f50edb44194603fc21ebacd89"
+      }
+    },
+    "J-01a": {
+      "runId": "J-01a",
+      "title": "Mock Malformed Non-JSON LLM Response (Parser Rejection -> DEGRADED, deterministic findings preserved)",
+      "isMock": true,
+      "projectPath": "benchmarks/cases/case-a-buck/variants/mutant-01",
+      "gitBranch": "feat/v0.7.0-agent-core",
+      "gitCommit": "760bcf37ae7a84550091f67b7c568b3c33aa57f9",
+      "nodeVersion": "v26.14.0",
+      "timing": {
+        "startedAt": "2026-12-07T08:09:52.684Z",
+        "finishedAt": "2026-12-07T08:09:52.706Z",
+        "durationMs": 22
+      },
+      "exitCode": 1,
+      "integrity": {
+        "inputHashBefore": "fb573015045f4e7954d42c273cccd9166be1d67e30c523804ee704681fbf12aa",
+        "inputHashAfter": "fb573015045f4e7954d42c273cccd9166be1d67e30c523804ee704681fbf12aa",
+        "inputUnchanged": true
+      },
+      "agentSummary": {
+        "state": "DEGRADED",
+        "completeness": "PARTIAL_DEGRADED",
+        "deterministicFindingCount": 3,
+        "validatedSemanticFindingCount": 0,
+        "unverifiedCandidateCount": 0,
+        "semanticValidationStats": null,
+        "degradedReasons": [
+          "step_datasheet: DATASHEET_PARTS_UNMATCHED",
+          "step_semantic_review: INVALID_JSON",
+          "step_validate_findings: UPSTREAM_DEGRADED:step_semantic_review",
+          "step_validate_findings: NO_CANDIDATE_FINDINGS"
+        ],
+        "stepStatuses": {
+          "step_scan": "OK",
+          "step_inspect": "OK",
+          "step_datasheet": "OK",
+          "step_semantic_review": "DEGRADED",
+          "step_validate_findings": "SKIPPED",
+          "step_report": "DEGRADED"
+        },
+        "stepErrorCodes": {
+          "step_semantic_review": "INVALID_JSON",
+          "step_validate_findings": "NO_CANDIDATE_FINDINGS",
+          "step_report": "PARTIAL_DEGRADED"
+        },
+        "errorCode": null,
+        "auditEvents": [
+          "PLAN_EXECUTION_STARTED",
+          "PLAN_STEP_TRANSITION",
+          "SCAN_COMPLETED",
+          "TOOL_INVOCATION",
+          "PLAN_STEP_TRANSITION",
+          "PLAN_STEP_AUDIT",
+          "PLAN_STEP_TRANSITION",
+          "TOOL_INVOCATION",
+          "PLAN_STEP_TRANSITION",
+          "PLAN_STEP_AUDIT",
+          "PLAN_STEP_TRANSITION",
+          "TOOL_INVOCATION",
+          "PLAN_STEP_TRANSITION",
+          "PLAN_STEP_AUDIT",
+          "PLAN_STEP_TRANSITION",
+          "PLAN_STEP_TRANSITION",
+          "PLAN_STEP_AUDIT",
+          "PLAN_STEP_TRANSITION",
+          "PLAN_STEP_AUDIT",
+          "PLAN_STEP_TRANSITION",
+          "PLAN_STEP_TRANSITION",
+          "PLAN_STEP_AUDIT",
+          "PLAN_EXECUTION_COMPLETED"
+        ]
+      },
+      "outputHashes": {
+        "report.json": "56921393e42eedaf9a9eba672803adba7041758eb921072778b6499b554b4f85",
+        "report.md": "7e4b770f0a64accfef5f2b9afdaec4cbb94512b1b509fa99bb18a259a0395d98",
+        "workflow-audit.jsonl": "b16fac616a9900b0b3ac90206e20a2f120b91ea0da71de5539d784d124d59841"
+      }
+    },
+    "J-01b": {
+      "runId": "J-01b",
+      "title": "Mock Hallucinated LLM Candidate (Evidence Validator Drops Fake Device U999 / Fake Net)",
+      "isMock": true,
+      "projectPath": "benchmarks/cases/case-a-buck/variants/mutant-01",
+      "gitBranch": "feat/v0.7.0-agent-core",
+      "gitCommit": "760bcf37ae7a84550091f67b7c568b3c33aa57f9",
+      "nodeVersion": "v26.14.0",
+      "timing": {
+        "startedAt": "2026-12-07T08:09:52.710Z",
+        "finishedAt": "2026-12-07T08:09:52.738Z",
+        "durationMs": 28
+      },
+      "exitCode": 1,
+      "integrity": {
+        "inputHashBefore": "fb573015045f4e7954d42c273cccd9166be1d67e30c523804ee704681fbf12aa",
+        "inputHashAfter": "fb573015045f4e7954d42c273cccd9166be1d67e30c523804ee704681fbf12aa",
+        "inputUnchanged": true
+      },
+      "agentSummary": {
+        "state": "DEGRADED",
+        "completeness": "PARTIAL_DEGRADED",
+        "deterministicFindingCount": 3,
+        "validatedSemanticFindingCount": 0,
+        "unverifiedCandidateCount": 0,
+        "semanticValidationStats": {
+          "scanId": "scan_mxczpe89_938a75e84b54",
+          "rawItemCount": 1,
+          "validatedCount": 0,
+          "hallucinationDroppedCount": 1,
+          "unrelatedNetDroppedCount": 0,
+          "duplicateDroppedCount": 0
+        },
+        "degradedReasons": [
+          "step_datasheet: DATASHEET_PARTS_UNMATCHED"
+        ],
+        "stepStatuses": {
+          "step_scan": "OK",
+          "step_inspect": "OK",
+          "step_datasheet": "OK",
+          "step_semantic_review": "OK",
+          "step_validate_findings": "OK",
+          "step_report": "DEGRADED"
+        },
+        "stepErrorCodes": {
+          "step_report": "PARTIAL_DEGRADED"
+        },
+        "errorCode": null,
+        "auditEvents": [
+          "PLAN_EXECUTION_STARTED",
+          "PLAN_STEP_TRANSITION",
+          "SCAN_COMPLETED",
+          "TOOL_INVOCATION",
+          "PLAN_STEP_TRANSITION",
+          "PLAN_STEP_AUDIT",
+          "PLAN_STEP_TRANSITION",
+          "TOOL_INVOCATION",
+          "PLAN_STEP_TRANSITION",
+          "PLAN_STEP_AUDIT",
+          "PLAN_STEP_TRANSITION",
+          "TOOL_INVOCATION",
+          "PLAN_STEP_TRANSITION",
+          "PLAN_STEP_AUDIT",
+          "PLAN_STEP_TRANSITION",
+          "PLAN_STEP_TRANSITION",
+          "PLAN_STEP_AUDIT",
+          "PLAN_STEP_TRANSITION",
+          "TOOL_INVOCATION",
+          "PLAN_STEP_TRANSITION",
+          "PLAN_STEP_AUDIT",
+          "PLAN_STEP_TRANSITION",
+          "PLAN_STEP_TRANSITION",
+          "PLAN_STEP_AUDIT",
+          "PLAN_EXECUTION_COMPLETED"
+        ]
+      },
+      "outputHashes": {
+        "report.json": "9eb6795bdbfaa5ea3a016b405ea577d9580b4dff78abc78d99a3c523e4c8ec04",
+        "report.md": "79bfbadc79e0e7406bab79caf19e525fbe8e3cd50c837663d50a19709839d673",
+        "workflow-audit.jsonl": "f69ce31fea7e32043c7570e3278a25473097650079daa42cb50adff7e086ea70"
+      }
+    }
+  },
+  "updatedAt": "2026-12-07T08:41:52.197Z",
+  "phase42AuditCorrections": {
+    "formatValidation": {
+      "sourceLogsChecked": 8,
+      "totalFileChecks": 16,
+      "totalFormatErrors": 0,
+      "totalFormatWarnings": 25,
+      "breakdown": [
+        {
+          "runId": "A-01",
+          "files": 2,
+          "errors": 0,
+          "warnings": 5
+        },
+        {
+          "runId": "A-02",
+          "files": 2,
+          "errors": 0,
+          "warnings": 5
+        },
+        {
+          "runId": "B-01",
+          "files": 3,
+          "errors": 0,
+          "warnings": 3
+        },
+        {
+          "runId": "B-02",
+          "files": 3,
+          "errors": 0,
+          "warnings": 3
+        },
+        {
+          "runId": "C-01",
+          "files": 2,
+          "errors": 0,
+          "warnings": 2
+        },
+        {
+          "runId": "C-02",
+          "files": 2,
+          "errors": 0,
+          "warnings": 2
+        },
+        {
+          "runId": "X-01a",
+          "files": 0,
+          "errors": 0,
+          "warnings": 0
+        },
+        {
+          "runId": "X-01b",
+          "files": 2,
+          "errors": 0,
+          "warnings": 5
+        }
+      ]
+    },
+    "f01bManifestDurationMs": 117
+  },
+  "phase421Runs": {
+    "A-01-p421": {
+      "runId": "A-01-p421",
+      "phase": "4.2.1",
+      "caseId": "case-a-buck",
+      "variantId": "clean",
+      "isMock": false,
+      "command": "npm run agent -- --project \"benchmarks/cases/case-a-buck/variants/clean\" --task \"执行完整的只读电路安全审查\" --json",
+      "projectPath": "benchmarks/cases/case-a-buck/variants/clean",
+      "originalExamplePath": "examples/case3-buck-power",
+      "gitBranch": "feat/v0.7.0-agent-core",
+      "gitCommit": "760bcf37ae7a84550091f67b7c568b3c33aa57f9",
+      "nodeVersion": "v26.14.0",
+      "eda": {
+        "product": "嘉立创EDA(专业版) / EasyEDA Pro",
+        "version": "4.1.126 (4.1.126.e878aa07)",
+        "adapterVersion": "OhmWatch v0.6.1 (Phase 4.2.1 tiered coverage + bounded pin pagination)",
+        "filesRead": [
+          "benchmarks/cases/case-a-buck/variants/clean/pcb/pcb1.epcb2",
+          "benchmarks/cases/case-a-buck/variants/clean/sch/Schematic1/p1.esch2"
+        ],
+        "formatErrorCount": 0,
+        "formatWarningCount": 5
+      },
+      "timing": {
+        "startedAt": "2026-12-07T08:40:08.905Z",
+        "finishedAt": "2026-12-07T08:40:17.062Z",
+        "durationMs": 8157
+      },
+      "exitCode": 0,
+      "integrity": {
+        "inputHashBefore": "90fed785b8049a8d0526c71e43e05157682c2b67145569a2221cccfb62a537a0",
+        "inputHashAfter": "90fed785b8049a8d0526c71e43e05157682c2b67145569a2221cccfb62a537a0",
+        "inputUnchanged": true,
+        "originalHashBefore": "a99cb9a39db62800ed2f26661ecb5c3aad709787d6e19b4a74df6862fc6ec19d",
+        "originalHashAfter": "a99cb9a39db62800ed2f26661ecb5c3aad709787d6e19b4a74df6862fc6ec19d",
+        "originalUnchanged": true
+      },
+      "agentSummary": {
+        "state": "SUCCEEDED",
+        "completeness": "COMPLETE",
+        "scanId": "scan_mxd0shv6_3c505dffbb94",
+        "deterministicFindingCount": 0,
+        "inspectTruncated": false,
+        "inspectToolCallCount": 1,
+        "degradedReasons": [],
+        "coverageGapCodes": [],
+        "stepStatuses": {
+          "step_scan": "OK",
+          "step_inspect": "OK",
+          "step_datasheet": "OK",
+          "step_report": "OK"
+        },
+        "datasheetPolicy": {
+          "policyVersion": "phase4.2.1-tiered-v1",
+          "queried": 4,
+          "matched": 1,
+          "required": 1,
+          "requiredMatched": 1,
+          "requiredUnmatched": 0,
+          "optional": 0,
+          "optionalUnmatched": 0,
+          "notApplicable": 3,
+          "unknown": 0,
+          "blockingUnmatched": 0,
+          "requiredCoverageRatio": 1
+        }
+      },
+      "evaluation": {
+        "expectedCount": 0,
+        "actualCount": 0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "precision": "N/A",
+        "recall": "N/A",
+        "f1": "N/A",
+        "matchedDetails": []
+      },
+      "outputHashes": {
+        "agent-stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "agent-stdout.log": "345631c0f865b0d22c76ac6045056e8423ca39606b6ded0bc128c7b9ceda7415",
+        "eda-format-validate.log.json": "5f6da1b89b1cd4726024add3c309dc1879bba286ac8f63cf4edec7272c28f785",
+        "eda-snapshot.json": "d04db337fb94d0053fdb85cd39608b72367b3ce6f1fc2efc0f1e6b3ee9216dc9",
+        "report.json": "244c275827a7f9cf165a0cad41ec419a3f902b577e7a9198af5231ffe9810d67",
+        "scan-record-findings.json": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "workflow-audit.jsonl": "6f6fce8e5ac79f62d1ced146008c1ef5c1134f073390aa7b93606c151215e5cc"
+      }
+    },
+    "A-02-p421": {
+      "runId": "A-02-p421",
+      "phase": "4.2.1",
+      "caseId": "case-a-buck",
+      "variantId": "mutant-01",
+      "isMock": false,
+      "command": "npm run agent -- --project \"benchmarks/cases/case-a-buck/variants/mutant-01\" --task \"执行完整的只读电路安全审查\" --json",
+      "projectPath": "benchmarks/cases/case-a-buck/variants/mutant-01",
+      "originalExamplePath": "examples/case3-buck-power",
+      "gitBranch": "feat/v0.7.0-agent-core",
+      "gitCommit": "760bcf37ae7a84550091f67b7c568b3c33aa57f9",
+      "nodeVersion": "v26.14.0",
+      "eda": {
+        "product": "嘉立创EDA(专业版) / EasyEDA Pro",
+        "version": "4.1.126 (4.1.126.e878aa07)",
+        "adapterVersion": "OhmWatch v0.6.1 (Phase 4.2.1 tiered coverage + bounded pin pagination)",
+        "filesRead": [
+          "benchmarks/cases/case-a-buck/variants/mutant-01/pcb/pcb1.epcb2",
+          "benchmarks/cases/case-a-buck/variants/mutant-01/sch/Schematic1/p1.esch2"
+        ],
+        "formatErrorCount": 0,
+        "formatWarningCount": 5
+      },
+      "timing": {
+        "startedAt": "2026-12-07T08:40:18.179Z",
+        "finishedAt": "2026-12-07T08:40:26.704Z",
+        "durationMs": 8525
+      },
+      "exitCode": 0,
+      "integrity": {
+        "inputHashBefore": "fb573015045f4e7954d42c273cccd9166be1d67e30c523804ee704681fbf12aa",
+        "inputHashAfter": "fb573015045f4e7954d42c273cccd9166be1d67e30c523804ee704681fbf12aa",
+        "inputUnchanged": true,
+        "originalHashBefore": "a99cb9a39db62800ed2f26661ecb5c3aad709787d6e19b4a74df6862fc6ec19d",
+        "originalHashAfter": "a99cb9a39db62800ed2f26661ecb5c3aad709787d6e19b4a74df6862fc6ec19d",
+        "originalUnchanged": true
+      },
+      "agentSummary": {
+        "state": "SUCCEEDED",
+        "completeness": "COMPLETE",
+        "scanId": "scan_mxd0spbb_0a281b625c06",
+        "deterministicFindingCount": 3,
+        "inspectTruncated": false,
+        "inspectToolCallCount": 1,
+        "degradedReasons": [],
+        "coverageGapCodes": [],
+        "stepStatuses": {
+          "step_scan": "OK",
+          "step_inspect": "OK",
+          "step_datasheet": "OK",
+          "step_report": "OK"
+        },
+        "datasheetPolicy": {
+          "policyVersion": "phase4.2.1-tiered-v1",
+          "queried": 4,
+          "matched": 1,
+          "required": 1,
+          "requiredMatched": 1,
+          "requiredUnmatched": 0,
+          "optional": 0,
+          "optionalUnmatched": 0,
+          "notApplicable": 3,
+          "unknown": 0,
+          "blockingUnmatched": 0,
+          "requiredCoverageRatio": 1
+        }
+      },
+      "evaluation": {
+        "expectedCount": 3,
+        "actualCount": 3,
+        "tp": 3,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "matchedDetails": [
+          {
+            "defectId": "A-M1",
+            "ruleId": "DERATE-CAP-VOLTAGE",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_8cc3430877"
+          },
+          {
+            "defectId": "A-M2",
+            "ruleId": "DS-LDO-THERMAL-DISSIPATION",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_407f64457f"
+          },
+          {
+            "defectId": "A-M3",
+            "ruleId": "DFM-PCB-DRC-VIOLATION",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_210b521369"
+          }
+        ]
+      },
+      "outputHashes": {
+        "agent-stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "agent-stdout.log": "9b0f47ff5785637e99dfa759b99126316abb0c3b102a58a7317ab866288530c7",
+        "eda-format-validate.log.json": "60644a41320f72ee7714a2d5157019e4d97f3f5df0668afce37ac310c4854fc5",
+        "eda-snapshot.json": "0017c0b43b56dd6bad113d006f9b5e4acb2b25577909a7caf1ff8cec9de96440",
+        "report.json": "4fc99db979dfb319eb46f626ac2b10548d6b071d070c3df2ae1546b63b1ab709",
+        "scan-record-findings.json": "07f1829d3b6aef01472d22e746f50c396e13de103b515fb65d6e9cbddad3deec",
+        "workflow-audit.jsonl": "f3cee41dd01cc03138c63a2910dc56994e4d17760c60a0cb5a5c664e80804017"
+      }
+    },
+    "B-01-p421": {
+      "runId": "B-01-p421",
+      "phase": "4.2.1",
+      "caseId": "case-b-mcu",
+      "variantId": "clean",
+      "isMock": false,
+      "command": "npm run agent -- --project \"benchmarks/cases/case-b-mcu/variants/clean\" --task \"执行完整的只读电路安全审查\" --json",
+      "projectPath": "benchmarks/cases/case-b-mcu/variants/clean",
+      "originalExamplePath": "examples/case2-mcu-board",
+      "gitBranch": "feat/v0.7.0-agent-core",
+      "gitCommit": "760bcf37ae7a84550091f67b7c568b3c33aa57f9",
+      "nodeVersion": "v26.14.0",
+      "eda": {
+        "product": "嘉立创EDA(专业版) / EasyEDA Pro",
+        "version": "4.1.126 (4.1.126.e878aa07)",
+        "adapterVersion": "OhmWatch v0.6.1 (Phase 4.2.1 tiered coverage + bounded pin pagination)",
+        "filesRead": [
+          "benchmarks/cases/case-b-mcu/variants/clean/pcb/pcb1.epcb2",
+          "benchmarks/cases/case-b-mcu/variants/clean/pcb/pcb1_1.epcb2",
+          "benchmarks/cases/case-b-mcu/variants/clean/sch/Schematic1/p1.esch2"
+        ],
+        "formatErrorCount": 0,
+        "formatWarningCount": 3
+      },
+      "timing": {
+        "startedAt": "2026-12-07T08:40:28.366Z",
+        "finishedAt": "2026-12-07T08:40:40.763Z",
+        "durationMs": 12397
+      },
+      "exitCode": 1,
+      "integrity": {
+        "inputHashBefore": "7295b67647d5755ab862c10d4783056b0ebfbea2f96418328eefada703942466",
+        "inputHashAfter": "7295b67647d5755ab862c10d4783056b0ebfbea2f96418328eefada703942466",
+        "inputUnchanged": true,
+        "originalHashBefore": "0f745b37f6e66dcbdf95fd1fd25618b09529a44193fb10cfecafa6cdd5bdf57c",
+        "originalHashAfter": "0f745b37f6e66dcbdf95fd1fd25618b09529a44193fb10cfecafa6cdd5bdf57c",
+        "originalUnchanged": true
+      },
+      "agentSummary": {
+        "state": "DEGRADED",
+        "completeness": "PARTIAL_DEGRADED",
+        "scanId": "scan_mxd0t05j_550c39476897",
+        "deterministicFindingCount": 0,
+        "inspectTruncated": false,
+        "inspectToolCallCount": 3,
+        "degradedReasons": [
+          "step_datasheet: DATASHEET_PARTS_UNMATCHED"
+        ],
+        "coverageGapCodes": [
+          "DATASHEET_PARTS_UNMATCHED"
+        ],
+        "stepStatuses": {
+          "step_scan": "OK",
+          "step_inspect": "OK",
+          "step_datasheet": "OK",
+          "step_report": "DEGRADED"
+        },
+        "datasheetPolicy": {
+          "policyVersion": "phase4.2.1-tiered-v1",
+          "queried": 6,
+          "matched": 2,
+          "required": 3,
+          "requiredMatched": 2,
+          "requiredUnmatched": 1,
+          "optional": 0,
+          "optionalUnmatched": 0,
+          "notApplicable": 3,
+          "unknown": 0,
+          "blockingUnmatched": 1,
+          "requiredCoverageRatio": 0.6667
+        }
+      },
+      "evaluation": {
+        "expectedCount": 0,
+        "actualCount": 0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "precision": "N/A",
+        "recall": "N/A",
+        "f1": "N/A",
+        "matchedDetails": []
+      },
+      "outputHashes": {
+        "agent-stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "agent-stdout.log": "37ec30555fabf85ae5e51fee4099b85499cdc36fed85920d620d4051cc636b9b",
+        "eda-format-validate.log.json": "1d13bca96e5c21a6d879cfc86dbe2f45cadd0f3711476815ea718c8ba0745c4a",
+        "eda-snapshot.json": "9193d6c386ae2911c5bda1e29cc96d46bb8d48a8790e1d69da97e618176f4a7c",
+        "report.json": "bbe2d158a710990a18348378b3efb21eea525e019d3b39dc6436e522fcdcac60",
+        "scan-record-findings.json": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "workflow-audit.jsonl": "e8457f9e12d713e343ffba12e2892fc3a01b82260d9e60b609dd4119cd540590"
+      }
+    },
+    "B-02-p421-r1": {
+      "runId": "B-02-p421-r1",
+      "phase": "4.2.1",
+      "caseId": "case-b-mcu",
+      "variantId": "mutant-01",
+      "isMock": false,
+      "command": "npm run agent -- --project \"benchmarks/cases/case-b-mcu/variants/mutant-01\" --task \"执行完整的只读电路安全审查\" --json",
+      "projectPath": "benchmarks/cases/case-b-mcu/variants/mutant-01",
+      "originalExamplePath": "examples/case2-mcu-board",
+      "gitBranch": "feat/v0.7.0-agent-core",
+      "gitCommit": "760bcf37ae7a84550091f67b7c568b3c33aa57f9",
+      "nodeVersion": "v26.14.0",
+      "eda": {
+        "product": "嘉立创EDA(专业版) / EasyEDA Pro",
+        "version": "4.1.126 (4.1.126.e878aa07)",
+        "adapterVersion": "OhmWatch v0.6.1 (Phase 4.2.1 tiered coverage + bounded pin pagination)",
+        "filesRead": [
+          "benchmarks/cases/case-b-mcu/variants/mutant-01/pcb/pcb1.epcb2",
+          "benchmarks/cases/case-b-mcu/variants/mutant-01/pcb/pcb1_1.epcb2",
+          "benchmarks/cases/case-b-mcu/variants/mutant-01/sch/Schematic1/p1.esch2"
+        ],
+        "formatErrorCount": 0,
+        "formatWarningCount": 3
+      },
+      "timing": {
+        "startedAt": "2026-12-07T08:40:42.410Z",
+        "finishedAt": "2026-12-07T08:40:54.848Z",
+        "durationMs": 12438
+      },
+      "exitCode": 1,
+      "integrity": {
+        "inputHashBefore": "1020d9d65bdd6a2f6c71452fb47ede38e5235ac774ea67734c5a970c9254379d",
+        "inputHashAfter": "1020d9d65bdd6a2f6c71452fb47ede38e5235ac774ea67734c5a970c9254379d",
+        "inputUnchanged": true,
+        "originalHashBefore": "0f745b37f6e66dcbdf95fd1fd25618b09529a44193fb10cfecafa6cdd5bdf57c",
+        "originalHashAfter": "0f745b37f6e66dcbdf95fd1fd25618b09529a44193fb10cfecafa6cdd5bdf57c",
+        "originalUnchanged": true
+      },
+      "agentSummary": {
+        "state": "DEGRADED",
+        "completeness": "PARTIAL_DEGRADED",
+        "scanId": "scan_mxd0tb0l_e3ae11ea243a",
+        "deterministicFindingCount": 4,
+        "inspectTruncated": false,
+        "inspectToolCallCount": 3,
+        "degradedReasons": [
+          "step_datasheet: DATASHEET_PARTS_UNMATCHED"
+        ],
+        "coverageGapCodes": [
+          "DATASHEET_PARTS_UNMATCHED"
+        ],
+        "stepStatuses": {
+          "step_scan": "OK",
+          "step_inspect": "OK",
+          "step_datasheet": "OK",
+          "step_report": "DEGRADED"
+        },
+        "datasheetPolicy": {
+          "policyVersion": "phase4.2.1-tiered-v1",
+          "queried": 5,
+          "matched": 2,
+          "required": 3,
+          "requiredMatched": 2,
+          "requiredUnmatched": 1,
+          "optional": 0,
+          "optionalUnmatched": 0,
+          "notApplicable": 2,
+          "unknown": 0,
+          "blockingUnmatched": 1,
+          "requiredCoverageRatio": 0.6667
+        }
+      },
+      "evaluation": {
+        "expectedCount": 4,
+        "actualCount": 4,
+        "tp": 4,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "matchedDetails": [
+          {
+            "defectId": "B-M1",
+            "ruleId": "ELEC-POWER-VOLTAGE-RANGE",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_dcfd4a4fcf"
+          },
+          {
+            "defectId": "B-M2",
+            "ruleId": "DS-STM32-BOOT0-FLOAT",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_97788166ff"
+          },
+          {
+            "defectId": "B-M3",
+            "ruleId": "DFM-UNANNOTATED-DESIGNATOR",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_b677be4aaf"
+          },
+          {
+            "defectId": "B-M4",
+            "ruleId": "PROTO-I2C-MISSING-PULLUP",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_8b1686640c"
+          }
+        ]
+      },
+      "outputHashes": {
+        "agent-stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "agent-stdout.log": "acca5a2fe15a7c36fb3e4bc01c5cc88cc092c35d62d7a6a1032e01e6f483dcd7",
+        "eda-format-validate.log.json": "921752758b9399ed7e5ef866cfdb19ff9ef7f4a691fab5110ad7dc70b7b94689",
+        "eda-snapshot.json": "5de76fad066a95b6af287494a5f7913f7c037f6c2ddb85f28b7ba6627a2ddc74",
+        "report.json": "0ed22df397e90611dadf620d7e4e05227b49d021c3369552cb7db2b3714de18e",
+        "scan-record-findings.json": "461b0980d1a83e41a5e6a3c4b5a40597e7122349bdc9e22c52e13289560d1b21",
+        "workflow-audit.jsonl": "7a18dbd3342e8189dee2ce5d4730af251e892a51f88c9e9ebd5647024a44c113"
+      }
+    },
+    "B-02-p421-r2": {
+      "runId": "B-02-p421-r2",
+      "phase": "4.2.1",
+      "caseId": "case-b-mcu",
+      "variantId": "mutant-01",
+      "isMock": false,
+      "command": "npm run agent -- --project \"benchmarks/cases/case-b-mcu/variants/mutant-01\" --task \"执行完整的只读电路安全审查\" --json",
+      "projectPath": "benchmarks/cases/case-b-mcu/variants/mutant-01",
+      "originalExamplePath": "examples/case2-mcu-board",
+      "gitBranch": "feat/v0.7.0-agent-core",
+      "gitCommit": "760bcf37ae7a84550091f67b7c568b3c33aa57f9",
+      "nodeVersion": "v26.14.0",
+      "eda": {
+        "product": "嘉立创EDA(专业版) / EasyEDA Pro",
+        "version": "4.1.126 (4.1.126.e878aa07)",
+        "adapterVersion": "OhmWatch v0.6.1 (Phase 4.2.1 tiered coverage + bounded pin pagination)",
+        "filesRead": [
+          "benchmarks/cases/case-b-mcu/variants/mutant-01/pcb/pcb1.epcb2",
+          "benchmarks/cases/case-b-mcu/variants/mutant-01/pcb/pcb1_1.epcb2",
+          "benchmarks/cases/case-b-mcu/variants/mutant-01/sch/Schematic1/p1.esch2"
+        ],
+        "formatErrorCount": 0,
+        "formatWarningCount": 3
+      },
+      "timing": {
+        "startedAt": "2026-12-07T08:40:56.515Z",
+        "finishedAt": "2026-12-07T08:41:08.651Z",
+        "durationMs": 12136
+      },
+      "exitCode": 1,
+      "integrity": {
+        "inputHashBefore": "1020d9d65bdd6a2f6c71452fb47ede38e5235ac774ea67734c5a970c9254379d",
+        "inputHashAfter": "1020d9d65bdd6a2f6c71452fb47ede38e5235ac774ea67734c5a970c9254379d",
+        "inputUnchanged": true,
+        "originalHashBefore": "0f745b37f6e66dcbdf95fd1fd25618b09529a44193fb10cfecafa6cdd5bdf57c",
+        "originalHashAfter": "0f745b37f6e66dcbdf95fd1fd25618b09529a44193fb10cfecafa6cdd5bdf57c",
+        "originalUnchanged": true
+      },
+      "agentSummary": {
+        "state": "DEGRADED",
+        "completeness": "PARTIAL_DEGRADED",
+        "scanId": "scan_mxd0tlo2_d7af8dba4eda",
+        "deterministicFindingCount": 4,
+        "inspectTruncated": false,
+        "inspectToolCallCount": 3,
+        "degradedReasons": [
+          "step_datasheet: DATASHEET_PARTS_UNMATCHED"
+        ],
+        "coverageGapCodes": [
+          "DATASHEET_PARTS_UNMATCHED"
+        ],
+        "stepStatuses": {
+          "step_scan": "OK",
+          "step_inspect": "OK",
+          "step_datasheet": "OK",
+          "step_report": "DEGRADED"
+        },
+        "datasheetPolicy": {
+          "policyVersion": "phase4.2.1-tiered-v1",
+          "queried": 5,
+          "matched": 2,
+          "required": 3,
+          "requiredMatched": 2,
+          "requiredUnmatched": 1,
+          "optional": 0,
+          "optionalUnmatched": 0,
+          "notApplicable": 2,
+          "unknown": 0,
+          "blockingUnmatched": 1,
+          "requiredCoverageRatio": 0.6667
+        }
+      },
+      "evaluation": {
+        "expectedCount": 4,
+        "actualCount": 4,
+        "tp": 4,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "matchedDetails": [
+          {
+            "defectId": "B-M1",
+            "ruleId": "ELEC-POWER-VOLTAGE-RANGE",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_dcfd4a4fcf"
+          },
+          {
+            "defectId": "B-M2",
+            "ruleId": "DS-STM32-BOOT0-FLOAT",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_97788166ff"
+          },
+          {
+            "defectId": "B-M3",
+            "ruleId": "DFM-UNANNOTATED-DESIGNATOR",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_b677be4aaf"
+          },
+          {
+            "defectId": "B-M4",
+            "ruleId": "PROTO-I2C-MISSING-PULLUP",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_8b1686640c"
+          }
+        ]
+      },
+      "outputHashes": {
+        "agent-stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "agent-stdout.log": "cf6544729d5184163e35d49601e9eb9b6a67b0835e563a9a166c92158b73d891",
+        "eda-format-validate.log.json": "12f88728a97800ff3c86a12bdec08c96201ad67a46e4bcff858231533b075a4f",
+        "eda-snapshot.json": "1eefc04bf53856625b1fd7b811e0cfa047bcda92d91060ac356c0c57e61b2420",
+        "report.json": "b9367dfd7cad8361768a079caba9450c2873ce62bac4e95e6a92efd6b9528911",
+        "scan-record-findings.json": "461b0980d1a83e41a5e6a3c4b5a40597e7122349bdc9e22c52e13289560d1b21",
+        "workflow-audit.jsonl": "5aabd33692076786178fdd109025a3c567fab7584885a6a85888d1d628237049"
+      }
+    },
+    "B-02-p421-r3": {
+      "runId": "B-02-p421-r3",
+      "phase": "4.2.1",
+      "caseId": "case-b-mcu",
+      "variantId": "mutant-01",
+      "isMock": false,
+      "command": "npm run agent -- --project \"benchmarks/cases/case-b-mcu/variants/mutant-01\" --task \"执行完整的只读电路安全审查\" --json",
+      "projectPath": "benchmarks/cases/case-b-mcu/variants/mutant-01",
+      "originalExamplePath": "examples/case2-mcu-board",
+      "gitBranch": "feat/v0.7.0-agent-core",
+      "gitCommit": "760bcf37ae7a84550091f67b7c568b3c33aa57f9",
+      "nodeVersion": "v26.14.0",
+      "eda": {
+        "product": "嘉立创EDA(专业版) / EasyEDA Pro",
+        "version": "4.1.126 (4.1.126.e878aa07)",
+        "adapterVersion": "OhmWatch v0.6.1 (Phase 4.2.1 tiered coverage + bounded pin pagination)",
+        "filesRead": [
+          "benchmarks/cases/case-b-mcu/variants/mutant-01/pcb/pcb1.epcb2",
+          "benchmarks/cases/case-b-mcu/variants/mutant-01/pcb/pcb1_1.epcb2",
+          "benchmarks/cases/case-b-mcu/variants/mutant-01/sch/Schematic1/p1.esch2"
+        ],
+        "formatErrorCount": 0,
+        "formatWarningCount": 3
+      },
+      "timing": {
+        "startedAt": "2026-12-07T08:41:10.354Z",
+        "finishedAt": "2026-12-07T08:41:22.458Z",
+        "durationMs": 12104
+      },
+      "exitCode": 1,
+      "integrity": {
+        "inputHashBefore": "1020d9d65bdd6a2f6c71452fb47ede38e5235ac774ea67734c5a970c9254379d",
+        "inputHashAfter": "1020d9d65bdd6a2f6c71452fb47ede38e5235ac774ea67734c5a970c9254379d",
+        "inputUnchanged": true,
+        "originalHashBefore": "0f745b37f6e66dcbdf95fd1fd25618b09529a44193fb10cfecafa6cdd5bdf57c",
+        "originalHashAfter": "0f745b37f6e66dcbdf95fd1fd25618b09529a44193fb10cfecafa6cdd5bdf57c",
+        "originalUnchanged": true
+      },
+      "agentSummary": {
+        "state": "DEGRADED",
+        "completeness": "PARTIAL_DEGRADED",
+        "scanId": "scan_mxd0twbj_e137130f7812",
+        "deterministicFindingCount": 4,
+        "inspectTruncated": false,
+        "inspectToolCallCount": 3,
+        "degradedReasons": [
+          "step_datasheet: DATASHEET_PARTS_UNMATCHED"
+        ],
+        "coverageGapCodes": [
+          "DATASHEET_PARTS_UNMATCHED"
+        ],
+        "stepStatuses": {
+          "step_scan": "OK",
+          "step_inspect": "OK",
+          "step_datasheet": "OK",
+          "step_report": "DEGRADED"
+        },
+        "datasheetPolicy": {
+          "policyVersion": "phase4.2.1-tiered-v1",
+          "queried": 5,
+          "matched": 2,
+          "required": 3,
+          "requiredMatched": 2,
+          "requiredUnmatched": 1,
+          "optional": 0,
+          "optionalUnmatched": 0,
+          "notApplicable": 2,
+          "unknown": 0,
+          "blockingUnmatched": 1,
+          "requiredCoverageRatio": 0.6667
+        }
+      },
+      "evaluation": {
+        "expectedCount": 4,
+        "actualCount": 4,
+        "tp": 4,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "matchedDetails": [
+          {
+            "defectId": "B-M1",
+            "ruleId": "ELEC-POWER-VOLTAGE-RANGE",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_dcfd4a4fcf"
+          },
+          {
+            "defectId": "B-M2",
+            "ruleId": "DS-STM32-BOOT0-FLOAT",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_97788166ff"
+          },
+          {
+            "defectId": "B-M3",
+            "ruleId": "DFM-UNANNOTATED-DESIGNATOR",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_b677be4aaf"
+          },
+          {
+            "defectId": "B-M4",
+            "ruleId": "PROTO-I2C-MISSING-PULLUP",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_8b1686640c"
+          }
+        ]
+      },
+      "outputHashes": {
+        "agent-stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "agent-stdout.log": "6a6fdb8f25a8030ab4b70749231b3072d5a3c0bbcd1977e73356b40295ebdf1a",
+        "eda-format-validate.log.json": "b7667bd847aaf2f74f2cc2d495f4205eb03c2182effade83815c18dd0e289160",
+        "eda-snapshot.json": "80ddaf391370a1ffddbe70def65d376a01346c3e902c2d375c859e950361ea7e",
+        "report.json": "b9cf0cd1d416223384d18660e9d57accdd05276b07db0ec5d274b63ebf39ad25",
+        "scan-record-findings.json": "461b0980d1a83e41a5e6a3c4b5a40597e7122349bdc9e22c52e13289560d1b21",
+        "workflow-audit.jsonl": "6256cff876df9f8d698bd5a2f2a3d268d73d56487e602b074a33b5e16b1839a8"
+      }
+    },
+    "C-01-p421": {
+      "runId": "C-01-p421",
+      "phase": "4.2.1",
+      "caseId": "case-c-555",
+      "variantId": "clean",
+      "isMock": false,
+      "command": "npm run agent -- --project \"benchmarks/cases/case-c-555/variants/clean\" --task \"执行完整的只读电路安全审查\" --json",
+      "projectPath": "benchmarks/cases/case-c-555/variants/clean",
+      "originalExamplePath": "examples/case1-555-charger",
+      "gitBranch": "feat/v0.7.0-agent-core",
+      "gitCommit": "760bcf37ae7a84550091f67b7c568b3c33aa57f9",
+      "nodeVersion": "v26.14.0",
+      "eda": {
+        "product": "嘉立创EDA(专业版) / EasyEDA Pro",
+        "version": "4.1.126 (4.1.126.e878aa07)",
+        "adapterVersion": "OhmWatch v0.6.1 (Phase 4.2.1 tiered coverage + bounded pin pagination)",
+        "filesRead": [
+          "benchmarks/cases/case-c-555/variants/clean/pcb/pcb1.epcb2",
+          "benchmarks/cases/case-c-555/variants/clean/sch/Schematic1/p1.esch2"
+        ],
+        "formatErrorCount": 0,
+        "formatWarningCount": 2
+      },
+      "timing": {
+        "startedAt": "2026-12-07T08:41:23.573Z",
+        "finishedAt": "2026-12-07T08:41:32.482Z",
+        "durationMs": 8909
+      },
+      "exitCode": 0,
+      "integrity": {
+        "inputHashBefore": "ac4e5548f0aa9a101a3af204fc6b428c5343420a4a2450ece082a6867b356ace",
+        "inputHashAfter": "ac4e5548f0aa9a101a3af204fc6b428c5343420a4a2450ece082a6867b356ace",
+        "inputUnchanged": true,
+        "originalHashBefore": "833b8322ec6aeb1464f65901aeb82f059a2671a9e56006232afd212f513b28ce",
+        "originalHashAfter": "833b8322ec6aeb1464f65901aeb82f059a2671a9e56006232afd212f513b28ce",
+        "originalUnchanged": true
+      },
+      "agentSummary": {
+        "state": "SUCCEEDED",
+        "completeness": "COMPLETE",
+        "scanId": "scan_mxd0u42e_d1da1b3d93af",
+        "deterministicFindingCount": 0,
+        "inspectTruncated": false,
+        "inspectToolCallCount": 1,
+        "degradedReasons": [],
+        "coverageGapCodes": [],
+        "stepStatuses": {
+          "step_scan": "OK",
+          "step_inspect": "OK",
+          "step_datasheet": "OK",
+          "step_report": "OK"
+        },
+        "datasheetPolicy": {
+          "policyVersion": "phase4.2.1-tiered-v1",
+          "queried": 8,
+          "matched": 2,
+          "required": 2,
+          "requiredMatched": 2,
+          "requiredUnmatched": 0,
+          "optional": 2,
+          "optionalUnmatched": 2,
+          "notApplicable": 4,
+          "unknown": 0,
+          "blockingUnmatched": 0,
+          "requiredCoverageRatio": 1
+        }
+      },
+      "evaluation": {
+        "expectedCount": 0,
+        "actualCount": 0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "precision": "N/A",
+        "recall": "N/A",
+        "f1": "N/A",
+        "matchedDetails": []
+      },
+      "outputHashes": {
+        "agent-stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "agent-stdout.log": "134bd76887e570bb748a5c5fe0dd616a20f9a1a87a707886b42dc578cbdc37f8",
+        "eda-format-validate.log.json": "d36f2a82008d0989517cda488429d15ce1423e0136f6d6e9dac749f95c57ba78",
+        "eda-snapshot.json": "b0ad9c6f1259f2c6c8432e81aa7e5e8a09af5b779324f85d85196475259f17bc",
+        "report.json": "de9711dc856202e492497ce59732ce505165480dc13f9bdd15a6a8eb4bd93f80",
+        "scan-record-findings.json": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "workflow-audit.jsonl": "32e389e5729812343f5d945de2638da5ada5712298a31510eedc9fc20309cfa2"
+      }
+    },
+    "C-02-p421": {
+      "runId": "C-02-p421",
+      "phase": "4.2.1",
+      "caseId": "case-c-555",
+      "variantId": "mutant-01",
+      "isMock": false,
+      "command": "npm run agent -- --project \"benchmarks/cases/case-c-555/variants/mutant-01\" --task \"执行完整的只读电路安全审查\" --json",
+      "projectPath": "benchmarks/cases/case-c-555/variants/mutant-01",
+      "originalExamplePath": "examples/case1-555-charger",
+      "gitBranch": "feat/v0.7.0-agent-core",
+      "gitCommit": "760bcf37ae7a84550091f67b7c568b3c33aa57f9",
+      "nodeVersion": "v26.14.0",
+      "eda": {
+        "product": "嘉立创EDA(专业版) / EasyEDA Pro",
+        "version": "4.1.126 (4.1.126.e878aa07)",
+        "adapterVersion": "OhmWatch v0.6.1 (Phase 4.2.1 tiered coverage + bounded pin pagination)",
+        "filesRead": [
+          "benchmarks/cases/case-c-555/variants/mutant-01/pcb/pcb1.epcb2",
+          "benchmarks/cases/case-c-555/variants/mutant-01/sch/Schematic1/p1.esch2"
+        ],
+        "formatErrorCount": 0,
+        "formatWarningCount": 2
+      },
+      "timing": {
+        "startedAt": "2026-12-07T08:41:33.569Z",
+        "finishedAt": "2026-12-07T08:41:42.480Z",
+        "durationMs": 8911
+      },
+      "exitCode": 0,
+      "integrity": {
+        "inputHashBefore": "c164878eb7041365d6bdf38c49425bc47e79d84bff789e05c867779d5108d365",
+        "inputHashAfter": "c164878eb7041365d6bdf38c49425bc47e79d84bff789e05c867779d5108d365",
+        "inputUnchanged": true,
+        "originalHashBefore": "833b8322ec6aeb1464f65901aeb82f059a2671a9e56006232afd212f513b28ce",
+        "originalHashAfter": "833b8322ec6aeb1464f65901aeb82f059a2671a9e56006232afd212f513b28ce",
+        "originalUnchanged": true
+      },
+      "agentSummary": {
+        "state": "SUCCEEDED",
+        "completeness": "COMPLETE",
+        "scanId": "scan_mxd0ubs7_29017ea149e3",
+        "deterministicFindingCount": 4,
+        "inspectTruncated": false,
+        "inspectToolCallCount": 1,
+        "degradedReasons": [],
+        "coverageGapCodes": [],
+        "stepStatuses": {
+          "step_scan": "OK",
+          "step_inspect": "OK",
+          "step_datasheet": "OK",
+          "step_report": "OK"
+        },
+        "datasheetPolicy": {
+          "policyVersion": "phase4.2.1-tiered-v1",
+          "queried": 7,
+          "matched": 2,
+          "required": 2,
+          "requiredMatched": 2,
+          "requiredUnmatched": 0,
+          "optional": 2,
+          "optionalUnmatched": 2,
+          "notApplicable": 3,
+          "unknown": 0,
+          "blockingUnmatched": 0,
+          "requiredCoverageRatio": 1
+        }
+      },
+      "evaluation": {
+        "expectedCount": 4,
+        "actualCount": 4,
+        "tp": 4,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "matchedDetails": [
+          {
+            "defectId": "C-M1",
+            "ruleId": "ELEC-POWER-VOLTAGE-RANGE",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_32f8106120"
+          },
+          {
+            "defectId": "C-M2",
+            "ruleId": "DS-NE555-RESET-FLOAT",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_18efd2cd62"
+          },
+          {
+            "defectId": "C-M3",
+            "ruleId": "ELEC-IC-UNCONNECTED-POWER",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_a21a96ae7f"
+          },
+          {
+            "defectId": "C-M4",
+            "ruleId": "ELEC-LED-CURRENT-LIMIT",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_9c4a377d67"
+          }
+        ]
+      },
+      "outputHashes": {
+        "agent-stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "agent-stdout.log": "2a0de83f4f7410ea2b76d2d32d0bdb49d80d8ee843a6bca799f90038ed18b43f",
+        "eda-format-validate.log.json": "456349bde6383fb8e2415f6936a11ee2d0ff08850540f21ad363b7c3d6d37f98",
+        "eda-snapshot.json": "b1fe16dca3836156cb56eaa17bc67960f712f762df4f5b1bb22222a15813e222",
+        "report.json": "3525a8cd8f86b5361c0b056bb8d57b087abf3fbc57f7961cfddcf84e8dbb0b7e",
+        "scan-record-findings.json": "9099b59f9722afe362ab1e0ff1c234a6ddbfb58973f818a548daa3bbfbca12b6",
+        "workflow-audit.jsonl": "e5abe4d7fc99168b7168dd8e55bc2c014a9d1f3c32f81aca02a93b5ca9044030"
+      }
+    },
+    "X-01b-p421": {
+      "runId": "X-01b-p421",
+      "phase": "4.2.1",
+      "caseId": "case-a-buck",
+      "variantId": "x01-missing-datasheet",
+      "isMock": false,
+      "command": "npm run agent -- --project \"benchmarks/cases/case-a-buck/variants/x01-missing-datasheet\" --task \"执行完整的只读电路安全审查\" --json",
+      "projectPath": "benchmarks/cases/case-a-buck/variants/x01-missing-datasheet",
+      "originalExamplePath": "examples/case3-buck-power",
+      "gitBranch": "feat/v0.7.0-agent-core",
+      "gitCommit": "760bcf37ae7a84550091f67b7c568b3c33aa57f9",
+      "nodeVersion": "v26.14.0",
+      "eda": {
+        "product": "嘉立创EDA(专业版) / EasyEDA Pro",
+        "version": "4.1.126 (4.1.126.e878aa07)",
+        "adapterVersion": "OhmWatch v0.6.1 (Phase 4.2.1 tiered coverage + bounded pin pagination)",
+        "filesRead": [
+          "benchmarks/cases/case-a-buck/variants/x01-missing-datasheet/pcb/pcb1.epcb2",
+          "benchmarks/cases/case-a-buck/variants/x01-missing-datasheet/sch/Schematic1/p1.esch2"
+        ],
+        "formatErrorCount": 0,
+        "formatWarningCount": 5
+      },
+      "timing": {
+        "startedAt": "2026-12-07T08:41:43.615Z",
+        "finishedAt": "2026-12-07T08:41:52.191Z",
+        "durationMs": 8576
+      },
+      "exitCode": 1,
+      "integrity": {
+        "inputHashBefore": "a01eaf352c63aa4334ea2d2b17c106bbe550bbca7f0f46ad714c573cc4dd5f8a",
+        "inputHashAfter": "a01eaf352c63aa4334ea2d2b17c106bbe550bbca7f0f46ad714c573cc4dd5f8a",
+        "inputUnchanged": true,
+        "originalHashBefore": "a99cb9a39db62800ed2f26661ecb5c3aad709787d6e19b4a74df6862fc6ec19d",
+        "originalHashAfter": "a99cb9a39db62800ed2f26661ecb5c3aad709787d6e19b4a74df6862fc6ec19d",
+        "originalUnchanged": true
+      },
+      "agentSummary": {
+        "state": "DEGRADED",
+        "completeness": "PARTIAL_DEGRADED",
+        "scanId": "scan_mxd0uja1_bda6c0ba678f",
+        "deterministicFindingCount": 0,
+        "inspectTruncated": false,
+        "inspectToolCallCount": 1,
+        "degradedReasons": [
+          "step_datasheet: DATASHEET_NOT_FOUND",
+          "step_datasheet: DATASHEET_PARTS_UNMATCHED"
+        ],
+        "coverageGapCodes": [
+          "DATASHEET_NOT_FOUND",
+          "DATASHEET_PARTS_UNMATCHED"
+        ],
+        "stepStatuses": {
+          "step_scan": "OK",
+          "step_inspect": "OK",
+          "step_datasheet": "OK",
+          "step_report": "DEGRADED"
+        },
+        "datasheetPolicy": {
+          "policyVersion": "phase4.2.1-tiered-v1",
+          "queried": 4,
+          "matched": 0,
+          "required": 1,
+          "requiredMatched": 0,
+          "requiredUnmatched": 1,
+          "optional": 0,
+          "optionalUnmatched": 0,
+          "notApplicable": 3,
+          "unknown": 0,
+          "blockingUnmatched": 1,
+          "requiredCoverageRatio": 0
+        }
+      },
+      "evaluation": null,
+      "outputHashes": {
+        "agent-stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "agent-stdout.log": "f9b7fb1dfebcfe1f1d560f1550f1c34df74af325274e30e9b5075a5e3a9753ba",
+        "eda-format-validate.log.json": "7149382a3b2716544f2f85f533c7258895e7b85f79556ea2532d8c5f6551b3e6",
+        "eda-snapshot.json": "4adc2611b77eaa2d08b070608c690a5afd793395c367be868fd2fbf8d47e1942",
+        "report.json": "bc7915355e3639458769cf68d25ab531492e6ce145fd1bd3a4e0c938abb176e9",
+        "scan-record-findings.json": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "workflow-audit.jsonl": "fe41e3d18d6c5540771e02c77317944b5a826f670f29917e9421f7549b478bc8"
+      }
+    }
+  },
+  "phase421B02Stability": {
+    "repeats": 3,
+    "excludedRandomFields": [
+      "findingId",
+      "scanId",
+      "taskId",
+      "planId"
+    ],
+    "comparedFields": [
+      "ruleId",
+      "category",
+      "severity",
+      "designators",
+      "nets",
+      "evidence"
+    ],
+    "findingCounts": [
+      4,
+      4,
+      4
+    ],
+    "r1VsR2Identical": true,
+    "r1VsR3Identical": true,
+    "allThreeIdentical": true
+  }
+}

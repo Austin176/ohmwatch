@@ -1,0 +1,8 @@
+{
+  "caseId": "case-b-mcu",
+  "variantId": "clean",
+  "sourceProject": "examples/case2-mcu-board",
+  "variantSha256": "7295b67647d5755ab862c10d4783056b0ebfbea2f96418328eefada703942466",
+  "manualReviewConfirmedZeroTargetDefects": true,
+  "expectedDeterministicFindings": []
+}

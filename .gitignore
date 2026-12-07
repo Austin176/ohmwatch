@@ -7,6 +7,14 @@ coverage/
 !.env.example
 .ohmwatch-tmp/
 .ohmwatch.models.json
+benchmarks/**/runs/
+benchmarks/external/*/source/
+benchmarks/external/*/variants/
+benchmarks/external/**/*.eprj3
+benchmarks/external/**/*.esch2
+benchmarks/external/**/*.epcb2
+benchmarks/external/**/*.epan2
+benchmarks/external/**/*.ecfg
 *.log
 .DS_Store
 Thumbs.db

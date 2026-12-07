@@ -1,0 +1,63 @@
+{
+  "caseId": "case-c-555",
+  "variantId": "mutant-01",
+  "derivedFromVariant": "clean",
+  "cleanSha256BeforeMutation": "ac4e5548f0aa9a101a3af204fc6b428c5343420a4a2450ece082a6867b356ace",
+  "mutantSha256AfterMutation": "c164878eb7041365d6bdf38c49425bc47e79d84bff789e05c867779d5108d365",
+  "injectionMethod": "Controlled .esch2 mutation on isolated copy of clean variant: U1.VCC VBUS->3V3, U1.RESET wire removed, U2.EP wire removed, R2 removed and LED1.+ wired directly to VBUS",
+  "expectedDeterministicFindings": [
+    {
+      "defectId": "C-M1",
+      "ruleId": "ELEC-POWER-VOLTAGE-RANGE",
+      "category": "electrical",
+      "severity": "high",
+      "designators": [
+        "U1"
+      ],
+      "nets": [
+        "3V3"
+      ],
+      "description": "U1 (NE555P, 4.5V~16V) pin 8 VCC powered from 3V3 rail (undervoltage)."
+    },
+    {
+      "defectId": "C-M2",
+      "ruleId": "DS-NE555-RESET-FLOAT",
+      "category": "electrical",
+      "severity": "medium",
+      "designators": [
+        "U1"
+      ],
+      "nets": [
+        "U1.RESET(#4)"
+      ],
+      "description": "U1 (NE555P) pin 4 RESET left floating."
+    },
+    {
+      "defectId": "C-M3",
+      "ruleId": "ELEC-IC-UNCONNECTED-POWER",
+      "category": "electrical",
+      "severity": "critical",
+      "designators": [
+        "U2"
+      ],
+      "nets": [
+        "U2.EP(#9)"
+      ],
+      "description": "U2 (TP4056) pin 9 Exposed Pad (EP) left floating (datasheet mandates GND)."
+    },
+    {
+      "defectId": "C-M4",
+      "ruleId": "ELEC-LED-CURRENT-LIMIT",
+      "category": "electrical",
+      "severity": "high",
+      "designators": [
+        "LED1"
+      ],
+      "nets": [
+        "VBUS",
+        "GND"
+      ],
+      "description": "LED1 wired directly between VBUS and GND without series current-limiting resistor."
+    }
+  ]
+}

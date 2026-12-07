@@ -1,0 +1,1121 @@
+{
+  "generatedAt": "2026-12-07T10:07:59.875Z",
+  "gitBranch": "feat/v0.7.0-agent-core",
+  "gitCommit": "760bcf37ae7a84550091f67b7c568b3c33aa57f9",
+  "b02Stability": {
+    "repeats": 3,
+    "excludedRandomFields": [
+      "findingId",
+      "scanId",
+      "taskId",
+      "planId"
+    ],
+    "comparedFields": [
+      "ruleId",
+      "category",
+      "severity",
+      "designators",
+      "nets",
+      "evidence"
+    ],
+    "findingCounts": [
+      4,
+      4,
+      4
+    ],
+    "r1VsR2Identical": true,
+    "r1VsR3Identical": true,
+    "allThreeIdentical": true
+  },
+  "forgedAt24RealEdaProbe": {
+    "state": "DEGRADED",
+    "completeness": "PARTIAL_DEGRADED",
+    "exitCode": 1,
+    "coverageGapCodes": [
+      "DATASHEET_LOAD_WARNING",
+      "DATASHEET_PARTS_UNMATCHED"
+    ],
+    "invalidProjectProfileCount": 1,
+    "blockingUnmatchedCount": 1
+  },
+  "runs": {
+    "A-01-p422": {
+      "runId": "A-01-p422",
+      "phase": "4.2.2",
+      "caseId": "case-a-buck",
+      "variantId": "clean",
+      "isMock": false,
+      "command": "npm run agent -- --project \"benchmarks/cases/case-a-buck/variants/clean\" --task \"执行完整的只读电路安全审查\" --json",
+      "projectPath": "benchmarks/cases/case-a-buck/variants/clean",
+      "originalExamplePath": "examples/case3-buck-power",
+      "gitBranch": "feat/v0.7.0-agent-core",
+      "gitCommit": "760bcf37ae7a84550091f67b7c568b3c33aa57f9",
+      "nodeVersion": "v26.14.0",
+      "timing": {
+        "startedAt": "2026-12-07T10:06:19.295Z",
+        "finishedAt": "2026-12-07T10:06:27.378Z",
+        "durationMs": 8083
+      },
+      "exitCode": 0,
+      "integrity": {
+        "inputHashBefore": "90fed785b8049a8d0526c71e43e05157682c2b67145569a2221cccfb62a537a0",
+        "inputHashAfter": "90fed785b8049a8d0526c71e43e05157682c2b67145569a2221cccfb62a537a0",
+        "inputUnchanged": true,
+        "originalHashBefore": "a99cb9a39db62800ed2f26661ecb5c3aad709787d6e19b4a74df6862fc6ec19d",
+        "originalHashAfter": "a99cb9a39db62800ed2f26661ecb5c3aad709787d6e19b4a74df6862fc6ec19d",
+        "originalUnchanged": true
+      },
+      "contextBudget": {
+        "maxContextBytes": 524288,
+        "emergencyDiagnosticReserveBytes": 1024,
+        "emergencyDiagnosticGuaranteed": true,
+        "diagnosticReserveBytes": 1024,
+        "estimatedBytes": 11542,
+        "remainingBudgetBytes": 512746,
+        "remainingNormalBudgetBytes": 511722,
+        "remainingDataBudgetBytes": 511722,
+        "remainingEmergencyDiagnosticBytes": 1024,
+        "slotBytes": {
+          "stepResults": 1854,
+          "resolvedArgs": 149,
+          "scanMeta": 119,
+          "deterministicFindings": 2,
+          "inspectSummary": 2714,
+          "inspectCoverage": 303,
+          "datasheetFacts": 1111,
+          "datasheetWarnings": 2,
+          "datasheetCoverage": 5288
+        }
+      },
+      "agentSummary": {
+        "state": "SUCCEEDED",
+        "completeness": "COMPLETE",
+        "scanId": "scan_mxd3vbbg_74bdc20c56ee",
+        "deterministicFindingCount": 0,
+        "inspectTruncated": false,
+        "inspectToolCallCount": 1,
+        "degradedReasons": [],
+        "coverageGapCodes": [],
+        "stepStatuses": {
+          "step_scan": "OK",
+          "step_inspect": "OK",
+          "step_datasheet": "OK",
+          "step_report": "OK"
+        },
+        "datasheetPolicy": {
+          "policyVersion": "phase4.2.1-tiered-v1",
+          "trustModelVersion": "phase4.2.2-trust-boundary-v1",
+          "queried": 4,
+          "matched": 1,
+          "required": 1,
+          "requiredMatched": 1,
+          "requiredUnmatched": 0,
+          "optional": 0,
+          "optionalUnmatched": 0,
+          "notApplicable": 3,
+          "unknown": 0,
+          "blockingUnmatched": 0,
+          "approvedProjectProfiles": 0,
+          "unverifiedProjectProfiles": 0,
+          "invalidProjectProfiles": 0,
+          "requiredCoverageRatio": 1
+        }
+      },
+      "evaluation": {
+        "expectedCount": 0,
+        "actualCount": 0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "precision": "N/A",
+        "recall": "N/A",
+        "f1": "N/A",
+        "matchedDetails": []
+      },
+      "outputHashes": {
+        "agent-stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "agent-stdout.log": "a790bc5050cba1ac19aba176085ca70a8ff9684d478add937af2cb5b9609b49d",
+        "eda-snapshot.json": "74ba158d173f89eeb8d1d41e604e018bfad425a88a1155f06936932ffe16faf5",
+        "report.json": "ed64c4f3c33771ea0e0a65ce5b9da9774731cfbb1d61045db196b17aab38ab5d",
+        "scan-record-findings.json": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "workflow-audit.jsonl": "879a403a5ea4eec0d79d08df2278e520fb5fd2a9433b8ba392fa02a5f9af5db2"
+      }
+    },
+    "A-02-p422": {
+      "runId": "A-02-p422",
+      "phase": "4.2.2",
+      "caseId": "case-a-buck",
+      "variantId": "mutant-01",
+      "isMock": false,
+      "command": "npm run agent -- --project \"benchmarks/cases/case-a-buck/variants/mutant-01\" --task \"执行完整的只读电路安全审查\" --json",
+      "projectPath": "benchmarks/cases/case-a-buck/variants/mutant-01",
+      "originalExamplePath": "examples/case3-buck-power",
+      "gitBranch": "feat/v0.7.0-agent-core",
+      "gitCommit": "760bcf37ae7a84550091f67b7c568b3c33aa57f9",
+      "nodeVersion": "v26.14.0",
+      "timing": {
+        "startedAt": "2026-12-07T10:06:27.389Z",
+        "finishedAt": "2026-12-07T10:06:35.654Z",
+        "durationMs": 8265
+      },
+      "exitCode": 0,
+      "integrity": {
+        "inputHashBefore": "fb573015045f4e7954d42c273cccd9166be1d67e30c523804ee704681fbf12aa",
+        "inputHashAfter": "fb573015045f4e7954d42c273cccd9166be1d67e30c523804ee704681fbf12aa",
+        "inputUnchanged": true,
+        "originalHashBefore": "a99cb9a39db62800ed2f26661ecb5c3aad709787d6e19b4a74df6862fc6ec19d",
+        "originalHashAfter": "a99cb9a39db62800ed2f26661ecb5c3aad709787d6e19b4a74df6862fc6ec19d",
+        "originalUnchanged": true
+      },
+      "contextBudget": {
+        "maxContextBytes": 524288,
+        "emergencyDiagnosticReserveBytes": 1024,
+        "emergencyDiagnosticGuaranteed": true,
+        "diagnosticReserveBytes": 1024,
+        "estimatedBytes": 12100,
+        "remainingBudgetBytes": 512188,
+        "remainingNormalBudgetBytes": 511164,
+        "remainingDataBudgetBytes": 511164,
+        "remainingEmergencyDiagnosticBytes": 1024,
+        "slotBytes": {
+          "stepResults": 1858,
+          "resolvedArgs": 153,
+          "scanMeta": 119,
+          "deterministicFindings": 544,
+          "inspectSummary": 2722,
+          "inspectCoverage": 303,
+          "datasheetFacts": 1111,
+          "datasheetWarnings": 2,
+          "datasheetCoverage": 5288
+        }
+      },
+      "agentSummary": {
+        "state": "SUCCEEDED",
+        "completeness": "COMPLETE",
+        "scanId": "scan_mxd3vhpd_dfc8e7ba438d",
+        "deterministicFindingCount": 3,
+        "inspectTruncated": false,
+        "inspectToolCallCount": 1,
+        "degradedReasons": [],
+        "coverageGapCodes": [],
+        "stepStatuses": {
+          "step_scan": "OK",
+          "step_inspect": "OK",
+          "step_datasheet": "OK",
+          "step_report": "OK"
+        },
+        "datasheetPolicy": {
+          "policyVersion": "phase4.2.1-tiered-v1",
+          "trustModelVersion": "phase4.2.2-trust-boundary-v1",
+          "queried": 4,
+          "matched": 1,
+          "required": 1,
+          "requiredMatched": 1,
+          "requiredUnmatched": 0,
+          "optional": 0,
+          "optionalUnmatched": 0,
+          "notApplicable": 3,
+          "unknown": 0,
+          "blockingUnmatched": 0,
+          "approvedProjectProfiles": 0,
+          "unverifiedProjectProfiles": 0,
+          "invalidProjectProfiles": 0,
+          "requiredCoverageRatio": 1
+        }
+      },
+      "evaluation": {
+        "expectedCount": 3,
+        "actualCount": 3,
+        "tp": 3,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "matchedDetails": [
+          {
+            "defectId": "A-M1",
+            "ruleId": "DERATE-CAP-VOLTAGE",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_8cc3430877"
+          },
+          {
+            "defectId": "A-M2",
+            "ruleId": "DS-LDO-THERMAL-DISSIPATION",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_407f64457f"
+          },
+          {
+            "defectId": "A-M3",
+            "ruleId": "DFM-PCB-DRC-VIOLATION",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_210b521369"
+          }
+        ]
+      },
+      "outputHashes": {
+        "agent-stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "agent-stdout.log": "d848848d10b3155e092666e70fd41f394f9df2a8fc40cce9cdb636af4e95242a",
+        "eda-snapshot.json": "add2257e9a991d1601a319ee1753e5cda864af91cde63c921650f32566ae0797",
+        "report.json": "4a1299f40276ad779ee90400b9c4e349fa8419a21aa060c2a235543239e423ae",
+        "scan-record-findings.json": "07f1829d3b6aef01472d22e746f50c396e13de103b515fb65d6e9cbddad3deec",
+        "workflow-audit.jsonl": "f0f7bbddcba109087e0e70873cd3fe68a3094145d7344f2654eee1ccc9e47459"
+      }
+    },
+    "B-01-p422": {
+      "runId": "B-01-p422",
+      "phase": "4.2.2",
+      "caseId": "case-b-mcu",
+      "variantId": "clean",
+      "isMock": false,
+      "command": "npm run agent -- --project \"benchmarks/cases/case-b-mcu/variants/clean\" --task \"执行完整的只读电路安全审查\" --json",
+      "projectPath": "benchmarks/cases/case-b-mcu/variants/clean",
+      "originalExamplePath": "examples/case2-mcu-board",
+      "gitBranch": "feat/v0.7.0-agent-core",
+      "gitCommit": "760bcf37ae7a84550091f67b7c568b3c33aa57f9",
+      "nodeVersion": "v26.14.0",
+      "timing": {
+        "startedAt": "2026-12-07T10:06:35.668Z",
+        "finishedAt": "2026-12-07T10:06:47.159Z",
+        "durationMs": 11491
+      },
+      "exitCode": 1,
+      "integrity": {
+        "inputHashBefore": "7295b67647d5755ab862c10d4783056b0ebfbea2f96418328eefada703942466",
+        "inputHashAfter": "7295b67647d5755ab862c10d4783056b0ebfbea2f96418328eefada703942466",
+        "inputUnchanged": true,
+        "originalHashBefore": "0f745b37f6e66dcbdf95fd1fd25618b09529a44193fb10cfecafa6cdd5bdf57c",
+        "originalHashAfter": "0f745b37f6e66dcbdf95fd1fd25618b09529a44193fb10cfecafa6cdd5bdf57c",
+        "originalUnchanged": true
+      },
+      "contextBudget": {
+        "maxContextBytes": 524288,
+        "emergencyDiagnosticReserveBytes": 1024,
+        "emergencyDiagnosticGuaranteed": true,
+        "diagnosticReserveBytes": 1024,
+        "estimatedBytes": 18539,
+        "remainingBudgetBytes": 505749,
+        "remainingNormalBudgetBytes": 504725,
+        "remainingDataBudgetBytes": 504725,
+        "remainingEmergencyDiagnosticBytes": 1024,
+        "slotBytes": {
+          "stepResults": 2048,
+          "resolvedArgs": 149,
+          "scanMeta": 119,
+          "deterministicFindings": 2,
+          "inspectSummary": 5194,
+          "inspectCoverage": 303,
+          "datasheetFacts": 3274,
+          "datasheetWarnings": 2,
+          "datasheetCoverage": 6618,
+          "coverageGaps": 785,
+          "degradedReasons": 45
+        }
+      },
+      "agentSummary": {
+        "state": "DEGRADED",
+        "completeness": "PARTIAL_DEGRADED",
+        "scanId": "scan_mxd3vql1_e905e14cc4a3",
+        "deterministicFindingCount": 0,
+        "inspectTruncated": false,
+        "inspectToolCallCount": 3,
+        "degradedReasons": [
+          "step_datasheet: DATASHEET_PARTS_UNMATCHED"
+        ],
+        "coverageGapCodes": [
+          "DATASHEET_PARTS_UNMATCHED"
+        ],
+        "stepStatuses": {
+          "step_scan": "OK",
+          "step_inspect": "OK",
+          "step_datasheet": "OK",
+          "step_report": "DEGRADED"
+        },
+        "datasheetPolicy": {
+          "policyVersion": "phase4.2.1-tiered-v1",
+          "trustModelVersion": "phase4.2.2-trust-boundary-v1",
+          "queried": 6,
+          "matched": 2,
+          "required": 3,
+          "requiredMatched": 2,
+          "requiredUnmatched": 1,
+          "optional": 0,
+          "optionalUnmatched": 0,
+          "notApplicable": 3,
+          "unknown": 0,
+          "blockingUnmatched": 1,
+          "approvedProjectProfiles": 0,
+          "unverifiedProjectProfiles": 0,
+          "invalidProjectProfiles": 0,
+          "requiredCoverageRatio": 0.6667
+        }
+      },
+      "evaluation": {
+        "expectedCount": 0,
+        "actualCount": 0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "precision": "N/A",
+        "recall": "N/A",
+        "f1": "N/A",
+        "matchedDetails": []
+      },
+      "outputHashes": {
+        "agent-stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "agent-stdout.log": "289af07c355863bd832f121a3961e6f6de9acb92d7dc5e331c059caecd756c72",
+        "eda-snapshot.json": "8642e5dc6e1db9ab0eb1677470792847190e68dba359aab689736cf20622a0af",
+        "report.json": "3c889f6a60b87fd47abd854ff988c0bff78134a36a7fa7db8a833d4590f4c3b8",
+        "scan-record-findings.json": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "workflow-audit.jsonl": "fb86e60b5eba4f5ebf0f0695aeb1e818421c855656e5fdfd2dc911e24d9ede89"
+      }
+    },
+    "B-02-p422-r1": {
+      "runId": "B-02-p422-r1",
+      "phase": "4.2.2",
+      "caseId": "case-b-mcu",
+      "variantId": "mutant-01",
+      "isMock": false,
+      "command": "npm run agent -- --project \"benchmarks/cases/case-b-mcu/variants/mutant-01\" --task \"执行完整的只读电路安全审查\" --json",
+      "projectPath": "benchmarks/cases/case-b-mcu/variants/mutant-01",
+      "originalExamplePath": "examples/case2-mcu-board",
+      "gitBranch": "feat/v0.7.0-agent-core",
+      "gitCommit": "760bcf37ae7a84550091f67b7c568b3c33aa57f9",
+      "nodeVersion": "v26.14.0",
+      "timing": {
+        "startedAt": "2026-12-07T10:06:47.171Z",
+        "finishedAt": "2026-12-07T10:06:58.717Z",
+        "durationMs": 11546
+      },
+      "exitCode": 1,
+      "integrity": {
+        "inputHashBefore": "1020d9d65bdd6a2f6c71452fb47ede38e5235ac774ea67734c5a970c9254379d",
+        "inputHashAfter": "1020d9d65bdd6a2f6c71452fb47ede38e5235ac774ea67734c5a970c9254379d",
+        "inputUnchanged": true,
+        "originalHashBefore": "0f745b37f6e66dcbdf95fd1fd25618b09529a44193fb10cfecafa6cdd5bdf57c",
+        "originalHashAfter": "0f745b37f6e66dcbdf95fd1fd25618b09529a44193fb10cfecafa6cdd5bdf57c",
+        "originalUnchanged": true
+      },
+      "contextBudget": {
+        "maxContextBytes": 524288,
+        "emergencyDiagnosticReserveBytes": 1024,
+        "emergencyDiagnosticGuaranteed": true,
+        "diagnosticReserveBytes": 1024,
+        "estimatedBytes": 17955,
+        "remainingBudgetBytes": 506333,
+        "remainingNormalBudgetBytes": 505309,
+        "remainingDataBudgetBytes": 505309,
+        "remainingEmergencyDiagnosticBytes": 1024,
+        "slotBytes": {
+          "stepResults": 2052,
+          "resolvedArgs": 153,
+          "scanMeta": 119,
+          "deterministicFindings": 748,
+          "inspectSummary": 4870,
+          "inspectCoverage": 303,
+          "datasheetFacts": 3274,
+          "datasheetWarnings": 2,
+          "datasheetCoverage": 5609,
+          "coverageGaps": 780,
+          "degradedReasons": 45
+        }
+      },
+      "agentSummary": {
+        "state": "DEGRADED",
+        "completeness": "PARTIAL_DEGRADED",
+        "scanId": "scan_mxd3vzhi_3bd36b67e7a7",
+        "deterministicFindingCount": 4,
+        "inspectTruncated": false,
+        "inspectToolCallCount": 3,
+        "degradedReasons": [
+          "step_datasheet: DATASHEET_PARTS_UNMATCHED"
+        ],
+        "coverageGapCodes": [
+          "DATASHEET_PARTS_UNMATCHED"
+        ],
+        "stepStatuses": {
+          "step_scan": "OK",
+          "step_inspect": "OK",
+          "step_datasheet": "OK",
+          "step_report": "DEGRADED"
+        },
+        "datasheetPolicy": {
+          "policyVersion": "phase4.2.1-tiered-v1",
+          "trustModelVersion": "phase4.2.2-trust-boundary-v1",
+          "queried": 5,
+          "matched": 2,
+          "required": 3,
+          "requiredMatched": 2,
+          "requiredUnmatched": 1,
+          "optional": 0,
+          "optionalUnmatched": 0,
+          "notApplicable": 2,
+          "unknown": 0,
+          "blockingUnmatched": 1,
+          "approvedProjectProfiles": 0,
+          "unverifiedProjectProfiles": 0,
+          "invalidProjectProfiles": 0,
+          "requiredCoverageRatio": 0.6667
+        }
+      },
+      "evaluation": {
+        "expectedCount": 4,
+        "actualCount": 4,
+        "tp": 4,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "matchedDetails": [
+          {
+            "defectId": "B-M1",
+            "ruleId": "ELEC-POWER-VOLTAGE-RANGE",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_dcfd4a4fcf"
+          },
+          {
+            "defectId": "B-M2",
+            "ruleId": "DS-STM32-BOOT0-FLOAT",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_97788166ff"
+          },
+          {
+            "defectId": "B-M3",
+            "ruleId": "DFM-UNANNOTATED-DESIGNATOR",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_b677be4aaf"
+          },
+          {
+            "defectId": "B-M4",
+            "ruleId": "PROTO-I2C-MISSING-PULLUP",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_8b1686640c"
+          }
+        ]
+      },
+      "outputHashes": {
+        "agent-stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "agent-stdout.log": "2b350004d40605ae76bc96df351b555423540473a77ca025712e70ae57d35ddc",
+        "eda-snapshot.json": "0a94bb5b6ff5507f5ffffc827e4c3eb82f72ea9d784005d8b1c43f6a66c280f6",
+        "report.json": "9ff9772706e3a032850c71ced4ab80023e9fcf5c4fce5de52d8c399798434a30",
+        "scan-record-findings.json": "461b0980d1a83e41a5e6a3c4b5a40597e7122349bdc9e22c52e13289560d1b21",
+        "workflow-audit.jsonl": "66e0b9534a27613a352172b475f5c4d1b869d72c7f98b79ef2a78ce0e1725f7f"
+      }
+    },
+    "B-02-p422-r2": {
+      "runId": "B-02-p422-r2",
+      "phase": "4.2.2",
+      "caseId": "case-b-mcu",
+      "variantId": "mutant-01",
+      "isMock": false,
+      "command": "npm run agent -- --project \"benchmarks/cases/case-b-mcu/variants/mutant-01\" --task \"执行完整的只读电路安全审查\" --json",
+      "projectPath": "benchmarks/cases/case-b-mcu/variants/mutant-01",
+      "originalExamplePath": "examples/case2-mcu-board",
+      "gitBranch": "feat/v0.7.0-agent-core",
+      "gitCommit": "760bcf37ae7a84550091f67b7c568b3c33aa57f9",
+      "nodeVersion": "v26.14.0",
+      "timing": {
+        "startedAt": "2026-12-07T10:06:58.732Z",
+        "finishedAt": "2026-12-07T10:07:10.465Z",
+        "durationMs": 11733
+      },
+      "exitCode": 1,
+      "integrity": {
+        "inputHashBefore": "1020d9d65bdd6a2f6c71452fb47ede38e5235ac774ea67734c5a970c9254379d",
+        "inputHashAfter": "1020d9d65bdd6a2f6c71452fb47ede38e5235ac774ea67734c5a970c9254379d",
+        "inputUnchanged": true,
+        "originalHashBefore": "0f745b37f6e66dcbdf95fd1fd25618b09529a44193fb10cfecafa6cdd5bdf57c",
+        "originalHashAfter": "0f745b37f6e66dcbdf95fd1fd25618b09529a44193fb10cfecafa6cdd5bdf57c",
+        "originalUnchanged": true
+      },
+      "contextBudget": {
+        "maxContextBytes": 524288,
+        "emergencyDiagnosticReserveBytes": 1024,
+        "emergencyDiagnosticGuaranteed": true,
+        "diagnosticReserveBytes": 1024,
+        "estimatedBytes": 17955,
+        "remainingBudgetBytes": 506333,
+        "remainingNormalBudgetBytes": 505309,
+        "remainingDataBudgetBytes": 505309,
+        "remainingEmergencyDiagnosticBytes": 1024,
+        "slotBytes": {
+          "stepResults": 2052,
+          "resolvedArgs": 153,
+          "scanMeta": 119,
+          "deterministicFindings": 748,
+          "inspectSummary": 4870,
+          "inspectCoverage": 303,
+          "datasheetFacts": 3274,
+          "datasheetWarnings": 2,
+          "datasheetCoverage": 5609,
+          "coverageGaps": 780,
+          "degradedReasons": 45
+        }
+      },
+      "agentSummary": {
+        "state": "DEGRADED",
+        "completeness": "PARTIAL_DEGRADED",
+        "scanId": "scan_mxd3w8k5_20f61c3f146e",
+        "deterministicFindingCount": 4,
+        "inspectTruncated": false,
+        "inspectToolCallCount": 3,
+        "degradedReasons": [
+          "step_datasheet: DATASHEET_PARTS_UNMATCHED"
+        ],
+        "coverageGapCodes": [
+          "DATASHEET_PARTS_UNMATCHED"
+        ],
+        "stepStatuses": {
+          "step_scan": "OK",
+          "step_inspect": "OK",
+          "step_datasheet": "OK",
+          "step_report": "DEGRADED"
+        },
+        "datasheetPolicy": {
+          "policyVersion": "phase4.2.1-tiered-v1",
+          "trustModelVersion": "phase4.2.2-trust-boundary-v1",
+          "queried": 5,
+          "matched": 2,
+          "required": 3,
+          "requiredMatched": 2,
+          "requiredUnmatched": 1,
+          "optional": 0,
+          "optionalUnmatched": 0,
+          "notApplicable": 2,
+          "unknown": 0,
+          "blockingUnmatched": 1,
+          "approvedProjectProfiles": 0,
+          "unverifiedProjectProfiles": 0,
+          "invalidProjectProfiles": 0,
+          "requiredCoverageRatio": 0.6667
+        }
+      },
+      "evaluation": {
+        "expectedCount": 4,
+        "actualCount": 4,
+        "tp": 4,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "matchedDetails": [
+          {
+            "defectId": "B-M1",
+            "ruleId": "ELEC-POWER-VOLTAGE-RANGE",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_dcfd4a4fcf"
+          },
+          {
+            "defectId": "B-M2",
+            "ruleId": "DS-STM32-BOOT0-FLOAT",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_97788166ff"
+          },
+          {
+            "defectId": "B-M3",
+            "ruleId": "DFM-UNANNOTATED-DESIGNATOR",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_b677be4aaf"
+          },
+          {
+            "defectId": "B-M4",
+            "ruleId": "PROTO-I2C-MISSING-PULLUP",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_8b1686640c"
+          }
+        ]
+      },
+      "outputHashes": {
+        "agent-stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "agent-stdout.log": "092bc7cbf71703b4da9d4a337f818c0632003a2143090417956f885827dd276d",
+        "eda-snapshot.json": "2af4f61f723daefd62d0a3569a98aac585bbbab640032790f7b8e560a66e91cf",
+        "report.json": "049f9a6c54c15748fb86431711ba9a745e6dc61db92c53301e1778fbb0ba56c6",
+        "scan-record-findings.json": "461b0980d1a83e41a5e6a3c4b5a40597e7122349bdc9e22c52e13289560d1b21",
+        "workflow-audit.jsonl": "60dcd85c2efb1c979f3d69a8162d50ebff02a692b2a1570884e9c2e38c37e6c8"
+      }
+    },
+    "B-02-p422-r3": {
+      "runId": "B-02-p422-r3",
+      "phase": "4.2.2",
+      "caseId": "case-b-mcu",
+      "variantId": "mutant-01",
+      "isMock": false,
+      "command": "npm run agent -- --project \"benchmarks/cases/case-b-mcu/variants/mutant-01\" --task \"执行完整的只读电路安全审查\" --json",
+      "projectPath": "benchmarks/cases/case-b-mcu/variants/mutant-01",
+      "originalExamplePath": "examples/case2-mcu-board",
+      "gitBranch": "feat/v0.7.0-agent-core",
+      "gitCommit": "760bcf37ae7a84550091f67b7c568b3c33aa57f9",
+      "nodeVersion": "v26.14.0",
+      "timing": {
+        "startedAt": "2026-12-07T10:07:10.480Z",
+        "finishedAt": "2026-12-07T10:07:22.337Z",
+        "durationMs": 11857
+      },
+      "exitCode": 1,
+      "integrity": {
+        "inputHashBefore": "1020d9d65bdd6a2f6c71452fb47ede38e5235ac774ea67734c5a970c9254379d",
+        "inputHashAfter": "1020d9d65bdd6a2f6c71452fb47ede38e5235ac774ea67734c5a970c9254379d",
+        "inputUnchanged": true,
+        "originalHashBefore": "0f745b37f6e66dcbdf95fd1fd25618b09529a44193fb10cfecafa6cdd5bdf57c",
+        "originalHashAfter": "0f745b37f6e66dcbdf95fd1fd25618b09529a44193fb10cfecafa6cdd5bdf57c",
+        "originalUnchanged": true
+      },
+      "contextBudget": {
+        "maxContextBytes": 524288,
+        "emergencyDiagnosticReserveBytes": 1024,
+        "emergencyDiagnosticGuaranteed": true,
+        "diagnosticReserveBytes": 1024,
+        "estimatedBytes": 17955,
+        "remainingBudgetBytes": 506333,
+        "remainingNormalBudgetBytes": 505309,
+        "remainingDataBudgetBytes": 505309,
+        "remainingEmergencyDiagnosticBytes": 1024,
+        "slotBytes": {
+          "stepResults": 2052,
+          "resolvedArgs": 153,
+          "scanMeta": 119,
+          "deterministicFindings": 748,
+          "inspectSummary": 4870,
+          "inspectCoverage": 303,
+          "datasheetFacts": 3274,
+          "datasheetWarnings": 2,
+          "datasheetCoverage": 5609,
+          "coverageGaps": 780,
+          "degradedReasons": 45
+        }
+      },
+      "agentSummary": {
+        "state": "DEGRADED",
+        "completeness": "PARTIAL_DEGRADED",
+        "scanId": "scan_mxd3whpz_e0f07936fb36",
+        "deterministicFindingCount": 4,
+        "inspectTruncated": false,
+        "inspectToolCallCount": 3,
+        "degradedReasons": [
+          "step_datasheet: DATASHEET_PARTS_UNMATCHED"
+        ],
+        "coverageGapCodes": [
+          "DATASHEET_PARTS_UNMATCHED"
+        ],
+        "stepStatuses": {
+          "step_scan": "OK",
+          "step_inspect": "OK",
+          "step_datasheet": "OK",
+          "step_report": "DEGRADED"
+        },
+        "datasheetPolicy": {
+          "policyVersion": "phase4.2.1-tiered-v1",
+          "trustModelVersion": "phase4.2.2-trust-boundary-v1",
+          "queried": 5,
+          "matched": 2,
+          "required": 3,
+          "requiredMatched": 2,
+          "requiredUnmatched": 1,
+          "optional": 0,
+          "optionalUnmatched": 0,
+          "notApplicable": 2,
+          "unknown": 0,
+          "blockingUnmatched": 1,
+          "approvedProjectProfiles": 0,
+          "unverifiedProjectProfiles": 0,
+          "invalidProjectProfiles": 0,
+          "requiredCoverageRatio": 0.6667
+        }
+      },
+      "evaluation": {
+        "expectedCount": 4,
+        "actualCount": 4,
+        "tp": 4,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "matchedDetails": [
+          {
+            "defectId": "B-M1",
+            "ruleId": "ELEC-POWER-VOLTAGE-RANGE",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_dcfd4a4fcf"
+          },
+          {
+            "defectId": "B-M2",
+            "ruleId": "DS-STM32-BOOT0-FLOAT",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_97788166ff"
+          },
+          {
+            "defectId": "B-M3",
+            "ruleId": "DFM-UNANNOTATED-DESIGNATOR",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_b677be4aaf"
+          },
+          {
+            "defectId": "B-M4",
+            "ruleId": "PROTO-I2C-MISSING-PULLUP",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_8b1686640c"
+          }
+        ]
+      },
+      "outputHashes": {
+        "agent-stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "agent-stdout.log": "83add1a408485045a52a485b8192e863a4b67ef24953a0da78b116f29c669df1",
+        "eda-snapshot.json": "4d03226486ed30ce15e296ce69d7a0f6a46402b54040d02a0751e9434d67b219",
+        "report.json": "b95f89334641f3f77e40ff68c6ccfe7dd3cadd304f814fc05a3a6c9be3876c8e",
+        "scan-record-findings.json": "461b0980d1a83e41a5e6a3c4b5a40597e7122349bdc9e22c52e13289560d1b21",
+        "workflow-audit.jsonl": "b5f90d143808e379dba49f6deaca409b5985af88495c66ab6b756cb43118aa81"
+      }
+    },
+    "C-01-p422": {
+      "runId": "C-01-p422",
+      "phase": "4.2.2",
+      "caseId": "case-c-555",
+      "variantId": "clean",
+      "isMock": false,
+      "command": "npm run agent -- --project \"benchmarks/cases/case-c-555/variants/clean\" --task \"执行完整的只读电路安全审查\" --json",
+      "projectPath": "benchmarks/cases/case-c-555/variants/clean",
+      "originalExamplePath": "examples/case1-555-charger",
+      "gitBranch": "feat/v0.7.0-agent-core",
+      "gitCommit": "760bcf37ae7a84550091f67b7c568b3c33aa57f9",
+      "nodeVersion": "v26.14.0",
+      "timing": {
+        "startedAt": "2026-12-07T10:07:22.348Z",
+        "finishedAt": "2026-12-07T10:07:30.641Z",
+        "durationMs": 8293
+      },
+      "exitCode": 0,
+      "integrity": {
+        "inputHashBefore": "ac4e5548f0aa9a101a3af204fc6b428c5343420a4a2450ece082a6867b356ace",
+        "inputHashAfter": "ac4e5548f0aa9a101a3af204fc6b428c5343420a4a2450ece082a6867b356ace",
+        "inputUnchanged": true,
+        "originalHashBefore": "833b8322ec6aeb1464f65901aeb82f059a2671a9e56006232afd212f513b28ce",
+        "originalHashAfter": "833b8322ec6aeb1464f65901aeb82f059a2671a9e56006232afd212f513b28ce",
+        "originalUnchanged": true
+      },
+      "contextBudget": {
+        "maxContextBytes": 524288,
+        "emergencyDiagnosticReserveBytes": 1024,
+        "emergencyDiagnosticGuaranteed": true,
+        "diagnosticReserveBytes": 1024,
+        "estimatedBytes": 19716,
+        "remainingBudgetBytes": 504572,
+        "remainingNormalBudgetBytes": 503548,
+        "remainingDataBudgetBytes": 503548,
+        "remainingEmergencyDiagnosticBytes": 1024,
+        "slotBytes": {
+          "stepResults": 1854,
+          "resolvedArgs": 149,
+          "scanMeta": 119,
+          "deterministicFindings": 2,
+          "inspectSummary": 5029,
+          "inspectCoverage": 303,
+          "datasheetFacts": 3215,
+          "datasheetWarnings": 2,
+          "datasheetCoverage": 9043
+        }
+      },
+      "agentSummary": {
+        "state": "SUCCEEDED",
+        "completeness": "COMPLETE",
+        "scanId": "scan_mxd3wo4r_71e455f1a33b",
+        "deterministicFindingCount": 0,
+        "inspectTruncated": false,
+        "inspectToolCallCount": 1,
+        "degradedReasons": [],
+        "coverageGapCodes": [],
+        "stepStatuses": {
+          "step_scan": "OK",
+          "step_inspect": "OK",
+          "step_datasheet": "OK",
+          "step_report": "OK"
+        },
+        "datasheetPolicy": {
+          "policyVersion": "phase4.2.1-tiered-v1",
+          "trustModelVersion": "phase4.2.2-trust-boundary-v1",
+          "queried": 8,
+          "matched": 2,
+          "required": 2,
+          "requiredMatched": 2,
+          "requiredUnmatched": 0,
+          "optional": 2,
+          "optionalUnmatched": 2,
+          "notApplicable": 4,
+          "unknown": 0,
+          "blockingUnmatched": 0,
+          "approvedProjectProfiles": 0,
+          "unverifiedProjectProfiles": 0,
+          "invalidProjectProfiles": 0,
+          "requiredCoverageRatio": 1
+        }
+      },
+      "evaluation": {
+        "expectedCount": 0,
+        "actualCount": 0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "precision": "N/A",
+        "recall": "N/A",
+        "f1": "N/A",
+        "matchedDetails": []
+      },
+      "outputHashes": {
+        "agent-stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "agent-stdout.log": "55037cd21046443993596406b9cf2f03b7766c87a8d6eec27ebf42a128d65789",
+        "eda-snapshot.json": "9f7d794ed11da7f553f54bf7efe44badafedd39fade27414fc2d590b3772064f",
+        "report.json": "ace7f6d882814b8b68aa1237b014c2cf0cd1c93e98a7562c9db250a5dd4cbfa5",
+        "scan-record-findings.json": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "workflow-audit.jsonl": "01b96c5087ff6d2955efcbd23d275be779f0ebf29ffde537519414010df8b5d3"
+      }
+    },
+    "C-02-p422": {
+      "runId": "C-02-p422",
+      "phase": "4.2.2",
+      "caseId": "case-c-555",
+      "variantId": "mutant-01",
+      "isMock": false,
+      "command": "npm run agent -- --project \"benchmarks/cases/case-c-555/variants/mutant-01\" --task \"执行完整的只读电路安全审查\" --json",
+      "projectPath": "benchmarks/cases/case-c-555/variants/mutant-01",
+      "originalExamplePath": "examples/case1-555-charger",
+      "gitBranch": "feat/v0.7.0-agent-core",
+      "gitCommit": "760bcf37ae7a84550091f67b7c568b3c33aa57f9",
+      "nodeVersion": "v26.14.0",
+      "timing": {
+        "startedAt": "2026-12-07T10:07:30.651Z",
+        "finishedAt": "2026-12-07T10:07:39.390Z",
+        "durationMs": 8739
+      },
+      "exitCode": 0,
+      "integrity": {
+        "inputHashBefore": "c164878eb7041365d6bdf38c49425bc47e79d84bff789e05c867779d5108d365",
+        "inputHashAfter": "c164878eb7041365d6bdf38c49425bc47e79d84bff789e05c867779d5108d365",
+        "inputUnchanged": true,
+        "originalHashBefore": "833b8322ec6aeb1464f65901aeb82f059a2671a9e56006232afd212f513b28ce",
+        "originalHashAfter": "833b8322ec6aeb1464f65901aeb82f059a2671a9e56006232afd212f513b28ce",
+        "originalUnchanged": true
+      },
+      "contextBudget": {
+        "maxContextBytes": 524288,
+        "emergencyDiagnosticReserveBytes": 1024,
+        "emergencyDiagnosticGuaranteed": true,
+        "diagnosticReserveBytes": 1024,
+        "estimatedBytes": 19020,
+        "remainingBudgetBytes": 505268,
+        "remainingNormalBudgetBytes": 504244,
+        "remainingDataBudgetBytes": 504244,
+        "remainingEmergencyDiagnosticBytes": 1024,
+        "slotBytes": {
+          "stepResults": 1858,
+          "resolvedArgs": 153,
+          "scanMeta": 119,
+          "deterministicFindings": 731,
+          "inspectSummary": 4605,
+          "inspectCoverage": 303,
+          "datasheetFacts": 3215,
+          "datasheetWarnings": 2,
+          "datasheetCoverage": 8034
+        }
+      },
+      "agentSummary": {
+        "state": "SUCCEEDED",
+        "completeness": "COMPLETE",
+        "scanId": "scan_mxd3wuvn_83c8ff5b7900",
+        "deterministicFindingCount": 4,
+        "inspectTruncated": false,
+        "inspectToolCallCount": 1,
+        "degradedReasons": [],
+        "coverageGapCodes": [],
+        "stepStatuses": {
+          "step_scan": "OK",
+          "step_inspect": "OK",
+          "step_datasheet": "OK",
+          "step_report": "OK"
+        },
+        "datasheetPolicy": {
+          "policyVersion": "phase4.2.1-tiered-v1",
+          "trustModelVersion": "phase4.2.2-trust-boundary-v1",
+          "queried": 7,
+          "matched": 2,
+          "required": 2,
+          "requiredMatched": 2,
+          "requiredUnmatched": 0,
+          "optional": 2,
+          "optionalUnmatched": 2,
+          "notApplicable": 3,
+          "unknown": 0,
+          "blockingUnmatched": 0,
+          "approvedProjectProfiles": 0,
+          "unverifiedProjectProfiles": 0,
+          "invalidProjectProfiles": 0,
+          "requiredCoverageRatio": 1
+        }
+      },
+      "evaluation": {
+        "expectedCount": 4,
+        "actualCount": 4,
+        "tp": 4,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1,
+        "matchedDetails": [
+          {
+            "defectId": "C-M1",
+            "ruleId": "ELEC-POWER-VOLTAGE-RANGE",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_32f8106120"
+          },
+          {
+            "defectId": "C-M2",
+            "ruleId": "DS-NE555-RESET-FLOAT",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_18efd2cd62"
+          },
+          {
+            "defectId": "C-M3",
+            "ruleId": "ELEC-IC-UNCONNECTED-POWER",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_a21a96ae7f"
+          },
+          {
+            "defectId": "C-M4",
+            "ruleId": "ELEC-LED-CURRENT-LIMIT",
+            "matched": true,
+            "evidencePresent": true,
+            "actualFindingId": "fnd_9c4a377d67"
+          }
+        ]
+      },
+      "outputHashes": {
+        "agent-stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "agent-stdout.log": "b74f2ae9b243d7156651bc67bbe93ae301217ce2e15ff5e4fff3cffd6410719f",
+        "eda-snapshot.json": "00c57bc74e6d2992da28a257f56353602ade21fae4b429360d428a7eae14797c",
+        "report.json": "8afc79f6063983cb3704a11ecbcf8226ae6df42000211c07a3c5f205bfdea07b",
+        "scan-record-findings.json": "9099b59f9722afe362ab1e0ff1c234a6ddbfb58973f818a548daa3bbfbca12b6",
+        "workflow-audit.jsonl": "7de9a8b96873eafa3581e19a76675851a1a0cb6e0fc0280bd32516fd9b148059"
+      }
+    },
+    "X-01b-p422": {
+      "runId": "X-01b-p422",
+      "phase": "4.2.2",
+      "caseId": "case-a-buck",
+      "variantId": "x01-missing-datasheet",
+      "isMock": false,
+      "command": "npm run agent -- --project \"benchmarks/cases/case-a-buck/variants/x01-missing-datasheet\" --task \"执行完整的只读电路安全审查\" --json",
+      "projectPath": "benchmarks/cases/case-a-buck/variants/x01-missing-datasheet",
+      "originalExamplePath": "examples/case3-buck-power",
+      "gitBranch": "feat/v0.7.0-agent-core",
+      "gitCommit": "760bcf37ae7a84550091f67b7c568b3c33aa57f9",
+      "nodeVersion": "v26.14.0",
+      "timing": {
+        "startedAt": "2026-12-07T10:07:39.405Z",
+        "finishedAt": "2026-12-07T10:07:47.733Z",
+        "durationMs": 8328
+      },
+      "exitCode": 1,
+      "integrity": {
+        "inputHashBefore": "a01eaf352c63aa4334ea2d2b17c106bbe550bbca7f0f46ad714c573cc4dd5f8a",
+        "inputHashAfter": "a01eaf352c63aa4334ea2d2b17c106bbe550bbca7f0f46ad714c573cc4dd5f8a",
+        "inputUnchanged": true,
+        "originalHashBefore": "a99cb9a39db62800ed2f26661ecb5c3aad709787d6e19b4a74df6862fc6ec19d",
+        "originalHashAfter": "a99cb9a39db62800ed2f26661ecb5c3aad709787d6e19b4a74df6862fc6ec19d",
+        "originalUnchanged": true
+      },
+      "contextBudget": {
+        "maxContextBytes": 524288,
+        "emergencyDiagnosticReserveBytes": 1024,
+        "emergencyDiagnosticGuaranteed": true,
+        "diagnosticReserveBytes": 1024,
+        "estimatedBytes": 11615,
+        "remainingBudgetBytes": 512673,
+        "remainingNormalBudgetBytes": 511649,
+        "remainingDataBudgetBytes": 511649,
+        "remainingEmergencyDiagnosticBytes": 1024,
+        "slotBytes": {
+          "stepResults": 2086,
+          "resolvedArgs": 165,
+          "scanMeta": 119,
+          "deterministicFindings": 2,
+          "inspectSummary": 2720,
+          "inspectCoverage": 303,
+          "datasheetFacts": 2,
+          "datasheetWarnings": 2,
+          "datasheetCoverage": 4959,
+          "coverageGaps": 1174,
+          "degradedReasons": 83
+        }
+      },
+      "agentSummary": {
+        "state": "DEGRADED",
+        "completeness": "PARTIAL_DEGRADED",
+        "scanId": "scan_mxd3x1bo_bd8d86648e5b",
+        "deterministicFindingCount": 0,
+        "inspectTruncated": false,
+        "inspectToolCallCount": 1,
+        "degradedReasons": [
+          "step_datasheet: DATASHEET_NOT_FOUND",
+          "step_datasheet: DATASHEET_PARTS_UNMATCHED"
+        ],
+        "coverageGapCodes": [
+          "DATASHEET_NOT_FOUND",
+          "DATASHEET_PARTS_UNMATCHED"
+        ],
+        "stepStatuses": {
+          "step_scan": "OK",
+          "step_inspect": "OK",
+          "step_datasheet": "OK",
+          "step_report": "DEGRADED"
+        },
+        "datasheetPolicy": {
+          "policyVersion": "phase4.2.1-tiered-v1",
+          "trustModelVersion": "phase4.2.2-trust-boundary-v1",
+          "queried": 4,
+          "matched": 0,
+          "required": 1,
+          "requiredMatched": 0,
+          "requiredUnmatched": 1,
+          "optional": 0,
+          "optionalUnmatched": 0,
+          "notApplicable": 3,
+          "unknown": 0,
+          "blockingUnmatched": 1,
+          "approvedProjectProfiles": 0,
+          "unverifiedProjectProfiles": 0,
+          "invalidProjectProfiles": 0,
+          "requiredCoverageRatio": 0
+        }
+      },
+      "evaluation": null,
+      "outputHashes": {
+        "agent-stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "agent-stdout.log": "97e64b2f6328d71b589f097f8508dbf01b370f32ea8f6195da9c47bc68a7d750",
+        "eda-snapshot.json": "dcd010163b0c1afe968eff4e3cb88b207d3aecf973decbe97167a25b003838af",
+        "report.json": "af9e1de23f25477af630e2f28e8453cacbcd23ff769bcc4279a983e55925942e",
+        "scan-record-findings.json": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "workflow-audit.jsonl": "b75e56317304225996029d6d480ef81139b2fa6519e3caa60dff67a77ebdbc89"
+      }
+    }
+  }
+}

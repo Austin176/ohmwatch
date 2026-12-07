@@ -1,0 +1,315 @@
+{
+  "generatedAt": "2026-12-07T13:04:13.336Z",
+  "phase": "4.2.3.2",
+  "gitBranch": "feat/v0.7.0-agent-core",
+  "gitCommit": "760bcf37ae7a84550091f67b7c568b3c33aa57f9",
+  "nodeVersion": "v26.14.0",
+  "groundTruthSummary": {
+    "totalExpected": 11,
+    "totalTp": 11,
+    "totalFp": 0,
+    "totalFn": 0
+  },
+  "runs": {
+    "A-01-p4232": {
+      "runId": "A-01-p4232",
+      "phase": "4.2.3.2",
+      "caseId": "case-a-buck",
+      "variantId": "clean",
+      "isMock": false,
+      "nodeVersion": "v26.14.0",
+      "timing": {
+        "startedAt": "2026-12-07T13:03:15.228Z",
+        "finishedAt": "2026-12-07T13:03:23.687Z",
+        "durationMs": 8458
+      },
+      "exitCode": 0,
+      "integrity": {
+        "inputHashBefore": "90fed785b8049a8d0526c71e43e05157682c2b67145569a2221cccfb62a537a0",
+        "inputHashAfter": "90fed785b8049a8d0526c71e43e05157682c2b67145569a2221cccfb62a537a0",
+        "inputUnchanged": true,
+        "originalHashBefore": "a99cb9a39db62800ed2f26661ecb5c3aad709787d6e19b4a74df6862fc6ec19d",
+        "originalHashAfter": "a99cb9a39db62800ed2f26661ecb5c3aad709787d6e19b4a74df6862fc6ec19d",
+        "originalUnchanged": true
+      },
+      "auditChain": {
+        "ok": true,
+        "count": 18
+      },
+      "contextBudget": {
+        "estimatedBytes": 11542,
+        "maxContextBytes": 524288
+      },
+      "agentSummary": {
+        "state": "SUCCEEDED",
+        "completeness": "COMPLETE",
+        "deterministicFindingCount": 0,
+        "inspectTruncated": false,
+        "inspectToolCallCount": 1,
+        "llmCallCount": 0,
+        "fixPlanCallCount": 0,
+        "blockingUnmatched": 0,
+        "requiredMatched": 1,
+        "requiredTotal": 1
+      },
+      "evaluation": {
+        "expectedCount": 0,
+        "actualCount": 0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 0
+      },
+      "reportSha256": "c201b9cfcd5177127109f0868f1ba50a9013a6087c5a2873a6cf2d3a9d17eabf"
+    },
+    "A-02-p4232": {
+      "runId": "A-02-p4232",
+      "phase": "4.2.3.2",
+      "caseId": "case-a-buck",
+      "variantId": "mutant-01",
+      "isMock": false,
+      "nodeVersion": "v26.14.0",
+      "timing": {
+        "startedAt": "2026-12-07T13:03:23.700Z",
+        "finishedAt": "2026-12-07T13:03:32.359Z",
+        "durationMs": 8659
+      },
+      "exitCode": 0,
+      "integrity": {
+        "inputHashBefore": "fb573015045f4e7954d42c273cccd9166be1d67e30c523804ee704681fbf12aa",
+        "inputHashAfter": "fb573015045f4e7954d42c273cccd9166be1d67e30c523804ee704681fbf12aa",
+        "inputUnchanged": true,
+        "originalHashBefore": "a99cb9a39db62800ed2f26661ecb5c3aad709787d6e19b4a74df6862fc6ec19d",
+        "originalHashAfter": "a99cb9a39db62800ed2f26661ecb5c3aad709787d6e19b4a74df6862fc6ec19d",
+        "originalUnchanged": true
+      },
+      "auditChain": {
+        "ok": true,
+        "count": 18
+      },
+      "contextBudget": {
+        "estimatedBytes": 12100,
+        "maxContextBytes": 524288
+      },
+      "agentSummary": {
+        "state": "SUCCEEDED",
+        "completeness": "COMPLETE",
+        "deterministicFindingCount": 3,
+        "inspectTruncated": false,
+        "inspectToolCallCount": 1,
+        "llmCallCount": 0,
+        "fixPlanCallCount": 0,
+        "blockingUnmatched": 0,
+        "requiredMatched": 1,
+        "requiredTotal": 1
+      },
+      "evaluation": {
+        "expectedCount": 3,
+        "actualCount": 3,
+        "tp": 3,
+        "fp": 0,
+        "fn": 0
+      },
+      "reportSha256": "81baf802998deda78e43245ea0df3d9e8454db9c0e203815b1a61166be20f69f"
+    },
+    "B-01-p4232": {
+      "runId": "B-01-p4232",
+      "phase": "4.2.3.2",
+      "caseId": "case-b-mcu",
+      "variantId": "clean",
+      "isMock": false,
+      "nodeVersion": "v26.14.0",
+      "timing": {
+        "startedAt": "2026-12-07T13:03:32.370Z",
+        "finishedAt": "2026-12-07T13:03:44.175Z",
+        "durationMs": 11805
+      },
+      "exitCode": 1,
+      "integrity": {
+        "inputHashBefore": "7295b67647d5755ab862c10d4783056b0ebfbea2f96418328eefada703942466",
+        "inputHashAfter": "7295b67647d5755ab862c10d4783056b0ebfbea2f96418328eefada703942466",
+        "inputUnchanged": true,
+        "originalHashBefore": "0f745b37f6e66dcbdf95fd1fd25618b09529a44193fb10cfecafa6cdd5bdf57c",
+        "originalHashAfter": "0f745b37f6e66dcbdf95fd1fd25618b09529a44193fb10cfecafa6cdd5bdf57c",
+        "originalUnchanged": true
+      },
+      "auditChain": {
+        "ok": true,
+        "count": 20
+      },
+      "contextBudget": {
+        "estimatedBytes": 18539,
+        "maxContextBytes": 524288
+      },
+      "agentSummary": {
+        "state": "DEGRADED",
+        "completeness": "PARTIAL_DEGRADED",
+        "deterministicFindingCount": 0,
+        "inspectTruncated": false,
+        "inspectToolCallCount": 3,
+        "llmCallCount": 0,
+        "fixPlanCallCount": 0,
+        "blockingUnmatched": 1,
+        "requiredMatched": 2,
+        "requiredTotal": 3
+      },
+      "evaluation": {
+        "expectedCount": 0,
+        "actualCount": 0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 0
+      },
+      "reportSha256": "289d470aa73fbad9ca54481b9ce3dd8889078a70b7cbb83099d16db6dca03339"
+    },
+    "B-02-p4232": {
+      "runId": "B-02-p4232",
+      "phase": "4.2.3.2",
+      "caseId": "case-b-mcu",
+      "variantId": "mutant-01",
+      "isMock": false,
+      "nodeVersion": "v26.14.0",
+      "timing": {
+        "startedAt": "2026-12-07T13:03:44.189Z",
+        "finishedAt": "2026-12-07T13:03:55.980Z",
+        "durationMs": 11791
+      },
+      "exitCode": 1,
+      "integrity": {
+        "inputHashBefore": "1020d9d65bdd6a2f6c71452fb47ede38e5235ac774ea67734c5a970c9254379d",
+        "inputHashAfter": "1020d9d65bdd6a2f6c71452fb47ede38e5235ac774ea67734c5a970c9254379d",
+        "inputUnchanged": true,
+        "originalHashBefore": "0f745b37f6e66dcbdf95fd1fd25618b09529a44193fb10cfecafa6cdd5bdf57c",
+        "originalHashAfter": "0f745b37f6e66dcbdf95fd1fd25618b09529a44193fb10cfecafa6cdd5bdf57c",
+        "originalUnchanged": true
+      },
+      "auditChain": {
+        "ok": true,
+        "count": 20
+      },
+      "contextBudget": {
+        "estimatedBytes": 17955,
+        "maxContextBytes": 524288
+      },
+      "agentSummary": {
+        "state": "DEGRADED",
+        "completeness": "PARTIAL_DEGRADED",
+        "deterministicFindingCount": 4,
+        "inspectTruncated": false,
+        "inspectToolCallCount": 3,
+        "llmCallCount": 0,
+        "fixPlanCallCount": 0,
+        "blockingUnmatched": 1,
+        "requiredMatched": 2,
+        "requiredTotal": 3
+      },
+      "evaluation": {
+        "expectedCount": 4,
+        "actualCount": 4,
+        "tp": 4,
+        "fp": 0,
+        "fn": 0
+      },
+      "reportSha256": "0a79afcadf746a33d327f5797d39db795486d0c6769cd15a8b40976dbfc72a87"
+    },
+    "C-01-p4232": {
+      "runId": "C-01-p4232",
+      "phase": "4.2.3.2",
+      "caseId": "case-c-555",
+      "variantId": "clean",
+      "isMock": false,
+      "nodeVersion": "v26.14.0",
+      "timing": {
+        "startedAt": "2026-12-07T13:03:55.994Z",
+        "finishedAt": "2026-12-07T13:04:04.488Z",
+        "durationMs": 8494
+      },
+      "exitCode": 0,
+      "integrity": {
+        "inputHashBefore": "ac4e5548f0aa9a101a3af204fc6b428c5343420a4a2450ece082a6867b356ace",
+        "inputHashAfter": "ac4e5548f0aa9a101a3af204fc6b428c5343420a4a2450ece082a6867b356ace",
+        "inputUnchanged": true,
+        "originalHashBefore": "833b8322ec6aeb1464f65901aeb82f059a2671a9e56006232afd212f513b28ce",
+        "originalHashAfter": "833b8322ec6aeb1464f65901aeb82f059a2671a9e56006232afd212f513b28ce",
+        "originalUnchanged": true
+      },
+      "auditChain": {
+        "ok": true,
+        "count": 18
+      },
+      "contextBudget": {
+        "estimatedBytes": 19716,
+        "maxContextBytes": 524288
+      },
+      "agentSummary": {
+        "state": "SUCCEEDED",
+        "completeness": "COMPLETE",
+        "deterministicFindingCount": 0,
+        "inspectTruncated": false,
+        "inspectToolCallCount": 1,
+        "llmCallCount": 0,
+        "fixPlanCallCount": 0,
+        "blockingUnmatched": 0,
+        "requiredMatched": 2,
+        "requiredTotal": 2
+      },
+      "evaluation": {
+        "expectedCount": 0,
+        "actualCount": 0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 0
+      },
+      "reportSha256": "9a07d012ebea10c7d0461cfa5138cc0f9005acbe89062004faa6b03b27e1f1fd"
+    },
+    "C-02-p4232": {
+      "runId": "C-02-p4232",
+      "phase": "4.2.3.2",
+      "caseId": "case-c-555",
+      "variantId": "mutant-01",
+      "isMock": false,
+      "nodeVersion": "v26.14.0",
+      "timing": {
+        "startedAt": "2026-12-07T13:04:04.503Z",
+        "finishedAt": "2026-12-07T13:04:13.324Z",
+        "durationMs": 8821
+      },
+      "exitCode": 0,
+      "integrity": {
+        "inputHashBefore": "c164878eb7041365d6bdf38c49425bc47e79d84bff789e05c867779d5108d365",
+        "inputHashAfter": "c164878eb7041365d6bdf38c49425bc47e79d84bff789e05c867779d5108d365",
+        "inputUnchanged": true,
+        "originalHashBefore": "833b8322ec6aeb1464f65901aeb82f059a2671a9e56006232afd212f513b28ce",
+        "originalHashAfter": "833b8322ec6aeb1464f65901aeb82f059a2671a9e56006232afd212f513b28ce",
+        "originalUnchanged": true
+      },
+      "auditChain": {
+        "ok": true,
+        "count": 18
+      },
+      "contextBudget": {
+        "estimatedBytes": 19020,
+        "maxContextBytes": 524288
+      },
+      "agentSummary": {
+        "state": "SUCCEEDED",
+        "completeness": "COMPLETE",
+        "deterministicFindingCount": 4,
+        "inspectTruncated": false,
+        "inspectToolCallCount": 1,
+        "llmCallCount": 0,
+        "fixPlanCallCount": 0,
+        "blockingUnmatched": 0,
+        "requiredMatched": 2,
+        "requiredTotal": 2
+      },
+      "evaluation": {
+        "expectedCount": 4,
+        "actualCount": 4,
+        "tp": 4,
+        "fp": 0,
+        "fn": 0
+      },
+      "reportSha256": "9b900488346c74627d03a01e308af00d27940e58309fe1a99d9f8ff8fcd12ae4"
+    }
+  }
+}

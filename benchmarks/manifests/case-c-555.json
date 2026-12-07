@@ -1,0 +1,32 @@
+{
+  "caseId": "case-c-555",
+  "title": "Case C (Temporary) — Type-C + TP4056 + NE555 Charger Board",
+  "boardClass": "charger-timer-temporary",
+  "finalBenchmarkCaveat": "Temporary Case C only. Independent Motor/Actuator Driver Board is MISSING from the current workspace and MUST NOT be substituted by this 555 board or Case A.",
+  "eda": {
+    "product": "嘉立创EDA(专业版) / EasyEDA Pro",
+    "version": "4.1.126 (4.1.126.e878aa07)",
+    "projectFormat": ".eprj3 / .esch2 / .epcb2",
+    "adapter": "OhmWatch v0.6.1 (lcedaCollector jlceda_netlist_v2 + eprj3Loader)"
+  },
+  "sourceExamplePath": "examples/case1-555-charger",
+  "sourceSha256": "833b8322ec6aeb1464f65901aeb82f059a2671a9e56006232afd212f513b28ce",
+  "variants": [
+    {
+      "variantId": "clean",
+      "path": "cases/case-c-555/variants/clean",
+      "sha256": "ac4e5548f0aa9a101a3af204fc6b428c5343420a4a2450ece082a6867b356ace",
+      "runId": "C-01"
+    },
+    {
+      "variantId": "mutant-01",
+      "path": "cases/case-c-555/variants/mutant-01",
+      "sha256": "c164878eb7041365d6bdf38c49425bc47e79d84bff789e05c867779d5108d365",
+      "runId": "C-02"
+    }
+  ],
+  "groundTruthRefs": {
+    "clean": "cases/case-c-555/ground-truth/clean.json",
+    "mutant-01": "cases/case-c-555/ground-truth/mutant-01.json"
+  }
+}
