@@ -8,9 +8,15 @@ import { resolveEprj3Target } from '../collector/eprj3Loader.ts';
 import { collectProjectSnapshot, type ProjectComponent, type ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import {
   BUILTIN_DATASHEET_PROFILES,
-  loadProjectDatasheetProfilesWithWarnings,
+  classifyComponentDatasheetCoverage,
+  DATASHEET_COVERAGE_POLICY_VERSION,
+  DATASHEET_TRUST_MODEL_VERSION,
+  loadProjectDatasheetProfilesWithTrust,
   matchDatasheetProfile,
+  type ComponentDatasheetCoveragePolicy,
   type DatasheetConstraintProfile,
+  type DatasheetProfileTrustLevel,
+  type EvaluatedDatasheetProfile,
 } from '../datasheet/specs.ts';
 import { deduplicateSemanticFindings } from '../evidence/deduplicator.ts';
 import { MAX_FINDINGS_PER_RESPONSE } from '../evidence/schema.ts';
@@ -207,6 +213,9 @@ export interface DatasheetFact {
   partNumber: string;
   profileId: string;
   source: 'builtin_profile' | 'project_datasheet_json';
+  trustLevel: DatasheetProfileTrustLevel;
+  profileSha256?: string;
+  approvalId?: string;
   section: string;
   sections: string[];
   totalSectionCount: number;
@@ -939,6 +948,22 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
           type: 'number',
           description: `Optional maximum nets to return (1..${MAX_INSPECT_NETS}).`,
         },
+        componentUniqueId: {
+          type: 'string',
+          description: 'Optional component uniqueId to paginate pins for a single component.',
+        },
+        componentDesignator: {
+          type: 'string',
+          description: 'Optional component designator to paginate pins for a single component.',
+        },
+        pinOffset: {
+          type: 'number',
+          description: 'Optional zero-based pin pagination offset (>= 0).',
+        },
+        pinLimit: {
+          type: 'number',
+          description: `Optional maximum pins per page (1..${MAX_INSPECT_PINS_PER_COMPONENT}; larger positive integers are clamped).`,
+        },
       },
       required: ['scanId'],
       additionalProperties: false,
@@ -962,28 +987,84 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
       const scan = ctx.store.getScan(scanId);
       if (!scan) throw new Error(`Scan not found: ${scanId}`);
 
-      assertAuthorizedScanAccess(scan, ctx, expectedProjectId);
+      const { trustedProjectDir: inspectTrustedDir } = assertAuthorizedScanAccess(scan, ctx, expectedProjectId);
 
       const rawMaxComponents = args.maxComponents as number | undefined;
       const rawMaxNets = args.maxNets as number | undefined;
+      const rawPinOffset = args.pinOffset as number | undefined;
+      const rawPinLimit = args.pinLimit as number | undefined;
+      const targetUid = typeof args.componentUniqueId === 'string' ? args.componentUniqueId.trim() : '';
+      const targetDes = typeof args.componentDesignator === 'string' ? args.componentDesignator.trim() : '';
+
       if (rawMaxComponents !== undefined && (!Number.isInteger(rawMaxComponents) || rawMaxComponents < 1)) {
         throw new Error('Invalid argument "maxComponents": must be a positive integer.');
       }
       if (rawMaxNets !== undefined && (!Number.isInteger(rawMaxNets) || rawMaxNets < 1)) {
         throw new Error('Invalid argument "maxNets": must be a positive integer.');
       }
+      if (rawPinOffset !== undefined && (!Number.isInteger(rawPinOffset) || rawPinOffset < 0)) {
+        throw new Error('Invalid argument "pinOffset": must be a non-negative integer.');
+      }
+      if (rawPinLimit !== undefined && (!Number.isInteger(rawPinLimit) || rawPinLimit < 1)) {
+        throw new Error('Invalid argument "pinLimit": must be a positive integer.');
+      }
 
       const maxComponents = Math.min(rawMaxComponents ?? MAX_INSPECT_COMPONENTS, MAX_INSPECT_COMPONENTS);
       const maxNets = Math.min(rawMaxNets ?? MAX_INSPECT_NETS, MAX_INSPECT_NETS);
+      const pinOffset = rawPinOffset ?? 0;
+      const pinLimit = Math.min(rawPinLimit ?? MAX_INSPECT_PINS_PER_COMPONENT, MAX_INSPECT_PINS_PER_COMPONENT);
 
       const totalComponentCount = scan.snapshot.components.length;
       const totalNetCount = scan.snapshot.nets.length;
 
+      let selectedComponents: ProjectComponent[];
+      const isSingleComponentPinQuery = Boolean(targetUid || targetDes);
+      if (isSingleComponentPinQuery) {
+        const matched = scan.snapshot.components.filter((c) => {
+          const uidOk = !targetUid || c.uniqueId === targetUid;
+          const desOk = !targetDes || c.designator === targetDes;
+          return uidOk && desOk;
+        });
+        if (matched.length === 0) {
+          throw new Error(
+            `Invalid argument: targeted component (uniqueId="${targetUid}", designator="${targetDes}") not found in scan "${scanId}".`,
+          );
+        }
+        if (matched.length > 1 && !targetUid) {
+          throw new Error(
+            `Invalid argument: ambiguous componentDesignator "${targetDes}" matched ${matched.length} components; specify componentUniqueId.`,
+          );
+        }
+        const single = matched[0];
+        if ((single.pins.length > 0 && pinOffset >= single.pins.length) || (single.pins.length === 0 && pinOffset > 0)) {
+          throw new Error(
+            `Invalid argument "pinOffset": offset ${pinOffset} is out of bounds for component "${single.designator}" (totalPinCount=${single.pins.length}).`,
+          );
+        }
+        selectedComponents = [single];
+      } else {
+        selectedComponents = scan.snapshot.components.slice(0, maxComponents);
+        if (
+          pinOffset > 0 &&
+          selectedComponents.every((c) => (c.pins.length > 0 ? pinOffset >= c.pins.length : pinOffset > 0))
+        ) {
+          throw new Error(
+            `Invalid argument "pinOffset": offset ${pinOffset} exceeds pin count of all selected components.`,
+          );
+        }
+      }
+
       let componentPinsTruncatedCount = 0;
-      const components = scan.snapshot.components.slice(0, maxComponents).map((c) => {
-        const pinsTruncated = c.pins.length > MAX_INSPECT_PINS_PER_COMPONENT;
+      const components = selectedComponents.map((c) => {
+        const totalPinCount = c.pins.length;
+        const slicedPins = c.pins.slice(pinOffset, pinOffset + pinLimit);
+        const returnedPinCount = slicedPins.length;
+        const hasMorePins = pinOffset + returnedPinCount < totalPinCount;
+        const nextPinOffset = hasMorePins ? pinOffset + returnedPinCount : null;
+        const pinsTruncated = pinOffset > 0 || hasMorePins;
         if (pinsTruncated) componentPinsTruncatedCount++;
         return {
+          uniqueId: c.uniqueId,
           designator: c.designator,
           partNumber: c.partNumber,
           displayName: c.displayName,
@@ -992,34 +1073,44 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
           ...(c.value ? { value: c.value } : {}),
           ...(c.supplyVoltage ? { supplyVoltage: c.supplyVoltage } : {}),
           ...(c.ratedVoltage ? { ratedVoltage: c.ratedVoltage } : {}),
-          pinCount: c.pins.length,
+          pinCount: totalPinCount,
+          totalPinCount,
+          pinOffset,
+          pinLimit,
+          returnedPinCount,
+          hasMorePins,
+          nextPinOffset,
           pinsTruncated,
-          pins: c.pins
-            .slice(0, MAX_INSPECT_PINS_PER_COMPONENT)
-            .map((p) => `${p.name}(#${p.number})->${p.net || 'OPEN'}`),
+          pins: slicedPins.map((p) => `${p.name}(#${p.number})->${p.net || 'OPEN'}`),
         };
       });
 
       let netConnectionsTruncatedCount = 0;
-      const nets = scan.snapshot.nets.slice(0, maxNets).map((n) => {
-        const connectionsTruncated = n.pins.length > MAX_INSPECT_CONNECTIONS_PER_NET;
-        if (connectionsTruncated) netConnectionsTruncatedCount++;
-        return {
-          name: n.name,
-          pinCount: n.pins.length,
-          connectionsTruncated,
-          connections: n.pins
-            .slice(0, MAX_INSPECT_CONNECTIONS_PER_NET)
-            .map((p) => `${p.designator}.${p.pinName}(#${p.pinNumber})`),
-        };
-      });
+      const nets = isSingleComponentPinQuery
+        ? []
+        : scan.snapshot.nets.slice(0, maxNets).map((n) => {
+            const connectionsTruncated = n.pins.length > MAX_INSPECT_CONNECTIONS_PER_NET;
+            if (connectionsTruncated) netConnectionsTruncatedCount++;
+            return {
+              name: n.name,
+              pinCount: n.pins.length,
+              connectionsTruncated,
+              connections: n.pins
+                .slice(0, MAX_INSPECT_CONNECTIONS_PER_NET)
+                .map((p) => `${p.designator}.${p.pinName}(#${p.pinNumber})`),
+            };
+          });
 
-      // Pure in-memory bounded coverage computation from persisted snapshot (no rescan, no disk reads)
-      const { coverage: rawCoverage } = runDeterministicAuditWithCoverage(scan.snapshot);
+      // Pure in-memory bounded coverage computation from persisted snapshot (no rescan, no arbitrary disk reads)
+      const { coverage: rawCoverage } = runDeterministicAuditWithCoverage(scan.snapshot, {
+        projectRootDir: inspectTrustedDir,
+        store: ctx.store,
+        allowedRoots: ctx.allowedRoots,
+      });
       const coverage = boundAuditCoverage(rawCoverage, MAX_INSPECT_COVERAGE_ITEMS);
 
-      const componentsTruncated = totalComponentCount > components.length;
-      const netsTruncated = totalNetCount > nets.length;
+      const componentsTruncated = isSingleComponentPinQuery ? false : totalComponentCount > components.length;
+      const netsTruncated = isSingleComponentPinQuery ? false : totalNetCount > nets.length;
       const truncated =
         componentsTruncated ||
         netsTruncated ||
@@ -1037,6 +1128,20 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
           totalNetCount,
           returnedComponentCount: components.length,
           returnedNetCount: nets.length,
+          ...(isSingleComponentPinQuery
+            ? {
+                pinPagination: {
+                  componentUniqueId: components[0].uniqueId,
+                  componentDesignator: components[0].designator,
+                  totalPinCount: components[0].totalPinCount,
+                  pinOffset: components[0].pinOffset,
+                  pinLimit: components[0].pinLimit,
+                  returnedPinCount: components[0].returnedPinCount,
+                  hasMorePins: components[0].hasMorePins,
+                  nextPinOffset: components[0].nextPinOffset,
+                },
+              }
+            : {}),
           truncated,
           truncationDetails: {
             componentsTruncated,
@@ -1056,6 +1161,14 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
           projectId: scan.projectId,
           totalComponentCount,
           totalNetCount,
+          ...(isSingleComponentPinQuery
+            ? {
+                pinPaginationComponent: components[0].designator,
+                pinOffset,
+                pinLimit,
+                returnedPinCount: components[0].returnedPinCount,
+              }
+            : {}),
           truncated,
         },
       };
@@ -1120,17 +1233,19 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
       const maxFacts = Math.min(rawMaxFacts ?? MAX_DATASHEET_FACTS, MAX_DATASHEET_FACTS);
       const maxWarnings = Math.min(rawMaxWarnings ?? MAX_DATASHEET_WARNINGS, MAX_DATASHEET_WARNINGS);
 
-      const taggedProfiles: Array<{
-        profile: DatasheetConstraintProfile;
-        source: 'builtin_profile' | 'project_datasheet_json';
-      }> = [];
+      let evaluatedProfiles: EvaluatedDatasheetProfile[] = [];
       const allWarnings: string[] = [];
       let scan: ScanRecord | null = null;
+      let trustedProjectDir: string | undefined;
+      let approvedProjectProfileCount = 0;
+      let unverifiedProjectProfileCount = 0;
+      let invalidProjectProfileCount = 0;
 
       if (rawScanId) {
         scan = ctx.store.getScan(rawScanId);
         if (!scan) throw new Error(`Scan not found: ${rawScanId}`);
-        const { trustedProjectDir } = assertAuthorizedScanAccess(scan, ctx, expectedProjectId);
+        const access = assertAuthorizedScanAccess(scan, ctx, expectedProjectId);
+        trustedProjectDir = access.trustedProjectDir;
 
         const dsDir = join(trustedProjectDir, 'datasheets');
         if (existsSync(dsDir)) {
@@ -1141,21 +1256,67 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
           }
           // Reject any symlink/junction inside datasheets/ before reading JSON files
           assertNoSymlinksRecursive(dsDir);
-          const loaded = loadProjectDatasheetProfilesWithWarnings(trustedProjectDir);
-          const customCount = loaded.profiles.length - BUILTIN_DATASHEET_PROFILES.length;
-          for (const p of loaded.profiles.slice(0, Math.max(0, customCount))) {
-            taggedProfiles.push({ profile: p, source: 'project_datasheet_json' });
-          }
+          const loaded = loadProjectDatasheetProfilesWithTrust({
+            projectRootDir: trustedProjectDir,
+            projectId: scan.projectId,
+            store: ctx.store,
+            allowedRoots: ctx.allowedRoots,
+          });
+          evaluatedProfiles = loaded.evaluatedProfiles;
+          approvedProjectProfileCount = loaded.approvedProjectProfileCount;
+          unverifiedProjectProfileCount = loaded.unverifiedProjectProfileCount;
+          invalidProjectProfileCount = loaded.invalidProjectProfileCount;
           allWarnings.push(...loaded.warnings);
+
+          // Audit every project-level datasheet profile trust decision
+          for (const rej of loaded.rejectedProfiles) {
+            ctx.store.appendAudit({
+              event: 'DATASHEET_PROFILE_REJECTED',
+              scanId: rawScanId,
+              projectId: scan.projectId,
+              fileName: rej.fileName,
+              index: rej.index,
+              ...(rej.profileId ? { profileId: rej.profileId } : {}),
+              trustLevel: 'INVALID',
+              reason: rej.reason,
+            });
+          }
+          for (const ev of evaluatedProfiles) {
+            if (ev.source !== 'project_datasheet_json') continue;
+            if (ev.trustLevel === 'PROJECT_APPROVED') {
+              ctx.store.appendAudit({
+                event: 'DATASHEET_PROFILE_TRUST_VERIFIED',
+                scanId: rawScanId,
+                projectId: scan.projectId,
+                profileId: ev.profile.profileId,
+                profileSha256: ev.profileSha256,
+                approvalId: ev.approvalId,
+                trustLevel: ev.trustLevel,
+                reason: ev.trustReason,
+                ...(ev.fileName ? { fileName: ev.fileName } : {}),
+              });
+            } else {
+              ctx.store.appendAudit({
+                event: 'DATASHEET_PROFILE_UNVERIFIED',
+                scanId: rawScanId,
+                projectId: scan.projectId,
+                profileId: ev.profile.profileId,
+                profileSha256: ev.profileSha256,
+                trustLevel: ev.trustLevel,
+                reason: ev.trustReason,
+                ...(ev.fileName ? { fileName: ev.fileName } : {}),
+              });
+            }
+          }
+        } else {
+          evaluatedProfiles = loadProjectDatasheetProfilesWithTrust({}).evaluatedProfiles;
         }
+      } else {
+        evaluatedProfiles = loadProjectDatasheetProfilesWithTrust({}).evaluatedProfiles;
       }
 
-      for (const p of BUILTIN_DATASHEET_PROFILES) {
-        taggedProfiles.push({ profile: p, source: 'builtin_profile' });
-      }
-
-      const allProfiles = taggedProfiles.map((t) => t.profile);
-      const sourceByProfile = new Map(taggedProfiles.map((t) => [t.profile, t.source]));
+      const allProfiles = evaluatedProfiles.map((e) => e.profile);
+      const evalByProfile = new Map(evaluatedProfiles.map((e) => [e.profile, e]));
 
       const targetComponents: ProjectComponent[] = rawPartNumber
         ? [
@@ -1169,17 +1330,37 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
           ]
         : (scan?.snapshot.components ?? []);
 
+      const auditCoverage = scan
+        ? runDeterministicAuditWithCoverage(scan.snapshot, {
+            projectRootDir: trustedProjectDir,
+            store: ctx.store,
+            allowedRoots: ctx.allowedRoots,
+          }).coverage
+        : undefined;
+
       const seenPartProfile = new Set<string>();
       const queryPartNumberSet = new Set<string>();
       const unmatchedPartNumberSet = new Set<string>();
       const unmatchedDesignatorSet = new Set<string>();
       const seenUnmatchedCompRefKeys = new Set<string>();
       const allUnmatchedComponentRefs: Array<{ uniqueId: string; designator: string; partNumber?: string }> = [];
+      const allUnknownComponentRefs: Array<{ uniqueId: string; designator: string; partNumber?: string }> = [];
+      const allPolicyBreakdown: ComponentDatasheetCoveragePolicy[] = [];
+      const allOptionalDisclosures: ComponentDatasheetCoveragePolicy[] = [];
       const allFacts: DatasheetFact[] = [];
       let queriedComponentCount = 0;
       let matchedComponentCount = 0;
       let unmatchedComponentCount = 0;
       let missingPartNumberComponentCount = 0;
+      let requiredComponentCount = 0;
+      let requiredMatchedCount = 0;
+      let requiredUnmatchedCount = 0;
+      let optionalComponentCount = 0;
+      let optionalMatchedCount = 0;
+      let optionalUnmatchedCount = 0;
+      let notApplicableComponentCount = 0;
+      let unknownComponentCount = 0;
+      let unverifiedBlockingComponentCount = 0;
 
       for (let compIdx = 0; compIdx < targetComponents.length; compIdx++) {
         const comp = targetComponents[compIdx];
@@ -1188,6 +1369,49 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
         const uniqueIdLabel = comp.uniqueId?.trim() || `idx_${compIdx}`;
         const refKey = `${uniqueIdLabel}::${designatorLabel}`;
         queriedComponentCount++;
+
+        const matched = pn ? matchDatasheetProfile(comp, allProfiles) : undefined;
+        const matchedEval = matched ? evalByProfile.get(matched) : undefined;
+        const policyEntry = classifyComponentDatasheetCoverage({
+          comp,
+          matchedProfile: matched,
+          matchedProfileTrustLevel: matchedEval?.trustLevel,
+          matchedProfileApprovalId: matchedEval?.approvalId,
+          matchedProfileSha256: matchedEval?.profileSha256,
+          matchedProfileTrustReason: matchedEval?.trustReason,
+          auditCoverage,
+          index: compIdx,
+        });
+        allPolicyBreakdown.push(policyEntry);
+
+        const satisfiedTrusted = policyEntry.matched && !policyEntry.blocking;
+        if (policyEntry.blocking && policyEntry.trustLevel === 'PROJECT_UNVERIFIED') {
+          unverifiedBlockingComponentCount++;
+        }
+
+        if (policyEntry.requirement === 'REQUIRED') {
+          requiredComponentCount++;
+          if (satisfiedTrusted) requiredMatchedCount++;
+          else requiredUnmatchedCount++;
+        } else if (policyEntry.requirement === 'OPTIONAL') {
+          optionalComponentCount++;
+          if (satisfiedTrusted) optionalMatchedCount++;
+          else {
+            optionalUnmatchedCount++;
+            allOptionalDisclosures.push(policyEntry);
+          }
+        } else if (policyEntry.requirement === 'NOT_APPLICABLE') {
+          notApplicableComponentCount++;
+          if (!satisfiedTrusted) allOptionalDisclosures.push(policyEntry);
+        } else {
+          unknownComponentCount++;
+          allUnknownComponentRefs.push({
+            uniqueId: uniqueIdLabel,
+            designator: designatorLabel,
+            ...(pn ? { partNumber: pn } : {}),
+          });
+        }
+
         if (!pn) {
           unmatchedComponentCount++;
           missingPartNumberComponentCount++;
@@ -1200,7 +1424,6 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
         }
         queryPartNumberSet.add(pn);
 
-        const matched = matchDatasheetProfile(comp, allProfiles);
         if (!matched) {
           unmatchedComponentCount++;
           unmatchedPartNumberSet.add(pn);
@@ -1215,7 +1438,23 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
           }
           continue;
         }
-        matchedComponentCount++;
+
+        if (policyEntry.blocking) {
+          // Matched an UNVERIFIED or rule-incomplete profile: still track as blocking/unmatched for fail-closed visibility
+          unmatchedComponentCount++;
+          unmatchedPartNumberSet.add(pn);
+          unmatchedDesignatorSet.add(designatorLabel);
+          if (!seenUnmatchedCompRefKeys.has(refKey)) {
+            seenUnmatchedCompRefKeys.add(refKey);
+            allUnmatchedComponentRefs.push({
+              uniqueId: uniqueIdLabel,
+              designator: designatorLabel,
+              partNumber: pn,
+            });
+          }
+        } else {
+          matchedComponentCount++;
+        }
 
         const dedupKey = `${pn.toUpperCase()}::${matched.profileId}`;
         if (seenPartProfile.has(dedupKey)) continue;
@@ -1249,7 +1488,10 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
         allFacts.push({
           partNumber: pn,
           profileId: matched.profileId,
-          source: sourceByProfile.get(matched) ?? 'builtin_profile',
+          source: matchedEval?.source ?? 'builtin_profile',
+          trustLevel: matchedEval?.trustLevel ?? 'PROJECT_UNVERIFIED',
+          ...(matchedEval?.profileSha256 ? { profileSha256: matchedEval.profileSha256 } : {}),
+          ...(matchedEval?.approvalId ? { approvalId: matchedEval.approvalId } : {}),
           section: allSections[0] ?? `${matched.profileId} Summary`,
           sections: boundedSections,
           totalSectionCount: allSections.length,
@@ -1327,13 +1569,44 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
         warningTextTruncatedCount > 0 ||
         nestedFactFieldsTruncatedCount > 0;
 
+      const blockingUnmatchedCount = requiredUnmatchedCount + unknownComponentCount;
+      const nonBlockingUnmatchedCount = optionalUnmatchedCount + notApplicableComponentCount;
+      const requiredCoverageRatio =
+        requiredComponentCount > 0 ? Number((requiredMatchedCount / requiredComponentCount).toFixed(4)) : null;
+      const optionalCoverageRatio =
+        optionalComponentCount > 0 ? Number((optionalMatchedCount / optionalComponentCount).toFixed(4)) : null;
+      const boundedUnknownComponentRefs = allUnknownComponentRefs.slice(0, MAX_DATASHEET_UNMATCHED_COMPONENT_REFS);
+      const boundedOptionalDisclosures = allOptionalDisclosures.slice(0, MAX_DATASHEET_UNMATCHED_COMPONENT_REFS);
+      const boundedPolicyBreakdown = allPolicyBreakdown.slice(0, MAX_DATASHEET_UNMATCHED_COMPONENT_REFS);
+
       return {
         ...(rawScanId ? { scanId: rawScanId } : {}),
         output: {
           found: totalFactCount > 0,
+          policyVersion: DATASHEET_COVERAGE_POLICY_VERSION,
+          trustModelVersion: DATASHEET_TRUST_MODEL_VERSION,
+          approvedProjectProfileCount,
+          unverifiedProjectProfileCount,
+          invalidProjectProfileCount,
+          unverifiedBlockingComponentCount,
           queriedComponentCount,
           matchedComponentCount,
           unmatchedComponentCount,
+          requiredComponentCount,
+          requiredMatchedCount,
+          requiredUnmatchedCount,
+          optionalComponentCount,
+          optionalMatchedCount,
+          optionalUnmatchedCount,
+          notApplicableComponentCount,
+          unknownComponentCount,
+          blockingUnmatchedCount,
+          nonBlockingUnmatchedCount,
+          requiredCoverageRatio,
+          optionalCoverageRatio,
+          unknownComponentRefs: boundedUnknownComponentRefs,
+          optionalDisclosures: boundedOptionalDisclosures,
+          componentPolicyBreakdown: boundedPolicyBreakdown,
           missingPartNumberComponentCount,
           unmatchedPartNumbers: boundedUnmatchedPartNumbers,
           totalUnmatchedPartNumberCount,
@@ -1365,9 +1638,21 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
         },
         auditSummary: {
           found: totalFactCount > 0,
+          policyVersion: DATASHEET_COVERAGE_POLICY_VERSION,
+          trustModelVersion: DATASHEET_TRUST_MODEL_VERSION,
+          approvedProjectProfileCount,
+          unverifiedProjectProfileCount,
+          invalidProjectProfileCount,
+          unverifiedBlockingComponentCount,
           queriedComponentCount,
           matchedComponentCount,
           unmatchedComponentCount,
+          requiredComponentCount,
+          requiredUnmatchedCount,
+          optionalUnmatchedCount,
+          notApplicableComponentCount,
+          unknownComponentCount,
+          blockingUnmatchedCount,
           missingPartNumberComponentCount,
           totalFactCount,
           returnedFactCount,

@@ -31,11 +31,18 @@ export interface ExecuteScanOptions {
 }
 
 export async function executeScan(options: ExecuteScanOptions): Promise<ScanRecord> {
-  const store = options.store ?? new WorkflowStore();
   const resolved = resolveEprj3Target(options.projectPath, {
     allowedRoots: options.allowedRoots,
     enforceAllowedRoots: options.enforceAllowedRoots ?? true,
   });
+  const store =
+    options.store ??
+    new WorkflowStore(undefined, {
+      projectPath: resolved.rootDir,
+      allowedRoots: options.allowedRoots,
+      enforceAllowedRoots: options.enforceAllowedRoots ?? true,
+    });
+  store.assertIsolatedFromProject(resolved.rootDir, options.allowedRoots, options.enforceAllowedRoots ?? true);
   const sourceHash = computeDirectoryHash(resolved.rootDir);
 
   let snapshot: ProjectSnapshot;
@@ -54,7 +61,11 @@ export async function executeScan(options: ExecuteScanOptions): Promise<ScanReco
     edaExecuted = snapshot.pcbDrcState !== 'error' && snapshot.pcbDrcState !== 'apiFailed';
   }
 
-  const rawFindings = runDeterministicAudit(snapshot, { projectRootDir: resolved.rootDir });
+  const rawFindings = runDeterministicAudit(snapshot, {
+    projectRootDir: resolved.rootDir,
+    store,
+    allowedRoots: options.allowedRoots,
+  });
   const findings = rawFindings.map((f, idx) => {
     const fingerprint = findingFingerprint(f);
     return {

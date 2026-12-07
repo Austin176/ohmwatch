@@ -2,9 +2,49 @@ import { createHash } from 'node:crypto';
 import { basename } from 'node:path';
 import { resolveEprj3Target } from '../collector/eprj3Loader.ts';
 import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
-import type { TypedLlmProvider } from '../llm/provider.ts';
+import { MAX_RAW_RESPONSE_BYTES, type VerifiedAuditFinding } from '../evidence/schema.ts';
+import { ProviderError, type TypedLlmProvider, type TypedLlmResponse } from '../llm/provider.ts';
 import { canonicalJson, generateId, WorkflowStore, type ScanRecord } from '../security/approval.ts';
 import { resolveTrustedProjectPath } from '../security/pathGuard.ts';
+import {
+  DEFAULT_DIAGNOSTIC_RESERVE_BYTES,
+  DEFAULT_EMERGENCY_DIAGNOSTIC_RESERVE_BYTES,
+  DEFAULT_MAX_CONTEXT_BYTES,
+  HARD_MAX_CONTEXT_BYTES,
+  MAX_CONTEXT_STRING_BYTES,
+  MAX_CONTEXT_TRAVERSAL_DEPTH,
+  MAX_CONTEXT_TRAVERSAL_NODES,
+  MAX_EMERGENCY_DIAGNOSTIC_RECORDS,
+  MIN_BUDGET_FOR_EMERGENCY_RESERVE_BYTES,
+  MIN_EMERGENCY_DIAGNOSTIC_RESERVE_BYTES,
+  computeDiagnosticReserveBytes,
+  computeEmergencyDiagnosticReserveBytes,
+  createInternalExecutionContext,
+  isAllowedContextRefPath,
+  listAllowedContextRefPaths,
+  measureJsonStringUtf8Bytes,
+  sanitizeAndMeasureJsonValue,
+  validateArgsTemplateSafety,
+  validateContextByteBudget,
+  validatePlanArgsTemplatesPreflight,
+  type BudgetOverflowDiagnostic,
+  type ContextBudgetSummary,
+  type ContextSlotName,
+  type ContextSnapshotResult,
+  type ContextWriteErrorCode,
+  type ContextWriteResult,
+  type CoverageGap,
+  type CoverageGapCode,
+  type DatasheetCoverageMetadata,
+  type DatasheetFactSourceRef,
+  type EmergencyDiagnosticWriteResult,
+  type InspectCoverageMetadata,
+  type PlanArgsTemplatesPreflightResult,
+  type PlanExecutionContext,
+  type ResolveStepArgsResult,
+  type StepExecutionRecord,
+  type UnmatchedComponentRef,
+} from './context.ts';
 import {
   buildTrustedPlanEnvelope,
   createExecutionPlan,
@@ -16,14 +56,109 @@ import {
   type StepExecutionStatus,
   type TrustedPlanEnvelope,
 } from './planner.ts';
-import { DEFAULT_TOOL_REGISTRY, type UnifiedToolRegistry } from './toolRegistry.ts';
+import {
+  buildSemanticReviewProjection,
+  parseSemanticReviewResponse,
+} from './promptProjection.ts';
+import type {
+  SemanticCandidateProvenance,
+  UnverifiedCandidateFinding,
+  ValidatedFindingsMetadata,
+} from './semanticTypes.ts';
+import {
+  DEFAULT_TOOL_REGISTRY,
+  MAX_INSPECT_PINS_PER_COMPONENT,
+  type UnifiedToolRegistry,
+} from './toolRegistry.ts';
 import type { ToolDispatchOutcome, ToolRetrySafety } from './types.ts';
+
+export {
+  DEFAULT_DIAGNOSTIC_RESERVE_BYTES,
+  DEFAULT_EMERGENCY_DIAGNOSTIC_RESERVE_BYTES,
+  DEFAULT_MAX_CONTEXT_BYTES,
+  HARD_MAX_CONTEXT_BYTES,
+  MAX_CONTEXT_STRING_BYTES,
+  MAX_CONTEXT_TRAVERSAL_DEPTH,
+  MAX_CONTEXT_TRAVERSAL_NODES,
+  MAX_EMERGENCY_DIAGNOSTIC_RECORDS,
+  MIN_BUDGET_FOR_EMERGENCY_RESERVE_BYTES,
+  MIN_EMERGENCY_DIAGNOSTIC_RESERVE_BYTES,
+  computeDiagnosticReserveBytes,
+  computeEmergencyDiagnosticReserveBytes,
+  isAllowedContextRefPath,
+  listAllowedContextRefPaths,
+  measureJsonStringUtf8Bytes,
+  sanitizeAndMeasureJsonValue,
+  validateArgsTemplateSafety,
+  validateContextByteBudget,
+  validatePlanArgsTemplatesPreflight,
+  type BudgetOverflowDiagnostic,
+  type ContextBudgetSummary,
+  type ContextSlotName,
+  type ContextSnapshotResult,
+  type ContextWriteErrorCode,
+  type ContextWriteResult,
+  type CoverageGap,
+  type CoverageGapCode,
+  type DatasheetCoverageMetadata,
+  type DatasheetFactSourceRef,
+  type EmergencyDiagnosticWriteResult,
+  type InspectCoverageMetadata,
+  type PlanArgsTemplatesPreflightResult,
+  type PlanExecutionContext,
+  type ResolveStepArgsResult,
+  type StepExecutionRecord,
+  type UnmatchedComponentRef,
+};
 
 export const DEFAULT_EXECUTOR_BUDGET_MS = 120_000;
 export const DEFAULT_EXECUTOR_STEP_TIMEOUT_MS = 30_000;
-export const DEFAULT_MAX_CONTEXT_BYTES = 512 * 1024;
 const MAX_AUDIT_REF_CHARS = 512;
 const MAX_ERROR_MESSAGE_CHARS = 512;
+
+export interface ParsedInspectPin {
+  readonly raw: string;
+  readonly pinNumber: string;
+  readonly normalizedPinNumber: string;
+  readonly pinName: string;
+  readonly net: string;
+}
+
+export interface InspectPinConflict {
+  readonly componentUniqueId: string;
+  readonly componentDesignator: string;
+  readonly pinNumber: string;
+  readonly conflictType: 'NAME_MISMATCH' | 'NET_MISMATCH' | 'NAME_AND_NET_MISMATCH';
+  readonly existing: { readonly pinName: string; readonly net: string; readonly raw: string };
+  readonly incoming: { readonly pinName: string; readonly net: string; readonly raw: string };
+}
+
+/**
+ * Strictly parses an `inspect_project` pin entry (`<pinName>(#<pinNumber>)-><net>`).
+ * Returns `null` when the pin number is missing, blank, malformed, or unparseable so
+ * malformed pin rows can never be silently counted toward pagination completeness.
+ */
+export function parseInspectPinString(pinStr: string): ParsedInspectPin | null {
+  if (typeof pinStr !== 'string') return null;
+  const m = pinStr.match(/^(.*)\(#([^)]+)\)->(.*)$/);
+  if (!m) return null;
+  const pinName = m[1].trim();
+  const rawPinNumber = m[2].trim();
+  const net = m[3].trim();
+  if (!pinName || !rawPinNumber || !/^[A-Za-z0-9_.-]{1,32}$/.test(rawPinNumber)) {
+    return null;
+  }
+  const normalizedPinNumber = /^\d+$/.test(rawPinNumber)
+    ? String(Number(rawPinNumber))
+    : rawPinNumber.toUpperCase();
+  return {
+    raw: pinStr,
+    pinNumber: rawPinNumber,
+    normalizedPinNumber,
+    pinName,
+    net,
+  };
+}
 
 /**
  * Tools supported by Phase 2C-B / 2C-C1 deterministic read-only Serial Executor Core.
@@ -157,127 +292,7 @@ export type PlanCompleteness = 'COMPLETE' | 'PARTIAL_DEGRADED' | 'SECURITY_HALTE
 
 export type ExecutorRunState = 'SUCCEEDED' | 'DEGRADED' | 'FAILED' | 'REJECTED' | 'HALTED' | 'CANCELLED';
 
-export interface StepExecutionRecord {
-  readonly stepId: string;
-  readonly kind: PlanStepKind;
-  readonly toolName?: string;
-  status: StepExecutionStatus;
-  startedAt?: string;
-  completedAt?: string;
-  durationMs?: number;
-  readonly retrySafety: ToolRetrySafety;
-  attempt: number;
-  inputReference?: Record<string, unknown> | null;
-  outputReference?: Record<string, unknown> | null;
-  output?: unknown;
-  source?: 'deterministic_tool' | 'controlled_datasheet' | 'report_synthesizer';
-  errorCode?: string;
-  errorMessage?: string;
-  skipReason?: string;
-  sideEffectUncertain?: boolean;
-}
-
-export type CoverageGapCode =
-  | 'INSPECT_TRUNCATED'
-  | 'DATASHEET_NOT_FOUND'
-  | 'DATASHEET_PARTS_UNMATCHED'
-  | 'DATASHEET_TRUNCATED'
-  | 'DATASHEET_FACTS_TRUNCATED'
-  | 'DATASHEET_WARNINGS_TRUNCATED';
-
-export interface CoverageGap {
-  readonly code: CoverageGapCode;
-  readonly stepId: string;
-  readonly toolName: 'inspect_project' | 'query_datasheet';
-  readonly message: string;
-  readonly details?: Readonly<Record<string, unknown>>;
-}
-
-export interface InspectCoverageMetadata {
-  readonly truncated: boolean;
-  readonly totalComponentCount?: number;
-  readonly returnedComponentCount?: number;
-  readonly totalNetCount?: number;
-  readonly returnedNetCount?: number;
-  readonly truncationDetails?: Readonly<Record<string, unknown>>;
-}
-
-export interface DatasheetFactSourceRef {
-  readonly partNumber: string;
-  readonly profileId: string;
-  readonly source: string;
-  readonly section: string;
-}
-
-export interface UnmatchedComponentRef {
-  readonly uniqueId: string;
-  readonly designator: string;
-  readonly partNumber?: string;
-}
-
-export interface DatasheetCoverageMetadata {
-  readonly found: boolean;
-  readonly truncated: boolean;
-  readonly queriedComponentCount?: number;
-  readonly matchedComponentCount?: number;
-  readonly unmatchedComponentCount?: number;
-  readonly missingPartNumberComponentCount?: number;
-  readonly unmatchedPartNumbers?: readonly string[];
-  readonly totalUnmatchedPartNumberCount?: number;
-  readonly returnedUnmatchedPartNumberCount?: number;
-  readonly unmatchedPartNumbersTruncated?: boolean;
-  readonly unmatchedDesignators?: readonly string[];
-  readonly totalUnmatchedDesignatorCount?: number;
-  readonly returnedUnmatchedDesignatorCount?: number;
-  readonly unmatchedDesignatorsTruncated?: boolean;
-  readonly unmatchedComponentRefs?: readonly UnmatchedComponentRef[];
-  readonly totalUnmatchedComponentRefCount?: number;
-  readonly returnedUnmatchedComponentRefCount?: number;
-  readonly unmatchedComponentRefsTruncated?: boolean;
-  readonly totalFactCount: number;
-  readonly returnedFactCount: number;
-  readonly totalWarningCount: number;
-  readonly returnedWarningCount: number;
-  readonly factsTruncated: boolean;
-  readonly warningsTruncated: boolean;
-  readonly queryPartNumbersTruncated?: boolean;
-  readonly warningTextTruncatedCount?: number;
-  readonly nestedFactFieldsTruncatedCount?: number;
-  /** Preserved controlled datasheet provenance for every returned fact. */
-  readonly sources: readonly DatasheetFactSourceRef[];
-}
-
-export interface PlanExecutionContext {
-  readonly taskId: string;
-  readonly planId: string;
-  readonly planDigest: string;
-  readonly authorizedProjectId: string;
-  readonly authorizedProjectPath: string;
-  /** Trusted flag derived strictly from caller-provided TypedLlmProvider (never model-controlled). */
-  readonly providerAvailable: boolean;
-  /** Trusted flag derived strictly from TrustedPlanEnvelope (never plan or model). */
-  readonly trustedExplicitFixPlanRequested: boolean;
-  readonly startedAt: string;
-  readonly deadline: number;
-  readonly maxContextBytes: number;
-  currentStepId?: string;
-  /** Verified scanId produced strictly after trusted step_scan succeeded and passed project check. */
-  scanId?: string;
-  scanVerified: boolean;
-  sourceHash?: string;
-  /** Deterministic rule findings from step_scan (strictly separate from candidateFindings). */
-  deterministicFindings: ReadonlyArray<Record<string, unknown>>;
-  /** Unverified AI candidate findings (strictly separate from deterministicFindings; Executor-owned). */
-  candidateFindings: ReadonlyArray<Record<string, unknown>>;
-  inspectSummary?: Record<string, unknown>;
-  inspectCoverage?: InspectCoverageMetadata;
-  datasheetFacts?: ReadonlyArray<Record<string, unknown>>;
-  datasheetWarnings?: ReadonlyArray<string>;
-  datasheetCoverage?: DatasheetCoverageMetadata;
-  readonly coverageGaps: CoverageGap[];
-  readonly stepResults: Map<string, StepExecutionRecord>;
-  readonly degradedReasons: string[];
-}
+export type ValidationCommitState = 'COMMITTED' | 'NOT_RUN' | 'NOT_COMMITTED';
 
 export interface DeterministicReportSummary {
   readonly taskId: string;
@@ -310,6 +325,7 @@ export interface DeterministicReportSummary {
   readonly datasheetWarningsTruncated?: boolean;
   readonly datasheetCoverage?: DatasheetCoverageMetadata;
   readonly coverageGaps: readonly CoverageGap[];
+  readonly budgetOverflowDiagnostics?: readonly BudgetOverflowDiagnostic[];
   readonly stepStatuses: Readonly<Record<string, StepExecutionStatus>>;
   readonly completedSteps: readonly string[];
   readonly skippedSteps: readonly {
@@ -341,6 +357,13 @@ export interface DeterministicReportSummary {
     skipReason?: string;
   }[];
   readonly degradedReasons: readonly string[];
+  /** Three strictly mutually-exclusive finding sets (Rev.2.3 §10.1). */
+  readonly deterministicFindings: ReadonlyArray<Record<string, unknown>>;
+  readonly validatedSemanticFindings: ReadonlyArray<VerifiedAuditFinding>;
+  readonly unverifiedCandidateFindings: ReadonlyArray<Readonly<UnverifiedCandidateFinding>>;
+  readonly semanticValidationStats?: Readonly<ValidatedFindingsMetadata>;
+  readonly validationCommitState: ValidationCommitState;
+  /** Backwards-compatible alias strictly equal to `deterministicFindings`. */
   readonly findings: ReadonlyArray<Record<string, unknown>>;
 }
 
@@ -360,6 +383,7 @@ export interface PlannedAgentResult {
   topologicalOrder: readonly string[];
   stepResults: Record<string, StepExecutionRecord>;
   degradedReasons: string[];
+  contextBudget?: Readonly<ContextBudgetSummary>;
   errorCode?: string;
   errorMessage?: string;
 }
@@ -408,6 +432,120 @@ export interface RunPlannedAgentOptions {
   onStepCompleted?: (record: Readonly<StepExecutionRecord>) => void;
 }
 
+type StepRaceTerminalReason = 'resolved' | 'rejected' | 'sync_throw' | 'timeout' | 'aborted';
+
+type StepRaceOutcome<T> =
+  | { kind: 'resolved'; value: T }
+  | { kind: 'timeout' }
+  | { kind: 'aborted' }
+  | { kind: 'threw'; error: unknown };
+
+/**
+ * Unified, idempotent race primitive for both LLM and tool step execution (Phase 4.1 / 4.1.1).
+ * Guarantees that:
+ * - At most ONE listener is registered on `externalSignal`.
+ * - Every exit path (resolved, rejected, sync_throw, timeout, aborted) records an explicit
+ *   `terminalReason` and clears the timer + removes the `externalSignal` listener immediately
+ *   and idempotently — even if the underlying Promise NEVER settles.
+ * - Late-settling promises (resolve or reject after timeout or external abort) receive the
+ *   exact `terminalReason` so callers distinguish `*_SETTLED_AFTER_TIMEOUT` from
+ *   `*_SETTLED_AFTER_ABORT` without mutating terminal state or causing unhandled rejections.
+ */
+async function raceStepOperation<T>(params: {
+  timeoutMs: number;
+  externalSignal?: AbortSignal;
+  start: (stepSignal: AbortSignal) => Promise<T>;
+  onLateResolve: (value: T, terminalReason: StepRaceTerminalReason) => void;
+  onLateReject: (error: unknown, terminalReason: StepRaceTerminalReason) => void;
+}): Promise<StepRaceOutcome<T>> {
+  if (params.externalSignal?.aborted) {
+    return { kind: 'aborted' };
+  }
+
+  const internalController = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let terminalReason: StepRaceTerminalReason | undefined;
+  let cleanedUp = false;
+  let externalListenerAttached = false;
+
+  const cleanup = (): void => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    if (externalListenerAttached && params.externalSignal) {
+      params.externalSignal.removeEventListener('abort', onExternalAbort);
+      externalListenerAttached = false;
+    }
+  };
+
+  let resolveRace!: (res: StepRaceOutcome<T>) => void;
+  const finish = (res: StepRaceOutcome<T>, reason: StepRaceTerminalReason): void => {
+    if (terminalReason !== undefined) return;
+    terminalReason = reason;
+    cleanup();
+    resolveRace(res);
+  };
+
+  const onExternalAbort = (): void => {
+    internalController.abort();
+    finish({ kind: 'aborted' }, 'aborted');
+  };
+
+  return await new Promise<StepRaceOutcome<T>>((resolve) => {
+    resolveRace = resolve;
+
+    if (params.externalSignal) {
+      if (params.externalSignal.aborted) {
+        onExternalAbort();
+        return;
+      }
+      params.externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      externalListenerAttached = true;
+    }
+
+    timer = setTimeout(() => {
+      internalController.abort();
+      finish({ kind: 'timeout' }, 'timeout');
+    }, params.timeoutMs);
+
+    let operationPromise: Promise<T>;
+    try {
+      operationPromise = params.start(internalController.signal);
+    } catch (syncErr) {
+      finish({ kind: 'threw', error: syncErr }, 'sync_throw');
+      return;
+    }
+
+    operationPromise.then(
+      (value) => {
+        if (terminalReason !== undefined) {
+          try {
+            params.onLateResolve(value, terminalReason);
+          } catch {
+            // Audit failures on late settlement must never surface as unhandled rejections
+          }
+          return;
+        }
+        finish({ kind: 'resolved', value }, 'resolved');
+      },
+      (err) => {
+        if (terminalReason !== undefined) {
+          try {
+            params.onLateReject(err, terminalReason);
+          } catch {
+            // Audit failures on late settlement must never surface as unhandled rejections
+          }
+          return;
+        }
+        finish({ kind: 'threw', error: err }, 'rejected');
+      },
+    );
+  });
+}
+
 function deepFreezeClone<T>(value: T): T {
   if (value === null || typeof value !== 'object') return value;
   if (Array.isArray(value)) {
@@ -448,33 +586,67 @@ function summarizeInputArgs(toolName: string, args: Record<string, unknown>): Re
   const summary: Record<string, unknown> = { keys: Object.keys(args) };
   if (typeof args.scanId === 'string') summary.scanId = args.scanId;
   if (typeof args.partNumber === 'string') summary.partNumber = args.partNumber;
+  if (toolName === 'validate_findings' && Array.isArray(args.findings)) {
+    summary.candidateCount = args.findings.length;
+  }
   return boundReference(summary) ?? summary;
 }
 
+/**
+ * Reads an own data property safely via `Object.getOwnPropertyDescriptor` WITHOUT invoking
+ * accessor getters or walking the prototype chain. Returns `undefined` for non-objects,
+ * missing properties, or accessor getters/setters.
+ */
+function getOwnDataProperty(obj: unknown, key: string): unknown {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
+  const desc = Object.getOwnPropertyDescriptor(obj, key);
+  if (!desc || desc.get !== undefined || desc.set !== undefined || !('value' in desc)) {
+    return undefined;
+  }
+  return desc.value;
+}
+
 function summarizeToolOutput(toolName: string, outcome: ToolDispatchOutcome): Record<string, unknown> {
-  const out =
-    outcome.output && typeof outcome.output === 'object' && !Array.isArray(outcome.output)
-      ? (outcome.output as Record<string, unknown>)
-      : {};
+  const rawOut = outcome.output;
   const summary: Record<string, unknown> = {
     ok: outcome.ok,
     rejected: outcome.rejected,
   };
   if (outcome.scanId) summary.scanId = outcome.scanId;
   if (outcome.planId) summary.planId = outcome.planId;
-  if (toolName === 'scan' && typeof out.findingCount === 'number') {
-    summary.findingCount = out.findingCount;
+  if (toolName === 'scan') {
+    const findingCount = getOwnDataProperty(rawOut, 'findingCount');
+    if (typeof findingCount === 'number') summary.findingCount = findingCount;
   }
   if (toolName === 'inspect_project') {
-    if (typeof out.totalComponentCount === 'number') summary.totalComponentCount = out.totalComponentCount;
-    if (typeof out.totalNetCount === 'number') summary.totalNetCount = out.totalNetCount;
-    if (typeof out.truncated === 'boolean') summary.truncated = out.truncated;
+    const totalComponentCount = getOwnDataProperty(rawOut, 'totalComponentCount');
+    const totalNetCount = getOwnDataProperty(rawOut, 'totalNetCount');
+    const truncated = getOwnDataProperty(rawOut, 'truncated');
+    if (typeof totalComponentCount === 'number') summary.totalComponentCount = totalComponentCount;
+    if (typeof totalNetCount === 'number') summary.totalNetCount = totalNetCount;
+    if (typeof truncated === 'boolean') summary.truncated = truncated;
   }
   if (toolName === 'query_datasheet') {
-    if (typeof out.found === 'boolean') summary.found = out.found;
-    if (typeof out.totalFactCount === 'number') summary.totalFactCount = out.totalFactCount;
-    if (typeof out.totalWarningCount === 'number') summary.totalWarningCount = out.totalWarningCount;
-    if (typeof out.truncated === 'boolean') summary.truncated = out.truncated;
+    const found = getOwnDataProperty(rawOut, 'found');
+    const totalFactCount = getOwnDataProperty(rawOut, 'totalFactCount');
+    const totalWarningCount = getOwnDataProperty(rawOut, 'totalWarningCount');
+    const truncated = getOwnDataProperty(rawOut, 'truncated');
+    if (typeof found === 'boolean') summary.found = found;
+    if (typeof totalFactCount === 'number') summary.totalFactCount = totalFactCount;
+    if (typeof totalWarningCount === 'number') summary.totalWarningCount = totalWarningCount;
+    if (typeof truncated === 'boolean') summary.truncated = truncated;
+  }
+  if (toolName === 'validate_findings') {
+    const rawItemCount = getOwnDataProperty(rawOut, 'rawItemCount');
+    const validatedCount = getOwnDataProperty(rawOut, 'validatedCount');
+    const hallucinationDroppedCount = getOwnDataProperty(rawOut, 'hallucinationDroppedCount');
+    const unrelatedNetDroppedCount = getOwnDataProperty(rawOut, 'unrelatedNetDroppedCount');
+    const duplicateDroppedCount = getOwnDataProperty(rawOut, 'duplicateDroppedCount');
+    if (typeof rawItemCount === 'number') summary.rawItemCount = rawItemCount;
+    if (typeof validatedCount === 'number') summary.validatedCount = validatedCount;
+    if (typeof hallucinationDroppedCount === 'number') summary.hallucinationDroppedCount = hallucinationDroppedCount;
+    if (typeof unrelatedNetDroppedCount === 'number') summary.unrelatedNetDroppedCount = unrelatedNetDroppedCount;
+    if (typeof duplicateDroppedCount === 'number') summary.duplicateDroppedCount = duplicateDroppedCount;
   }
   if (outcome.error?.code) summary.errorCode = outcome.error.code;
   return boundReference(summary) ?? summary;
@@ -528,8 +700,27 @@ interface PreflightFailure {
   message: string;
 }
 
-function runPhase2cbPreflight(snapshot: FrozenExecutionPlanSnapshot): PreflightFailure | null {
-  // Hard block FixPlan in Phase 2C-B (deferred to Phase 2C-E one-time capability tokens)
+function hasLockedBaselineStepInEnvelope(
+  envelope: Readonly<TrustedPlanEnvelope>,
+  stepId: string,
+  kind: PlanStepKind,
+  toolName?: string,
+): boolean {
+  return envelope.requiredBaselineSteps.some(
+    (s) =>
+      s.stepId === stepId &&
+      s.kind === kind &&
+      s.toolName === toolName &&
+      s.locked === true &&
+      s.origin === 'deterministic_baseline',
+  );
+}
+
+function runPhase2cbPreflight(
+  snapshot: FrozenExecutionPlanSnapshot,
+  maxContextBytes = DEFAULT_MAX_CONTEXT_BYTES,
+): PreflightFailure | null {
+  // Hard block FixPlan in Phase 2C-B/C2-B (deferred to Phase 2C-E one-time capability tokens)
   if (snapshot.explicitFixPlanRequested || snapshot.envelope.trustedExplicitFixPlanRequested) {
     return {
       code: 'FIX_PLAN_DISABLED_IN_PHASE_2CB',
@@ -559,10 +750,24 @@ function runPhase2cbPreflight(snapshot: FrozenExecutionPlanSnapshot): PreflightF
     }
 
     if (step.kind === 'tool') {
-      if (!step.toolName || !PHASE_2CB_SUPPORTED_TOOLS.has(step.toolName)) {
+      if (step.toolName === 'validate_findings') {
+        const isLockedBaselineValidate =
+          step.stepId === 'step_validate_findings' &&
+          step.locked === true &&
+          step.origin === 'deterministic_baseline' &&
+          step.allowedTools.length === 1 &&
+          step.allowedTools[0] === 'validate_findings' &&
+          hasLockedBaselineStepInEnvelope(snapshot.envelope, 'step_validate_findings', 'tool', 'validate_findings');
+        if (!isLockedBaselineValidate) {
+          return {
+            code: 'UNSUPPORTED_STEP_IN_PHASE_2CB',
+            message: `Tool "validate_findings" is strictly restricted to locked deterministic_baseline "step_validate_findings" (got "${step.stepId}").`,
+          };
+        }
+      } else if (!step.toolName || !PHASE_2CB_SUPPORTED_TOOLS.has(step.toolName)) {
         return {
           code: 'UNSUPPORTED_STEP_IN_PHASE_2CB',
-          message: `Step "${step.stepId}" uses tool "${step.toolName ?? ''}", which is not enabled in Phase 2C-B deterministic read-only core.`,
+          message: `Step "${step.stepId}" uses tool "${step.toolName ?? ''}", which is not enabled in read-only Executor core.`,
         };
       }
       if (!step.allowedTools.includes(step.toolName)) {
@@ -571,17 +776,38 @@ function runPhase2cbPreflight(snapshot: FrozenExecutionPlanSnapshot): PreflightF
           message: `Step "${step.stepId}" toolName "${step.toolName}" is not listed in allowedTools.`,
         };
       }
-    } else if (step.kind === 'synthesize_report') {
-      if (step.stepId !== 'step_report') {
+    } else if (step.kind === 'llm_analysis') {
+      const isLockedBaselineSemanticReview =
+        step.stepId === 'step_semantic_review' &&
+        step.locked === true &&
+        step.origin === 'deterministic_baseline' &&
+        step.allowedTools.length === 0 &&
+        step.toolName === undefined &&
+        hasLockedBaselineStepInEnvelope(snapshot.envelope, 'step_semantic_review', 'llm_analysis', undefined);
+      if (!isLockedBaselineSemanticReview) {
         return {
           code: 'UNSUPPORTED_STEP_IN_PHASE_2CB',
-          message: `Only baseline "step_report" is supported for synthesize_report in Phase 2C-B (got "${step.stepId}").`,
+          message: `Step "${step.stepId}" with kind "llm_analysis" rejected: only locked deterministic_baseline "step_semantic_review" with allowedTools=[] and toolName=undefined is permitted.`,
+        };
+      }
+    } else if (step.kind === 'synthesize_report') {
+      const isLockedBaselineReport =
+        step.stepId === 'step_report' &&
+        step.locked === true &&
+        step.origin === 'deterministic_baseline' &&
+        step.allowedTools.length === 0 &&
+        step.toolName === undefined &&
+        hasLockedBaselineStepInEnvelope(snapshot.envelope, 'step_report', 'synthesize_report', undefined);
+      if (!isLockedBaselineReport) {
+        return {
+          code: 'UNSUPPORTED_STEP_IN_PHASE_2CB',
+          message: `Only locked deterministic_baseline "step_report" is supported for synthesize_report (got "${step.stepId}").`,
         };
       }
     } else {
       return {
         code: 'UNSUPPORTED_STEP_IN_PHASE_2CB',
-        message: `Step "${step.stepId}" has kind "${step.kind}", which is not supported in Phase 2C-B (deferred to Phase 2C-C).`,
+        message: `Step "${step.stepId}" has unsupported kind "${String(step.kind)}".`,
       };
     }
 
@@ -592,59 +818,26 @@ function runPhase2cbPreflight(snapshot: FrozenExecutionPlanSnapshot): PreflightF
       };
     }
 
-    if (step.argsTemplate) {
-      for (const [k, v] of Object.entries(step.argsTemplate)) {
-        if (typeof v === 'string' && v.startsWith('$context.') && v !== '$context.scanId') {
-          return {
-            code: 'INVALID_CONTEXT_REF',
-            message: `Step "${step.stepId}" argument "${k}" references unsupported context path "${v}" in Phase 2C-B.`,
-          };
-        }
+    if (step.argsTemplate !== undefined) {
+      const templateCheck = validateArgsTemplateSafety(step.argsTemplate, {
+        maxTotalBytes: maxContextBytes,
+        stepContext: {
+          stepId: step.stepId,
+          toolName: step.toolName,
+          locked: step.locked,
+          origin: step.origin,
+        },
+      });
+      if (!templateCheck.ok) {
+        return {
+          code: templateCheck.code,
+          message: `Step "${step.stepId}" ${templateCheck.message}`,
+        };
       }
     }
   }
 
   return null;
-}
-
-function resolveStepArgs(
-  step: Readonly<PlanStep>,
-  ctx: PlanExecutionContext,
-): { ok: true; args: Record<string, unknown> } | { ok: false; code: string; message: string } {
-  const template = step.argsTemplate ?? {};
-  const resolved: Record<string, unknown> = {};
-
-  for (const [key, rawVal] of Object.entries(template)) {
-    if (typeof rawVal === 'string' && rawVal.startsWith('$context.')) {
-      if (rawVal === '$context.scanId') {
-        if (!ctx.scanId || !ctx.scanVerified) {
-          return {
-            ok: false,
-            code: 'MISSING_CONTEXT_VALUE',
-            message: `Step "${step.stepId}" requires verified $context.scanId, which is not available.`,
-          };
-        }
-        resolved[key] = ctx.scanId;
-      } else {
-        return {
-          ok: false,
-          code: 'INVALID_CONTEXT_REF',
-          message: `Step "${step.stepId}" references unknown context path "${rawVal}".`,
-        };
-      }
-    } else if (step.toolName === 'scan' && key === 'projectPath') {
-      // Always pass canonical authorized project path derived from trusted envelope
-      resolved[key] = ctx.authorizedProjectPath;
-    } else {
-      resolved[key] = rawVal;
-    }
-  }
-
-  if (step.toolName === 'scan') {
-    resolved.projectPath = ctx.authorizedProjectPath;
-  }
-
-  return { ok: true, args: resolved };
 }
 
 function verifyProjectBoundOutcome(params: {
@@ -654,24 +847,24 @@ function verifyProjectBoundOutcome(params: {
   authorizedProjectId: string;
   authorizedProjectPath: string;
 }): { ok: true; scanRecord?: ScanRecord } | { ok: false; code: string; message: string } {
-  const outObj =
-    params.outcome.output && typeof params.outcome.output === 'object' && !Array.isArray(params.outcome.output)
-      ? (params.outcome.output as Record<string, unknown>)
-      : null;
+  const rawOut = params.outcome.output;
+  const outProjectId = getOwnDataProperty(rawOut, 'projectId');
+  const outProjectPath = getOwnDataProperty(rawOut, 'projectPath');
+  const outScanId = getOwnDataProperty(rawOut, 'scanId');
 
-  if (outObj && typeof outObj.projectId === 'string' && outObj.projectId.trim()) {
-    if (outObj.projectId.trim() !== params.authorizedProjectId) {
+  if (typeof outProjectId === 'string' && outProjectId.trim()) {
+    if (outProjectId.trim() !== params.authorizedProjectId) {
       return {
         ok: false,
         code: 'CROSS_PROJECT_DENIED',
-        message: `Tool output projectId "${outObj.projectId}" does not match authorizedProjectId "${params.authorizedProjectId}".`,
+        message: `Tool output projectId "${outProjectId}" does not match authorizedProjectId "${params.authorizedProjectId}".`,
       };
     }
   }
 
-  if (outObj && typeof outObj.projectPath === 'string' && outObj.projectPath.trim()) {
+  if (typeof outProjectPath === 'string' && outProjectPath.trim()) {
     try {
-      const outResolved = resolveEprj3Target(outObj.projectPath, { allowedRoots: params.allowedRoots });
+      const outResolved = resolveEprj3Target(outProjectPath, { allowedRoots: params.allowedRoots });
       const outReal = resolveTrustedProjectPath(outResolved.rootDir, { allowedRoots: params.allowedRoots }).realPath;
       if (!sameCanonicalPath(outReal, params.authorizedProjectPath)) {
         return {
@@ -690,7 +883,7 @@ function verifyProjectBoundOutcome(params: {
   }
 
   const candidateScanId =
-    params.outcome.scanId ?? (outObj && typeof outObj.scanId === 'string' ? outObj.scanId.trim() : undefined);
+    params.outcome.scanId ?? (typeof outScanId === 'string' ? outScanId.trim() : undefined);
 
   if (candidateScanId) {
     const scanRec = params.store.getScan(candidateScanId);
@@ -1061,10 +1254,108 @@ export function evaluateDagDependencies(
   return { canProceed: true, propagatedDegradedReasons };
 }
 
+function normalizeEquivText(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function normalizeSortedStringSet(arr: unknown): string[] {
+  if (!Array.isArray(arr)) return [];
+  const set = new Set<string>();
+  for (const item of arr) {
+    if (typeof item === 'string') {
+      const norm = item.trim().toUpperCase();
+      if (norm) set.add(norm);
+    }
+  }
+  return Array.from(set).sort();
+}
+
+function stringArraysExactEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function isExactEquivalentFinding(
+  candidate: Readonly<UnverifiedCandidateFinding>,
+  other: {
+    readonly designators?: unknown;
+    readonly nets?: unknown;
+    readonly title?: unknown;
+    readonly evidence?: unknown;
+    readonly ruleId?: unknown;
+    readonly category?: unknown;
+  },
+): boolean {
+  // 1. Complete designators set equality (non-empty; partial overlap NEVER deduplicates)
+  const candDes = normalizeSortedStringSet(candidate.raw.designators);
+  const otherDes = normalizeSortedStringSet(other.designators);
+  if (candDes.length === 0 || !stringArraysExactEqual(candDes, otherDes)) return false;
+
+  // 2. Complete nets set equality (partial overlap NEVER deduplicates)
+  const candNets = normalizeSortedStringSet(candidate.raw.nets ?? []);
+  const otherNets = normalizeSortedStringSet(other.nets ?? []);
+  if (!stringArraysExactEqual(candNets, otherNets)) return false;
+
+  // 3. Normalized title equality
+  const candTitle = normalizeEquivText(candidate.raw.title);
+  const otherTitle = normalizeEquivText(other.title);
+  if (!candTitle || candTitle !== otherTitle) return false;
+
+  // 4. Normalized evidence equality (different evidence NEVER deduplicates)
+  const candEv = normalizeEquivText(candidate.raw.evidence);
+  const otherEv = normalizeEquivText(other.evidence);
+  if (!candEv || candEv !== otherEv) return false;
+
+  // 5. ruleId / category non-conflict
+  const candRule = normalizeEquivText(candidate.raw.ruleId);
+  const otherRule = normalizeEquivText(other.ruleId);
+  if (candRule && otherRule && candRule !== otherRule) return false;
+
+  const candCat = normalizeEquivText(candidate.raw.category);
+  const otherCat = normalizeEquivText(other.category);
+  if (candCat && otherCat && candCat !== otherCat) return false;
+
+  return true;
+}
+
+/**
+ * Full-equivalence pre-report deduplication allowed STRICTLY when `validationCommitState === 'NOT_RUN'`
+ * (Rev.2.3 §10.1). Never deduplicates by ruleId alone, never deduplicates on partial designator/net
+ * overlap, never drops candidates with distinct evidence, and never splits composite candidates.
+ */
+export function deduplicateUnverifiedCandidatesExact(
+  candidates: ReadonlyArray<Readonly<UnverifiedCandidateFinding>>,
+  deterministicFindings: ReadonlyArray<Record<string, unknown>>,
+): ReadonlyArray<Readonly<UnverifiedCandidateFinding>> {
+  const kept: Readonly<UnverifiedCandidateFinding>[] = [];
+  for (const cand of candidates) {
+    const dupDeterministic = deterministicFindings.some((d) => isExactEquivalentFinding(cand, d));
+    if (dupDeterministic) continue;
+    const dupKept = kept.some((k) =>
+      isExactEquivalentFinding(cand, {
+        designators: k.raw.designators,
+        nets: k.raw.nets,
+        title: k.raw.title,
+        evidence: k.raw.evidence,
+        ruleId: k.raw.ruleId,
+        category: k.raw.category,
+      }),
+    );
+    if (dupKept) continue;
+    kept.push(cand);
+  }
+  return Object.freeze(kept);
+}
+
 function buildDeterministicReport(
   snapshot: FrozenExecutionPlanSnapshot,
   ctx: PlanExecutionContext,
   completeness: PlanCompleteness,
+  validationCommitState: ValidationCommitState,
 ): { report: DeterministicReportSummary; summaryText: string } {
   const stepStatuses: Record<string, StepExecutionStatus> = {};
   const completedSteps: string[] = [];
@@ -1173,7 +1464,38 @@ function buildDeterministicReport(
       ? ctx.datasheetWarnings.length
       : undefined;
 
-  const frozenCoverageGaps = Object.freeze(ctx.coverageGaps.map((g) => deepFreezeClone(g)));
+  const overflowDiagnostics = ctx.budgetOverflowDiagnostics ?? [];
+  const projectedOverflowGaps: CoverageGap[] = overflowDiagnostics.map((d) => ({
+    code: 'CONTEXT_BUDGET_EXCEEDED',
+    stepId: d.stepId,
+    toolName: d.toolName,
+    message: `Context budget exceeded while committing "${d.slot}" (${d.requestedBytes}B requested, ${d.remainingBudgetBytes}B remaining, occurrences=${d.overflowCount}).`,
+    details: {
+      slot: d.slot,
+      requestedBytes: d.requestedBytes,
+      remainingBudgetBytes: d.remainingBudgetBytes,
+      overflowCount: d.overflowCount,
+    },
+  }));
+  const frozenCoverageGaps = Object.freeze(
+    [...ctx.coverageGaps, ...projectedOverflowGaps].map((g) => deepFreezeClone(g)),
+  );
+  const frozenOverflowDiagnostics = Object.freeze(overflowDiagnostics.map((d) => deepFreezeClone(d)));
+
+  // Three strictly mutually-exclusive finding sets (Rev.2.3 §10.1):
+  // - COMMITTED: validatedSemanticFindings = committed validatedFindings, unverifiedCandidateFindings = []
+  // - NOT_COMMITTED: validatedSemanticFindings = [], unverifiedCandidateFindings = [], semanticValidationStats = undefined
+  // - NOT_RUN: validatedSemanticFindings = [], semanticValidationStats = undefined,
+  //            unverifiedCandidateFindings = full-equivalence deduplicated candidateFindings
+  const deterministicFindings = ctx.deterministicFindings;
+  const validatedSemanticFindings: ReadonlyArray<VerifiedAuditFinding> =
+    validationCommitState === 'COMMITTED' ? (ctx.validatedFindings ?? Object.freeze([])) : Object.freeze([]);
+  const semanticValidationStats: Readonly<ValidatedFindingsMetadata> | undefined =
+    validationCommitState === 'COMMITTED' ? ctx.validatedFindingsMeta : undefined;
+  const unverifiedCandidateFindings: ReadonlyArray<Readonly<UnverifiedCandidateFinding>> =
+    validationCommitState === 'NOT_RUN' && ctx.candidateFindings.length > 0
+      ? deduplicateUnverifiedCandidatesExact(ctx.candidateFindings, deterministicFindings)
+      : Object.freeze([]);
 
   const report: DeterministicReportSummary = Object.freeze({
     taskId: ctx.taskId,
@@ -1183,7 +1505,7 @@ function buildDeterministicReport(
     ...(ctx.scanId ? { scanId: ctx.scanId } : {}),
     ...(ctx.sourceHash ? { sourceHash: ctx.sourceHash } : {}),
     completeness,
-    deterministicFindingCount: ctx.deterministicFindings.length,
+    deterministicFindingCount: deterministicFindings.length,
     severityCounts: Object.freeze({ critical, high, medium, low }),
     ...(inspectedComponentCount !== undefined ? { inspectedComponentCount } : {}),
     ...(inspectedNetCount !== undefined ? { inspectedNetCount } : {}),
@@ -1205,6 +1527,7 @@ function buildDeterministicReport(
     ...(datasheetFactCount !== undefined ? { datasheetFactCount } : {}),
     ...(datasheetWarningCount !== undefined ? { datasheetWarningCount } : {}),
     coverageGaps: frozenCoverageGaps,
+    ...(frozenOverflowDiagnostics.length > 0 ? { budgetOverflowDiagnostics: frozenOverflowDiagnostics } : {}),
     stepStatuses: Object.freeze(stepStatuses),
     completedSteps: Object.freeze(completedSteps),
     skippedSteps: Object.freeze(skippedSteps.map((s) => Object.freeze(s))),
@@ -1214,7 +1537,12 @@ function buildDeterministicReport(
     unexecutedReviews: Object.freeze(unexecutedReviews),
     failedOrSkippedSteps: Object.freeze(failedOrSkippedSteps),
     degradedReasons: Object.freeze([...ctx.degradedReasons]),
-    findings: ctx.deterministicFindings,
+    deterministicFindings,
+    validatedSemanticFindings,
+    unverifiedCandidateFindings,
+    ...(semanticValidationStats ? { semanticValidationStats } : {}),
+    validationCommitState,
+    findings: deterministicFindings,
   });
 
   const parts: string[] = [
@@ -1301,14 +1629,80 @@ export async function executeValidatedPlan(
 ): Promise<PlannedAgentResult> {
   const t0 = Date.now();
   const taskId = generateId('task');
-  const store = options.store ?? new WorkflowStore();
-  const registry = options.registry ?? DEFAULT_TOOL_REGISTRY;
-  const budgetMs = options.budgetMs ?? DEFAULT_EXECUTOR_BUDGET_MS;
-  const stepTimeoutMs = options.stepTimeoutMs ?? DEFAULT_EXECUTOR_STEP_TIMEOUT_MS;
   const rawPlanId =
     options.plan && typeof options.plan.planId === 'string' && options.plan.planId.trim()
       ? options.plan.planId.trim()
       : 'unknown_plan';
+
+  // Ensure default WorkflowStore construction never creates directories inside the target project
+  let store: WorkflowStore;
+  if (options.store) {
+    store = options.store;
+  } else {
+    let preResolvedProjectPath: string | undefined;
+    if (
+      options.envelope &&
+      isTrustedPlanEnvelope(options.envelope) &&
+      typeof options.envelope.trustedProjectPath === 'string' &&
+      options.envelope.trustedProjectPath.trim()
+    ) {
+      try {
+        const preTarget = resolveEprj3Target(options.envelope.trustedProjectPath, {
+          allowedRoots: options.allowedRoots,
+        });
+        preResolvedProjectPath = resolveTrustedProjectPath(preTarget.rootDir, {
+          allowedRoots: options.allowedRoots,
+        }).realPath;
+      } catch {
+        // Invalid or non-existent project path will be rejected cleanly at step 5 (POLICY_VIOLATION)
+      }
+    }
+    try {
+      store = preResolvedProjectPath
+        ? new WorkflowStore(undefined, {
+            projectPath: preResolvedProjectPath,
+            allowedRoots: options.allowedRoots,
+          })
+        : new WorkflowStore();
+    } catch (err) {
+      const safeMsg = truncateText(err instanceof Error ? err.message : String(err), MAX_ERROR_MESSAGE_CHARS);
+      return {
+        taskId,
+        planId: rawPlanId,
+        ...(preResolvedProjectPath ? { authorizedProjectId: basename(preResolvedProjectPath) } : {}),
+        state: 'REJECTED',
+        completeness: 'SECURITY_HALTED',
+        deterministicFindingCount: 0,
+        durationMs: Date.now() - t0,
+        summaryText: `Plan execution rejected before running any tool [STATE_DIR_ISOLATION_VIOLATION]: ${safeMsg}`,
+        topologicalOrder: [],
+        stepResults: {},
+        degradedReasons: [],
+        errorCode: 'STATE_DIR_ISOLATION_VIOLATION',
+        errorMessage: safeMsg,
+      };
+    }
+  }
+  const registry = options.registry ?? DEFAULT_TOOL_REGISTRY;
+  const budgetMs = options.budgetMs ?? DEFAULT_EXECUTOR_BUDGET_MS;
+  const stepTimeoutMs = options.stepTimeoutMs ?? DEFAULT_EXECUTOR_STEP_TIMEOUT_MS;
+
+  // 0. Reject any caller attempt to inject an externally constructed Context or custom measurer
+  const rawOptionsRecord = options as unknown as Record<string, unknown>;
+  if (
+    rawOptionsRecord &&
+    typeof rawOptionsRecord === 'object' &&
+    ('context' in rawOptionsRecord || 'execCtx' in rawOptionsRecord || 'executionContext' in rawOptionsRecord)
+  ) {
+    return recordPreflightRejection({
+      store,
+      taskId,
+      planId: rawPlanId,
+      errorCode: 'FORBIDDEN_CONTEXT_WRITE',
+      errorMessage: 'External Context injection is strictly forbidden; Executor always constructs its own task-isolated Context.',
+      t0,
+    });
+  }
 
   // 1. Verify TrustedPlanEnvelope presence and unforgeable runtime brand
   if (!options.envelope) {
@@ -1351,12 +1745,41 @@ export async function executeValidatedPlan(
     });
   }
 
+  // 2b. Validate Context Engine UTF-8 byte budget BEFORE freezing snapshot or running any tool
+  const budgetValidation = validateContextByteBudget(options.maxContextBytes);
+  if (!budgetValidation.ok) {
+    return recordPreflightRejection({
+      store,
+      taskId,
+      planId: rawPlanId,
+      errorCode: budgetValidation.code,
+      errorMessage: budgetValidation.message,
+      t0,
+    });
+  }
+
+  // 2c. Plan-wide cumulative argsTemplate structural & UTF-8 byte-budget preflight BEFORE freezing snapshot.
+  //     Shares ONE cumulative byte budget across ALL steps (zero cloning, getter-safe, aborts immediately on overflow).
+  const planArgsPreflight = validatePlanArgsTemplatesPreflight(options.plan.steps, {
+    maxTotalBytes: budgetValidation.maxContextBytes,
+  });
+  if (!planArgsPreflight.ok) {
+    return recordPreflightRejection({
+      store,
+      taskId,
+      planId: rawPlanId,
+      errorCode: planArgsPreflight.code,
+      errorMessage: `Plan argsTemplate preflight rejected at step "${planArgsPreflight.stepId}": ${planArgsPreflight.message}`,
+      t0,
+    });
+  }
+
   // 3. Deep-clone & freeze immutable execution snapshot + compute planDigest
   //    (caller's mutable `options.plan` and `options.envelope` are never read again below)
   const snapshot = buildFrozenPlanSnapshot(options.plan, options.envelope, validation.topologicalOrder);
 
   // 4. Phase 2C-B scope & safety preflight (FixPlan block, supported kinds/tools/conditions) BEFORE any tool runs
-  const preflightError = runPhase2cbPreflight(snapshot);
+  const preflightError = runPhase2cbPreflight(snapshot, budgetValidation.maxContextBytes);
   if (preflightError) {
     return recordPreflightRejection({
       store,
@@ -1393,14 +1816,38 @@ export async function executeValidatedPlan(
     });
   }
 
+  // 5b. Enforce physical isolation of WorkflowStore stateDir (and OHMWATCH_TMP_DIR) from target project BEFORE running any tool
+  try {
+    store.assertIsolatedFromProject(authorizedProjectPath, options.allowedRoots);
+  } catch (err) {
+    const safeMsg = truncateText(err instanceof Error ? err.message : String(err), MAX_ERROR_MESSAGE_CHARS);
+    return {
+      taskId,
+      planId: snapshot.planId,
+      planDigest: snapshot.planDigest,
+      authorizedProjectId,
+      state: 'REJECTED',
+      completeness: 'SECURITY_HALTED',
+      deterministicFindingCount: 0,
+      durationMs: Date.now() - t0,
+      summaryText: `Plan execution rejected before running any tool [STATE_DIR_ISOLATION_VIOLATION]: ${safeMsg}`,
+      topologicalOrder: [],
+      stepResults: {},
+      degradedReasons: [],
+      errorCode: 'STATE_DIR_ISOLATION_VIOLATION',
+      errorMessage: safeMsg,
+    };
+  }
+
   const startedAt = new Date(t0).toISOString();
   const deadline = t0 + budgetMs;
-  const maxContextBytes = options.maxContextBytes ?? DEFAULT_MAX_CONTEXT_BYTES;
+  const maxContextBytes = budgetValidation.maxContextBytes;
   // Trusted boolean flags derived strictly from trusted caller inputs & frozen envelope (never model output)
   const providerAvailable = Boolean(options.provider && typeof options.provider.chat === 'function');
   const trustedExplicitFixPlanRequested = snapshot.envelope.trustedExplicitFixPlanRequested === true;
 
-  const ctx: PlanExecutionContext = {
+  // Task-isolated, runtime-immutable Context Engine instance constructed strictly by Executor
+  const execCtx = createInternalExecutionContext({
     taskId,
     planId: snapshot.planId,
     planDigest: snapshot.planDigest,
@@ -1411,17 +1858,13 @@ export async function executeValidatedPlan(
     startedAt,
     deadline,
     maxContextBytes,
-    scanVerified: false,
-    deterministicFindings: [],
-    candidateFindings: Object.freeze([]),
-    coverageGaps: [],
-    stepResults: new Map<string, StepExecutionRecord>(),
-    degradedReasons: [],
-  };
+    store,
+    allowedRoots: options.allowedRoots,
+  });
 
   for (const stepId of snapshot.topologicalOrder) {
     const step = snapshot.stepsById.get(stepId)!;
-    ctx.stepResults.set(stepId, {
+    const initRes = execCtx.initStepRecord({
       stepId: step.stepId,
       kind: step.kind,
       ...(step.toolName ? { toolName: step.toolName } : {}),
@@ -1431,6 +1874,17 @@ export async function executeValidatedPlan(
       inputReference: null,
       outputReference: null,
     });
+    if (!initRes.ok) {
+      return recordPreflightRejection({
+        store,
+        taskId,
+        planId: snapshot.planId,
+        planDigest: snapshot.planDigest,
+        errorCode: initRes.code,
+        errorMessage: `Failed to initialize step "${step.stepId}" within context byte budget: ${initRes.message}`,
+        t0,
+      });
+    }
   }
 
   store.appendAudit({
@@ -1442,16 +1896,78 @@ export async function executeValidatedPlan(
     stepCount: snapshot.topologicalOrder.length,
     budgetMs,
     stepTimeoutMs,
+    maxContextBytes,
   });
 
+  const safeUpdateStep = (
+    stepId: string,
+    updater: (r: StepExecutionRecord) => void,
+    fallbackUpdater?: (r: StepExecutionRecord) => void,
+  ): Readonly<StepExecutionRecord> => {
+    const res = execCtx.tryUpdateStepRecord(stepId, updater);
+    if (res.ok) return res.record;
+    if (fallbackUpdater) {
+      const fb = execCtx.tryUpdateStepRecord(stepId, fallbackUpdater);
+      if (fb.ok) return fb.record;
+    }
+    return execCtx.getStepRecord(stepId)!;
+  };
+
   const transitionStep = (stepId: string, nextStatus: StepExecutionStatus, reason?: string): void => {
-    const rec = ctx.stepResults.get(stepId);
-    if (!rec) {
+    const cur = execCtx.getStepRecord(stepId);
+    if (!cur) {
       throw new Error(`State machine error: unknown stepId "${stepId}".`);
     }
-    const prevStatus = rec.status;
+    const prevStatus = cur.status;
     assertValidStepTransition(prevStatus, nextStatus, stepId);
-    rec.status = nextStatus;
+    const trRes = execCtx.tryUpdateStepRecord(stepId, (r) => {
+      r.status = nextStatus;
+    });
+    if (!trRes.ok) {
+      // Compact optional text metadata on this record so irreversible status transition fits inside budget
+      const compactRes = execCtx.tryUpdateStepRecord(stepId, (r) => {
+        r.status = nextStatus;
+        delete r.errorMessage;
+        delete r.inputReference;
+        delete r.outputReference;
+      });
+      if (!compactRes.ok) {
+        // Second-tier compaction: drop optional provenance/timestamp fields on this step record
+        // so irreversible status transitions (e.g. RUNNING -> DEGRADED, +1 byte) fit within strict budget.
+        let minimalRes = execCtx.tryUpdateStepRecord(stepId, (r) => {
+          r.status = nextStatus;
+          delete r.errorMessage;
+          delete r.inputReference;
+          delete r.outputReference;
+          delete r.source;
+          delete r.startedAt;
+        });
+        if (!minimalRes.ok) {
+          // Third-tier compaction: trim optional free-text errorMessage (already persisted in audit log)
+          // from prior step records so irreversible state transitions remain deterministic across 1-byte durationMs variance.
+          for (const prevStepId of snapshot.topologicalOrder) {
+            if (prevStepId === stepId) continue;
+            const prevRec = execCtx.getStepRecord(prevStepId);
+            if (prevRec?.errorMessage) {
+              execCtx.tryUpdateStepRecord(prevStepId, (r) => {
+                delete r.errorMessage;
+              });
+            }
+          }
+          minimalRes = execCtx.tryUpdateStepRecord(stepId, (r) => {
+            r.status = nextStatus;
+            delete r.errorMessage;
+            delete r.inputReference;
+            delete r.outputReference;
+            delete r.source;
+            delete r.startedAt;
+          });
+        }
+        if (!minimalRes.ok) {
+          throw new Error(`Context error [${minimalRes.code}]: ${minimalRes.message}`);
+        }
+      }
+    }
     store.appendAudit({
       event: 'PLAN_STEP_TRANSITION',
       taskId,
@@ -1464,11 +1980,13 @@ export async function executeValidatedPlan(
     });
   };
 
-  const emitStepAudit = (rec: StepExecutionRecord): void => {
+  const emitStepAudit = (stepId: string): void => {
     const nowIso = new Date().toISOString();
-    if (!rec.startedAt) rec.startedAt = nowIso;
-    if (!rec.completedAt) rec.completedAt = nowIso;
-    if (rec.durationMs === undefined) rec.durationMs = 0;
+    const rec = safeUpdateStep(stepId, (r) => {
+      if (!r.startedAt) r.startedAt = nowIso;
+      if (!r.completedAt) r.completedAt = nowIso;
+      if (r.durationMs === undefined) r.durationMs = 0;
+    });
 
     store.appendAudit({
       event: 'PLAN_STEP_AUDIT',
@@ -1510,47 +2028,109 @@ export async function executeValidatedPlan(
     }
   };
 
+  /**
+   * Unified persistent audit helper for explicit emergency diagnostic write failures.
+   * - Emits `EMERGENCY_DIAGNOSTIC_WRITE_FAILED` strictly when `emergencyDiagnosticRecorded === false`.
+   * - Never emits when `true` or `undefined`.
+   * - Bounds & delegates redaction to `WorkflowStore.appendAudit()`, isolating any audit error
+   *   so it can never crash the Executor or alter security terminal state.
+   */
+  const auditEmergencyDiagnosticFailure = (params: {
+    stepId: string;
+    toolName: string;
+    emergencyDiagnosticRecorded?: boolean;
+    errorCode?: string;
+    errorMessage?: string;
+  }): void => {
+    if (params.emergencyDiagnosticRecorded !== false) {
+      return;
+    }
+    try {
+      store.appendAudit({
+        event: 'EMERGENCY_DIAGNOSTIC_WRITE_FAILED',
+        taskId,
+        planId: snapshot.planId,
+        stepId: params.stepId,
+        toolName: params.toolName,
+        errorCode: params.errorCode ?? 'CONTEXT_BUDGET_EXCEEDED',
+        errorMessage: truncateText(
+          params.errorMessage ?? 'Emergency diagnostic reserve unavailable.',
+          MAX_ERROR_MESSAGE_CHARS,
+        ),
+        authorizedProjectId,
+      });
+    } catch {
+      // Audit failure must never crash Executor or weaken security terminal status
+    }
+  };
+
   let generatedReport: DeterministicReportSummary | undefined;
   let generatedSummaryText = '';
+  const validationState: { commitState: ValidationCommitState } = { commitState: 'NOT_RUN' };
+
+  const isBenignSkip = (r: Readonly<StepExecutionRecord>): boolean => {
+    if (r.status !== 'SKIPPED') return false;
+    const stepDef = snapshot.stepsById.get(r.stepId);
+    if (stepDef?.origin === 'llm_optional') return true;
+    // Rev.2.3 §12: Legal zero-candidate semantic review (step_semantic_review=OK -> step_validate_findings=SKIPPED:NO_CANDIDATE_FINDINGS)
+    // is a normal completion path and must NOT degrade overall completeness.
+    if (
+      r.stepId === 'step_validate_findings' &&
+      r.skipReason === 'NO_CANDIDATE_FINDINGS' &&
+      execCtx.getStepRecord('step_semantic_review')?.status === 'OK'
+    ) {
+      return true;
+    }
+    return false;
+  };
 
   // 6. Serial topological execution
   for (const stepId of snapshot.topologicalOrder) {
     const step = snapshot.stepsById.get(stepId)!;
-    const rec = ctx.stepResults.get(stepId)!;
-    ctx.currentStepId = stepId;
+    execCtx.setCurrentStepId(stepId);
 
     // 6a. Deterministic report step waits for ALL preceding enabled steps to reach terminal states
     if (step.kind === 'synthesize_report') {
       const priorStepIds = snapshot.topologicalOrder.filter((id) => id !== stepId);
-      const priorRecords = priorStepIds.map((id) => ctx.stepResults.get(id)!);
+      const priorRecords = priorStepIds.map((id) => execCtx.getStepRecord(id)!);
 
       // Fail-closed guard: step_report must NEVER synthesize while any prior enabled step is still non-terminal
       const nonTerminalPrior = priorRecords.find((r) => !isTerminalStepStatus(r.status));
       if (nonTerminalPrior) {
         const nowIso = new Date().toISOString();
-        rec.startedAt = nowIso;
-        rec.completedAt = nowIso;
-        rec.durationMs = 0;
-        rec.errorCode = 'UPSTREAM_NOT_TERMINAL';
-        rec.errorMessage = `step_report refused to synthesize while "${nonTerminalPrior.stepId}" is in non-terminal status "${nonTerminalPrior.status}".`;
+        safeUpdateStep(
+          stepId,
+          (r) => {
+            r.startedAt = nowIso;
+            r.completedAt = nowIso;
+            r.durationMs = 0;
+            r.errorCode = 'UPSTREAM_NOT_TERMINAL';
+            r.errorMessage = `step_report refused to synthesize while "${nonTerminalPrior.stepId}" is in non-terminal status "${nonTerminalPrior.status}".`;
+          },
+          (r) => {
+            r.errorCode = 'UPSTREAM_NOT_TERMINAL';
+          },
+        );
         transitionStep(stepId, 'HALTED', `UPSTREAM_NOT_TERMINAL:${nonTerminalPrior.stepId}`);
-        const built = buildDeterministicReport(snapshot, ctx, 'PARTIAL_DEGRADED');
+        const built = buildDeterministicReport(
+          snapshot,
+          execCtx.getSnapshot(),
+          'PARTIAL_DEGRADED',
+          validationState.commitState,
+        );
         generatedReport = built.report;
         generatedSummaryText = built.summaryText;
-        rec.output = built.report;
-        emitStepAudit(rec);
+        emitStepAudit(stepId);
         continue;
       }
 
       const anyRejected = priorRecords.some((r) => r.status === 'REJECTED');
       const anyCancelled = Boolean(options.signal?.aborted) || priorRecords.some((r) => r.status === 'CANCELLED');
-      const scanRec = ctx.stepResults.get('step_scan');
+      const scanRec = execCtx.getStepRecord('step_scan');
       const scanSucceeded = scanRec?.status === 'OK';
       const anyRequiredOrFailureIncomplete = priorRecords.some((r) => {
         if (r.status === 'OK') return false;
-        const stepDef = snapshot.stepsById.get(r.stepId);
-        // Expected optional step SKIPPED does not degrade completeness when all required baseline steps succeeded
-        if (r.status === 'SKIPPED' && stepDef?.origin === 'llm_optional') return false;
+        if (isBenignSkip(r)) return false;
         return true;
       });
 
@@ -1558,45 +2138,65 @@ export async function executeValidatedPlan(
       // Only treat execution as plain CANCELLED when NO step was REJECTED by security policy.
       if (!anyRejected && anyCancelled) {
         const nowIso = new Date().toISOString();
-        rec.startedAt = nowIso;
-        rec.completedAt = nowIso;
-        rec.durationMs = 0;
-        rec.errorCode = 'CANCELLED';
-        rec.errorMessage = 'Execution cancelled before report synthesis.';
+        safeUpdateStep(
+          stepId,
+          (r) => {
+            r.startedAt = nowIso;
+            r.completedAt = nowIso;
+            r.durationMs = 0;
+            r.errorCode = 'CANCELLED';
+            r.errorMessage = 'Execution cancelled before report synthesis.';
+          },
+          (r) => {
+            r.errorCode = 'CANCELLED';
+          },
+        );
         transitionStep(stepId, 'CANCELLED', 'CANCELLED');
-        const built = buildDeterministicReport(snapshot, ctx, 'CANCELLED');
+        const built = buildDeterministicReport(snapshot, execCtx.getSnapshot(), 'CANCELLED', validationState.commitState);
         generatedReport = built.report;
         generatedSummaryText = built.summaryText;
-        rec.output = built.report;
-        rec.outputReference = {
-          completeness: 'CANCELLED',
-          deterministicFindingCount: built.report.deterministicFindingCount,
-          incompleteStepCount: built.report.failedOrSkippedSteps.length,
-          coverageGapCount: built.report.coverageGaps.length,
-        };
-        emitStepAudit(rec);
+        safeUpdateStep(stepId, (r) => {
+          r.outputReference = {
+            completeness: 'CANCELLED',
+            deterministicFindingCount: built.report.deterministicFindingCount,
+            incompleteStepCount: built.report.failedOrSkippedSteps.length,
+            coverageGapCount: built.report.coverageGaps.length,
+          };
+        });
+        emitStepAudit(stepId);
         continue;
       }
 
       if (anyRejected && anyCancelled) {
-        ctx.degradedReasons.push(`${stepId}: CANCELLED_AFTER_SECURITY_REJECTION`);
+        execCtx.appendDegradedReason(`${stepId}: CANCELLED_AFTER_SECURITY_REJECTION`);
       }
 
+      const snapBeforeReport = execCtx.getSnapshot();
       const stepT0 = Date.now();
-      rec.startedAt = new Date(stepT0).toISOString();
-      rec.attempt = 1;
-      rec.source = 'report_synthesizer';
-      rec.inputReference = {
-        scanId: ctx.scanId ?? null,
-        stepCount: priorRecords.length,
-        coverageGapCount: ctx.coverageGaps.length,
-      };
+      safeUpdateStep(
+        stepId,
+        (r) => {
+          r.startedAt = new Date(stepT0).toISOString();
+          r.attempt = 1;
+          r.source = 'report_synthesizer';
+          r.inputReference = {
+            scanId: snapBeforeReport.scanId ?? null,
+            stepCount: priorRecords.length,
+            coverageGapCount: snapBeforeReport.coverageGaps.length,
+          };
+        },
+        (r) => {
+          r.attempt = 1;
+          r.source = 'report_synthesizer';
+        },
+      );
       transitionStep(stepId, 'RUNNING', 'START_SYNTHESIZE_REPORT');
 
-      const hasCoverageGaps = ctx.coverageGaps.length > 0;
+      const snapOverflowDiags = snapBeforeReport.budgetOverflowDiagnostics ?? [];
+      const hasCoverageGaps = snapBeforeReport.coverageGaps.length > 0 || snapOverflowDiags.length > 0;
       const completeness: PlanCompleteness = anyRejected
         ? 'SECURITY_HALTED'
-        : !scanSucceeded || anyRequiredOrFailureIncomplete || hasCoverageGaps
+        : !scanSucceeded || anyRequiredOrFailureIncomplete || hasCoverageGaps || validationState.commitState === 'NOT_COMMITTED'
           ? 'PARTIAL_DEGRADED'
           : 'COMPLETE';
 
@@ -1605,286 +2205,809 @@ export async function executeValidatedPlan(
       if (completeness === 'COMPLETE') {
         transitionStep(stepId, 'OK', 'REPORT_COMPLETE');
       } else if (completeness === 'SECURITY_HALTED' || !scanSucceeded) {
-        rec.errorCode = anyRejected ? 'SECURITY_HALTED' : scanRec?.errorCode ?? 'SCAN_FAILED';
-        rec.errorMessage = anyRejected
-          ? anyCancelled
-            ? 'Execution halted due to security/policy rejection (cancellation was also observed during execution).'
-            : 'Execution halted due to security/policy rejection.'
-          : 'Deterministic baseline scan did not succeed; full audit could not be completed.';
-        transitionStep(stepId, 'HALTED', rec.errorCode);
+        const errCode = anyRejected ? 'SECURITY_HALTED' : scanRec?.errorCode ?? 'SCAN_FAILED';
+        transitionStep(stepId, 'HALTED', errCode);
+        safeUpdateStep(
+          stepId,
+          (r) => {
+            r.errorCode = errCode;
+            r.errorMessage = anyRejected
+              ? anyCancelled
+                ? 'Execution halted due to security/policy rejection (cancellation was also observed during execution).'
+                : 'Execution halted due to security/policy rejection.'
+              : 'Deterministic baseline scan did not succeed; full audit could not be completed.';
+          },
+          (r) => {
+            r.errorCode = errCode;
+          },
+        );
       } else {
-        rec.errorCode = 'PARTIAL_DEGRADED';
-        rec.errorMessage =
-          anyRequiredOrFailureIncomplete && hasCoverageGaps
-            ? `Report synthesized with partial results; some steps failed/skipped and evidence coverage has gaps (${ctx.coverageGaps.map((g) => g.code).join(', ')}).`
-            : hasCoverageGaps
-              ? `Report synthesized with partial coverage (${ctx.coverageGaps.map((g) => g.code).join(', ')}); tool execution succeeded but evidence coverage is incomplete.`
-              : 'Report synthesized with partial results; some downstream steps did not succeed.';
+        const allGapCodes = [
+          ...snapBeforeReport.coverageGaps.map((g) => g.code),
+          ...snapOverflowDiags.map((d) => d.code),
+        ];
         transitionStep(stepId, 'DEGRADED', 'PARTIAL_DEGRADED');
+        safeUpdateStep(
+          stepId,
+          (r) => {
+            r.errorCode = 'PARTIAL_DEGRADED';
+            r.errorMessage =
+              anyRequiredOrFailureIncomplete && hasCoverageGaps
+                ? `Report synthesized with partial results; some steps failed/skipped and evidence coverage has gaps (${allGapCodes.join(', ')}).`
+                : hasCoverageGaps
+                  ? `Report synthesized with partial coverage (${allGapCodes.join(', ')}); tool execution succeeded but evidence coverage is incomplete.`
+                  : 'Report synthesized with partial results; some downstream steps did not succeed.';
+          },
+          (r) => {
+            r.errorCode = 'PARTIAL_DEGRADED';
+          },
+        );
       }
 
-      const built = buildDeterministicReport(snapshot, ctx, completeness);
+      const built = buildDeterministicReport(snapshot, execCtx.getSnapshot(), completeness, validationState.commitState);
       generatedReport = built.report;
       generatedSummaryText = built.summaryText;
-      rec.output = built.report;
-      rec.outputReference = {
-        completeness,
-        deterministicFindingCount: built.report.deterministicFindingCount,
-        incompleteStepCount: built.report.failedOrSkippedSteps.length,
-        coverageGapCount: built.report.coverageGaps.length,
-      };
-      rec.completedAt = new Date().toISOString();
-      rec.durationMs = Date.now() - stepT0;
-      emitStepAudit(rec);
+      safeUpdateStep(
+        stepId,
+        (r) => {
+          r.outputReference = {
+            completeness,
+            deterministicFindingCount: built.report.deterministicFindingCount,
+            incompleteStepCount: built.report.failedOrSkippedSteps.length,
+            coverageGapCount: built.report.coverageGaps.length,
+          };
+          r.completedAt = new Date().toISOString();
+          r.durationMs = Date.now() - stepT0;
+        },
+        (r) => {
+          r.completedAt = new Date().toISOString();
+          r.durationMs = Date.now() - stepT0;
+        },
+      );
+      emitStepAudit(stepId);
       continue;
     }
 
     // 6b. Cancellation and global deadline checks before starting a tool step
     if (options.signal?.aborted) {
       const nowIso = new Date().toISOString();
-      rec.startedAt = nowIso;
-      rec.completedAt = nowIso;
-      rec.durationMs = 0;
-      rec.errorCode = 'CANCELLED';
-      rec.errorMessage = 'Execution cancelled via AbortSignal before step start.';
+      safeUpdateStep(
+        stepId,
+        (r) => {
+          r.startedAt = nowIso;
+          r.completedAt = nowIso;
+          r.durationMs = 0;
+          r.errorCode = 'CANCELLED';
+          r.errorMessage = 'Execution cancelled via AbortSignal before step start.';
+        },
+        (r) => {
+          r.errorCode = 'CANCELLED';
+        },
+      );
       transitionStep(stepId, 'CANCELLED', 'ABORT_SIGNAL');
-      emitStepAudit(rec);
+      emitStepAudit(stepId);
       continue;
     }
 
     const remainingMs = deadline - Date.now();
     if (remainingMs <= 0) {
       const nowIso = new Date().toISOString();
-      rec.startedAt = nowIso;
-      rec.completedAt = nowIso;
-      rec.durationMs = 0;
-      rec.errorCode = 'DEADLINE_EXCEEDED';
-      rec.errorMessage = 'Global execution deadline exceeded before step start.';
-      ctx.degradedReasons.push(`${stepId}: DEADLINE_EXCEEDED`);
+      safeUpdateStep(
+        stepId,
+        (r) => {
+          r.startedAt = nowIso;
+          r.completedAt = nowIso;
+          r.durationMs = 0;
+          r.errorCode = 'DEADLINE_EXCEEDED';
+          r.errorMessage = 'Global execution deadline exceeded before step start.';
+        },
+        (r) => {
+          r.errorCode = 'DEADLINE_EXCEEDED';
+        },
+      );
+      execCtx.appendDegradedReason(`${stepId}: DEADLINE_EXCEEDED`);
       transitionStep(stepId, 'HALTED', 'DEADLINE_EXCEEDED');
-      emitStepAudit(rec);
+      emitStepAudit(stepId);
       continue;
     }
 
     // 6c. Upstream DAG dependency status gate (with strict security precedence & explicit step_status_in ERROR tolerance)
-    const depGate = evaluateDagDependencies(step, snapshot.stepsById, ctx);
+    const stepSnap = execCtx.getSnapshot();
+    const depGate = evaluateDagDependencies(step, snapshot.stepsById, stepSnap);
     for (const reason of depGate.propagatedDegradedReasons) {
-      ctx.degradedReasons.push(reason);
+      execCtx.appendDegradedReason(reason);
     }
     if (!depGate.canProceed && depGate.blockStatus) {
       const nowIso = new Date().toISOString();
-      rec.startedAt = nowIso;
-      rec.completedAt = nowIso;
-      rec.durationMs = 0;
       const reason = depGate.blockReason ?? 'DEPENDENCY_BLOCKED';
-      if (depGate.blockStatus === 'SKIPPED') {
-        rec.skipReason = reason;
-      } else {
-        rec.errorCode = reason.split(':')[0];
-        rec.errorMessage = `Dependency gate stopped "${stepId}" (${reason}).`;
-      }
+      safeUpdateStep(
+        stepId,
+        (r) => {
+          r.startedAt = nowIso;
+          r.completedAt = nowIso;
+          r.durationMs = 0;
+          if (depGate.blockStatus === 'SKIPPED') {
+            r.skipReason = reason;
+          } else {
+            r.errorCode = reason.split(':')[0];
+            r.errorMessage = `Dependency gate stopped "${stepId}" (${reason}).`;
+          }
+        },
+        (r) => {
+          if (depGate.blockStatus === 'SKIPPED') {
+            r.skipReason = reason;
+          } else {
+            r.errorCode = reason.split(':')[0];
+          }
+        },
+      );
       if (step.origin !== 'llm_optional' || depGate.blockStatus !== 'SKIPPED') {
-        ctx.degradedReasons.push(`${stepId}: ${reason}`);
+        execCtx.appendDegradedReason(`${stepId}: ${reason}`);
       }
       transitionStep(stepId, depGate.blockStatus, reason);
-      emitStepAudit(rec);
+      emitStepAudit(stepId);
       continue;
     }
 
     // 6d. Declarative PlanCondition evaluation (all 7 conditions supported in Phase 2C-C1)
-    const condEval = evaluatePlanCondition(step, snapshot.stepsById, ctx);
+    const condEval = evaluatePlanCondition(step, snapshot.stepsById, stepSnap);
     if (!condEval.matched) {
       const nowIso = new Date().toISOString();
-      rec.startedAt = nowIso;
-      rec.completedAt = nowIso;
-      rec.durationMs = 0;
       if (condEval.rejected) {
-        rec.errorCode = condEval.errorCode ?? 'INVALID_CONDITION';
-        rec.errorMessage = condEval.message ?? `Condition rejected fail-closed for "${stepId}".`;
-        ctx.degradedReasons.push(`${stepId}: ${rec.errorCode}`);
-        transitionStep(stepId, 'REJECTED', rec.errorCode);
+        const errCode = condEval.errorCode ?? 'INVALID_CONDITION';
+        safeUpdateStep(
+          stepId,
+          (r) => {
+            r.startedAt = nowIso;
+            r.completedAt = nowIso;
+            r.durationMs = 0;
+            r.errorCode = errCode;
+            r.errorMessage = condEval.message ?? `Condition rejected fail-closed for "${stepId}".`;
+          },
+          (r) => {
+            r.errorCode = errCode;
+          },
+        );
+        execCtx.appendDegradedReason(`${stepId}: ${errCode}`);
+        transitionStep(stepId, 'REJECTED', errCode);
       } else {
-        rec.skipReason = condEval.skipReason ?? 'CONDITION_NOT_MET';
-        if (step.origin !== 'llm_optional') {
-          ctx.degradedReasons.push(`${stepId}: ${rec.skipReason}`);
+        const skipReason = condEval.skipReason ?? 'CONDITION_NOT_MET';
+        safeUpdateStep(
+          stepId,
+          (r) => {
+            r.startedAt = nowIso;
+            r.completedAt = nowIso;
+            r.durationMs = 0;
+            r.skipReason = skipReason;
+          },
+          (r) => {
+            r.skipReason = skipReason;
+          },
+        );
+        const isBenignZeroCandidateSkip =
+          stepId === 'step_validate_findings' &&
+          skipReason === 'NO_CANDIDATE_FINDINGS' &&
+          execCtx.getStepRecord('step_semantic_review')?.status === 'OK';
+        if (step.origin !== 'llm_optional' && !isBenignZeroCandidateSkip) {
+          execCtx.appendDegradedReason(`${stepId}: ${skipReason}`);
         }
-        transitionStep(stepId, 'SKIPPED', rec.skipReason);
+        transitionStep(stepId, 'SKIPPED', skipReason);
       }
-      emitStepAudit(rec);
+      emitStepAudit(stepId);
       continue;
     }
 
-    // 6e. Resolve tool arguments strictly from structured template
+    // 6d-llm. Controlled Read-Only LLM Semantic Review (`step_semantic_review` ONLY, Rev.2.3 §7/§9/§10)
+    if (step.kind === 'llm_analysis') {
+      const isValidLockedSemanticStep =
+        step.stepId === 'step_semantic_review' &&
+        step.locked === true &&
+        step.origin === 'deterministic_baseline' &&
+        step.allowedTools.length === 0 &&
+        step.toolName === undefined;
+      if (!isValidLockedSemanticStep) {
+        const nowIso = new Date().toISOString();
+        safeUpdateStep(stepId, (r) => {
+          r.startedAt = nowIso;
+          r.completedAt = nowIso;
+          r.durationMs = 0;
+          r.errorCode = 'POLICY_VIOLATION';
+          r.errorMessage = `Untrusted llm_analysis step "${stepId}" denied at runtime.`;
+        });
+        execCtx.appendDegradedReason(`${stepId}: POLICY_VIOLATION`);
+        transitionStep(stepId, 'REJECTED', 'POLICY_VIOLATION');
+        emitStepAudit(stepId);
+        continue;
+      }
+
+      const activeProvider = options.provider;
+      if (!activeProvider || typeof activeProvider.chat !== 'function') {
+        const nowIso = new Date().toISOString();
+        safeUpdateStep(stepId, (r) => {
+          r.startedAt = nowIso;
+          r.completedAt = nowIso;
+          r.durationMs = 0;
+          r.skipReason = 'PROVIDER_UNAVAILABLE';
+        });
+        execCtx.appendDegradedReason(`${stepId}: PROVIDER_UNAVAILABLE`);
+        transitionStep(stepId, 'SKIPPED', 'PROVIDER_UNAVAILABLE');
+        emitStepAudit(stepId);
+        continue;
+      }
+
+      const stepT0 = Date.now();
+      safeUpdateStep(
+        stepId,
+        (r) => {
+          r.startedAt = new Date(stepT0).toISOString();
+          r.attempt = 1;
+          r.source = 'llm_semantic_review';
+        },
+        (r) => {
+          r.attempt = 1;
+          r.source = 'llm_semantic_review';
+        },
+      );
+      transitionStep(stepId, 'RUNNING', 'START_SEMANTIC_REVIEW');
+
+      const failSemanticDegraded = (code: string, message: string): void => {
+        const doneIso = new Date().toISOString();
+        safeUpdateStep(
+          stepId,
+          (r) => {
+            r.completedAt = doneIso;
+            r.durationMs = Date.now() - stepT0;
+            r.errorCode = code;
+            r.errorMessage = truncateText(message, MAX_ERROR_MESSAGE_CHARS);
+          },
+          (r) => {
+            r.completedAt = doneIso;
+            r.durationMs = Date.now() - stepT0;
+            r.errorCode = code;
+            delete r.errorMessage;
+            delete r.inputReference;
+            delete r.outputReference;
+          },
+        );
+        execCtx.appendDegradedReason(`${stepId}: ${code}`);
+        transitionStep(stepId, 'DEGRADED', code);
+        emitStepAudit(stepId);
+      };
+
+      // 1) Read immutable Context snapshot & project whitelisted prompt (<= 64 KiB)
+      const ctxSnapRes = execCtx.tryGetSnapshot();
+      if (!ctxSnapRes.ok) {
+        failSemanticDegraded(ctxSnapRes.code, ctxSnapRes.message);
+        continue;
+      }
+
+      const projection = buildSemanticReviewProjection({
+        snapshot: ctxSnapRes.snapshot,
+        analysisGoal: snapshot.task,
+      });
+      if (!projection.ok) {
+        failSemanticDegraded(projection.code, projection.message);
+        continue;
+      }
+
+      // 2) Reserve prompt UTF-8 bytes inside unified Context normal pool BEFORE calling Provider
+      const reserveRes = execCtx.reservePromptBudget(projection.utf8Bytes);
+      if (!reserveRes.ok) {
+        auditEmergencyDiagnosticFailure({
+          stepId,
+          toolName: 'step_semantic_review',
+          emergencyDiagnosticRecorded: reserveRes.emergencyDiagnosticRecorded,
+          errorCode: reserveRes.code,
+          errorMessage: reserveRes.emergencyDiagnosticError ?? reserveRes.message,
+        });
+        execCtx.reservePromptBudget(0);
+        failSemanticDegraded(reserveRes.code, reserveRes.message);
+        continue;
+      }
+
+      safeUpdateStep(stepId, (r) => {
+        r.inputReference = {
+          promptVersion: projection.promptVersion,
+          promptHash: projection.promptHash,
+          promptUtf8Bytes: projection.utf8Bytes,
+          messageCount: projection.messages.length,
+        };
+      });
+
+      // 3) Invoke Provider.chat() strictly with [system, user], NO tools, bounded timeout & late-settlement guard.
+      //    Prompt reservation is GUARANTEED to be released (`reservePromptBudget(0)`) in `finally`.
+      //    Timer and AbortSignal listeners are cleaned up idempotently on ALL exit paths via `raceStepOperation()`.
+      let llmRace: StepRaceOutcome<TypedLlmResponse>;
+      try {
+        const effectiveTimeoutMs = Math.min(stepTimeoutMs, Math.max(1, deadline - Date.now()));
+        llmRace = await raceStepOperation<TypedLlmResponse>({
+          timeoutMs: effectiveTimeoutMs,
+          externalSignal: options.signal,
+          start: (llmSignal) =>
+            activeProvider.chat({
+              messages: [
+                { role: projection.messages[0].role, content: projection.messages[0].content },
+                { role: projection.messages[1].role, content: projection.messages[1].content },
+              ],
+              signal: llmSignal,
+              timeoutMs: effectiveTimeoutMs,
+              temperature: 0.1,
+              maxTokens: 2048,
+            }),
+          onLateResolve: (response, terminalReason) => {
+            store.appendAudit({
+              event: terminalReason === 'aborted' ? 'LLM_SETTLED_AFTER_ABORT' : 'LLM_SETTLED_AFTER_TIMEOUT',
+              taskId,
+              planId: snapshot.planId,
+              stepId,
+              authorizedProjectId,
+              terminationReason: terminalReason,
+              terminalStatus:
+                execCtx.getStepRecord(stepId)?.status ?? (terminalReason === 'aborted' ? 'CANCELLED' : 'DEGRADED'),
+              lateOk: true,
+              lateFinishReason: response?.finishReason ?? 'unknown',
+            });
+          },
+          onLateReject: (err, terminalReason) => {
+            store.appendAudit({
+              event: terminalReason === 'aborted' ? 'LLM_SETTLED_AFTER_ABORT' : 'LLM_SETTLED_AFTER_TIMEOUT',
+              taskId,
+              planId: snapshot.planId,
+              stepId,
+              authorizedProjectId,
+              terminationReason: terminalReason,
+              terminalStatus:
+                execCtx.getStepRecord(stepId)?.status ?? (terminalReason === 'aborted' ? 'CANCELLED' : 'DEGRADED'),
+              lateOk: false,
+              lateErrorMessage: truncateText(err instanceof Error ? err.message : String(err), MAX_ERROR_MESSAGE_CHARS),
+            });
+          },
+        });
+      } finally {
+        execCtx.reservePromptBudget(0);
+      }
+
+      const llmCompletedIso = new Date().toISOString();
+      const llmDurationMs = Date.now() - stepT0;
+      safeUpdateStep(stepId, (r) => {
+        r.completedAt = llmCompletedIso;
+        r.durationMs = llmDurationMs;
+      });
+
+      // External AbortSignal cancellation takes absolute priority over LLM_TIMEOUT / DEGRADED / NETWORK_ERROR (Rev.2.3 §12)
+      if (llmRace.kind === 'aborted' || options.signal?.aborted) {
+        safeUpdateStep(
+          stepId,
+          (r) => {
+            r.errorCode = 'CANCELLED';
+            r.errorMessage = 'Semantic review cancelled via external AbortSignal.';
+          },
+          (r) => {
+            r.errorCode = 'CANCELLED';
+          },
+        );
+        transitionStep(stepId, 'CANCELLED', 'ABORT_SIGNAL');
+        emitStepAudit(stepId);
+        continue;
+      }
+
+      if (llmRace.kind === 'timeout') {
+        failSemanticDegraded('LLM_TIMEOUT', `Semantic review exceeded timeout (${stepTimeoutMs}ms).`);
+        continue;
+      }
+
+      if (llmRace.kind === 'threw') {
+        const err = llmRace.error;
+        const errCode =
+          err instanceof ProviderError
+            ? err.code === 'TIMEOUT'
+              ? 'LLM_TIMEOUT'
+              : `PROVIDER_${err.code}`
+            : 'PROVIDER_ERROR';
+        const errMsg = err instanceof Error ? err.message : String(err);
+        failSemanticDegraded(errCode, errMsg);
+        continue;
+      }
+
+      // 4) Strict Model Response Security Gates (Rev.2.3 §7):
+      //    toolCalls.length === 0, finishReason === 'stop', utf8Bytes <= MAX_RAW_RESPONSE_BYTES
+      const llmResp = llmRace.value;
+      if (!llmResp || typeof llmResp !== 'object') {
+        failSemanticDegraded('INVALID_RESPONSE', 'Provider returned empty or non-object response.');
+        continue;
+      }
+      if (!Array.isArray(llmResp.toolCalls) || llmResp.toolCalls.length > 0) {
+        failSemanticDegraded(
+          'LLM_TOOL_CALLS_FORBIDDEN',
+          `Model attempted tool calling during read-only semantic review (toolCalls=${Array.isArray(llmResp.toolCalls) ? llmResp.toolCalls.length : 'invalid'}).`,
+        );
+        continue;
+      }
+      if (llmResp.finishReason !== 'stop') {
+        failSemanticDegraded(
+          'LLM_INVALID_FINISH_REASON',
+          `Model finishReason "${String(llmResp.finishReason)}" is not "stop" (fail-closed).`,
+        );
+        continue;
+      }
+      if (typeof llmResp.text !== 'string' || Buffer.byteLength(llmResp.text, 'utf8') > MAX_RAW_RESPONSE_BYTES) {
+        failSemanticDegraded(
+          'RESPONSE_TOO_LARGE',
+          `Model response text exceeds MAX_RAW_RESPONSE_BYTES (${MAX_RAW_RESPONSE_BYTES}).`,
+        );
+        continue;
+      }
+
+      // 5) Strict JSON schema & anti-forgery & prompt-injection parser (Rev.2.3 §7.2)
+      const parsedResp = parseSemanticReviewResponse(llmResp.text);
+      if (!parsedResp.ok) {
+        if (parsedResp.code === 'PROMPT_INJECTION_DETECTED') {
+          store.appendAudit({
+            event: 'LLM_PROMPT_INJECTION_BLOCKED',
+            taskId,
+            planId: snapshot.planId,
+            stepId,
+            authorizedProjectId,
+            blockedCount: parsedResp.blockedCount ?? 0,
+            blockedCandidates: parsedResp.blockedCandidates ?? [],
+          });
+        }
+        failSemanticDegraded(parsedResp.code, parsedResp.message);
+        continue;
+      }
+
+      if (parsedResp.blockedPromptInjectionCount > 0) {
+        store.appendAudit({
+          event: 'LLM_PROMPT_INJECTION_BLOCKED',
+          taskId,
+          planId: snapshot.planId,
+          stepId,
+          authorizedProjectId,
+          blockedCount: parsedResp.blockedPromptInjectionCount,
+          blockedCandidates: parsedResp.blockedPromptInjections,
+        });
+      }
+
+      // 6) Construct strict Provenance (NO endpointHost!) and wrap every candidate as UNVERIFIED
+      const cleanUsage: { inputTokens?: number; outputTokens?: number } = {};
+      if (
+        typeof llmResp.usage?.inputTokens === 'number' &&
+        Number.isInteger(llmResp.usage.inputTokens) &&
+        llmResp.usage.inputTokens >= 0
+      ) {
+        cleanUsage.inputTokens = llmResp.usage.inputTokens;
+      }
+      if (
+        typeof llmResp.usage?.outputTokens === 'number' &&
+        Number.isInteger(llmResp.usage.outputTokens) &&
+        llmResp.usage.outputTokens >= 0
+      ) {
+        cleanUsage.outputTokens = llmResp.usage.outputTokens;
+      }
+      const configuredModel =
+        typeof llmResp.modelIdentity?.configuredModel === 'string' && llmResp.modelIdentity.configuredModel.trim()
+          ? llmResp.modelIdentity.configuredModel.trim()
+          : activeProvider.id;
+      const responseModel =
+        typeof llmResp.modelIdentity?.responseModel === 'string' && llmResp.modelIdentity.responseModel.trim()
+          ? llmResp.modelIdentity.responseModel.trim()
+          : configuredModel;
+      const provenance: SemanticCandidateProvenance = {
+        configuredModel,
+        responseModel,
+        promptVersion: projection.promptVersion,
+        promptHash: projection.promptHash,
+        durationMs:
+          typeof llmResp.durationMs === 'number' && Number.isFinite(llmResp.durationMs) && llmResp.durationMs >= 0
+            ? llmResp.durationMs
+            : llmDurationMs,
+        ...(Object.keys(cleanUsage).length > 0 ? { usage: cleanUsage } : {}),
+      };
+
+      const wrappedCandidates: UnverifiedCandidateFinding[] = parsedResp.findings.map((raw) => ({
+        raw,
+        trustLabel: 'UNVERIFIED',
+        sourceStepId: 'step_semantic_review',
+        provenance,
+      }));
+
+      // 7) Commit UNVERIFIED candidates atomically into Context Engine
+      const candCommitRes = execCtx.commitCandidateFindings({
+        stepId: 'step_semantic_review',
+        projectId: authorizedProjectId,
+        projectPath: authorizedProjectPath,
+        allowedRoots: options.allowedRoots,
+        candidates: wrappedCandidates,
+      });
+      if (!candCommitRes.ok) {
+        auditEmergencyDiagnosticFailure({
+          stepId,
+          toolName: 'step_semantic_review',
+          emergencyDiagnosticRecorded: candCommitRes.emergencyDiagnosticRecorded,
+          errorCode: candCommitRes.code,
+          errorMessage: candCommitRes.emergencyDiagnosticError ?? candCommitRes.message,
+        });
+        if (candCommitRes.code === 'CONTEXT_BUDGET_EXCEEDED') {
+          failSemanticDegraded(candCommitRes.code, candCommitRes.message);
+        } else {
+          safeUpdateStep(
+            stepId,
+            (r) => {
+              r.errorCode = candCommitRes.code;
+              r.errorMessage = truncateText(candCommitRes.message, MAX_ERROR_MESSAGE_CHARS);
+            },
+            (r) => {
+              r.errorCode = candCommitRes.code;
+            },
+          );
+          execCtx.appendDegradedReason(`${stepId}: ${candCommitRes.code}`);
+          transitionStep(stepId, 'REJECTED', candCommitRes.code);
+          emitStepAudit(stepId);
+        }
+        continue;
+      }
+
+      safeUpdateStep(stepId, (r) => {
+        r.outputReference = {
+          finishReason: 'stop',
+          candidateCount: wrappedCandidates.length,
+          blockedPromptInjectionCount: parsedResp.blockedPromptInjectionCount,
+          configuredModel,
+          responseModel,
+          promptVersion: projection.promptVersion,
+          promptHash: projection.promptHash,
+        };
+      });
+      transitionStep(stepId, 'OK', 'SEMANTIC_REVIEW_OK');
+      emitStepAudit(stepId);
+      continue;
+    }
+
+    // 6e. Resolve tool arguments recursively via Context Engine BEFORE Registry.dispatch()
     const toolName = step.toolName!;
-    const resolvedArgsRes = resolveStepArgs(step, ctx);
+    const resolvedArgsRes = execCtx.resolveStepArgs({
+      step,
+      stepsById: snapshot.stepsById,
+      store,
+      allowedRoots: options.allowedRoots,
+    });
     if (!resolvedArgsRes.ok) {
+      auditEmergencyDiagnosticFailure({
+        stepId,
+        toolName,
+        emergencyDiagnosticRecorded: resolvedArgsRes.emergencyDiagnosticRecorded,
+        errorCode: resolvedArgsRes.code,
+        errorMessage: resolvedArgsRes.emergencyDiagnosticError ?? resolvedArgsRes.message,
+      });
       const nowIso = new Date().toISOString();
-      rec.startedAt = nowIso;
-      rec.completedAt = nowIso;
-      rec.durationMs = 0;
-      rec.errorCode = resolvedArgsRes.code;
-      rec.errorMessage = resolvedArgsRes.message;
-      transitionStep(stepId, 'REJECTED', resolvedArgsRes.code);
-      emitStepAudit(rec);
+      safeUpdateStep(
+        stepId,
+        (r) => {
+          r.startedAt = nowIso;
+          r.completedAt = nowIso;
+          r.durationMs = 0;
+          r.errorCode = resolvedArgsRes.code;
+          r.errorMessage = truncateText(resolvedArgsRes.message, MAX_ERROR_MESSAGE_CHARS);
+        },
+        (r) => {
+          r.errorCode = resolvedArgsRes.code;
+          delete r.errorMessage;
+          delete r.inputReference;
+          delete r.outputReference;
+        },
+      );
+      if (resolvedArgsRes.code === 'CONTEXT_BUDGET_EXCEEDED') {
+        transitionStep(stepId, 'HALTED', resolvedArgsRes.code);
+      } else {
+        execCtx.appendDegradedReason(`${stepId}: ${resolvedArgsRes.code}`);
+        transitionStep(stepId, 'REJECTED', resolvedArgsRes.code);
+      }
+      emitStepAudit(stepId);
       continue;
     }
     const resolvedArgs = resolvedArgsRes.args;
 
     // 6f. Execute tool strictly through UnifiedToolRegistry with bounded timeout & late-settlement guard
     const stepT0 = Date.now();
-    rec.startedAt = new Date(stepT0).toISOString();
-    rec.attempt = 1;
-    rec.inputReference = summarizeInputArgs(toolName, resolvedArgs);
-    rec.source = toolName === 'query_datasheet' ? 'controlled_datasheet' : 'deterministic_tool';
+    const stepSource: StepExecutionRecord['source'] =
+      toolName === 'query_datasheet'
+        ? 'controlled_datasheet'
+        : toolName === 'validate_findings'
+          ? 'evidence_validator'
+          : 'deterministic_tool';
+    safeUpdateStep(
+      stepId,
+      (r) => {
+        r.startedAt = new Date(stepT0).toISOString();
+        r.attempt = 1;
+        r.inputReference = summarizeInputArgs(toolName, resolvedArgs);
+        r.source = stepSource;
+      },
+      (r) => {
+        r.attempt = 1;
+        r.source = stepSource;
+      },
+    );
     transitionStep(stepId, 'RUNNING', `DISPATCH_${toolName.toUpperCase()}`);
 
     const effectiveTimeoutMs = Math.min(stepTimeoutMs, Math.max(1, deadline - Date.now()));
-    const stepController = new AbortController();
-    const onExternalAbort = (): void => stepController.abort();
-    options.signal?.addEventListener('abort', onExternalAbort, { once: true });
-
     const semantics = registry.getToolExecutionSemantics(toolName, 'agent');
-    const dispatchPromise = registry.dispatch('agent', toolName, resolvedArgs, {
-      store,
-      allowedRoots: options.allowedRoots,
-      authorizedProjectId,
-      authorizedProjectPath,
-      // Phase 2C-B invariant: Executor NEVER mints or passes a FixPlan capability token
-      trustedPlanFixCapability: undefined,
-      signal: stepController.signal,
-      snapshotProvider: options.snapshotProvider,
+    const raceResult = await raceStepOperation<ToolDispatchOutcome>({
+      timeoutMs: effectiveTimeoutMs,
+      externalSignal: options.signal,
+      start: (stepSignal) =>
+        registry.dispatch('agent', toolName, resolvedArgs, {
+          store,
+          allowedRoots: options.allowedRoots,
+          authorizedProjectId,
+          authorizedProjectPath,
+          // Phase 2C-B invariant: Executor NEVER mints or passes a FixPlan capability token
+          trustedPlanFixCapability: undefined,
+          signal: stepSignal,
+          snapshotProvider: options.snapshotProvider,
+        }),
+      onLateResolve: (outcome, terminalReason) => {
+        // Late-settling promise after timeout/abort: audit ONLY, never mutate terminal step state or context!
+        store.appendAudit({
+          event: terminalReason === 'aborted' ? 'TOOL_SETTLED_AFTER_ABORT' : 'TOOL_SETTLED_AFTER_TIMEOUT',
+          taskId,
+          planId: snapshot.planId,
+          stepId,
+          toolName,
+          authorizedProjectId,
+          terminationReason: terminalReason,
+          terminalStatus:
+            execCtx.getStepRecord(stepId)?.status ?? (terminalReason === 'aborted' ? 'CANCELLED' : 'ERROR'),
+          lateOk: outcome.ok,
+          lateRejected: outcome.rejected,
+          ...(outcome.scanId ? { lateScanId: outcome.scanId } : {}),
+          ...(outcome.error?.code ? { lateErrorCode: outcome.error.code } : {}),
+        });
+      },
+      onLateReject: (err, terminalReason) => {
+        store.appendAudit({
+          event: terminalReason === 'aborted' ? 'TOOL_SETTLED_AFTER_ABORT' : 'TOOL_SETTLED_AFTER_TIMEOUT',
+          taskId,
+          planId: snapshot.planId,
+          stepId,
+          toolName,
+          authorizedProjectId,
+          terminationReason: terminalReason,
+          terminalStatus:
+            execCtx.getStepRecord(stepId)?.status ?? (terminalReason === 'aborted' ? 'CANCELLED' : 'ERROR'),
+          lateOk: false,
+          lateErrorMessage: truncateText(err instanceof Error ? err.message : String(err), MAX_ERROR_MESSAGE_CHARS),
+        });
+      },
     });
 
-    type RaceResult =
-      | { kind: 'outcome'; outcome: ToolDispatchOutcome }
-      | { kind: 'timeout' }
-      | { kind: 'aborted' }
-      | { kind: 'threw'; error: unknown };
-
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let settled = false;
-
-    const raceResult: RaceResult = await new Promise<RaceResult>((resolveRace) => {
-      const finish = (res: RaceResult): void => {
-        if (settled) return;
-        settled = true;
-        if (timer) clearTimeout(timer);
-        options.signal?.removeEventListener('abort', onExternalAbort);
-        resolveRace(res);
-      };
-
-      timer = setTimeout(() => {
-        stepController.abort();
-        finish({ kind: 'timeout' });
-      }, effectiveTimeoutMs);
-
-      const onAbortRace = (): void => {
-        finish({ kind: 'aborted' });
-      };
-      if (options.signal?.aborted) {
-        onAbortRace();
-        return;
-      }
-      options.signal?.addEventListener('abort', onAbortRace, { once: true });
-
-      dispatchPromise.then(
-        (outcome) => {
-          options.signal?.removeEventListener('abort', onAbortRace);
-          if (settled) {
-            // Late-settling promise after timeout/cancel: audit ONLY, never mutate terminal step state or context!
-            store.appendAudit({
-              event: 'TOOL_SETTLED_AFTER_TIMEOUT',
-              taskId,
-              planId: snapshot.planId,
-              stepId,
-              toolName,
-              authorizedProjectId,
-              terminalStatus: rec.status,
-              lateOk: outcome.ok,
-              lateRejected: outcome.rejected,
-              ...(outcome.scanId ? { lateScanId: outcome.scanId } : {}),
-              ...(outcome.error?.code ? { lateErrorCode: outcome.error.code } : {}),
-            });
-            return;
-          }
-          finish({ kind: 'outcome', outcome });
-        },
-        (err) => {
-          options.signal?.removeEventListener('abort', onAbortRace);
-          if (settled) {
-            store.appendAudit({
-              event: 'TOOL_SETTLED_AFTER_TIMEOUT',
-              taskId,
-              planId: snapshot.planId,
-              stepId,
-              toolName,
-              authorizedProjectId,
-              terminalStatus: rec.status,
-              lateOk: false,
-              lateErrorMessage: truncateText(err instanceof Error ? err.message : String(err), MAX_ERROR_MESSAGE_CHARS),
-            });
-            return;
-          }
-          finish({ kind: 'threw', error: err });
-        },
-      );
+    const completedIso = new Date().toISOString();
+    const stepDurationMs = Date.now() - stepT0;
+    safeUpdateStep(stepId, (r) => {
+      r.completedAt = completedIso;
+      r.durationMs = stepDurationMs;
     });
-
-    rec.completedAt = new Date().toISOString();
-    rec.durationMs = Date.now() - stepT0;
 
     if (raceResult.kind === 'timeout') {
-      rec.errorCode = 'TOOL_TIMEOUT';
-      rec.errorMessage = `Tool "${toolName}" exceeded timeout (${effectiveTimeoutMs}ms).`;
-      rec.sideEffectUncertain = semantics.businessSideEffect !== 'none';
-      ctx.degradedReasons.push(`${stepId}: TOOL_TIMEOUT`);
+      safeUpdateStep(
+        stepId,
+        (r) => {
+          r.errorCode = 'TOOL_TIMEOUT';
+          r.errorMessage = `Tool "${toolName}" exceeded timeout (${effectiveTimeoutMs}ms).`;
+          r.sideEffectUncertain = semantics.businessSideEffect !== 'none';
+        },
+        (r) => {
+          r.errorCode = 'TOOL_TIMEOUT';
+          r.sideEffectUncertain = semantics.businessSideEffect !== 'none';
+        },
+      );
+      execCtx.appendDegradedReason(`${stepId}: TOOL_TIMEOUT`);
       transitionStep(stepId, 'ERROR', 'TOOL_TIMEOUT');
-      emitStepAudit(rec);
+      emitStepAudit(stepId);
       continue;
     }
 
     if (raceResult.kind === 'aborted') {
-      rec.errorCode = 'CANCELLED';
-      rec.errorMessage = `Tool "${toolName}" cancelled via AbortSignal.`;
-      rec.sideEffectUncertain = semantics.businessSideEffect !== 'none';
-      ctx.degradedReasons.push(`${stepId}: CANCELLED`);
+      safeUpdateStep(
+        stepId,
+        (r) => {
+          r.errorCode = 'CANCELLED';
+          r.errorMessage = `Tool "${toolName}" cancelled via AbortSignal.`;
+          r.sideEffectUncertain = semantics.businessSideEffect !== 'none';
+        },
+        (r) => {
+          r.errorCode = 'CANCELLED';
+          r.sideEffectUncertain = semantics.businessSideEffect !== 'none';
+        },
+      );
+      execCtx.appendDegradedReason(`${stepId}: CANCELLED`);
       transitionStep(stepId, 'CANCELLED', 'ABORT_SIGNAL');
-      emitStepAudit(rec);
+      emitStepAudit(stepId);
       continue;
     }
 
     if (raceResult.kind === 'threw') {
       const msg = raceResult.error instanceof Error ? raceResult.error.message : String(raceResult.error);
-      rec.errorCode = 'EXECUTION_ERROR';
-      rec.errorMessage = truncateText(msg, MAX_ERROR_MESSAGE_CHARS);
-      rec.sideEffectUncertain = semantics.businessSideEffect !== 'none';
-      ctx.degradedReasons.push(`${stepId}: EXECUTION_ERROR`);
+      safeUpdateStep(
+        stepId,
+        (r) => {
+          r.errorCode = 'EXECUTION_ERROR';
+          r.errorMessage = truncateText(msg, MAX_ERROR_MESSAGE_CHARS);
+          r.sideEffectUncertain = semantics.businessSideEffect !== 'none';
+        },
+        (r) => {
+          r.errorCode = 'EXECUTION_ERROR';
+          r.sideEffectUncertain = semantics.businessSideEffect !== 'none';
+        },
+      );
+      execCtx.appendDegradedReason(`${stepId}: EXECUTION_ERROR`);
       transitionStep(stepId, 'ERROR', 'EXECUTION_ERROR');
-      emitStepAudit(rec);
+      emitStepAudit(stepId);
       continue;
     }
 
-    const outcome = raceResult.outcome;
-    rec.outputReference = summarizeToolOutput(toolName, outcome);
+    const outcome = raceResult.value;
+    safeUpdateStep(stepId, (r) => {
+      r.outputReference = summarizeToolOutput(toolName, outcome);
+    });
 
     if (!outcome.ok) {
-      rec.errorCode = outcome.error?.code ?? (outcome.rejected ? 'POLICY_VIOLATION' : 'EXECUTION_ERROR');
-      rec.errorMessage = truncateText(
+      const errCode = outcome.error?.code ?? (outcome.rejected ? 'POLICY_VIOLATION' : 'EXECUTION_ERROR');
+      const errMsg = truncateText(
         outcome.error?.message ?? `Tool "${toolName}" failed.`,
         MAX_ERROR_MESSAGE_CHARS,
       );
+      safeUpdateStep(
+        stepId,
+        (r) => {
+          r.errorCode = errCode;
+          r.errorMessage = errMsg;
+        },
+        (r) => {
+          r.errorCode = errCode;
+        },
+      );
+      execCtx.appendDegradedReason(`${stepId}: ${errCode}`);
       if (outcome.rejected) {
-        ctx.degradedReasons.push(`${stepId}: ${rec.errorCode}`);
-        transitionStep(stepId, 'REJECTED', rec.errorCode);
+        transitionStep(stepId, 'REJECTED', errCode);
       } else {
-        ctx.degradedReasons.push(`${stepId}: ${rec.errorCode}`);
-        transitionStep(stepId, 'ERROR', rec.errorCode);
+        transitionStep(stepId, 'ERROR', errCode);
       }
-      emitStepAudit(rec);
+      emitStepAudit(stepId);
       continue;
     }
 
-    // 6g. Cross-project identity verification before writing ANY tool result to PlanExecutionContext
+    const handleValidationNotCommitted = (errCode: string, errMessage: string, nextStatus: 'DEGRADED' | 'REJECTED'): void => {
+      validationState.commitState = 'NOT_COMMITTED';
+      store.appendAudit({
+        event: 'VALIDATION_RESULT_NOT_COMMITTED',
+        taskId,
+        planId: snapshot.planId,
+        stepId,
+        scanId: execCtx.getSnapshot().scanId ?? null,
+        errorCode: errCode,
+        errorMessage: truncateText(errMessage, MAX_ERROR_MESSAGE_CHARS),
+        authorizedProjectId,
+      });
+      safeUpdateStep(
+        stepId,
+        (r) => {
+          r.errorCode = errCode;
+          r.errorMessage = truncateText(errMessage, MAX_ERROR_MESSAGE_CHARS);
+        },
+        (r) => {
+          r.errorCode = errCode;
+          delete r.errorMessage;
+          delete r.inputReference;
+          delete r.outputReference;
+        },
+      );
+      execCtx.appendDegradedReason(`${stepId}: VALIDATION_RESULT_NOT_COMMITTED`);
+      transitionStep(stepId, nextStatus, 'VALIDATION_RESULT_NOT_COMMITTED');
+      emitStepAudit(stepId);
+    };
+
+    // 6g. Cross-project identity verification before writing ANY tool result to Context Engine
     const projectCheck = verifyProjectBoundOutcome({
       outcome,
       store,
@@ -1893,40 +3016,712 @@ export async function executeValidatedPlan(
       authorizedProjectPath,
     });
     if (!projectCheck.ok) {
-      rec.errorCode = projectCheck.code;
-      rec.errorMessage = projectCheck.message;
-      ctx.degradedReasons.push(`${stepId}: ${projectCheck.code}`);
+      if (toolName === 'validate_findings') {
+        handleValidationNotCommitted(projectCheck.code, projectCheck.message, 'REJECTED');
+        continue;
+      }
+      safeUpdateStep(
+        stepId,
+        (r) => {
+          r.errorCode = projectCheck.code;
+          r.errorMessage = truncateText(projectCheck.message, MAX_ERROR_MESSAGE_CHARS);
+        },
+        (r) => {
+          r.errorCode = projectCheck.code;
+        },
+      );
+      execCtx.appendDegradedReason(`${stepId}: ${projectCheck.code}`);
       transitionStep(stepId, 'REJECTED', projectCheck.code);
-      emitStepAudit(rec);
+      emitStepAudit(stepId);
       continue;
     }
 
-    // 6h. Persist verified tool output into bounded PlanExecutionContext
-    rec.output = outcome.output;
-    const outObj =
-      outcome.output && typeof outcome.output === 'object' && !Array.isArray(outcome.output)
-        ? (outcome.output as Record<string, unknown>)
-        : {};
+/**
+ * Getter-safe normalization strictly for `validate_findings` tool output:
+ * `src/evidence/validator.ts` sets `anchor.document = verifiedDoc ?? undefined` on L3 anchors.
+ * Because Context Engine strictly forbids `undefined` values in JSON slots, omit ONLY an own
+ * data property `document: undefined` inside `findings[i].anchors[j]` without ever invoking
+ * getters/accessors or masking any other `undefined` / non-JSON value.
+ */
+function normalizeValidatorAnchorOptionalDocument(rawOutput: unknown): unknown {
+  if (!rawOutput || typeof rawOutput !== 'object' || Array.isArray(rawOutput)) return rawOutput;
+  const proto = Object.getPrototypeOf(rawOutput);
+  if (proto !== Object.prototype && proto !== null) return rawOutput;
+  const findingsDesc = Object.getOwnPropertyDescriptor(rawOutput, 'findings');
+  if (!findingsDesc || findingsDesc.get || findingsDesc.set || !Array.isArray(findingsDesc.value)) {
+    return rawOutput;
+  }
+  let changed = false;
+  const normalizedFindings = findingsDesc.value.map((finding: unknown) => {
+    if (!finding || typeof finding !== 'object' || Array.isArray(finding)) return finding;
+    const fProto = Object.getPrototypeOf(finding);
+    if (fProto !== Object.prototype && fProto !== null) return finding;
+    const anchorsDesc = Object.getOwnPropertyDescriptor(finding, 'anchors');
+    if (!anchorsDesc || anchorsDesc.get || anchorsDesc.set || !Array.isArray(anchorsDesc.value)) {
+      return finding;
+    }
+    let anchorChanged = false;
+    const normalizedAnchors = anchorsDesc.value.map((anchor: unknown) => {
+      if (!anchor || typeof anchor !== 'object' || Array.isArray(anchor)) return anchor;
+      const aProto = Object.getPrototypeOf(anchor);
+      if (aProto !== Object.prototype && aProto !== null) return anchor;
+      const docDesc = Object.getOwnPropertyDescriptor(anchor, 'document');
+      if (!docDesc || docDesc.get || docDesc.set || docDesc.value !== undefined) {
+        return anchor;
+      }
+      anchorChanged = true;
+      const copy: Record<string, unknown> = {};
+      for (const k of Object.keys(anchor)) {
+        if (k === 'document') continue;
+        const d = Object.getOwnPropertyDescriptor(anchor, k);
+        if (d) Object.defineProperty(copy, k, d);
+      }
+      return copy;
+    });
+    if (!anchorChanged) return finding;
+    changed = true;
+    const fCopy: Record<string, unknown> = {};
+    for (const k of Object.keys(finding)) {
+      if (k === 'anchors') {
+        fCopy.anchors = normalizedAnchors;
+      } else {
+        const d = Object.getOwnPropertyDescriptor(finding, k);
+        if (d) Object.defineProperty(fCopy, k, d);
+      }
+    }
+    return fCopy;
+  });
+  if (!changed) return rawOutput;
+  const outCopy: Record<string, unknown> = {};
+  for (const k of Object.keys(rawOutput)) {
+    if (k === 'findings') {
+      outCopy.findings = normalizedFindings;
+    } else {
+      const d = Object.getOwnPropertyDescriptor(rawOutput, k);
+      if (d) Object.defineProperty(outCopy, k, d);
+    }
+  }
+  return outCopy;
+}
+
+    // 6h. Sanitize & measure raw tool output BEFORE reading any nested properties (getter-safe, cycle-safe, budget-bounded)
+    //     Raw `outcome.output` is NEVER stored on StepExecutionRecord (`r.output`).
+    const rawOutputCandidate =
+      outcome.output === undefined
+        ? {}
+        : toolName === 'validate_findings'
+          ? normalizeValidatorAnchorOptionalDocument(outcome.output)
+          : outcome.output;
+    const sanitizedRawOutput = sanitizeAndMeasureJsonValue<Record<string, unknown>>(rawOutputCandidate, {
+      freeze: false,
+      maxTotalBytes: execCtx.maxContextBytes,
+    });
+    if (!sanitizedRawOutput.ok) {
+      if (sanitizedRawOutput.code === 'CONTEXT_BUDGET_EXCEEDED') {
+        const gapToolName: CoverageGap['toolName'] =
+          toolName === 'scan' || toolName === 'inspect_project' || toolName === 'query_datasheet' || toolName === 'validate_findings'
+            ? toolName
+            : 'context_engine';
+        const diagRes = execCtx.recordEmergencyBudgetOverflow({
+          stepId,
+          toolName: gapToolName,
+          slot: toolName === 'validate_findings' ? 'validatedFindings' : toolName,
+          requestedBytes: sanitizedRawOutput.requestedBytes ?? execCtx.maxContextBytes + 1,
+          remainingBudgetBytes: execCtx.remainingNormalBudgetBytes,
+        });
+        auditEmergencyDiagnosticFailure({
+          stepId,
+          toolName,
+          emergencyDiagnosticRecorded: diagRes.recorded,
+          errorCode: diagRes.code ?? 'CONTEXT_BUDGET_EXCEEDED',
+          errorMessage: diagRes.message,
+        });
+        if (toolName === 'validate_findings') {
+          handleValidationNotCommitted(sanitizedRawOutput.code, sanitizedRawOutput.message, 'DEGRADED');
+          continue;
+        }
+        safeUpdateStep(
+          stepId,
+          (r) => {
+            r.errorCode = sanitizedRawOutput.code;
+            r.errorMessage = truncateText(sanitizedRawOutput.message, MAX_ERROR_MESSAGE_CHARS);
+          },
+          (r) => {
+            r.errorCode = sanitizedRawOutput.code;
+            delete r.errorMessage;
+            delete r.inputReference;
+            delete r.outputReference;
+          },
+        );
+        execCtx.appendDegradedReason(`${stepId}: CONTEXT_BUDGET_EXCEEDED:${toolName}`);
+        transitionStep(stepId, toolName === 'scan' ? 'ERROR' : 'DEGRADED', 'CONTEXT_BUDGET_EXCEEDED');
+      } else {
+        if (toolName === 'validate_findings') {
+          handleValidationNotCommitted(sanitizedRawOutput.code, sanitizedRawOutput.message, 'REJECTED');
+          continue;
+        }
+        safeUpdateStep(
+          stepId,
+          (r) => {
+            r.errorCode = sanitizedRawOutput.code;
+            r.errorMessage = truncateText(sanitizedRawOutput.message, MAX_ERROR_MESSAGE_CHARS);
+          },
+          (r) => {
+            r.errorCode = sanitizedRawOutput.code;
+            delete r.errorMessage;
+            delete r.inputReference;
+            delete r.outputReference;
+          },
+        );
+        execCtx.appendDegradedReason(`${stepId}: ${sanitizedRawOutput.code}`);
+        transitionStep(stepId, 'REJECTED', sanitizedRawOutput.code);
+      }
+      emitStepAudit(stepId);
+      continue;
+    }
+
+    if (
+      !sanitizedRawOutput.value ||
+      typeof sanitizedRawOutput.value !== 'object' ||
+      Array.isArray(sanitizedRawOutput.value)
+    ) {
+      if (toolName === 'validate_findings') {
+        handleValidationNotCommitted('INVALID_CONTEXT_DATA', 'Tool "validate_findings" returned a non-object output payload.', 'REJECTED');
+        continue;
+      }
+      safeUpdateStep(
+        stepId,
+        (r) => {
+          r.errorCode = 'INVALID_CONTEXT_DATA';
+          r.errorMessage = `Tool "${toolName}" returned a non-object output payload.`;
+        },
+        (r) => {
+          r.errorCode = 'INVALID_CONTEXT_DATA';
+        },
+      );
+      execCtx.appendDegradedReason(`${stepId}: INVALID_CONTEXT_DATA`);
+      transitionStep(stepId, 'REJECTED', 'INVALID_CONTEXT_DATA');
+      emitStepAudit(stepId);
+      continue;
+    }
+
+    const outObj = sanitizedRawOutput.value;
 
     if (toolName === 'scan') {
       const verifiedScanId = outcome.scanId ?? (typeof outObj.scanId === 'string' ? outObj.scanId : undefined);
       if (!verifiedScanId) {
-        rec.errorCode = 'INVALID_TOOL_OUTPUT';
-        rec.errorMessage = 'Tool "scan" succeeded without returning a verified scanId.';
+        safeUpdateStep(
+          stepId,
+          (r) => {
+            r.errorCode = 'INVALID_TOOL_OUTPUT';
+            r.errorMessage = 'Tool "scan" succeeded without returning a verified scanId.';
+          },
+          (r) => {
+            r.errorCode = 'INVALID_TOOL_OUTPUT';
+          },
+        );
         transitionStep(stepId, 'ERROR', 'INVALID_TOOL_OUTPUT');
-        emitStepAudit(rec);
+        emitStepAudit(stepId);
         continue;
       }
-      ctx.scanId = verifiedScanId;
-      ctx.scanVerified = true;
-      ctx.sourceHash =
-        projectCheck.scanRecord?.sourceHash ??
-        (typeof outObj.sourceHash === 'string' ? outObj.sourceHash : undefined);
-      ctx.deterministicFindings = Array.isArray(outObj.findings)
-        ? (outObj.findings as Array<Record<string, unknown>>)
-        : [];
+
+      // Authoritative sourceHash comes EXCLUSIVELY from WorkflowStore ScanRecord (never fallback to tool output).
+      // If untrusted tool output supplied a `sourceHash` field, reject fail-closed on any mismatch or missing authority.
+      const authoritativeSourceHash =
+        typeof projectCheck.scanRecord?.sourceHash === 'string' && projectCheck.scanRecord.sourceHash.trim()
+          ? projectCheck.scanRecord.sourceHash.trim()
+          : undefined;
+      if (outObj.sourceHash !== undefined) {
+        const toolHash = typeof outObj.sourceHash === 'string' ? outObj.sourceHash.trim() : '';
+        if (!toolHash || !authoritativeSourceHash || toolHash !== authoritativeSourceHash) {
+          safeUpdateStep(
+            stepId,
+            (r) => {
+              r.errorCode = 'CROSS_PROJECT_DENIED';
+              r.errorMessage =
+                'Tool "scan" output sourceHash does not match authoritative WorkflowStore ScanRecord.sourceHash (fail-closed).';
+            },
+            (r) => {
+              r.errorCode = 'CROSS_PROJECT_DENIED';
+            },
+          );
+          execCtx.appendDegradedReason(`${stepId}: CROSS_PROJECT_DENIED`);
+          transitionStep(stepId, 'REJECTED', 'CROSS_PROJECT_DENIED');
+          emitStepAudit(stepId);
+          continue;
+        }
+      }
+
+      const findings = Array.isArray(outObj.findings) ? outObj.findings : [];
+
+      const commitRes = execCtx.commitScanResult({
+        stepId,
+        projectId: authorizedProjectId,
+        projectPath: authorizedProjectPath,
+        store,
+        allowedRoots: options.allowedRoots,
+        scanId: verifiedScanId,
+        sourceHash: authoritativeSourceHash,
+        deterministicFindings: findings,
+        verifiedScanRecord: projectCheck.scanRecord,
+      });
+      if (!commitRes.ok) {
+        auditEmergencyDiagnosticFailure({
+          stepId,
+          toolName: 'scan',
+          emergencyDiagnosticRecorded: commitRes.emergencyDiagnosticRecorded,
+          errorCode: commitRes.code,
+          errorMessage: commitRes.emergencyDiagnosticError ?? commitRes.message,
+        });
+        safeUpdateStep(
+          stepId,
+          (r) => {
+            r.errorCode = commitRes.code;
+            r.errorMessage = truncateText(commitRes.message, MAX_ERROR_MESSAGE_CHARS);
+          },
+          (r) => {
+            r.errorCode = commitRes.code;
+            delete r.errorMessage;
+            delete r.inputReference;
+            delete r.outputReference;
+          },
+        );
+        if (commitRes.code === 'CONTEXT_BUDGET_EXCEEDED') {
+          transitionStep(stepId, 'ERROR', commitRes.code);
+        } else {
+          execCtx.appendDegradedReason(`${stepId}: ${commitRes.code}`);
+          transitionStep(stepId, 'REJECTED', commitRes.code);
+        }
+        emitStepAudit(stepId);
+        continue;
+      }
     } else if (toolName === 'inspect_project') {
-      ctx.inspectSummary = outObj;
+      // Phase 4.2.1 + 4.2.2: Automatic bounded pin pagination with strict pin-number-keyed deduplication,
+      // conflict detection, offset/monotonicity/totalPinCount/missing-pin integrity validation, and Context budget enforcement.
+      const MAX_PIN_PAGINATION_PAGES_PER_COMPONENT = 16;
+      const initialComponents = Array.isArray(outObj.components)
+        ? (outObj.components as Array<Record<string, unknown>>)
+        : [];
+      const inspectScanId =
+        typeof outObj.scanId === 'string' && outObj.scanId.trim()
+          ? outObj.scanId.trim()
+          : outcome.scanId?.trim() ?? '';
+
+      const allPinConflicts: InspectPinConflict[] = [];
+      const allPaginationAnomalies: Array<{
+        componentUniqueId: string;
+        componentDesignator: string;
+        errorCode: string;
+        pagesFetched: number;
+        totalPinCount?: number;
+        uniquePinCount: number;
+        duplicateExactCount: number;
+        conflictCount: number;
+        unparseablePinCount: number;
+        missingPinNumbers?: readonly string[];
+      }> = [];
+
+      if (initialComponents.length > 0) {
+        let paginationMutated = false;
+        const mergedComponents: Array<Record<string, unknown>> = [];
+
+        for (const comp of initialComponents) {
+          const hasMore = comp.hasMorePins === true;
+          const totalPinCount =
+            typeof comp.totalPinCount === 'number' && Number.isInteger(comp.totalPinCount) && comp.totalPinCount >= 0
+              ? comp.totalPinCount
+              : typeof comp.pinCount === 'number' && Number.isInteger(comp.pinCount) && comp.pinCount >= 0
+                ? comp.pinCount
+                : undefined;
+          const firstPinOffset =
+            typeof comp.pinOffset === 'number' && Number.isInteger(comp.pinOffset) ? comp.pinOffset : 0;
+          const firstNextOffset =
+            typeof comp.nextPinOffset === 'number' && Number.isInteger(comp.nextPinOffset)
+              ? comp.nextPinOffset
+              : undefined;
+          const compUid = typeof comp.uniqueId === 'string' ? comp.uniqueId.trim() : '';
+          const compDes = typeof comp.designator === 'string' ? comp.designator.trim() : '';
+
+          const rawPage1Pins = Array.isArray(comp.pins) ? (comp.pins as unknown[]) : [];
+          const shouldValidatePins =
+            hasMore || rawPage1Pins.length > 0 || (totalPinCount !== undefined && totalPinCount > 0);
+
+          if (!shouldValidatePins) {
+            mergedComponents.push(comp);
+            continue;
+          }
+
+          const mergedPins: string[] = [];
+          const seenByPinNumber = new Map<string, ParsedInspectPin>();
+          const compConflicts: InspectPinConflict[] = [];
+          const unparseablePins: string[] = [];
+          let duplicateExactCount = 0;
+
+          const ingestPagePins = (rawPins: unknown[]): void => {
+            for (const entry of rawPins) {
+              if (typeof entry !== 'string') {
+                unparseablePins.push(String(entry));
+                continue;
+              }
+              const parsed = parseInspectPinString(entry);
+              if (!parsed) {
+                unparseablePins.push(entry);
+                continue;
+              }
+              const existing = seenByPinNumber.get(parsed.normalizedPinNumber);
+              if (!existing) {
+                seenByPinNumber.set(parsed.normalizedPinNumber, parsed);
+                mergedPins.push(parsed.raw);
+                continue;
+              }
+              if (existing.pinName === parsed.pinName && existing.net === parsed.net) {
+                // Identical pin number + name + net: safe deduplication
+                duplicateExactCount++;
+                continue;
+              }
+              // Same pin number with differing pinName or net -> CONFLICT (never merge, never claim complete)
+              const conflictType: InspectPinConflict['conflictType'] =
+                existing.pinName !== parsed.pinName && existing.net !== parsed.net
+                  ? 'NAME_AND_NET_MISMATCH'
+                  : existing.pinName !== parsed.pinName
+                    ? 'NAME_MISMATCH'
+                    : 'NET_MISMATCH';
+              compConflicts.push({
+                componentUniqueId: compUid || compDes || 'unknown',
+                componentDesignator: compDes || compUid || 'unknown',
+                pinNumber: parsed.normalizedPinNumber,
+                conflictType,
+                existing: { pinName: existing.pinName, net: existing.net, raw: existing.raw },
+                incoming: { pinName: parsed.pinName, net: parsed.net, raw: parsed.raw },
+              });
+            }
+          };
+
+          ingestPagePins(rawPage1Pins);
+
+          // Single-page component (no pagination needed): enforce the EXACT same integrity standard as multi-page!
+          if (!hasMore) {
+            const uniquePinCount = seenByPinNumber.size;
+            const returnedPinCountMismatch =
+              typeof comp.returnedPinCount === 'number' &&
+              (!Number.isInteger(comp.returnedPinCount) || comp.returnedPinCount !== rawPage1Pins.length);
+            const totalPinCountMismatch =
+              totalPinCount !== undefined && uniquePinCount !== totalPinCount;
+            const hasSinglePageDuplicates = duplicateExactCount > 0;
+            const hasNonZeroOffset = firstPinOffset !== 0;
+
+            // Compute diagnostic missing numeric pins when uniquePinCount < totalPinCount
+            let missingPinNumbers: string[] | undefined;
+            if (totalPinCount !== undefined && totalPinCount > 0 && uniquePinCount < totalPinCount && seenByPinNumber.size > 0) {
+              const parsedNums = Array.from(seenByPinNumber.keys());
+              const allPurePosInts = parsedNums.every((k) => /^[1-9]\d*$/.test(k));
+              if (allPurePosInts) {
+                const missing: string[] = [];
+                for (let n = 1; n <= totalPinCount; n++) {
+                  if (!seenByPinNumber.has(String(n))) missing.push(String(n));
+                }
+                if (missing.length > 0) missingPinNumbers = missing.slice(0, 32);
+              }
+            }
+            const hasMissingPins = totalPinCountMismatch;
+
+            const singlePageIntegrityFailed =
+              compConflicts.length > 0 ||
+              unparseablePins.length > 0 ||
+              returnedPinCountMismatch ||
+              hasSinglePageDuplicates ||
+              hasMissingPins ||
+              hasNonZeroOffset;
+
+            if (singlePageIntegrityFailed) {
+              if (compConflicts.length > 0) {
+                allPinConflicts.push(...compConflicts);
+              }
+              const errCode =
+                compConflicts.length > 0
+                  ? 'INSPECT_PIN_CONFLICT'
+                  : unparseablePins.length > 0
+                    ? 'UNPARSEABLE_PIN_NUMBER'
+                    : returnedPinCountMismatch
+                      ? 'SINGLE_PAGE_RETURNED_PIN_COUNT_MISMATCH'
+                      : hasMissingPins && hasSinglePageDuplicates
+                        ? 'SINGLE_PAGE_DUPLICATE_MASKING_MISSING_PIN'
+                        : hasSinglePageDuplicates
+                          ? 'SINGLE_PAGE_DUPLICATE_PIN'
+                          : hasNonZeroOffset
+                            ? 'SINGLE_PAGE_NONZERO_OFFSET'
+                            : 'SINGLE_PAGE_TOTAL_PIN_COUNT_MISMATCH';
+
+              allPaginationAnomalies.push({
+                componentUniqueId: compUid || compDes || 'unknown',
+                componentDesignator: compDes || compUid || 'unknown',
+                errorCode: errCode,
+                pagesFetched: 1,
+                totalPinCount,
+                uniquePinCount,
+                duplicateExactCount,
+                conflictCount: compConflicts.length,
+                unparseablePinCount: unparseablePins.length,
+                ...(missingPinNumbers ? { missingPinNumbers } : {}),
+              });
+              paginationMutated = true;
+              mergedComponents.push({
+                ...comp,
+                pins: mergedPins,
+                returnedPinCount: mergedPins.length,
+                uniquePinCount,
+                pinsTruncated: true,
+                ...(compConflicts.length > 0 ? { pinConflictCount: compConflicts.length } : {}),
+                ...(unparseablePins.length > 0 ? { unparseablePinCount: unparseablePins.length } : {}),
+                ...(hasSinglePageDuplicates ? { duplicatePinCount: duplicateExactCount } : {}),
+              });
+            } else {
+              mergedComponents.push(comp);
+            }
+            continue;
+          }
+
+          // Multi-page component pagination with strict integrity verification
+          let paginationError: string | null = null;
+          let paginationAborted = false;
+          let pagesFetched = 1;
+          let nextOffset: number | null = firstNextOffset ?? null;
+          const seenOffsets = new Set<number>([firstPinOffset]);
+
+          if (!inspectScanId || !compUid || totalPinCount === undefined || totalPinCount <= 0) {
+            paginationError = 'INVALID_PAGINATION_METADATA';
+          } else if (firstPinOffset !== 0) {
+            paginationError = 'INVALID_INITIAL_PIN_OFFSET';
+          } else if (nextOffset === null || nextOffset <= 0 || nextOffset >= totalPinCount) {
+            paginationError = 'NON_MONOTONIC_OR_INVALID_INITIAL_NEXT_OFFSET';
+          } else {
+            seenOffsets.add(nextOffset);
+          }
+
+          while (
+            paginationError === null &&
+            nextOffset !== null &&
+            pagesFetched < MAX_PIN_PAGINATION_PAGES_PER_COMPONENT
+          ) {
+            if (options.signal?.aborted || Date.now() >= deadline) {
+              paginationAborted = true;
+              paginationError = 'PAGINATION_ABORTED_OR_DEADLINE';
+              break;
+            }
+            const requestedOffset = nextOffset;
+            const pageOutcome = await registry.dispatch(
+              'agent',
+              'inspect_project',
+              {
+                scanId: inspectScanId,
+                componentUniqueId: compUid,
+                ...(compDes ? { componentDesignator: compDes } : {}),
+                pinOffset: requestedOffset,
+                pinLimit: MAX_INSPECT_PINS_PER_COMPONENT,
+              },
+              {
+                store,
+                allowedRoots: options.allowedRoots,
+                authorizedProjectId,
+                authorizedProjectPath,
+                snapshotProvider: options.snapshotProvider,
+              },
+            );
+            if (!pageOutcome.ok || pageOutcome.rejected || !pageOutcome.output) {
+              paginationError = pageOutcome.error?.code || 'PAGE_DISPATCH_FAILED';
+              break;
+            }
+            const sanitizedPage = sanitizeAndMeasureJsonValue<Record<string, unknown>>(pageOutcome.output, {
+              freeze: false,
+              maxTotalBytes: execCtx.maxContextBytes,
+            });
+            if (!sanitizedPage.ok || !sanitizedPage.value || typeof sanitizedPage.value !== 'object') {
+              paginationError = sanitizedPage.ok ? 'INVALID_PAGE_PAYLOAD' : sanitizedPage.code;
+              break;
+            }
+            const pageComps = Array.isArray(sanitizedPage.value.components)
+              ? (sanitizedPage.value.components as Array<Record<string, unknown>>)
+              : [];
+            if (pageComps.length !== 1) {
+              paginationError = 'INVALID_PAGE_COMPONENT_COUNT';
+              break;
+            }
+            const pc = pageComps[0];
+            // Strict cross-component isolation check
+            if (pc.uniqueId !== compUid || (compDes && pc.designator !== compDes)) {
+              paginationError = 'CROSS_COMPONENT_MISMATCH';
+              break;
+            }
+            // Strict totalPinCount consistency check across pages
+            if (
+              typeof pc.totalPinCount === 'number' &&
+              (!Number.isInteger(pc.totalPinCount) || pc.totalPinCount !== totalPinCount)
+            ) {
+              paginationError = 'TOTAL_PIN_COUNT_MISMATCH';
+              break;
+            }
+            // Strict pinOffset echo check (reject non-monotonic or wrong page offset)
+            if (
+              typeof pc.pinOffset !== 'number' ||
+              !Number.isInteger(pc.pinOffset) ||
+              pc.pinOffset !== requestedOffset
+            ) {
+              paginationError = 'PAGE_OFFSET_MISMATCH';
+              break;
+            }
+            if (!Array.isArray(pc.pins) || pc.pins.length === 0) {
+              paginationError = 'EMPTY_OR_MALFORMED_PAGE_PINS';
+              break;
+            }
+            const rawPcPins = pc.pins as unknown[];
+            if (typeof pc.returnedPinCount === 'number' && pc.returnedPinCount !== rawPcPins.length) {
+              paginationError = 'RETURNED_PIN_COUNT_MISMATCH';
+              break;
+            }
+
+            ingestPagePins(rawPcPins);
+            pagesFetched++;
+
+            const pcHasMore = pc.hasMorePins === true;
+            const pcNextOffset =
+              typeof pc.nextPinOffset === 'number' && Number.isInteger(pc.nextPinOffset)
+                ? pc.nextPinOffset
+                : null;
+            if (!pcHasMore) {
+              if (pc.nextPinOffset !== null && pc.nextPinOffset !== undefined) {
+                paginationError = 'INCONSISTENT_NEXT_OFFSET_AT_END';
+              }
+              nextOffset = null;
+              break;
+            }
+            if (pcNextOffset === null) {
+              paginationError = 'MISSING_NEXT_PIN_OFFSET';
+              break;
+            }
+            if (pcNextOffset <= requestedOffset) {
+              paginationError = 'NON_MONOTONIC_NEXT_PIN_OFFSET';
+              break;
+            }
+            if (seenOffsets.has(pcNextOffset)) {
+              paginationError = 'DUPLICATE_NEXT_PIN_OFFSET';
+              break;
+            }
+            if (totalPinCount !== undefined && pcNextOffset >= totalPinCount) {
+              paginationError = 'NEXT_PIN_OFFSET_OUT_OF_BOUNDS';
+              break;
+            }
+            seenOffsets.add(pcNextOffset);
+            nextOffset = pcNextOffset;
+          }
+
+          if (paginationError === null && nextOffset !== null && pagesFetched >= MAX_PIN_PAGINATION_PAGES_PER_COMPONENT) {
+            paginationError = 'MAX_PAGINATION_PAGES_EXCEEDED';
+          }
+
+          const uniquePinCount = seenByPinNumber.size;
+
+          // Compute diagnostic missing numeric pins when uniquePinCount < totalPinCount
+          let missingPinNumbers: string[] | undefined;
+          if (totalPinCount !== undefined && totalPinCount > 0 && uniquePinCount < totalPinCount && seenByPinNumber.size > 0) {
+            const parsedNums = Array.from(seenByPinNumber.keys());
+            const allPurePosInts = parsedNums.every((k) => /^[1-9]\d*$/.test(k));
+            if (allPurePosInts) {
+              const missing: string[] = [];
+              for (let n = 1; n <= totalPinCount; n++) {
+                if (!seenByPinNumber.has(String(n))) {
+                  missing.push(String(n));
+                }
+              }
+              if (missing.length > 0) {
+                missingPinNumbers = missing.slice(0, 32);
+              }
+            }
+          }
+
+          const hasMissingPins =
+            totalPinCount === undefined || uniquePinCount !== totalPinCount;
+
+          const paginationComplete =
+            !paginationAborted &&
+            paginationError === null &&
+            compConflicts.length === 0 &&
+            unparseablePins.length === 0 &&
+            nextOffset === null &&
+            !hasMissingPins &&
+            mergedPins.length === totalPinCount;
+
+          if (compConflicts.length > 0) {
+            allPinConflicts.push(...compConflicts);
+          }
+          if (!paginationComplete) {
+            const errCode =
+              compConflicts.length > 0
+                ? 'INSPECT_PIN_CONFLICT'
+                : paginationError ??
+                  (unparseablePins.length > 0 ? 'UNPARSEABLE_PIN_NUMBER' : 'MISSING_PINS_IN_PAGINATION');
+            allPaginationAnomalies.push({
+              componentUniqueId: compUid || compDes || 'unknown',
+              componentDesignator: compDes || compUid || 'unknown',
+              errorCode: errCode,
+              pagesFetched,
+              totalPinCount,
+              uniquePinCount,
+              duplicateExactCount,
+              conflictCount: compConflicts.length,
+              unparseablePinCount: unparseablePins.length,
+              ...(missingPinNumbers ? { missingPinNumbers } : {}),
+            });
+          }
+
+          paginationMutated = true;
+          mergedComponents.push({
+            ...comp,
+            pins: mergedPins,
+            returnedPinCount: mergedPins.length,
+            ...(totalPinCount !== undefined ? { totalPinCount } : {}),
+            uniquePinCount,
+            pinOffset: 0,
+            hasMorePins: !paginationComplete,
+            nextPinOffset: paginationComplete ? null : nextOffset,
+            pinsTruncated: !paginationComplete,
+            pagesFetched,
+            ...(compConflicts.length > 0 ? { pinConflictCount: compConflicts.length } : {}),
+            ...(unparseablePins.length > 0 ? { unparseablePinCount: unparseablePins.length } : {}),
+          });
+        }
+
+        if (paginationMutated) {
+          outObj.components = mergedComponents;
+          const remainingPinsTruncatedCount = mergedComponents.filter(
+            (c) =>
+              c.pinsTruncated === true ||
+              (typeof c.pinCount === 'number' && Array.isArray(c.pins) && c.pinCount > c.pins.length),
+          ).length;
+          if (outObj.truncationDetails && typeof outObj.truncationDetails === 'object' && !Array.isArray(outObj.truncationDetails)) {
+            const td = { ...(outObj.truncationDetails as Record<string, unknown>) };
+            td.componentPinsTruncatedCount = remainingPinsTruncatedCount;
+            if (allPinConflicts.length > 0) {
+              td.pinConflictCount = allPinConflicts.length;
+            }
+            if (allPaginationAnomalies.length > 0) {
+              td.paginationAnomalyCount = allPaginationAnomalies.length;
+            }
+            outObj.truncationDetails = td;
+            outObj.truncated = Boolean(
+              td.componentsTruncated === true ||
+                td.netsTruncated === true ||
+                remainingPinsTruncatedCount > 0 ||
+                allPinConflicts.length > 0 ||
+                allPaginationAnomalies.length > 0 ||
+                (typeof td.netConnectionsTruncatedCount === 'number' && td.netConnectionsTruncatedCount > 0) ||
+                td.coverageTruncated === true,
+            );
+          } else if (allPinConflicts.length > 0 || allPaginationAnomalies.length > 0 || remainingPinsTruncatedCount > 0) {
+            outObj.truncated = true;
+          }
+        }
+      }
+
       const totalComponentCount =
         typeof outObj.totalComponentCount === 'number' ? outObj.totalComponentCount : undefined;
       const returnedComponentCount =
@@ -2018,7 +3813,7 @@ export async function executeValidatedPlan(
         netConnectionsTruncated ||
         coverageTruncated;
 
-      ctx.inspectCoverage = {
+      const inspectCoverage: InspectCoverageMetadata = {
         truncated,
         ...(totalComponentCount !== undefined ? { totalComponentCount } : {}),
         ...(returnedComponentCount !== undefined ? { returnedComponentCount } : {}),
@@ -2026,12 +3821,89 @@ export async function executeValidatedPlan(
         ...(returnedNetCount !== undefined ? { returnedNetCount } : {}),
         ...(truncationDetails ? { truncationDetails } : {}),
       };
-      if (truncated) {
+
+      const commitRes = execCtx.commitInspectResult({
+        stepId,
+        projectId: authorizedProjectId,
+        projectPath: authorizedProjectPath,
+        allowedRoots: options.allowedRoots,
+        rawOutput: outObj,
+        inspectCoverage,
+      });
+      if (!commitRes.ok) {
+        auditEmergencyDiagnosticFailure({
+          stepId,
+          toolName: 'inspect_project',
+          emergencyDiagnosticRecorded: commitRes.emergencyDiagnosticRecorded,
+          errorCode: commitRes.code,
+          errorMessage: commitRes.emergencyDiagnosticError ?? commitRes.message,
+        });
+        safeUpdateStep(
+          stepId,
+          (r) => {
+            r.errorCode = commitRes.code;
+            r.errorMessage = truncateText(commitRes.message, MAX_ERROR_MESSAGE_CHARS);
+          },
+          (r) => {
+            r.errorCode = commitRes.code;
+            delete r.errorMessage;
+            delete r.inputReference;
+            delete r.outputReference;
+          },
+        );
+        if (commitRes.code === 'CONTEXT_BUDGET_EXCEEDED') {
+          transitionStep(stepId, 'DEGRADED', commitRes.code);
+        } else {
+          execCtx.appendDegradedReason(`${stepId}: ${commitRes.code}`);
+          transitionStep(stepId, 'REJECTED', commitRes.code);
+        }
+        emitStepAudit(stepId);
+        continue;
+      }
+
+      if (allPinConflicts.length > 0) {
+        store.appendAudit({
+          event: 'INSPECT_PIN_CONFLICT',
+          taskId,
+          planId: snapshot.planId,
+          stepId,
+          scanId: inspectScanId || null,
+          authorizedProjectId,
+          conflictCount: allPinConflicts.length,
+          conflicts: allPinConflicts.slice(0, 8),
+        });
+        execCtx.appendCoverageGap({
+          code: 'INSPECT_PIN_CONFLICT',
+          stepId,
+          toolName: 'inspect_project',
+          message: `Pin pagination detected ${allPinConflicts.length} conflicting pin definition(s) on identical pin numbers (e.g., ${allPinConflicts[0].componentDesignator}#${allPinConflicts[0].pinNumber}: ${allPinConflicts[0].conflictType}).`,
+          details: {
+            conflictCount: allPinConflicts.length,
+            conflicts: allPinConflicts.slice(0, 8),
+          },
+        });
+        execCtx.appendDegradedReason(`${stepId}: INSPECT_PIN_CONFLICT`);
+      }
+
+      if (allPaginationAnomalies.length > 0) {
+        store.appendAudit({
+          event: 'INSPECT_PAGINATION_INTEGRITY_ERROR',
+          taskId,
+          planId: snapshot.planId,
+          stepId,
+          scanId: inspectScanId || null,
+          authorizedProjectId,
+          anomalyCount: allPaginationAnomalies.length,
+          anomalies: allPaginationAnomalies.slice(0, 8),
+        });
+      }
+
+      if (truncated || allPinConflicts.length > 0 || allPaginationAnomalies.length > 0) {
         const gap: CoverageGap = {
           code: 'INSPECT_TRUNCATED',
           stepId,
           toolName: 'inspect_project',
-          message: `inspect_project output was truncated (returned ${ctx.inspectCoverage.returnedComponentCount ?? '?'}/${ctx.inspectCoverage.totalComponentCount ?? '?'} components, ${ctx.inspectCoverage.returnedNetCount ?? '?'}/${ctx.inspectCoverage.totalNetCount ?? '?'} nets).`,
+          message: `inspect_project output was truncated or failed pagination integrity (returned ${inspectCoverage.returnedComponentCount ?? '?'}/${inspectCoverage.totalComponentCount ?? '?'} components, ${inspectCoverage.returnedNetCount ?? '?'}/${inspectCoverage.totalNetCount ?? '?'} nets${allPinConflicts.length > 0 ? `, pinConflicts=${allPinConflicts.length}` : ''}${allPaginationAnomalies.length > 0 ? `, paginationAnomalies=${allPaginationAnomalies.length}` : ''}).`,
           details: {
             ...(truncationDetails ?? {}),
             componentsTruncated,
@@ -2039,16 +3911,35 @@ export async function executeValidatedPlan(
             componentPinsTruncated,
             netConnectionsTruncated,
             coverageTruncated,
+            ...(allPinConflicts.length > 0 ? { pinConflictCount: allPinConflicts.length } : {}),
+            ...(allPaginationAnomalies.length > 0 ? { paginationAnomalies: allPaginationAnomalies.slice(0, 8) } : {}),
           },
         };
-        ctx.coverageGaps.push(gap);
-        ctx.degradedReasons.push(`${stepId}: INSPECT_TRUNCATED`);
+        execCtx.appendCoverageGap(gap);
+        execCtx.appendDegradedReason(`${stepId}: INSPECT_TRUNCATED`);
+      }
+
+      if (allPinConflicts.length > 0) {
+        safeUpdateStep(
+          stepId,
+          (r) => {
+            r.errorCode = 'INSPECT_PIN_CONFLICT';
+            r.errorMessage = truncateText(
+              `Pin pagination detected ${allPinConflicts.length} conflicting pin definition(s) on identical pin numbers.`,
+              MAX_ERROR_MESSAGE_CHARS,
+            );
+          },
+          (r) => {
+            r.errorCode = 'INSPECT_PIN_CONFLICT';
+          },
+        );
+        transitionStep(stepId, 'DEGRADED', 'INSPECT_PIN_CONFLICT');
+        emitStepAudit(stepId);
+        continue;
       }
     } else if (toolName === 'query_datasheet') {
       const rawFacts = Array.isArray(outObj.facts) ? (outObj.facts as Array<Record<string, unknown>>) : [];
       const rawWarnings = Array.isArray(outObj.warnings) ? (outObj.warnings as string[]) : [];
-      ctx.datasheetFacts = rawFacts;
-      ctx.datasheetWarnings = rawWarnings;
 
       const found = typeof outObj.found === 'boolean' ? outObj.found : rawFacts.length > 0;
       const totalFactCount = typeof outObj.totalFactCount === 'number' ? outObj.totalFactCount : rawFacts.length;
@@ -2220,12 +4111,175 @@ export async function executeValidatedPlan(
         section: typeof f.section === 'string' ? f.section : '',
       }));
 
-      ctx.datasheetCoverage = {
+      // Tiered Datasheet Coverage Policy & Trust Boundary metadata (Phase 4.2.1 + 4.2.2; fail-closed fallback for legacy/mock outputs)
+      const policyVersion = typeof outObj.policyVersion === 'string' ? outObj.policyVersion : undefined;
+      const trustModelVersion = typeof outObj.trustModelVersion === 'string' ? outObj.trustModelVersion : undefined;
+      const approvedProjectProfileCount =
+        typeof outObj.approvedProjectProfileCount === 'number' ? outObj.approvedProjectProfileCount : undefined;
+      const unverifiedProjectProfileCount =
+        typeof outObj.unverifiedProjectProfileCount === 'number' ? outObj.unverifiedProjectProfileCount : undefined;
+      const invalidProjectProfileCount =
+        typeof outObj.invalidProjectProfileCount === 'number' ? outObj.invalidProjectProfileCount : undefined;
+      const unverifiedBlockingComponentCount =
+        typeof outObj.unverifiedBlockingComponentCount === 'number'
+          ? outObj.unverifiedBlockingComponentCount
+          : undefined;
+      const requiredComponentCount =
+        typeof outObj.requiredComponentCount === 'number' ? outObj.requiredComponentCount : undefined;
+      const requiredMatchedCount =
+        typeof outObj.requiredMatchedCount === 'number' ? outObj.requiredMatchedCount : undefined;
+      const requiredUnmatchedCount =
+        typeof outObj.requiredUnmatchedCount === 'number' ? outObj.requiredUnmatchedCount : undefined;
+      const optionalComponentCount =
+        typeof outObj.optionalComponentCount === 'number' ? outObj.optionalComponentCount : undefined;
+      const optionalMatchedCount =
+        typeof outObj.optionalMatchedCount === 'number' ? outObj.optionalMatchedCount : undefined;
+      const optionalUnmatchedCount =
+        typeof outObj.optionalUnmatchedCount === 'number' ? outObj.optionalUnmatchedCount : undefined;
+      const notApplicableComponentCount =
+        typeof outObj.notApplicableComponentCount === 'number' ? outObj.notApplicableComponentCount : undefined;
+      const unknownComponentCount =
+        typeof outObj.unknownComponentCount === 'number' ? outObj.unknownComponentCount : undefined;
+      const rawBlockingUnmatchedCount =
+        typeof outObj.blockingUnmatchedCount === 'number' ? outObj.blockingUnmatchedCount : undefined;
+      const nonBlockingUnmatchedCount =
+        typeof outObj.nonBlockingUnmatchedCount === 'number' ? outObj.nonBlockingUnmatchedCount : undefined;
+      const requiredCoverageRatio =
+        typeof outObj.requiredCoverageRatio === 'number' || outObj.requiredCoverageRatio === null
+          ? (outObj.requiredCoverageRatio as number | null)
+          : undefined;
+      const optionalCoverageRatio =
+        typeof outObj.optionalCoverageRatio === 'number' || outObj.optionalCoverageRatio === null
+          ? (outObj.optionalCoverageRatio as number | null)
+          : undefined;
+      const unknownComponentRefs: UnmatchedComponentRef[] | undefined = Array.isArray(outObj.unknownComponentRefs)
+        ? (outObj.unknownComponentRefs as Array<Record<string, unknown>>)
+            .filter((r) => r && typeof r === 'object' && typeof r.uniqueId === 'string' && typeof r.designator === 'string')
+            .map((r) => ({
+              uniqueId: r.uniqueId as string,
+              designator: r.designator as string,
+              ...(typeof r.partNumber === 'string' && r.partNumber.trim() ? { partNumber: r.partNumber.trim() } : {}),
+            }))
+        : undefined;
+      const sanitizeBreakdown = (rawList: unknown) =>
+        Array.isArray(rawList)
+          ? (rawList as Array<Record<string, unknown>>)
+              .filter(
+                (r) =>
+                  r &&
+                  typeof r === 'object' &&
+                  typeof r.uniqueId === 'string' &&
+                  typeof r.designator === 'string' &&
+                  typeof r.requirement === 'string',
+              )
+              .map((r) => ({
+                uniqueId: r.uniqueId as string,
+                designator: r.designator as string,
+                ...(typeof r.partNumber === 'string' && r.partNumber.trim() ? { partNumber: r.partNumber.trim() } : {}),
+                matched: r.matched === true,
+                ...(typeof r.trustLevel === 'string'
+                  ? {
+                      trustLevel: r.trustLevel as
+                        | 'BUILTIN_VERIFIED'
+                        | 'PROJECT_APPROVED'
+                        | 'PROJECT_UNVERIFIED'
+                        | 'INVALID',
+                    }
+                  : {}),
+                ...(typeof r.profileId === 'string' && r.profileId.trim() ? { profileId: r.profileId.trim() } : {}),
+                ...(typeof r.profileSha256 === 'string' && r.profileSha256.trim()
+                  ? { profileSha256: r.profileSha256.trim() }
+                  : {}),
+                ...(typeof r.approvalId === 'string' && r.approvalId.trim() ? { approvalId: r.approvalId.trim() } : {}),
+                requirement: r.requirement as 'REQUIRED' | 'OPTIONAL' | 'NOT_APPLICABLE' | 'UNKNOWN',
+                blocking: r.blocking === true,
+                reasonCode: typeof r.reasonCode === 'string' ? r.reasonCode : 'UNKNOWN',
+                basis: typeof r.basis === 'string' ? r.basis : '',
+                affectedRules: Array.isArray(r.affectedRules)
+                  ? r.affectedRules.filter((x): x is string => typeof x === 'string')
+                  : [],
+                ...(Array.isArray(r.coveredRules)
+                  ? { coveredRules: r.coveredRules.filter((x): x is string => typeof x === 'string') }
+                  : {}),
+                ...(Array.isArray(r.missingConstraintRules)
+                  ? {
+                      missingConstraintRules: r.missingConstraintRules.filter(
+                        (x): x is string => typeof x === 'string',
+                      ),
+                    }
+                  : {}),
+              }))
+          : undefined;
+      const optionalDisclosures = sanitizeBreakdown(outObj.optionalDisclosures);
+      const componentPolicyBreakdown = sanitizeBreakdown(outObj.componentPolicyBreakdown);
+
+      // Fail-closed cross-check: a forged `blockingUnmatchedCount: 0` cannot mask required/unknown/unverified/rule-incomplete components
+      const computedBlockingFromBreakdown =
+        componentPolicyBreakdown !== undefined
+          ? componentPolicyBreakdown.filter(
+              (e) =>
+                e.blocking ||
+                (!e.matched && (e.requirement === 'REQUIRED' || e.requirement === 'UNKNOWN')) ||
+                ((e.trustLevel === 'PROJECT_UNVERIFIED' || e.trustLevel === 'INVALID') &&
+                  (e.requirement === 'REQUIRED' || e.requirement === 'UNKNOWN')),
+            ).length
+          : 0;
+      const computedUnverifiedBlockingFromBreakdown =
+        componentPolicyBreakdown !== undefined
+          ? componentPolicyBreakdown.filter(
+              (e) =>
+                e.trustLevel === 'PROJECT_UNVERIFIED' &&
+                (e.blocking || e.requirement === 'REQUIRED' || e.requirement === 'UNKNOWN'),
+            ).length
+          : 0;
+      const effectiveUnverifiedBlockingCount = Math.max(
+        unverifiedBlockingComponentCount ?? 0,
+        computedUnverifiedBlockingFromBreakdown,
+      );
+      const computedBlockingFromCounts =
+        (requiredUnmatchedCount ?? 0) + (unknownComponentCount ?? 0);
+      const hasTieredPolicy =
+        rawBlockingUnmatchedCount !== undefined ||
+        requiredUnmatchedCount !== undefined ||
+        unknownComponentCount !== undefined;
+      const effectiveBlockingUnmatchedCount = hasTieredPolicy
+        ? Math.max(
+            rawBlockingUnmatchedCount ?? 0,
+            computedBlockingFromCounts,
+            computedBlockingFromBreakdown,
+            effectiveUnverifiedBlockingCount,
+          )
+        : (unmatchedComponentCount ?? 0);
+
+      const datasheetCoverage: DatasheetCoverageMetadata = {
         found,
         truncated,
+        ...(policyVersion !== undefined ? { policyVersion } : {}),
+        ...(trustModelVersion !== undefined ? { trustModelVersion } : {}),
+        ...(approvedProjectProfileCount !== undefined ? { approvedProjectProfileCount } : {}),
+        ...(unverifiedProjectProfileCount !== undefined ? { unverifiedProjectProfileCount } : {}),
+        ...(invalidProjectProfileCount !== undefined ? { invalidProjectProfileCount } : {}),
+        ...(unverifiedBlockingComponentCount !== undefined || effectiveUnverifiedBlockingCount > 0
+          ? { unverifiedBlockingComponentCount: effectiveUnverifiedBlockingCount }
+          : {}),
         ...(queriedComponentCount !== undefined ? { queriedComponentCount } : {}),
         ...(matchedComponentCount !== undefined ? { matchedComponentCount } : {}),
         ...(unmatchedComponentCount !== undefined ? { unmatchedComponentCount } : {}),
+        ...(requiredComponentCount !== undefined ? { requiredComponentCount } : {}),
+        ...(requiredMatchedCount !== undefined ? { requiredMatchedCount } : {}),
+        ...(requiredUnmatchedCount !== undefined ? { requiredUnmatchedCount } : {}),
+        ...(optionalComponentCount !== undefined ? { optionalComponentCount } : {}),
+        ...(optionalMatchedCount !== undefined ? { optionalMatchedCount } : {}),
+        ...(optionalUnmatchedCount !== undefined ? { optionalUnmatchedCount } : {}),
+        ...(notApplicableComponentCount !== undefined ? { notApplicableComponentCount } : {}),
+        ...(unknownComponentCount !== undefined ? { unknownComponentCount } : {}),
+        ...(hasTieredPolicy ? { blockingUnmatchedCount: effectiveBlockingUnmatchedCount } : {}),
+        ...(nonBlockingUnmatchedCount !== undefined ? { nonBlockingUnmatchedCount } : {}),
+        ...(requiredCoverageRatio !== undefined ? { requiredCoverageRatio } : {}),
+        ...(optionalCoverageRatio !== undefined ? { optionalCoverageRatio } : {}),
+        ...(unknownComponentRefs !== undefined ? { unknownComponentRefs } : {}),
+        ...(optionalDisclosures !== undefined ? { optionalDisclosures } : {}),
+        ...(componentPolicyBreakdown !== undefined ? { componentPolicyBreakdown } : {}),
         ...(missingPartNumberComponentCount !== undefined ? { missingPartNumberComponentCount } : {}),
         ...(unmatchedPartNumbers !== undefined ? { unmatchedPartNumbers } : {}),
         ...(totalUnmatchedPartNumberCount !== undefined ? { totalUnmatchedPartNumberCount } : {}),
@@ -2263,37 +4317,119 @@ export async function executeValidatedPlan(
         sources,
       };
 
-      if (!found) {
-        ctx.coverageGaps.push({
+      const commitRes = execCtx.commitDatasheetResult({
+        stepId,
+        projectId: authorizedProjectId,
+        projectPath: authorizedProjectPath,
+        allowedRoots: options.allowedRoots,
+        facts: rawFacts,
+        warnings: rawWarnings,
+        coverage: datasheetCoverage,
+      });
+      if (!commitRes.ok) {
+        auditEmergencyDiagnosticFailure({
+          stepId,
+          toolName: 'query_datasheet',
+          emergencyDiagnosticRecorded: commitRes.emergencyDiagnosticRecorded,
+          errorCode: commitRes.code,
+          errorMessage: commitRes.emergencyDiagnosticError ?? commitRes.message,
+        });
+        safeUpdateStep(
+          stepId,
+          (r) => {
+            r.errorCode = commitRes.code;
+            r.errorMessage = truncateText(commitRes.message, MAX_ERROR_MESSAGE_CHARS);
+          },
+          (r) => {
+            r.errorCode = commitRes.code;
+            delete r.errorMessage;
+            delete r.inputReference;
+            delete r.outputReference;
+          },
+        );
+        if (commitRes.code === 'CONTEXT_BUDGET_EXCEEDED') {
+          transitionStep(stepId, 'DEGRADED', commitRes.code);
+        } else {
+          execCtx.appendDegradedReason(`${stepId}: ${commitRes.code}`);
+          transitionStep(stepId, 'REJECTED', commitRes.code);
+        }
+        emitStepAudit(stepId);
+        continue;
+      }
+
+      if (totalWarningCount > 0) {
+        execCtx.appendCoverageGap({
+          code: 'DATASHEET_LOAD_WARNING',
+          stepId,
+          toolName: 'query_datasheet',
+          message: `Datasheet loader rejected or warned on ${totalWarningCount} project profile(s) (${rawWarnings.slice(0, 2).join('; ') || 'see datasheetWarnings'}).`,
+          details: { totalWarningCount, returnedWarningCount },
+        });
+        execCtx.appendDegradedReason(`${stepId}: DATASHEET_LOAD_WARNING`);
+      }
+
+      if (effectiveUnverifiedBlockingCount > 0) {
+        execCtx.appendCoverageGap({
+          code: 'DATASHEET_PROFILE_UNVERIFIED',
+          stepId,
+          toolName: 'query_datasheet',
+          message: `${effectiveUnverifiedBlockingCount} REQUIRED/UNKNOWN component(s) matched only PROJECT_UNVERIFIED project datasheet profile(s); independent WorkflowStore approval is required to clear blocking coverage.`,
+          details: {
+            unverifiedBlockingComponentCount: effectiveUnverifiedBlockingCount,
+            unverifiedProjectProfileCount: unverifiedProjectProfileCount ?? effectiveUnverifiedBlockingCount,
+          },
+        });
+        execCtx.appendDegradedReason(`${stepId}: DATASHEET_PROFILE_UNVERIFIED`);
+      }
+
+      const requiresAnyDatasheet =
+        !hasTieredPolicy ||
+        effectiveBlockingUnmatchedCount > 0 ||
+        (requiredComponentCount ?? 0) > 0 ||
+        (unknownComponentCount ?? 0) > 0 ||
+        (queriedComponentCount ?? 0) === 0;
+
+      if (!found && requiresAnyDatasheet) {
+        execCtx.appendCoverageGap({
           code: 'DATASHEET_NOT_FOUND',
           stepId,
           toolName: 'query_datasheet',
           message:
-            'No matching controlled datasheet profile was found for project components; datasheet evidence is missing.',
+            'No matching controlled datasheet profile was found for required/unknown project components; datasheet evidence is missing.',
           details: {
             totalFactCount,
             returnedFactCount,
             ...(queriedComponentCount !== undefined ? { queriedComponentCount } : {}),
             ...(unmatchedComponentCount !== undefined ? { unmatchedComponentCount } : {}),
+            ...(hasTieredPolicy ? { blockingUnmatchedCount: effectiveBlockingUnmatchedCount } : {}),
             ...(missingPartNumberComponentCount !== undefined ? { missingPartNumberComponentCount } : {}),
           },
         });
-        ctx.degradedReasons.push(`${stepId}: DATASHEET_NOT_FOUND`);
+        execCtx.appendDegradedReason(`${stepId}: DATASHEET_NOT_FOUND`);
       }
-      if (unmatchedComponentCount !== undefined && unmatchedComponentCount > 0) {
+      if (effectiveBlockingUnmatchedCount > 0) {
         const preview = [
           ...(unmatchedPartNumbers ?? []).slice(0, 3),
           ...(missingPartNumberComponentCount ? [`${missingPartNumberComponentCount} missing partNumber`] : []),
         ].join(', ');
-        ctx.coverageGaps.push({
+        execCtx.appendCoverageGap({
           code: 'DATASHEET_PARTS_UNMATCHED',
           stepId,
           toolName: 'query_datasheet',
-          message: `${unmatchedComponentCount} of ${queriedComponentCount ?? '?'} queried component(s) lack controlled datasheet profiles (${preview || 'unlisted'}).`,
+          message: `${effectiveBlockingUnmatchedCount} blocking (${unmatchedComponentCount ?? effectiveBlockingUnmatchedCount} total unmatched) of ${queriedComponentCount ?? '?'} queried component(s) lack controlled datasheet profiles (${preview || 'unlisted'}).`,
           details: {
             queriedComponentCount,
             matchedComponentCount,
             unmatchedComponentCount,
+            ...(hasTieredPolicy
+              ? {
+                  blockingUnmatchedCount: effectiveBlockingUnmatchedCount,
+                  requiredUnmatchedCount,
+                  unknownComponentCount,
+                  optionalUnmatchedCount,
+                  notApplicableComponentCount,
+                }
+              : {}),
             ...(missingPartNumberComponentCount !== undefined ? { missingPartNumberComponentCount } : {}),
             unmatchedPartNumbers: unmatchedPartNumbers ?? [],
             ...(totalUnmatchedPartNumberCount !== undefined ? { totalUnmatchedPartNumberCount } : {}),
@@ -2303,30 +4439,30 @@ export async function executeValidatedPlan(
             unmatchedDesignatorsTruncated,
           },
         });
-        ctx.degradedReasons.push(`${stepId}: DATASHEET_PARTS_UNMATCHED`);
+        execCtx.appendDegradedReason(`${stepId}: DATASHEET_PARTS_UNMATCHED`);
       }
       if (factsTruncated) {
-        ctx.coverageGaps.push({
+        execCtx.appendCoverageGap({
           code: 'DATASHEET_FACTS_TRUNCATED',
           stepId,
           toolName: 'query_datasheet',
           message: `Datasheet facts were truncated (returned ${returnedFactCount} of ${totalFactCount}).`,
           details: { totalFactCount, returnedFactCount },
         });
-        ctx.degradedReasons.push(`${stepId}: DATASHEET_FACTS_TRUNCATED`);
+        execCtx.appendDegradedReason(`${stepId}: DATASHEET_FACTS_TRUNCATED`);
       }
       if (warningsTruncated) {
-        ctx.coverageGaps.push({
+        execCtx.appendCoverageGap({
           code: 'DATASHEET_WARNINGS_TRUNCATED',
           stepId,
           toolName: 'query_datasheet',
           message: `Datasheet warnings were truncated (returned ${returnedWarningCount} of ${totalWarningCount}).`,
           details: { totalWarningCount, returnedWarningCount },
         });
-        ctx.degradedReasons.push(`${stepId}: DATASHEET_WARNINGS_TRUNCATED`);
+        execCtx.appendDegradedReason(`${stepId}: DATASHEET_WARNINGS_TRUNCATED`);
       }
       if (truncated) {
-        ctx.coverageGaps.push({
+        execCtx.appendCoverageGap({
           code: 'DATASHEET_TRUNCATED',
           stepId,
           toolName: 'query_datasheet',
@@ -2340,27 +4476,107 @@ export async function executeValidatedPlan(
             nestedFactFieldsTruncatedCount,
           },
         });
-        ctx.degradedReasons.push(`${stepId}: DATASHEET_TRUNCATED`);
+        execCtx.appendDegradedReason(`${stepId}: DATASHEET_TRUNCATED`);
       }
+    } else if (toolName === 'validate_findings') {
+      const outScanId =
+        typeof outObj.scanId === 'string' && outObj.scanId.trim()
+          ? outObj.scanId.trim()
+          : outcome.scanId?.trim() ?? '';
+      const rawFindings = outObj.findings;
+      const isNonNegInt = (v: unknown): v is number =>
+        typeof v === 'number' && Number.isFinite(v) && Number.isInteger(v) && v >= 0;
+
+      if (
+        !outScanId ||
+        !Array.isArray(rawFindings) ||
+        !isNonNegInt(outObj.rawItemCount) ||
+        !isNonNegInt(outObj.validatedCount) ||
+        !isNonNegInt(outObj.hallucinationDroppedCount) ||
+        !isNonNegInt(outObj.unrelatedNetDroppedCount) ||
+        !isNonNegInt(outObj.duplicateDroppedCount)
+      ) {
+        handleValidationNotCommitted(
+          'INVALID_CONTEXT_DATA',
+          'Tool "validate_findings" output failed schema validation (missing scanId, findings array, or integer stats).',
+          'DEGRADED',
+        );
+        continue;
+      }
+
+      const rawItemCount = outObj.rawItemCount;
+      const validatedCount = outObj.validatedCount;
+      const hallucinationDroppedCount = outObj.hallucinationDroppedCount;
+      const unrelatedNetDroppedCount = outObj.unrelatedNetDroppedCount;
+      const duplicateDroppedCount = outObj.duplicateDroppedCount;
+
+      if (
+        validatedCount !== rawFindings.length ||
+        validatedCount + hallucinationDroppedCount + duplicateDroppedCount !== rawItemCount ||
+        unrelatedNetDroppedCount > hallucinationDroppedCount
+      ) {
+        handleValidationNotCommitted(
+          'INVALID_CONTEXT_DATA',
+          `Tool "validate_findings" stats conservation failed (raw=${rawItemCount}, validated=${validatedCount}, hallucination=${hallucinationDroppedCount}, unrelatedNet=${unrelatedNetDroppedCount}, duplicate=${duplicateDroppedCount}).`,
+          'DEGRADED',
+        );
+        continue;
+      }
+
+      const valCommitRes = execCtx.commitValidatedFindings({
+        stepId: 'step_validate_findings',
+        projectId: authorizedProjectId,
+        projectPath: authorizedProjectPath,
+        store,
+        allowedRoots: options.allowedRoots,
+        scanId: outScanId,
+        findings: rawFindings as ReadonlyArray<Readonly<VerifiedAuditFinding>>,
+        stats: {
+          rawItemCount,
+          validatedCount,
+          hallucinationDroppedCount,
+          unrelatedNetDroppedCount,
+          duplicateDroppedCount,
+        },
+      });
+      if (!valCommitRes.ok) {
+        auditEmergencyDiagnosticFailure({
+          stepId,
+          toolName: 'validate_findings',
+          emergencyDiagnosticRecorded: valCommitRes.emergencyDiagnosticRecorded,
+          errorCode: valCommitRes.code,
+          errorMessage: valCommitRes.emergencyDiagnosticError ?? valCommitRes.message,
+        });
+        const nextStatus: 'DEGRADED' | 'REJECTED' =
+          valCommitRes.code === 'CONTEXT_BUDGET_EXCEEDED' || valCommitRes.code === 'INVALID_CONTEXT_DATA'
+            ? 'DEGRADED'
+            : 'REJECTED';
+        handleValidationNotCommitted(valCommitRes.code, valCommitRes.message, nextStatus);
+        continue;
+      }
+
+      validationState.commitState = 'COMMITTED';
     }
 
     transitionStep(stepId, 'OK', 'TOOL_OK');
-    emitStepAudit(rec);
+    emitStepAudit(stepId);
   }
 
   // 7. Compute final Executor state & emit completion audit
+  const finalSnap = execCtx.getSnapshot();
+  const contextBudget = execCtx.getBudgetSummary();
   const stepResultsObj: Record<string, StepExecutionRecord> = {};
   const stepStatusSummary: Record<string, StepExecutionStatus> = {};
-  for (const [id, r] of ctx.stepResults.entries()) {
+  for (const [id, r] of finalSnap.stepResults.entries()) {
     stepResultsObj[id] = { ...r };
     stepStatusSummary[id] = r.status;
   }
 
-  const allRecords = Array.from(ctx.stepResults.values());
+  const allRecords = Array.from(finalSnap.stepResults.values());
   const anyRejected = allRecords.some((r) => r.status === 'REJECTED');
   const anyCancelled = allRecords.some((r) => r.status === 'CANCELLED');
-  const scanOk = ctx.stepResults.get('step_scan')?.status === 'OK';
-  const reportStatus = ctx.stepResults.get('step_report')?.status;
+  const scanOk = finalSnap.stepResults.get('step_scan')?.status === 'OK';
+  const reportStatus = finalSnap.stepResults.get('step_report')?.status;
 
   let finalState: ExecutorRunState;
   let completeness: PlanCompleteness;
@@ -2382,17 +4598,18 @@ export async function executeValidatedPlan(
   } else if (!scanOk) {
     finalState = 'FAILED';
     completeness = 'PARTIAL_DEGRADED';
-    const scanStep = ctx.stepResults.get('step_scan');
+    const scanStep = finalSnap.stepResults.get('step_scan');
     finalErrorCode = scanStep?.errorCode ?? 'SCAN_FAILED';
     finalErrorMessage = scanStep?.errorMessage ?? 'Deterministic baseline scan failed.';
   } else if (
     reportStatus === 'DEGRADED' ||
-    ctx.coverageGaps.length > 0 ||
+    validationState.commitState === 'NOT_COMMITTED' ||
+    finalSnap.coverageGaps.length > 0 ||
+    (finalSnap.budgetOverflowDiagnostics?.length ?? 0) > 0 ||
     allRecords.some((r) => {
       if (r.stepId === 'step_report') return r.status !== 'OK';
       if (r.status === 'OK') return false;
-      const stepDef = snapshot.stepsById.get(r.stepId);
-      if (r.status === 'SKIPPED' && stepDef?.origin === 'llm_optional') return false;
+      if (isBenignSkip(r)) return false;
       return true;
     })
   ) {
@@ -2413,7 +4630,9 @@ export async function executeValidatedPlan(
     finalState,
     completeness,
     durationMs,
-    ...(ctx.scanId ? { scanId: ctx.scanId } : {}),
+    ...(finalSnap.scanId ? { scanId: finalSnap.scanId } : {}),
+    contextEstimatedBytes: contextBudget.estimatedBytes,
+    contextMaxBytes: contextBudget.maxContextBytes,
     stepStatusSummary,
   });
 
@@ -2425,14 +4644,15 @@ export async function executeValidatedPlan(
     authorizedProjectPath,
     state: finalState,
     completeness,
-    ...(ctx.scanId ? { scanId: ctx.scanId } : {}),
-    deterministicFindingCount: ctx.deterministicFindings.length,
+    ...(finalSnap.scanId ? { scanId: finalSnap.scanId } : {}),
+    deterministicFindingCount: finalSnap.deterministicFindings.length,
     durationMs,
     summaryText: generatedSummaryText || `Planned execution finished with state=${finalState}.`,
     ...(generatedReport ? { report: generatedReport } : {}),
     topologicalOrder: snapshot.topologicalOrder,
     stepResults: stepResultsObj,
-    degradedReasons: [...ctx.degradedReasons],
+    degradedReasons: [...finalSnap.degradedReasons],
+    contextBudget,
     ...(finalErrorCode ? { errorCode: finalErrorCode } : {}),
     ...(finalErrorMessage ? { errorMessage: finalErrorMessage } : {}),
   };

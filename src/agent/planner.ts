@@ -16,8 +16,9 @@ export const MAX_PLAN_STEPS = 12;
 
 /**
  * Independent read-only tool whitelist for LLM-proposed optional steps.
- * `scan` (writes ScanRecord) and `plan_fix` (writes FixPlan) are strictly excluded so only
- * the trusted deterministic baseline can schedule them.
+ * `scan` (writes ScanRecord), `plan_fix` (writes FixPlan), and `validate_findings`
+ * (locked deterministic baseline `step_validate_findings` only, Rev.2.3 §10/§11)
+ * are strictly excluded so only the trusted deterministic baseline can schedule them.
  * Underlying Set is kept module-private so external callers cannot mutate it via Set.prototype.
  */
 const INTERNAL_OPTIONAL_LLM_TOOLS = new Set<string>([
@@ -26,7 +27,6 @@ const INTERNAL_OPTIONAL_LLM_TOOLS = new Set<string>([
   'explain',
   'get_plan',
   'verify',
-  'validate_findings',
 ]);
 
 export function isOptionalLlmTool(toolName: string): boolean {
@@ -461,10 +461,10 @@ function stringListEqual(a: readonly string[], b: readonly string[]): boolean {
   return true;
 }
 
-function isStepAncestor(
+export function isStepAncestor(
   candidateAncestorId: string,
   targetStepId: string,
-  stepById: Map<string, PlanStep>,
+  stepById: ReadonlyMap<string, Readonly<PlanStep>>,
 ): boolean {
   const visited = new Set<string>();
   const targetDeps = stepById.get(targetStepId)?.dependsOn;
@@ -654,9 +654,43 @@ export function validateExecutionPlan(
     baselineById.set(b.stepId, b);
   }
 
+  const hasInheritedProp = (obj: object, prop: string): boolean => {
+    let proto = Object.getPrototypeOf(obj);
+    while (proto !== null) {
+      if (Object.getOwnPropertyDescriptor(proto, prop) !== undefined) return true;
+      proto = Object.getPrototypeOf(proto);
+    }
+    return false;
+  };
+
+  const inspectStepOwnProp = (
+    stepObj: unknown,
+    prop: string,
+  ): { ok: true; present: boolean; value: unknown } | { ok: false; reason: string } => {
+    if (!stepObj || typeof stepObj !== 'object' || Array.isArray(stepObj)) {
+      return { ok: false, reason: 'Step must be a plain object.' };
+    }
+    const desc = Object.getOwnPropertyDescriptor(stepObj, prop);
+    if (!desc) {
+      if (hasInheritedProp(stepObj, prop)) {
+        return { ok: false, reason: `Step property "${prop}" inherited from prototype chain is forbidden.` };
+      }
+      return { ok: true, present: false, value: undefined };
+    }
+    if (desc.get !== undefined || desc.set !== undefined || !('value' in desc)) {
+      return { ok: false, reason: `Step property "${prop}" accessor getter/setter is forbidden.` };
+    }
+    return { ok: true, present: true, value: desc.value };
+  };
+
   const stepById = new Map<string, PlanStep>();
   for (const step of plan.steps) {
-    const rawId = step?.stepId;
+    const idCheck = inspectStepOwnProp(step, 'stepId');
+    if (!idCheck.ok) {
+      issues.push({ code: 'INVALID_PLAN', message: idCheck.reason });
+      continue;
+    }
+    const rawId = idCheck.value;
     if (typeof rawId !== 'string' || rawId.length === 0 || rawId.trim().length === 0) {
       issues.push({ code: 'INVALID_PLAN', message: 'Every step must have a non-empty stepId.' });
       continue;
@@ -671,6 +705,12 @@ export function validateExecutionPlan(
     }
     if (stepById.has(rawId)) {
       issues.push({ code: 'DUPLICATE_STEP_ID', stepId: rawId, message: `Duplicate stepId "${rawId}" in plan.` });
+      continue;
+    }
+    // Check own-property descriptor of `argsTemplate` without triggering accessors before baseline check
+    const tplPropCheck = inspectStepOwnProp(step, 'argsTemplate');
+    if (!tplPropCheck.ok) {
+      issues.push({ code: 'INVALID_PLAN', stepId: rawId, message: tplPropCheck.reason });
       continue;
     }
     stepById.set(rawId, step);
@@ -721,7 +761,11 @@ export function validateExecutionPlan(
   let planFixCount = 0;
 
   for (const step of plan.steps) {
-    const id = step?.stepId;
+    const idCheck = inspectStepOwnProp(step, 'stepId');
+    if (!idCheck.ok) {
+      continue;
+    }
+    const id = idCheck.value;
     if (typeof id !== 'string' || id.length === 0 || id !== id.trim()) {
       continue;
     }
@@ -786,6 +830,66 @@ export function validateExecutionPlan(
           continue;
         }
         validAllowedToolNames.push(entry);
+      }
+    }
+
+    // Rev.2.3 §10/§11: Strict locked baseline admission for `llm_analysis`, `validate_findings`, and `synthesize_report`
+    if (step.kind === 'llm_analysis') {
+      const hasValidSemanticBaseline =
+        id === 'step_semantic_review' &&
+        step.locked === true &&
+        step.origin === 'deterministic_baseline' &&
+        allowedToolsIsArray &&
+        validAllowedToolNames.length === 0 &&
+        step.toolName === undefined &&
+        baselineById.has('step_semantic_review');
+      if (!hasValidSemanticBaseline) {
+        issues.push({
+          code: 'BASELINE_STEP_TAMPERED',
+          stepId: id,
+          message:
+            `Step "${id}" uses kind "llm_analysis", which is strictly restricted to locked deterministic_baseline ` +
+            `"step_semantic_review" with allowedTools=[] and toolName=undefined present in requiredBaselineSteps.`,
+        });
+      }
+    }
+
+    if (step.kind === 'synthesize_report') {
+      const hasValidReportBaseline =
+        id === 'step_report' &&
+        step.locked === true &&
+        step.origin === 'deterministic_baseline' &&
+        allowedToolsIsArray &&
+        validAllowedToolNames.length === 0 &&
+        step.toolName === undefined &&
+        baselineById.has('step_report');
+      if (!hasValidReportBaseline) {
+        issues.push({
+          code: 'BASELINE_STEP_TAMPERED',
+          stepId: id,
+          message:
+            `Step "${id}" uses kind "synthesize_report", which is strictly restricted to locked deterministic_baseline ` +
+            `"step_report" with allowedTools=[] and toolName=undefined present in requiredBaselineSteps.`,
+        });
+      }
+    }
+
+    if (step.toolName === 'validate_findings' || validAllowedToolNames.includes('validate_findings')) {
+      const hasValidValidateBaseline =
+        id === 'step_validate_findings' &&
+        step.kind === 'tool' &&
+        step.toolName === 'validate_findings' &&
+        step.locked === true &&
+        step.origin === 'deterministic_baseline' &&
+        baselineById.has('step_validate_findings');
+      if (!hasValidValidateBaseline) {
+        issues.push({
+          code: isBaselineId ? 'BASELINE_STEP_TAMPERED' : 'OPTIONAL_TOOL_NOT_ALLOWED',
+          stepId: id,
+          message:
+            `Step "${id}" references "validate_findings", which is strictly restricted to locked deterministic_baseline ` +
+            `"step_validate_findings" present in requiredBaselineSteps.`,
+        });
       }
     }
 
@@ -934,7 +1038,11 @@ export function validateExecutionPlan(
           )
         : stringListEqual(actualDeps, baseStep.dependsOn));
 
+    const actualTplCheck = inspectStepOwnProp(actual, 'argsTemplate');
+    const actualArgsTemplateValue = actualTplCheck.ok ? actualTplCheck.value : undefined;
+
     if (
+      !actualTplCheck.ok ||
       actual.title !== baseStep.title ||
       actual.goal !== baseStep.goal ||
       actual.kind !== baseStep.kind ||
@@ -944,7 +1052,7 @@ export function validateExecutionPlan(
       actual.locked !== true ||
       actual.origin !== 'deterministic_baseline' ||
       !stringListEqual(actual.allowedTools, baseStep.allowedTools) ||
-      stableJson(actual.argsTemplate ?? null) !== stableJson(baseStep.argsTemplate ?? null) ||
+      stableJson(actualArgsTemplateValue ?? null) !== stableJson(baseStep.argsTemplate ?? null) ||
       stableJson(actual.condition) !== stableJson(baseStep.condition) ||
       !depsValid
     ) {
@@ -1097,6 +1205,14 @@ export async function createExecutionPlan(options: CreateExecutionPlanOptions): 
         const candidate = toOptionalPlanStep(raw, registry);
         if (baselineIds.has(candidate.stepId)) {
           const msg = `LLM attempted to override trusted baseline step "${candidate.stepId}" — rejected.`;
+          if (options.strictLlmOptional) {
+            throw new Error(`Plan validation error [BASELINE_STEP_TAMPERED]: ${msg}`);
+          }
+          warnings.push(msg);
+          continue;
+        }
+        if (candidate.kind !== 'tool') {
+          const msg = `LLM optional step "${candidate.stepId}" requested disallowed kind "${candidate.kind}" (only read-only tool steps allowed) — rejected.`;
           if (options.strictLlmOptional) {
             throw new Error(`Plan validation error [BASELINE_STEP_TAMPERED]: ${msg}`);
           }

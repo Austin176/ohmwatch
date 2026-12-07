@@ -1,9 +1,11 @@
 import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import {
-  loadProjectDatasheetProfilesWithWarnings,
+  hasValidVoltageConstraints,
+  loadProjectDatasheetProfilesWithTrust,
   matchDatasheetProfile,
   runCrossDatasheetChecks,
 } from '../datasheet/specs.ts';
+import type { WorkflowStore } from '../security/approval.ts';
 
 export type Severity = 'critical' | 'high' | 'medium' | 'low';
 
@@ -268,7 +270,7 @@ export function inferUsbCRole(usbComp: ProjectComponent, snapshot: ProjectSnapsh
   return 'unknown';
 }
 
-function extractCapacitorRatedVoltage(c: ProjectComponent): number | null {
+export function extractCapacitorRatedVoltage(c: ProjectComponent): number | null {
   if (c.ratedVoltage) {
     const m = c.ratedVoltage.match(/(\d+(?:\.\d+)?)\s*V/i);
     if (m) return Number(m[1]);
@@ -342,6 +344,10 @@ function formatCompLabel(c: ProjectComponent): string {
 export interface DeterministicAuditOptions {
   /** Optional project root directory used to load custom `<projectRootDir>/datasheets/*.json` profiles. */
   projectRootDir?: string;
+  /** Optional independent WorkflowStore used to verify PROJECT_APPROVED datasheet profiles. */
+  store?: WorkflowStore;
+  /** Optional PathGuard allowedRoots used when verifying project-bound datasheet approvals. */
+  allowedRoots?: string[];
 }
 
 export interface AuditCoverage {
@@ -371,7 +377,15 @@ export function runDeterministicAuditWithCoverage(
   const bumpSkipped = (ruleId: string): void => {
     skippedByRule[ruleId] = (skippedByRule[ruleId] ?? 0) + 1;
   };
-  const { profiles, warnings: datasheetLoadWarnings } = loadProjectDatasheetProfilesWithWarnings(options?.projectRootDir);
+  const {
+    profiles,
+    trustedProfiles,
+    warnings: datasheetLoadWarnings,
+  } = loadProjectDatasheetProfilesWithTrust({
+    projectRootDir: options?.projectRootDir,
+    store: options?.store,
+    allowedRoots: options?.allowedRoots,
+  });
   const netlistAvailable = snapshot.netlistSource !== 'canvas_fallback';
   const compByUid = new Map<string, ProjectComponent>();
   const netToComponents = new Map<string, ProjectComponent[]>();
@@ -423,9 +437,11 @@ export function runDeterministicAuditWithCoverage(
   const unknownVoltagePowerNets = new Set<string>();
   const unknownVoltageDevices = new Set<string>();
   for (const c of snapshot.components) {
-    const dsProfile = matchDatasheetProfile(c, profiles);
+    // Only TRUSTED profiles (BUILTIN_VERIFIED or PROJECT_APPROVED) with valid voltageConstraints
+    // may satisfy voltage bounds or clear unknownSupplySpecs.
+    const dsProfile = matchDatasheetProfile(c, trustedProfiles);
     const parsedAttr = parseSupplySpec(c.supplyVoltage, 'component_attribute');
-    const dsVc = dsProfile?.voltageConstraints;
+    const dsVc = hasValidVoltageConstraints(dsProfile) ? dsProfile?.voltageConstraints : undefined;
     if (c.supplyVoltage && parsedAttr.kind === 'unknown' && !dsVc) {
       unknownSupplySpecsSet.add(`${formatCompLabel(c)}:${c.supplyVoltage.trim()}`);
     }
@@ -548,7 +564,7 @@ export function runDeterministicAuditWithCoverage(
   snapshot.components.forEach((c, idx) => {
     if (!isIcOrActive(c)) return;
     const uid = c.uniqueId || `idx_${idx}`;
-    const dsProfile = matchDatasheetProfile(c, profiles);
+    const dsProfile = matchDatasheetProfile(c, trustedProfiles);
     const parsedAttr = parseSupplySpec(c.supplyVoltage, 'component_attribute');
     const opMax =
       parsedAttr.kind === 'operatingRange'
@@ -830,7 +846,8 @@ export function runDeterministicAuditWithCoverage(
   for (const c of snapshot.components) {
     if (!isIcOrActive(c)) continue;
     const label = formatCompLabel(c);
-    const dsProfile = matchDatasheetProfile(c, profiles);
+    // Only TRUSTED profiles (BUILTIN_VERIFIED or PROJECT_APPROVED) may suppress ELEC-EP-CONNECTION-REVIEW
+    const dsProfile = matchDatasheetProfile(c, trustedProfiles);
 
     const floatingCorePower = c.pins.filter((p) => CORE_POWER_PIN_RE.test(p.name) && !p.net);
     const floatingEpPins = c.pins.filter((p) => EXPOSED_PAD_PIN_RE.test(p.name) && !p.net);
