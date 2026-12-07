@@ -5,21 +5,30 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspectEprj3OnDisk, resolveEprj3Target } from '../src/collector/eprj3Loader.ts';
+import { computeDirectoryHash } from '../src/security/integrity.ts';
 
-function runCli(args: string[]): { ok: boolean; status: number; output: string } {
+function runCli(
+  args: string[],
+  envOverride?: Record<string, string | undefined>,
+): { ok: boolean; status: number; stdout: string; stderr: string; output: string } {
   try {
     const stdout = execFileSync(process.execPath, ['src/index.ts', ...args], {
       cwd: process.cwd(),
       encoding: 'utf-8',
       stdio: 'pipe',
+      env: envOverride ? { ...process.env, ...envOverride } : process.env,
     });
-    return { ok: true, status: 0, output: stdout };
+    return { ok: true, status: 0, stdout, stderr: '', output: stdout };
   } catch (err: unknown) {
     const e = err as { status?: number; stdout?: string; stderr?: string };
+    const stdout = e.stdout ?? '';
+    const stderr = e.stderr ?? '';
     return {
       ok: false,
       status: e.status ?? 1,
-      output: `${e.stdout ?? ''}\n${e.stderr ?? ''}`,
+      stdout,
+      stderr,
+      output: `${stdout}\n${stderr}`,
     };
   }
 }
@@ -79,4 +88,158 @@ test('Review Round 4 P2-44 & P2-45: rejects ambiguous multiple .eprj3 files and 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('P4.1-CLI-01 ~ P4.1-CLI-04: agent CLI help, strict required/unknown flags, read-only bypass refusal, and PathGuard out-of-root denial', () => {
+  // 1) Top-level --help lists agent; agent --help succeeds cleanly
+  const topHelp = runCli(['--help']);
+  assert.equal(topHelp.ok, true);
+  assert.match(topHelp.output, /node src\/index\.ts agent --project/);
+
+  const agentHelp = runCli(['agent', '--help']);
+  assert.equal(agentHelp.ok, true);
+  assert.equal(agentHelp.status, 0);
+  assert.match(agentHelp.output, /--project/);
+  assert.match(agentHelp.output, /--task/);
+  assert.match(agentHelp.output, /explicitFixPlanRequested=false/);
+  assert.match(agentHelp.output, /enableAiReview=false/);
+
+  // 2) Missing --project or missing --task -> non-zero exit
+  const missingProj = runCli(['agent', '--task', '检查电路']);
+  assert.equal(missingProj.ok, false);
+  assert.notEqual(missingProj.status, 0);
+  assert.match(missingProj.output, /--project/);
+
+  const missingTask = runCli(['agent', '--project', 'examples/case2-mcu-board']);
+  assert.equal(missingTask.ok, false);
+  assert.notEqual(missingTask.status, 0);
+  assert.match(missingTask.output, /--task/);
+
+  // 3) Unknown flags & forbidden bypass flags (cannot enable AI review, FixPlan, apply, approve, shell, exec, or in-place)
+  const forbiddenAttempts: string[][] = [
+    ['agent', '--project', 'examples/case2-mcu-board', '--task', 't', '--unknown-flag'],
+    ['agent', '--project', 'examples/case2-mcu-board', '--task', 't', '--ai'],
+    ['agent', '--project', 'examples/case2-mcu-board', '--task', 't', '--enable-ai-review'],
+    ['agent', '--project', 'examples/case2-mcu-board', '--task', 't', '--fix-plan'],
+    ['agent', '--project', 'examples/case2-mcu-board', '--task', 't', '--apply'],
+    ['agent', '--project', 'examples/case2-mcu-board', '--task', 't', '--approve'],
+    ['agent', '--project', 'examples/case2-mcu-board', '--task', 't', '--in-place'],
+    ['agent', '--project', 'examples/case2-mcu-board', '--task', 't', '--shell'],
+    ['agent', '--project', 'examples/case2-mcu-board', '--task', 't', 'extra-positional'],
+    ['agent', '--project', 'examples/case2-mcu-board', '--project', 'examples/case1-555-charger', '--task', 't'],
+  ];
+  for (const args of forbiddenAttempts) {
+    const res = runCli(args);
+    assert.equal(res.ok, false, `Expected CLI refusal for args: ${args.join(' ')}`);
+    assert.notEqual(res.status, 0);
+  }
+
+  // 4) PathGuard rejects out-of-root project path with non-zero exit
+  const outsideRoot = mkdtempSync(join(tmpdir(), 'ohmwatch-cli-outside-'));
+  try {
+    const outProj = join(outsideRoot, 'untrusted-proj');
+    mkdirSync(join(outProj, 'sch'), { recursive: true });
+    writeFileSync(join(outProj, 'untrusted-proj.eprj3'), '{"name":"untrusted"}', 'utf-8');
+    writeFileSync(join(outProj, 'sch', 'p1.esch2'), 'DOCHEAD||{}\n', 'utf-8');
+
+    const res = runCli(['agent', '--project', outProj, '--task', '尝试越权扫描', '--json']);
+    assert.equal(res.ok, false);
+    assert.notEqual(res.status, 0);
+    assert.match(res.output, /PATH_OUTSIDE_ALLOWED_ROOT|Security error/i);
+  } finally {
+    rmSync(outsideRoot, { recursive: true, force: true });
+  }
+});
+
+test('P4.1-CLI-05: agent CLI real JSON execution returns authentic PlannedAgentResult, enforces read-only 4-stage chain, exits non-zero when non-SUCCEEDED, and leaves project untouched', () => {
+  const projDir = join(process.cwd(), 'examples', 'case2-mcu-board');
+  const hashBefore = computeDirectoryHash(projDir);
+
+  const res = runCli([
+    'agent',
+    '--project',
+    'examples/case2-mcu-board',
+    '--task',
+    '执行完整的只读电路安全审查',
+    '--json',
+  ]);
+
+  // Verify original example project is 100% unmodified
+  assert.equal(computeDirectoryHash(projDir), hashBefore, 'Original EDA project must remain completely unmodified');
+
+  // stdout must be genuine JSON matching PlannedAgentResult
+  const parsed = JSON.parse(res.stdout) as Record<string, unknown>;
+  assert.equal(typeof parsed.taskId, 'string');
+  assert.equal(typeof parsed.planId, 'string');
+  assert.equal(typeof parsed.planDigest, 'string');
+  assert.equal(parsed.authorizedProjectId, 'case2-mcu-board');
+  assert.equal(typeof parsed.state, 'string');
+  assert.equal(typeof parsed.completeness, 'string');
+  assert.equal(typeof parsed.deterministicFindingCount, 'number');
+  assert.equal(typeof parsed.durationMs, 'number');
+  assert.equal(typeof parsed.summaryText, 'string');
+  assert.ok(Array.isArray(parsed.topologicalOrder));
+  assert.deepEqual(parsed.topologicalOrder, ['step_scan', 'step_inspect', 'step_datasheet', 'step_report']);
+  assert.ok(parsed.stepResults && typeof parsed.stepResults === 'object');
+  assert.ok(Array.isArray(parsed.degradedReasons));
+
+  // Must NEVER mask non-SUCCEEDED state (e.g. DEGRADED/FAILED/REJECTED) as exit code 0
+  if (parsed.state === 'SUCCEEDED') {
+    assert.equal(res.status, 0);
+  } else {
+    assert.notEqual(res.status, 0, `Non-SUCCEEDED state (${String(parsed.state)}) must return non-zero exit code`);
+  }
+});
+
+test('P4.1.1-CLI-01: agent CLI rejects duplicate --json flag with non-zero exit code', () => {
+  const res = runCli([
+    'agent',
+    '--project',
+    'examples/case2-mcu-board',
+    '--task',
+    '只读电路审查',
+    '--json',
+    '--json',
+  ]);
+  assert.equal(res.ok, false);
+  assert.notEqual(res.status, 0);
+  assert.match(res.output, /--json.*重复|重复.*--json/);
+});
+
+test('P4.1.1-CLI-02: agent CLI rejects duplicate --project and duplicate --task while preserving --help / -h', () => {
+  const dupProject = runCli([
+    'agent',
+    '--project',
+    'examples/case2-mcu-board',
+    '--project',
+    'examples/case1-555-charger',
+    '--task',
+    '审查',
+  ]);
+  assert.equal(dupProject.ok, false);
+  assert.notEqual(dupProject.status, 0);
+  assert.match(dupProject.output, /--project.*重复|重复.*--project/);
+
+  const dupTask = runCli([
+    'agent',
+    '--project',
+    'examples/case2-mcu-board',
+    '--task',
+    '任务一',
+    '--task',
+    '任务二',
+  ]);
+  assert.equal(dupTask.ok, false);
+  assert.notEqual(dupTask.status, 0);
+  assert.match(dupTask.output, /--task.*重复|重复.*--task/);
+
+  const helpShort = runCli(['agent', '-h']);
+  assert.equal(helpShort.ok, true);
+  assert.equal(helpShort.status, 0);
+  assert.match(helpShort.output, /Usage:/);
+
+  const helpLong = runCli(['agent', '--help']);
+  assert.equal(helpLong.ok, true);
+  assert.equal(helpLong.status, 0);
+  assert.match(helpLong.output, /Usage:/);
 });

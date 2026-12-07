@@ -708,18 +708,45 @@ function resStatus(result: Awaited<ReturnType<typeof runPlannedAgent>>, stepId: 
   return result.stepResults[stepId]?.status;
 }
 
-test('2C-B-11: rejects unsupported step kinds (llm_analysis) and unsupported conditions BEFORE executing any tool', async () => {
+test('2C-B-11: rejects forged/non-baseline llm_analysis steps and unsupported conditions BEFORE executing any tool', async () => {
   const root = mkdtempSync(join(tmpdir(), 'ohmwatch-2cb-11-'));
   try {
     const projDir = makeTempProject(root, 'preflight-proj');
     const store = new WorkflowStore(join(root, 'state'));
     const spyRegistry = new SpyRegistry();
 
-    // 1) enableAiReview: true produces `step_semantic_review` (llm_analysis) -> must reject BEFORE step_scan
-    const aiRes = await runPlannedAgent({
-      projectPath: projDir,
-      task: '执行包含 AI 语义审查的工程检查',
-      enableAiReview: true,
+    // 1) Forged / non-baseline `llm_analysis` step must be rejected BEFORE step_scan (Phase 4 dual-layer gate)
+    const task = '检查工程';
+    const envelope = buildTrustedPlanEnvelope({ task, projectPath: projDir, enableAiReview: false });
+    const basePlan = await createExecutionPlan({ task, projectPath: projDir, enableAiReview: false });
+    const forgedLlmPlan: ExecutionPlan = {
+      ...basePlan,
+      steps: [
+        ...basePlan.steps.slice(0, -1),
+        {
+          stepId: 'step_rogue_llm',
+          title: 'Forged LLM analysis',
+          goal: 'Attempt to inject non-baseline llm_analysis step',
+          kind: 'llm_analysis',
+          allowedTools: [],
+          dependsOn: ['step_inspect'],
+          condition: { type: 'has_scan_id' },
+          status: 'PENDING',
+          retrySafety: 'SAFE',
+          idempotent: true,
+          locked: false,
+          origin: 'llm_optional',
+        },
+        {
+          ...basePlan.steps[basePlan.steps.length - 1],
+          dependsOn: [...basePlan.steps[basePlan.steps.length - 1].dependsOn, 'step_rogue_llm'],
+        },
+      ],
+    };
+
+    const aiRes = await executeValidatedPlan({
+      plan: forgedLlmPlan,
+      envelope,
       store,
       registry: spyRegistry,
       allowedRoots: [root],
@@ -727,14 +754,10 @@ test('2C-B-11: rejects unsupported step kinds (llm_analysis) and unsupported con
     });
     assert.equal(aiRes.state, 'REJECTED');
     assert.equal(aiRes.completeness, 'SECURITY_HALTED');
-    assert.equal(aiRes.errorCode, 'UNSUPPORTED_STEP_IN_PHASE_2CB');
-    assert.equal(spyRegistry.dispatched.length, 0, 'step_scan must NOT run when plan has unsupported step kind');
+    assert.equal(spyRegistry.dispatched.length, 0, 'step_scan must NOT run when plan has forged llm_analysis step');
     assert.equal(readdirSync(store.scansDir).length, 0);
 
     // 2) Valid optional read-only step using an unknown/unsupported condition -> must fail closed BEFORE running any tool
-    const task = '检查工程';
-    const envelope = buildTrustedPlanEnvelope({ task, projectPath: projDir, enableAiReview: false });
-    const basePlan = await createExecutionPlan({ task, projectPath: projDir, enableAiReview: false });
     const unsupportedCondPlan: ExecutionPlan = {
       ...basePlan,
       steps: [
@@ -1147,6 +1170,9 @@ test('2C-B-18 (P1-01): query_datasheet truncated=true, factsTruncated=true, and 
           profileId: `PROF-${i}`,
           partNumberRegex: `^${pn}$`,
           summary: `Spec for ${pn}`,
+          voltageConstraints: {
+            operatingRange: { min: 3.0, max: 3.6, source: `${pn} Datasheet §1.1` },
+          },
         }),
         'utf-8',
       );
@@ -2597,7 +2623,25 @@ test('2C-C1-02 (Conditions A4-A9): has_scan_id, has_candidate_findings, and expl
     assert.equal(evaluatePlanCondition(sCand, stepsById, detOnlyCtx).matched, false);
 
     const candTrueCtx = makeUnitContext({
-      candidateFindings: Object.freeze([{ id: 'CAND-1', verificationState: 'UNVERIFIED' }]),
+      candidateFindings: Object.freeze([
+        Object.freeze({
+          raw: Object.freeze({
+            title: 'Candidate decoupling capacitor check',
+            evidence: 'U1 VDD pin lacks close 100nF bypass capacitor.',
+            designators: Object.freeze(['U1']),
+            nets: Object.freeze(['VDD']),
+          }),
+          trustLabel: 'UNVERIFIED' as const,
+          sourceStepId: 'step_semantic_review' as const,
+          provenance: Object.freeze({
+            configuredModel: 'mock-model',
+            responseModel: 'mock-model',
+            promptVersion: '2026-12-c2b-v1',
+            promptHash: 'sha256:0000000000000000000000000000000000000000000000000000000000000000',
+            durationMs: 12,
+          }),
+        }),
+      ]),
     });
     assert.equal(evaluatePlanCondition(sCand, stepsById, candTrueCtx).matched, true);
 

@@ -1386,7 +1386,7 @@ test('C2-A0-13: MCP channel preserves existing compatibility for ohmwatch_explai
   }
 });
 
-test('C2-A0-19 & C2-A0-20: validate_findings and llm_analysis remain blocked in C1 Executor preflight with zero tool or provider calls', async () => {
+test('C2-A0-19 & C2-A0-20: optional validate_findings and forged non-baseline llm_analysis remain blocked in preflight with zero tool or provider calls', async () => {
   const root = mkdtempSync(join(tmpdir(), 'ohmwatch-c2a0-exec-'));
   try {
     const projDir = makeC2A0ProjectFixture(root, 'proj-exec');
@@ -1400,11 +1400,11 @@ test('C2-A0-19 & C2-A0-20: validate_findings and llm_analysis remain blocked in 
       capabilities: { toolCalling: true, jsonSchema: true, streaming: false },
       async chat() {
         providerCalls++;
-        throw new Error('LLM provider must never be invoked in C2-A0');
+        throw new Error('LLM provider must never be invoked when plan is rejected');
       },
     };
 
-    // C2-A0-19: Optional validate_findings tool step in validated plan is blocked by C1 Executor preflight
+    // C2-A0-19: Optional validate_findings tool step (non-baseline) is blocked before any tool runs
     const task19 = '检查电路并验证候选问题';
     const env19 = buildTrustedPlanEnvelope({ task: task19, projectPath: projDir, enableAiReview: false });
     const basePlan19 = await createExecutionPlan({ task: task19, projectPath: projDir, enableAiReview: false });
@@ -1416,7 +1416,7 @@ test('C2-A0-19 & C2-A0-20: validate_findings and llm_analysis remain blocked in 
         {
           stepId: 'opt_validate',
           title: 'Optional validate_findings',
-          goal: 'Attempt to schedule validate_findings in C1 Executor',
+          goal: 'Attempt to schedule optional validate_findings outside locked baseline',
           kind: 'tool',
           toolName: 'validate_findings',
           allowedTools: ['validate_findings'],
@@ -1449,15 +1449,39 @@ test('C2-A0-19 & C2-A0-20: validate_findings and llm_analysis remain blocked in 
     });
     assert.equal(res19.state, 'REJECTED');
     assert.equal(res19.completeness, 'SECURITY_HALTED');
-    assert.equal(res19.errorCode, 'UNSUPPORTED_STEP_IN_PHASE_2CB');
-    assert.equal(snapshotCalls, 0, 'No tool may execute when validate_findings is present in C1 Executor');
+    assert.equal(res19.errorCode, 'OPTIONAL_TOOL_NOT_ALLOWED');
+    assert.equal(snapshotCalls, 0, 'No tool may execute when optional validate_findings is present');
     assert.equal(providerCalls, 0);
 
-    // C2-A0-20: llm_analysis (enableAiReview: true) remains blocked by C1 Executor preflight
-    const res20 = await runPlannedAgent({
-      projectPath: projDir,
-      task: '执行 AI 深度审查',
-      enableAiReview: true,
+    // C2-A0-20: Forged / non-baseline llm_analysis step remains blocked by Planner + Executor dual-layer preflight
+    const planWithForgedLlm: ExecutionPlan = {
+      ...basePlan19,
+      steps: [
+        ...basePlan19.steps.slice(0, -1),
+        {
+          stepId: 'opt_llm_analysis',
+          title: 'Forged optional llm_analysis',
+          goal: 'Attempt to smuggle non-baseline llm_analysis',
+          kind: 'llm_analysis',
+          allowedTools: [],
+          dependsOn: ['step_inspect'],
+          condition: { type: 'has_scan_id' },
+          status: 'PENDING',
+          retrySafety: 'SAFE',
+          idempotent: true,
+          locked: false,
+          origin: 'llm_optional',
+        },
+        {
+          ...reportStep,
+          dependsOn: [...reportStep.dependsOn, 'opt_llm_analysis'],
+        },
+      ],
+    };
+
+    const res20 = await executeValidatedPlan({
+      plan: planWithForgedLlm,
+      envelope: env19,
       store,
       allowedRoots: [root],
       provider: fakeProvider,
@@ -1468,8 +1492,7 @@ test('C2-A0-19 & C2-A0-20: validate_findings and llm_analysis remain blocked in 
     });
     assert.equal(res20.state, 'REJECTED');
     assert.equal(res20.completeness, 'SECURITY_HALTED');
-    assert.equal(res20.errorCode, 'UNSUPPORTED_STEP_IN_PHASE_2CB');
-    assert.equal(snapshotCalls, 0, 'No tool may execute when llm_analysis is blocked');
+    assert.equal(snapshotCalls, 0, 'No tool may execute when forged llm_analysis is blocked');
     assert.equal(providerCalls, 0, 'LLM provider must never be called');
   } finally {
     rmSync(root, { recursive: true, force: true });
