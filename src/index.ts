@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { userInfo } from 'node:os';
@@ -21,7 +21,16 @@ import {
 } from './bench/runner.ts';
 import { executePlanFix } from './application/planFix.ts';
 import { executeApplyFix, executeCleanupOrphanedRuns } from './application/applyFix.ts';
-import { assertValidPlanIntegrity, recordHumanApproval, WorkflowStore } from './security/approval.ts';
+import {
+  assertValidPlanIntegrity,
+  executeInteractiveDatasheetApproval,
+  recordHumanApproval,
+  WorkflowStore,
+} from './security/approval.ts';
+import { validateProjectDatasheetProfile } from './datasheet/specs.ts';
+import { resolveTrustedProjectPath } from './security/pathGuard.ts';
+import { runPlannedAgent } from './agent/executor.ts';
+import { ControlledLLMGateway, createLlmProviderFromEnv } from './llm/provider.ts';
 import { startMcpStdioServer } from './mcp/server.ts';
 import { renderScanMarkdown } from './report/markdown.ts';
 
@@ -130,6 +139,11 @@ async function cmdScan(args: string[]): Promise<void> {
   const dumpSnapshotPath = getArgValue(args, '--dump-snapshot');
   const asJson = args.includes('--json');
   const enableAi = args.includes('--ai');
+  if (enableAi) {
+    throw new Error(
+      '安全限制 [LEGACY_LLM_PATH_DISABLED]：旧版 scan --ai 直接真实模型网络出口已停用，防止绕过 ControlledLLMGateway 策略、预算与审计。请运行不带 --ai 的确定性 scan，或等待 Phase 4.3.3 受控 AI 语义审查。',
+    );
+  }
 
   let snapshot;
   let formatValidationProblems = 0;
@@ -275,40 +289,10 @@ async function cmdScan(args: string[]): Promise<void> {
   }
 }
 
-async function cmdBench(args: string[]): Promise<void> {
-  const configPath = resolve(getArgValue(args, '--config') || '.ohmwatch.models.json');
-  const examplesDir = resolve(getArgValue(args, '--examples') || 'examples');
-  const outDir = resolve(getArgValue(args, '--out-dir') || 'reports');
-
-  if (!existsSync(configPath)) {
-    throw new Error(
-      `未找到模型配置文件 ${configPath}。请参考 models.example.json 创建 .ohmwatch.models.json 或通过 --config 指定。`,
-    );
-  }
-
-  const rawCfg = JSON.parse(readFileSync(configPath, 'utf-8')) as { models?: LlmModelConfig[] };
-  if (!Array.isArray(rawCfg.models) || rawCfg.models.length === 0) {
-    throw new Error(`配置文件 ${configPath} 中未定义任何 models。`);
-  }
-
-  const cases = loadBenchmarkCases(examplesDir);
-  if (cases.length === 0) {
-    throw new Error(`在 ${examplesDir} 下未找到任何包含 ground-truth.json 的测试工程案例。`);
-  }
-
-  console.log(`[OhmWatch] Running multi-model benchmark: ${rawCfg.models.length} model(s) x ${cases.length} .eprj3 case(s)...`);
-  const report = await runBenchmarkSuite({
-    toolVersion: TOOL_VERSION,
-    cases,
-    models: rawCfg.models,
-  });
-
-  const jsonPath = join(outDir, 'bench-latest.json');
-  const mdPath = join(outDir, 'bench-latest.md');
-  saveBenchmarkArtifacts(report, jsonPath, mdPath);
-
-  console.log('\n' + renderBenchmarkMarkdown(report));
-  console.log(`[OhmWatch] Saved benchmark artifacts:\n  - ${jsonPath}\n  - ${mdPath}`);
+async function cmdBench(_args: string[]): Promise<void> {
+  throw new Error(
+    '安全限制 [LEGACY_LLM_PATH_DISABLED]：旧版 bench CLI 直接真实模型网络出口已停用，防止绕过 ControlledLLMGateway 策略、预算与审计。',
+  );
 }
 
 async function cmdFix(args: string[]): Promise<void> {
@@ -334,8 +318,9 @@ async function cmdPlan(args: string[]): Promise<void> {
   if (!projectPath && !scanId) {
     throw new Error('请通过 --project <dir_or_eprj3> 或 --scan <SCAN_ID> 生成修复计划。');
   }
-  const store = new WorkflowStore();
-  const plan = await executePlanFix({ projectPath, scanId, store });
+  const trustedProjectPath = projectPath ? resolveTrustedProjectPath(projectPath.trim()).realPath : undefined;
+  const store = new WorkflowStore(undefined, trustedProjectPath ? { projectPath: trustedProjectPath } : undefined);
+  const plan = await executePlanFix({ projectPath: trustedProjectPath ?? projectPath, scanId, store });
   if (asJson) {
     console.log(JSON.stringify(plan, null, 2));
     return;
@@ -474,13 +459,266 @@ async function cmdCleanup(args: string[]): Promise<void> {
   console.log(`[OhmWatch] Reclaimed ${res.cleanedRunIds.length} timed-out run(s): ${res.cleanedRunIds.join(', ') || 'none'}`);
 }
 
+async function cmdDatasheet(args: string[]): Promise<void> {
+  const subcmd = args[0];
+  const rest = args.slice(1);
+  if (!subcmd || subcmd === '--help' || subcmd === '-h') {
+    console.log(
+      'Usage:\n' +
+        '  node src/index.ts datasheet approve --project <dir_or_eprj3> --profile <profileId> --document <pdf_path> [--source <docSource>] [--revision <docRevision>]\n' +
+        '  node src/index.ts datasheet revoke  --project <dir_or_eprj3> --profile <profileId> --document <pdf_path> [--source <docSource>] [--revision <docRevision>]\n' +
+        '\n' +
+        'Security:\n' +
+        '  - Interactive TTY required; --yes / -y is strictly forbidden.\n' +
+        '  - Approval store resides strictly in user-level app data outside the target project.\n' +
+        '  - Real datasheet file SHA-256 is computed from disk and bound to HMAC-SHA256-protected approval records.',
+    );
+    return;
+  }
+  if (subcmd !== 'approve' && subcmd !== 'revoke') {
+    throw new Error(`参数错误：未知 datasheet 子命令 "${subcmd}"（仅支持 approve 或 revoke）。`);
+  }
+  if (rest.includes('--yes') || rest.includes('-y')) {
+    throw new Error('安全限制 [NON_INTERACTIVE_APPROVAL_FORBIDDEN]：禁止使用 --yes/-y 跳过 Datasheet 人工审批确认。');
+  }
+  assertKnownFlags(rest, ['--project', '--profile', '--document', '--source', '--revision'], []);
+
+  const rawProject = getArgValue(rest, '--project');
+  const rawProfileId = getArgValue(rest, '--profile');
+  const rawDocument = getArgValue(rest, '--document');
+  const rawSource = getArgValue(rest, '--source');
+  const rawRevision = getArgValue(rest, '--revision');
+
+  if (!rawProject || !rawProject.trim()) {
+    throw new Error('参数错误：必须提供 --project <项目路径>。');
+  }
+  if (!rawProfileId || !rawProfileId.trim()) {
+    throw new Error('参数错误：必须提供 --profile <profileId>。');
+  }
+  if (!rawDocument || !rawDocument.trim()) {
+    throw new Error('参数错误：必须提供 --document <规格书PDF路径>。');
+  }
+  if (process.stdin.isTTY !== true) {
+    throw new Error('安全限制 [TTY_REQUIRED]：stdin 非交互式终端（禁止管道或重定向输入），Datasheet 人工审批必须在真实交互终端中执行。');
+  }
+  if (process.stdout.isTTY !== true) {
+    throw new Error('安全限制 [TTY_REQUIRED]：stdout 非交互式终端（禁止重定向输出），审批摘要必须真实展示在交互终端中。');
+  }
+
+  // Resolve trusted project path FIRST, then construct WorkflowStore enforcing physical stateDir isolation
+  const { realPath: trustedProjectPath } = resolveTrustedProjectPath(rawProject.trim());
+  const store = new WorkflowStore(undefined, { projectPath: trustedProjectPath });
+
+  const dsDir = join(trustedProjectPath, 'datasheets');
+  if (!existsSync(dsDir)) {
+    throw new Error(`项目中未找到 datasheets 目录：${dsDir}`);
+  }
+  const targetProfileId = rawProfileId.trim();
+  let matchedProfile: Record<string, unknown> | null = null;
+  for (const fn of readdirSync(dsDir).sort()) {
+    if (!fn.toLowerCase().endsWith('.json')) continue;
+    const parsed = JSON.parse(readFileSync(join(dsDir, fn), 'utf-8'));
+    const items = Array.isArray(parsed) ? parsed : [parsed];
+    for (const item of items) {
+      if (item && typeof item === 'object' && !Array.isArray(item) && (item as Record<string, unknown>).profileId === targetProfileId) {
+        const checked = validateProjectDatasheetProfile(item);
+        if (!checked.ok) {
+          throw new Error(`安全拒绝 [INVALID_DATASHEET_PROFILE]：Profile "${targetProfileId}" 未通过安全校验（${checked.reason}）。`);
+        }
+        matchedProfile = item as Record<string, unknown>;
+        break;
+      }
+    }
+    if (matchedProfile) break;
+  }
+  if (!matchedProfile) {
+    throw new Error(`未在 ${dsDir} 中找到 profileId="${targetProfileId}"。`);
+  }
+
+  const res = await executeInteractiveDatasheetApproval({
+    store,
+    projectPath: trustedProjectPath,
+    profile: matchedProfile,
+    documentPath: rawDocument.trim(),
+    documentSource: rawSource?.trim(),
+    documentRevision: rawRevision?.trim(),
+    decision: subcmd === 'revoke' ? 'REVOKED' : 'APPROVED',
+    nonInteractiveYes: false,
+  });
+  if (res.record) {
+    console.log(
+      `[OhmWatch] 已记录 Datasheet ${res.decision}：approvalId=${res.record.approvalId} | keyProtection=${res.record.keyProtection}`,
+    );
+  } else {
+    console.log(`[OhmWatch] 已取消/拒绝 Datasheet 审批（decision=${res.decision}，未生成 APPROVED 记录）。`);
+    process.exitCode = 1;
+  }
+}
+
+function printAgentUsage(): void {
+  console.log(
+    'Usage:\n' +
+      '  node src/index.ts agent --project <dir_or_eprj3> --task "<review task>" [--json]\n' +
+      '\n' +
+      'Options:\n' +
+      '  --project <path>   Trusted .eprj3 file or project directory (validated by PathGuard)\n' +
+      '  --task <text>      Circuit review task description\n' +
+      '  --json             Output raw PlannedAgentResult as JSON\n' +
+      '  --help, -h         Show this help message\n' +
+      '\n' +
+      'Security:\n' +
+      '  Read-only deterministic Planned Agent Workflow only (explicitFixPlanRequested=false, enableAiReview=false).',
+  );
+}
+
+async function cmdAgent(args: string[]): Promise<void> {
+  if (args.includes('--help') || args.includes('-h')) {
+    printAgentUsage();
+    return;
+  }
+
+  assertKnownFlags(args, ['--project', '--task'], ['--json']);
+
+  let projectCount = 0;
+  let taskCount = 0;
+  let jsonCount = 0;
+  for (let i = 0; i < args.length; i++) {
+    const tok = args[i];
+    if (tok === '--project') {
+      projectCount++;
+      i++;
+    } else if (tok === '--task') {
+      taskCount++;
+      i++;
+    } else if (tok === '--json') {
+      jsonCount++;
+    }
+  }
+  if (projectCount > 1) {
+    throw new Error('参数错误：--project 选项重复指定。');
+  }
+  if (taskCount > 1) {
+    throw new Error('参数错误：--task 选项重复指定。');
+  }
+  if (jsonCount > 1) {
+    throw new Error('参数错误：--json 选项重复指定。');
+  }
+
+  const rawProject = getArgValue(args, '--project');
+  if (!rawProject || !rawProject.trim()) {
+    throw new Error('参数错误：agent 命令必须提供 --project <项目路径>。');
+  }
+  const rawTask = getArgValue(args, '--task');
+  if (!rawTask || !rawTask.trim()) {
+    throw new Error('参数错误：agent 命令必须提供 --task "<审查任务>"。');
+  }
+  const asJson = args.includes('--json');
+
+  // Enforce existing PathGuard & OHMWATCH_ALLOWED_ROOTS / cwd trusted root policy AND physical stateDir isolation BEFORE creating WorkflowStore
+  const { realPath: trustedProjectPath } = resolveTrustedProjectPath(rawProject.trim());
+  const store = new WorkflowStore(undefined, { projectPath: trustedProjectPath });
+
+  const result = await runPlannedAgent({
+    projectPath: trustedProjectPath,
+    task: rawTask.trim(),
+    store,
+    explicitFixPlanRequested: false,
+    enableAiReview: false,
+  });
+
+  if (asJson) {
+    console.log(JSON.stringify(result, null, 2));
+  } else {
+    console.log(
+      `[OhmWatch] Agent State: ${result.state} | Completeness: ${result.completeness} | Duration: ${result.durationMs}ms`,
+    );
+    console.log(
+      `[OhmWatch] Task: ${result.taskId} | Plan: ${result.planId}${result.authorizedProjectId ? ` | Project: ${result.authorizedProjectId}` : ''}${result.scanId ? ` | Scan: ${result.scanId}` : ''}`,
+    );
+    console.log(`[OhmWatch] Deterministic Findings: ${result.deterministicFindingCount}`);
+    if (result.topologicalOrder.length > 0) {
+      const stepsSummary = result.topologicalOrder
+        .map((id) => `${id}=${result.stepResults[id]?.status ?? 'UNKNOWN'}`)
+        .join(' -> ');
+      console.log(`[OhmWatch] Steps: ${stepsSummary}`);
+    }
+    if (result.degradedReasons.length > 0) {
+      console.log(`[OhmWatch] Degraded Reasons: ${result.degradedReasons.join('; ')}`);
+    }
+    if (result.errorCode || result.errorMessage) {
+      console.log(
+        `[OhmWatch] Error: [${result.errorCode ?? 'ERROR'}] ${result.errorMessage ?? 'Execution did not succeed.'}`,
+      );
+    }
+    console.log(`[OhmWatch] Summary: ${result.summaryText}`);
+  }
+
+  if (result.state !== 'SUCCEEDED') {
+    process.exitCode = 1;
+  }
+}
+
+async function cmdLlm(args: string[]): Promise<void> {
+  const subcmd = args[0];
+  const rest = args.slice(1);
+  if (!subcmd || subcmd === '--help' || subcmd === '-h') {
+    console.log(
+      'Usage:\n' +
+        '  node src/index.ts llm smoke --enable-ai-review [--json]\n' +
+        '\n' +
+        'Security:\n' +
+        '  - Disabled by default; --enable-ai-review must be passed explicitly.\n' +
+        '  - Read-only smoke test only (zero EDA files, zero datasheets, zero tools, zero FixPlan).\n' +
+        '  - API key is read strictly from runtime environment variables (never CLI args or project files).',
+    );
+    return;
+  }
+  if (subcmd !== 'smoke') {
+    throw new Error(`参数错误：未知 llm 子命令 "${subcmd}"（Phase 4.3.1 仅支持 smoke）。`);
+  }
+  assertKnownFlags(rest, [], ['--enable-ai-review', '--json']);
+
+  const enableAiReview = rest.includes('--enable-ai-review');
+  const asJson = rest.includes('--json');
+
+  const store = new WorkflowStore();
+  const gateway = new ControlledLLMGateway({
+    enableAiReview,
+    provider: () => createLlmProviderFromEnv(),
+    store,
+  });
+
+  const runId = `llmsmoke_${Date.now().toString(36)}`;
+  const result = await gateway.invoke({
+    runId,
+    taskLabel: 'Phase 4.3.1 Controlled LLM Provider Smoke Test',
+    untrustedData: {
+      probe: 'ohmwatch-phase4.3.1-smoke',
+      instruction: 'Return minimal JSON confirming connectivity.',
+    },
+  });
+
+  if (asJson) {
+    console.log(JSON.stringify(result, null, 2));
+  } else if (!result.executed) {
+    console.log('[OhmWatch] LLM Gateway disabled by default (pass --enable-ai-review to run real provider smoke test).');
+  } else if (result.output) {
+    console.log(
+      `[OhmWatch] LLM Smoke OK | provider=${result.output.providerId} | model=${result.output.model} | trustLevel=${result.output.trustLevel} | validationStatus=${result.output.validationStatus} | latency=${result.output.latencyMs}ms | responseHash=${result.output.responseHash}`,
+    );
+  }
+}
+
 function printUsage(): void {
   console.log(
     'Usage:\n' +
       '  node src/index.ts doctor\n' +
+      '  node src/index.ts agent --project <dir_or_eprj3> --task "<review task>" [--json]\n' +
+      '  node src/index.ts llm smoke --enable-ai-review [--json]\n' +
       '  node src/index.ts scan [--project <dir_or_eprj3>] [--ai] [--provider <qwen|deepseek|openai|gemini|anthropic|ollama>] [--model <name>] [--json] [--out <file.json>] [--out-md <file.md>]\n' +
       '  node src/index.ts plan --project <dir_or_eprj3> [--json]\n' +
       '  node src/index.ts approve --plan <PLAN_ID>\n' +
+      '  node src/index.ts datasheet approve --project <dir_or_eprj3> --profile <profileId> --document <pdf_path> [--source <src>] [--revision <rev>]\n' +
       '  node src/index.ts apply --plan <PLAN_ID> [--json]\n' +
       '  node src/index.ts verify --run <RUN_ID> [--json]\n' +
       '  node src/index.ts cleanup [--json]\n' +
@@ -502,12 +740,18 @@ async function main(): Promise<void> {
   }
   if (cmd === 'doctor') {
     await cmdDoctor();
+  } else if (cmd === 'agent') {
+    await cmdAgent(rest);
+  } else if (cmd === 'llm') {
+    await cmdLlm(rest);
   } else if (cmd === 'scan') {
     await cmdScan(rest);
   } else if (cmd === 'plan') {
     await cmdPlan(rest);
   } else if (cmd === 'approve') {
     await cmdApprove(rest);
+  } else if (cmd === 'datasheet') {
+    await cmdDatasheet(rest);
   } else if (cmd === 'apply') {
     await cmdApply(rest);
   } else if (cmd === 'verify') {

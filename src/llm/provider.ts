@@ -1,4 +1,9 @@
+import { isIP } from 'node:net';
+
 export type LlmProtocol = 'openai-compatible' | 'anthropic' | 'gemini';
+
+/** Hard streaming UTF-8 byte ceiling for HTTP response bodies across all provider protocols (Rev.2.3 §9). */
+export const MAX_PROVIDER_HTTP_BODY_BYTES = 256 * 1024; // 256 KiB
 
 export type ProviderErrorCode =
   | 'AUTH'
@@ -90,8 +95,8 @@ export interface LlmModelConfig {
   protocol: LlmProtocol;
   model: string;
   baseUrl: string;
+  /** Runtime environment variable name holding the API key (embedded `apiKey` in JSON/config is strictly forbidden). */
   apiKeyEnv?: string;
-  apiKey?: string;
   temperature?: number;
   maxTokens?: number;
   timeoutMs?: number;
@@ -178,19 +183,68 @@ export const BUILTIN_VENDOR_PRESETS: Record<
   },
 };
 
-function sanitizeErrorSnippet(text: string): string {
-  return text
-    .slice(0, 240)
-    .replace(/(Bearer\s+|sk-[A-Za-z0-9_-]+|key=[A-Za-z0-9_-]+|AIza[A-Za-z0-9_-]+)/gi, '[REDACTED]');
+const TRUSTED_BUILTIN_PROVIDER_HTTPS_HOSTS: ReadonlySet<string> = new Set(
+  Object.values(BUILTIN_VENDOR_PRESETS)
+    .filter((p) => p.baseUrl.startsWith('https://'))
+    .map((p) => new URL(p.baseUrl).hostname.toLowerCase()),
+);
+
+function isPrivateOrBlockedIpv4(ip: string): boolean {
+  const parts = ip.split('.').map((p) => Number(p));
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  const [a, b] = parts;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
+function isPrivateOrBlockedIpv6(rawHost: string): boolean {
+  const host = rawHost.replace(/^\[|\]$/g, '').toLowerCase();
+  if (host === '::' || host === '::1') return true;
+  if (host.startsWith('fc') || host.startsWith('fd')) return true;
+  if (host.startsWith('fe8') || host.startsWith('fe9') || host.startsWith('fea') || host.startsWith('feb')) return true;
+  if (host.startsWith('ff')) return true;
+  if (host.startsWith('::ffff:')) {
+    const mapped = host.slice('::ffff:'.length);
+    return isIP(mapped) === 4 ? isPrivateOrBlockedIpv4(mapped) : true;
+  }
+  return false;
 }
 
 /**
- * Validates configured provider endpoint against SSRF / cloud metadata / unsafe schemes.
+ * Rejects any model config object attempting to embed an inline `apiKey` field (e.g. from JSON).
+ * Only runtime environment variable names (`apiKeyEnv`) are permitted.
+ */
+export function assertNoEmbeddedApiKey(config: unknown, sourceLabel = 'LlmModelConfig'): void {
+  if (!config || typeof config !== 'object') return;
+  const rec = config as Record<string, unknown>;
+  if (Object.prototype.hasOwnProperty.call(rec, 'apiKey') && rec.apiKey !== undefined) {
+    throw new ProviderError(
+      'AUTH',
+      `Security error [EMBEDDED_API_KEY_FORBIDDEN]: ${sourceLabel} must not contain an embedded "apiKey" field; specify "apiKeyEnv" referencing a runtime environment variable instead.`,
+      { retryable: false },
+    );
+  }
+}
+
+/**
+ * Validates configured provider endpoint against SSRF / private IP / loopback / cloud metadata / unsafe schemes.
  */
 export function validateProviderEndpoint(
   baseUrl: string,
   options?: { allowLocalhost?: boolean },
 ): URL {
+  if (process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0') {
+    throw new ProviderError(
+      'UNSUPPORTED',
+      'Security error [TLS_VERIFICATION_DISABLED]: NODE_TLS_REJECT_UNAUTHORIZED=0 is prohibited.',
+      { retryable: false },
+    );
+  }
   let parsed: URL;
   try {
     parsed = new URL(baseUrl);
@@ -198,7 +252,15 @@ export function validateProviderEndpoint(
     throw new ProviderError('UNSUPPORTED', `Invalid provider endpoint URL: ${baseUrl}`, { retryable: false });
   }
 
-  const host = parsed.hostname.toLowerCase();
+  if (parsed.username || parsed.password) {
+    throw new ProviderError(
+      'UNSUPPORTED',
+      'Security error [ENDPOINT_CREDENTIALS_FORBIDDEN]: embedded credentials in provider URL are prohibited.',
+      { retryable: false },
+    );
+  }
+
+  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
   const isLocal = host === '127.0.0.1' || host === 'localhost' || host === '::1';
 
   if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLocal && options?.allowLocalhost)) {
@@ -209,12 +271,26 @@ export function validateProviderEndpoint(
     );
   }
 
-  // Block cloud metadata & link-local SSRF targets
+  // Block loopback unless explicitly opted in with allowLocalhost=true on http://
+  if (isLocal && !(parsed.protocol === 'http:' && options?.allowLocalhost)) {
+    throw new ProviderError(
+      'UNSUPPORTED',
+      `Security error [SSRF_LOOPBACK_BLOCKED]: loopback endpoint host ${host} is prohibited.`,
+      { retryable: false },
+    );
+  }
+
+  // Block cloud metadata, link-local, private RFC1918, CGNAT, obfuscated IPs, and IPv6 ULA/link-local
   if (
     host === '169.254.169.254' ||
     host.startsWith('169.254.') ||
     host === 'metadata.google.internal' ||
-    host === '0.0.0.0'
+    host === 'metadata' ||
+    host === '0.0.0.0' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.internal') ||
+    /^\d+$/.test(host) ||
+    /^0x[0-9a-f]+$/i.test(host)
   ) {
     throw new ProviderError(
       'UNSUPPORTED',
@@ -223,18 +299,78 @@ export function validateProviderEndpoint(
     );
   }
 
+  const ipVer = isIP(host);
+  if (!isLocal && ipVer === 4 && isPrivateOrBlockedIpv4(host)) {
+    throw new ProviderError(
+      'UNSUPPORTED',
+      `Security error [SSRF_PRIVATE_IP_BLOCKED]: private/reserved IPv4 endpoint host ${host} is prohibited.`,
+      { retryable: false },
+    );
+  }
+  if (!isLocal && ipVer === 6 && isPrivateOrBlockedIpv6(host)) {
+    throw new ProviderError(
+      'UNSUPPORTED',
+      `Security error [SSRF_PRIVATE_IP_BLOCKED]: private/link-local IPv6 endpoint host ${host} is prohibited.`,
+      { retryable: false },
+    );
+  }
+
+  // Phase 4.3.1.2: Reject arbitrary non-builtin HTTPS domains to eliminate custom-endpoint SSRF / DNS rebinding TOCTOU.
+  if (!isLocal && !TRUSTED_BUILTIN_PROVIDER_HTTPS_HOSTS.has(host)) {
+    throw new ProviderError(
+      'UNSUPPORTED',
+      `Security error [CUSTOM_ENDPOINT_DISABLED]: arbitrary custom endpoint host "${host}" is prohibited; only built-in official HTTPS vendor endpoints are permitted.`,
+      { retryable: false },
+    );
+  }
+
   return parsed;
 }
 
 export function resolveApiKey(config: LlmModelConfig): string {
-  if (config.apiKey) return config.apiKey;
+  assertNoEmbeddedApiKey(config);
   if (!config.apiKeyEnv) return '';
   return process.env[config.apiKeyEnv] || '';
 }
 
 /**
- * Executes a side-effect-free provider call with bounded exponential backoff + jitter
- * strictly for transient errors (RATE_LIMIT / TIMEOUT / NETWORK). Never silently changes models.
+ * Cancellable sleep helper for retry backoff (Phase 3 P1).
+ * Clears its timer and detaches the abort listener in all exit paths (zero timer/listener leaks).
+ */
+export function sleepWithSignal(delayMs: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(
+      new ProviderError('TIMEOUT', 'Request cancelled via AbortSignal', { retryable: false }),
+    );
+  }
+  const clampedDelay = Math.max(0, delayMs);
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const onAbort = (): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      reject(new ProviderError('TIMEOUT', 'Request cancelled via AbortSignal', { retryable: false }));
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener('abort', onAbort);
+      if (signal?.aborted) {
+        reject(new ProviderError('TIMEOUT', 'Request cancelled via AbortSignal', { retryable: false }));
+        return;
+      }
+      resolve();
+    }, clampedDelay);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/**
+ * Executes a side-effect-free provider call with bounded, cancellable serial exponential backoff + jitter
+ * strictly for retryable `ProviderError` instances (`err instanceof ProviderError && err.retryable === true`).
+ * Never silently changes models and never initiates a follow-up request once aborted.
  */
 export async function invokeWithRetry<T>(
   fn: () => Promise<T>,
@@ -252,300 +388,146 @@ export async function invokeWithRetry<T>(
       return await fn();
     } catch (err) {
       lastErr = err;
-      const retryable = err instanceof ProviderError ? err.retryable : false;
+      if (options?.signal?.aborted) {
+        if (err instanceof ProviderError && err.code === 'TIMEOUT' && !err.retryable) {
+          throw err;
+        }
+        throw new ProviderError('TIMEOUT', 'Request cancelled via AbortSignal', { retryable: false });
+      }
+      const retryable = err instanceof ProviderError && err.retryable === true;
       if (!retryable || attempt >= maxRetries) {
         throw err;
       }
       const jitter = Math.floor(Math.random() * Math.max(1, baseDelayMs / 2));
       const delay = baseDelayMs * 2 ** attempt + jitter;
-      await new Promise((r) => setTimeout(r, delay));
+      await sleepWithSignal(delay, options?.signal);
+      if (options?.signal?.aborted) {
+        throw new ProviderError('TIMEOUT', 'Request cancelled via AbortSignal', { retryable: false });
+      }
     }
   }
   throw lastErr;
 }
 
-function classifyHttpError(status: number, vendor: string, bodyText: string): ProviderError {
-  const safe = sanitizeErrorSnippet(bodyText);
-  if (status === 401 || status === 403) {
-    return new ProviderError('AUTH', `HTTP ${status} from ${vendor}: ${safe}`, { retryable: false, statusCode: status });
-  }
-  if (status === 429) {
-    return new ProviderError('RATE_LIMIT', `HTTP 429 from ${vendor}: ${safe}`, { retryable: true, statusCode: status });
-  }
-  if (status >= 500) {
-    return new ProviderError('NETWORK', `HTTP ${status} from ${vendor}: ${safe}`, { retryable: true, statusCode: status });
-  }
-  return new ProviderError('INVALID_RESPONSE', `HTTP ${status} from ${vendor}: ${safe}`, { retryable: false, statusCode: status });
-}
-
-export function createHttpProvider(config: LlmModelConfig): TypedLlmProvider {
-  const allowLocal = config.allowLocalhost ?? config.vendor.toLowerCase().includes('ollama');
-  const parsedUrl = validateProviderEndpoint(config.baseUrl, { allowLocalhost: allowLocal });
-  const endpointHost = parsedUrl.host;
-
-  return {
-    id: config.id,
-    vendor: config.vendor,
-    capabilities: {
-      toolCalling: config.protocol === 'openai-compatible',
-      jsonSchema: true,
-      streaming: false,
-    },
-    async chat(req: TypedLlmRequest): Promise<TypedLlmResponse> {
-      const apiKey = resolveApiKey(config);
-      if (config.apiKeyEnv && !apiKey) {
-        throw new ProviderError('AUTH', `Missing API key in environment variable: ${config.apiKeyEnv}`, {
-          retryable: false,
-        });
-      }
-
-      const timeoutMs = req.timeoutMs ?? config.timeoutMs ?? 90_000;
-      const temperature = req.temperature ?? config.temperature ?? 0.1;
-      const maxTokens = req.maxTokens ?? config.maxTokens ?? 2048;
-      const base = config.baseUrl.replace(/\/+$/, '');
-
-      return invokeWithRetry(
-        async () => {
-          const t0 = Date.now();
-          const controller = new AbortController();
-          const onExternalAbort = () => controller.abort();
-          req.signal?.addEventListener('abort', onExternalAbort, { once: true });
-          const timer = setTimeout(() => controller.abort(), timeoutMs);
-
+/**
+ * Streams an HTTP response body via `response.body.getReader()` while strictly enforcing a
+ * cumulative UTF-8 byte ceiling (`maxBytes`, default 256 KiB).
+ * - Immediately calls `reader.cancel()` upon exceeding `maxBytes` without reading further chunks.
+ * - Uses streaming `TextDecoder` so multi-byte UTF-8 sequences split across chunks decode cleanly.
+ * - Uses `Content-Length` only as an early-reject optimization (never as a substitute for true
+ *   streaming byte counting).
+ * - Treats `response.body === null` as empty text so downstream JSON parsing rejects with `INVALID_RESPONSE`.
+ */
+export async function readBoundedResponseText(
+  response: Response,
+  maxBytes: number = MAX_PROVIDER_HTTP_BODY_BYTES,
+): Promise<string> {
+  const contentLengthHeader = response.headers?.get?.('content-length');
+  if (contentLengthHeader !== null && contentLengthHeader !== undefined) {
+    const trimmed = contentLengthHeader.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const declaredBytes = Number(trimmed);
+      if (Number.isSafeInteger(declaredBytes) && declaredBytes > maxBytes) {
+        if (response.body) {
+          let preReader: ReadableStreamDefaultReader<Uint8Array> | undefined;
           try {
-            if (config.protocol === 'openai-compatible') {
-              const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-              if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
-
-              const wireMessages = req.messages.map((m) => {
-                if (m.role === 'tool') {
-                  return { role: 'tool', tool_call_id: m.toolCallId, content: m.content };
-                }
-                if (m.role === 'assistant' && m.toolCalls && m.toolCalls.length > 0) {
-                  return {
-                    role: 'assistant',
-                    content: m.content || null,
-                    tool_calls: m.toolCalls.map((tc) => ({
-                      id: tc.id,
-                      type: 'function',
-                      function: { name: tc.name, arguments: JSON.stringify(tc.arguments) },
-                    })),
-                  };
-                }
-                return { role: m.role, content: m.content };
-              });
-
-              const body: Record<string, unknown> = {
-                model: config.model,
-                temperature,
-                max_tokens: maxTokens,
-                messages: wireMessages,
-              };
-              if (req.tools && req.tools.length > 0) {
-                body.tools = req.tools.map((t) => ({
-                  type: 'function',
-                  function: { name: t.name, description: t.description, parameters: t.parameters },
-                }));
-              }
-
-              const res = await fetch(`${base}/chat/completions`, {
-                method: 'POST',
-                headers,
-                signal: controller.signal,
-                body: JSON.stringify(body),
-              });
-              const text = await res.text();
-              if (!res.ok) throw classifyHttpError(res.status, config.vendor, text);
-
-              const data = JSON.parse(text) as {
-                model?: string;
-                choices?: Array<{
-                  finish_reason?: string;
-                  message?: {
-                    content?: string | null;
-                    tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: string } }>;
-                  };
-                }>;
-                usage?: { prompt_tokens?: number; completion_tokens?: number };
-              };
-              const choice = data.choices?.[0];
-              const toolCalls: ToolCall[] = (choice?.message?.tool_calls ?? []).map((tc, idx) => {
-                let parsedArgs: Record<string, unknown> = {};
-                try {
-                  parsedArgs = JSON.parse(tc.function?.arguments || '{}') as Record<string, unknown>;
-                } catch {
-                  throw new ProviderError('INVALID_RESPONSE', 'Malformed JSON in tool_call arguments', {
-                    retryable: false,
-                  });
-                }
-                return {
-                  id: tc.id || `tc_${idx}`,
-                  name: tc.function?.name || '',
-                  arguments: parsedArgs,
-                };
-              });
-
-              const rawFinish = choice?.finish_reason;
-              const finishReason: TypedLlmResponse['finishReason'] =
-                rawFinish === 'tool_calls'
-                  ? 'tool_calls'
-                  : rawFinish === 'length'
-                    ? 'length'
-                    : rawFinish === 'stop'
-                      ? 'stop'
-                      : 'unknown';
-
-              return {
-                text: choice?.message?.content ?? '',
-                toolCalls,
-                finishReason,
-                usage: {
-                  inputTokens: data.usage?.prompt_tokens,
-                  outputTokens: data.usage?.completion_tokens,
-                },
-                modelIdentity: {
-                  configuredModel: config.model,
-                  responseModel: data.model || config.model,
-                  endpointHost,
-                },
-                durationMs: Date.now() - t0,
-              };
-            }
-
-            if (config.protocol === 'anthropic') {
-              const systemMsg = req.messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n');
-              const userMsgs = req.messages
-                .filter((m) => m.role !== 'system')
-                .map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content }));
-
-              const res = await fetch(`${base}/messages`, {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  'x-api-key': apiKey,
-                  'anthropic-version': '2023-06-01',
-                },
-                signal: controller.signal,
-                body: JSON.stringify({
-                  model: config.model,
-                  max_tokens: maxTokens,
-                  temperature,
-                  system: systemMsg,
-                  messages: userMsgs,
-                }),
-              });
-              const text = await res.text();
-              if (!res.ok) throw classifyHttpError(res.status, config.vendor, text);
-
-              const data = JSON.parse(text) as {
-                model?: string;
-                stop_reason?: string;
-                content?: Array<{ type?: string; text?: string }>;
-                usage?: { input_tokens?: number; output_tokens?: number };
-              };
-              const content = (data.content ?? [])
-                .filter((b) => b.type === 'text' && b.text)
-                .map((b) => b.text)
-                .join('\n');
-              return {
-                text: content,
-                toolCalls: [],
-                finishReason: data.stop_reason === 'max_tokens' ? 'length' : 'stop',
-                usage: {
-                  inputTokens: data.usage?.input_tokens,
-                  outputTokens: data.usage?.output_tokens,
-                },
-                modelIdentity: {
-                  configuredModel: config.model,
-                  responseModel: data.model || config.model,
-                  endpointHost,
-                },
-                durationMs: Date.now() - t0,
-              };
-            }
-
-            // Gemini generateContent — P2-43: send API key in `x-goog-api-key` header, never in URL query!
-            const systemText = req.messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n');
-            const userText = req.messages.filter((m) => m.role !== 'system').map((m) => m.content).join('\n');
-            const url = `${base}/models/${encodeURIComponent(config.model)}:generateContent`;
-            const res = await fetch(url, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'x-goog-api-key': apiKey,
-              },
-              signal: controller.signal,
-              body: JSON.stringify({
-                systemInstruction: { parts: [{ text: systemText }] },
-                contents: [{ role: 'user', parts: [{ text: userText }] }],
-                generationConfig: { temperature, maxOutputTokens: maxTokens },
-              }),
-            });
-            const text = await res.text();
-            if (!res.ok) throw classifyHttpError(res.status, config.vendor, text);
-
-            const data = JSON.parse(text) as {
-              modelVersion?: string;
-              candidates?: Array<{
-                finishReason?: string;
-                content?: { parts?: Array<{ text?: string }> };
-              }>;
-              usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
-            };
-            const cand = data.candidates?.[0];
-            const content = cand?.content?.parts?.map((p) => p.text ?? '').join('\n') ?? '';
-            return {
-              text: content,
-              toolCalls: [],
-              finishReason: cand?.finishReason === 'MAX_TOKENS' ? 'length' : 'stop',
-              usage: {
-                inputTokens: data.usageMetadata?.promptTokenCount,
-                outputTokens: data.usageMetadata?.candidatesTokenCount,
-              },
-              modelIdentity: {
-                configuredModel: config.model,
-                responseModel: data.modelVersion || config.model,
-                endpointHost,
-              },
-              durationMs: Date.now() - t0,
-            };
-          } catch (err) {
-            if (err instanceof ProviderError) throw err;
-            if ((err as { name?: string })?.name === 'AbortError') {
-              throw new ProviderError('TIMEOUT', `Request to ${config.vendor} timed out after ${timeoutMs}ms`, {
-                retryable: !req.signal?.aborted,
-              });
-            }
-            throw new ProviderError('NETWORK', err instanceof Error ? err.message : String(err), {
-              retryable: true,
-            });
+            preReader = response.body.getReader();
+            await preReader.cancel('MAX_PROVIDER_HTTP_BODY_BYTES_EXCEEDED');
+          } catch {
+            // ignore cancellation errors on already-closed or locked streams
           } finally {
-            clearTimeout(timer);
-            req.signal?.removeEventListener('abort', onExternalAbort);
+            try {
+              preReader?.releaseLock();
+            } catch {
+              // ignore releaseLock errors
+            }
           }
-        },
-        { maxRetries: 2, signal: req.signal },
-      );
-    },
-  };
+        }
+        throw new ProviderError(
+          'INVALID_RESPONSE',
+          `HTTP response Content-Length (${declaredBytes} bytes) exceeds maximum allowed size (${maxBytes} bytes).`,
+          { retryable: false, statusCode: response.status },
+        );
+      }
+    }
+  }
+
+  if (!response.body) {
+    return '';
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let totalBytes = 0;
+  let text = '';
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value !== undefined) {
+        const chunk =
+          value instanceof Uint8Array
+            ? value
+            : new Uint8Array(value as ArrayBufferLike);
+        totalBytes += chunk.byteLength;
+        if (totalBytes > maxBytes) {
+          try {
+            await reader.cancel('MAX_PROVIDER_HTTP_BODY_BYTES_EXCEEDED');
+          } catch {
+            // ignore cancel error
+          }
+          throw new ProviderError(
+            'INVALID_RESPONSE',
+            `HTTP response body exceeded maximum allowed size of ${maxBytes} UTF-8 bytes.`,
+            { retryable: false, statusCode: response.status },
+          );
+        }
+        text += decoder.decode(chunk, { stream: true });
+      }
+    }
+    text += decoder.decode();
+    return text;
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignore if lock already released
+    }
+  }
 }
 
-export const defaultHttpTransport: LlmTransport = async (
-  config: LlmModelConfig,
-  req: LlmChatRequest,
-): Promise<LlmChatResponse> => {
-  const provider = createHttpProvider(config);
-  const res = await provider.chat({
-    messages: [
-      { role: 'system', content: req.systemPrompt },
-      { role: 'user', content: req.userPrompt },
-    ],
-  });
-  return {
-    content: res.text,
-    resolvedModel: res.modelIdentity.responseModel,
-    durationMs: res.durationMs,
-    finishReason: res.finishReason === 'length' ? 'length' : res.finishReason === 'stop' ? 'stop' : 'unknown',
-    usage: res.usage,
-  };
+/**
+ * Legacy uncontrolled HTTP provider factory — retired from production in Phase 4.3.1.2.
+ * All legacy OpenAI-compatible, Anthropic, and Gemini HTTP fetch implementations have been removed
+ * from production source so the sole real LLM HTTP egress path is `ControlledLLMGateway`.
+ */
+export function createHttpProvider(_config: LlmModelConfig): TypedLlmProvider {
+  throw new ProviderError(
+    'UNSUPPORTED',
+    'Security error [LEGACY_LLM_PATH_DISABLED]: legacy createHttpProvider() has been retired from production; all real LLM requests must route through ControlledLLMGateway.',
+    { retryable: false },
+  );
+}
+
+/**
+ * Legacy uncontrolled HTTP transport — disabled in Phase 4.3.1.1 so no legacy CLI/analyzer/bench path
+ * can bypass ControlledLLMGateway policy, budgets, or mandatory audit logging.
+ */
+export const defaultHttpTransport: LlmTransport = async (): Promise<LlmChatResponse> => {
+  throw new ProviderError(
+    'UNSUPPORTED',
+    'Security error [LEGACY_LLM_PATH_DISABLED]: defaultHttpTransport direct LLM egress is disabled; all production LLM requests must route through ControlledLLMGateway.',
+    { retryable: false },
+  );
 };
+
+// Phase 4.3.1: Real LLM Provider Abstraction & Controlled AI Gateway exports
+export * from './providerErrors.ts';
+export * from './providerConfig.ts';
+export * from './providerResponse.ts';
+export * from './schemas/llmResponseSchema.ts';
+export * from './providers/openaiCompatibleProvider.ts';
+export * from './providerFactory.ts';
+export * from './providerAudit.ts';
+export * from './controlledGateway.ts';

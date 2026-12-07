@@ -2,6 +2,7 @@ import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import type { AuditFinding } from './rules.ts';
 import { matchDatasheetProfile } from '../datasheet/specs.ts';
 import {
+  assertNoEmbeddedApiKey,
   defaultHttpTransport,
   type LlmModelConfig,
   type LlmTransport,
@@ -161,6 +162,12 @@ export async function runSemanticAudit(
   modelConfig: LlmModelConfig,
   transport: LlmTransport = defaultHttpTransport,
 ): Promise<SemanticAuditResult> {
+  assertNoEmbeddedApiKey(modelConfig, 'runSemanticAudit.modelConfig');
+  if (!transport || transport === defaultHttpTransport) {
+    throw new Error(
+      'Security error [LEGACY_LLM_PATH_DISABLED]: runSemanticAudit cannot use legacy defaultHttpTransport for direct real LLM network egress.',
+    );
+  }
   const userPrompt = buildSemanticPrompt(snapshot, deterministicFindings);
 
   // P1-42: Detect output truncation (finishReason=length) and retry once with 2x maxTokens

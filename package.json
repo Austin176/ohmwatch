@@ -5,7 +5,8 @@
   "type": "module",
   "main": "src/index.ts",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./agent": "./src/agent/public.ts"
   },
   "bin": {
     "ohmwatch": "src/index.ts"
@@ -24,6 +25,7 @@
   ],
   "scripts": {
     "doctor": "node src/index.ts doctor",
+    "agent": "node src/index.ts agent",
     "scan": "node src/index.ts scan",
     "scan:case1": "node src/index.ts scan --project examples/case1-555-charger",
     "scan:case2": "node src/index.ts scan --project examples/case2-mcu-board",

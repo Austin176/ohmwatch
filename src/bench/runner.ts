@@ -7,6 +7,7 @@ import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import { runDeterministicAudit, type AuditFinding } from '../analyzer/rules.ts';
 import { runSemanticAudit, SYSTEM_PROMPT } from '../analyzer/semanticAudit.ts';
 import {
+  assertNoEmbeddedApiKey,
   defaultHttpTransport,
   type LlmModelConfig,
   type LlmTransport,
@@ -190,8 +191,16 @@ export async function runBenchmarkSuite(options: {
   snapshotProvider?: (projectDir: string) => Promise<ProjectSnapshot>;
   transport?: LlmTransport;
 }): Promise<BenchmarkSuiteReport> {
-  const transport = options.transport ?? defaultHttpTransport;
-  const transportMode: 'real' | 'custom' = options.transport ? 'custom' : 'real';
+  for (const m of options.models) {
+    assertNoEmbeddedApiKey(m, `models.json entry (${m?.id ?? 'unknown'})`);
+  }
+  if (!options.transport || options.transport === defaultHttpTransport) {
+    throw new Error(
+      'Security error [LEGACY_LLM_PATH_DISABLED]: runBenchmarkSuite real LLM network egress via legacy defaultHttpTransport is disabled.',
+    );
+  }
+  const transport = options.transport;
+  const transportMode: 'real' | 'custom' = 'custom';
   const snapshotsByCase = new Map<string, { snapshot: ProjectSnapshot; det: AuditFinding[] }>();
 
   for (const c of options.cases) {
