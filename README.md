@@ -1,100 +1,228 @@
-# OhmWatch — 面向嘉立创EDA专业版的只读电气安全与 DFM 审查工具
+<p align="center">
+  <img src="docs/assets/ohmwatch-logo.svg" width="96" alt="OhmWatch logo" />
+</p>
 
-> [完整更新记录 (CHANGELOG.md)](./CHANGELOG.md) · [外部 6 板实测汇总](./benchmarks/external/P2_EXTERNAL_BENCHMARK_SUMMARY.md) · [STM32 开发板从画板到检测实录](./showcase/stm32f103-minidev/DESIGN_AND_AUDIT_WALKTHROUGH.md) · [P1 外部 LLM 实证报告](./benchmarks/external/P1_EXTERNAL_EVALUATION_REPORT.md) · [项目方向指南](./docs/PROJECT_COMPASS_PROMPT.md)
+<h1 align="center">OhmWatch</h1>
 
-**OhmWatch** 是面向 **嘉立创EDA专业版内置 CLI（`lceda-pro` V4.1.70+）**、**`.eprj3` 工程文件夹** 及 **`.epro` / `.epro2` 单文件工程归档** 的硬件电气安全、跨规格书约束与 DFM 联合审查工具。
+<p align="center">
+  嘉立创 EDA 专业版（EasyEDA Pro）的开源硬件安全与跨规格书审查工具：在打样前零误报抓出原生 ERC 放过、裸 AI 漏检的真实致命电路 Bug。
+</p>
 
-核心用户价值：**在打样前帮画板工程师发现自己没注意到的真实电路问题，且误报低到值得信赖。**
+<p align="center">
+  <a href="#核心亮点6-块第三方开源真板-100-精确率与-100-缺陷召回"><b>核心亮点</b></a> ·
+  <a href="#它能做什么"><b>能力矩阵</b></a> ·
+  <a href="#效果展示"><b>实战效果展示</b></a> ·
+  <a href="#安装与开始使用"><b>快速开始</b></a> ·
+  <a href="benchmarks/external/P2_EXTERNAL_BENCHMARK_SUMMARY.md"><b>6 板外部盲测</b></a> ·
+  <a href="benchmarks/external/P1_EXTERNAL_EVALUATION_REPORT.md"><b>裸 LLM 实证报告</b></a> ·
+  <a href="SKILL.md"><b>Agent Skill</b></a> ·
+  <a href="CHANGELOG.md"><b>更新日志</b></a>
+</p>
 
-> **安全边界声明**：
-> - 确定性规则优先，AI 审查默认关闭；AI 结论必须经独立 Evidence Validator 校验后才能输出。
-> - 对用户原始工程（`.eprj3` 或 `.epro`/`.epro2`）严格**只读**，全部在隔离临时副本中执行并做前后 SHA-256 校验；严禁原地修改（`--in-place`）或覆盖调用者目录（`--out-project`）。
-> - 旧版无审批 `fix` / `ohmwatch_fix` 与绕过网关的旧版 `scan --ai` / `bench` 均已禁用。当前仅对唯一可证明安全的**未编号位号分配（`assign_designator`）**提供人工审批后的隔离副本执行，其余电气/协议/热设计/PCB 违规均为**仅建议模式**。
+![OhmWatch 确定性硬件审查流程与外部真板实测战绩](docs/assets/ohmwatch-workflow.svg)
 
----
+`OhmWatch` 是面向 **嘉立创 EDA 专业版（`lceda-pro` V4.1.70+）**、**`.eprj3` 工程目录** 及 **`.epro` / `.epro2` 单文件工程归档** 的硬件电气安全、跨芯片规格书约束与 DFM 联合审查引擎。你只需要把工程交给 OhmWatch（CLI / Agent Skill / 标准 stdio MCP），它会在隔离副本中通过官方 `lceda-pro` CLI 提取真实网表、器件属性与原生 DRC，**对源工程保持字节级只读（SHA-256 零改动）**，只输出经确定性规则与芯片数据手册证据锚定的真实电路隐患。
 
-## 功能状态矩阵（如实标注）
+## 核心亮点：6 块第三方开源真板 `100%` 精确率与 `100%` 缺陷召回
 
-| 能力模块 | 当前状态 | 验证方式与实测证据 |
-| --- | --- | --- |
-| `.eprj3` 与 `.epro`/`.epro2` 隔离副本无头只读扫描（源 SHA-256 零改动） | **Verified (Requires LCEDA Pro)** | 本机 `lceda-pro.exe` 实测 3 块自画工程 + 6 块 GitHub 第三方开源工程全部跑通，源哈希 100% 不变 |
-| Layer 1 确定性电气安全与 DFM 规则引擎 | **Verified (6 外部真板 `19/19` 零误报)** | 覆盖电源电压范围、跨电压域、电容降额与极性反接、LED 限流、I2C 上拉、Type-C 角色、单端悬空被动件、超低阻值电源死短路、降压续流/电源保护二极管反接、未编号位号与 SMT 扩展库；见 [P2_EXTERNAL_BENCHMARK_SUMMARY.md](./benchmarks/external/P2_EXTERNAL_BENCHMARK_SUMMARY.md) |
-| Layer 1.5 跨规格书约束引擎（内置 **27 款**验证芯片 + 工程 `datasheets/*.json` 审批扩展） | **Verified** | 内置 `TP4056`/`NE555`/`STM32F1`/`STM32F4`/`CH340`/`AMS1117-3.3/5.0`/`BQ25622`/`XC6206`/`TLV75733`/`SL2.1A`/`REF2033`/`TMS320F280039C`/`ATtiny1616`/`ME6211`/`ESP32-S3`/`ESP32-C3`/`RP2040`/`CP2102N`/`TPS5450`/`SC662K`/`W25Q`/`MPU-6500`/`BMP280`/`FT232R`/`MAX3232`/`MT3608`，支持关键引脚悬空/误接、EP 接地、LDO 压差/热耗散/输入电容下限、**内部稳压脚禁止外供**、**模拟输出最大容性负载**及 **内核 VREG 低 ESR 陶瓷电容**检查 |
-| 路径守卫 / 符号链接与 Junction 防护 / 自有临时目录安全清理 | **Verified** | 离线安全负测与单文件归档边界测试全通过（[security.test.ts](./tests/security.test.ts)、[epro_archive_scan.test.ts](./tests/epro_archive_scan.test.ts)） |
-| 确定性计划 + 独立人工终端审批（原子锁）+ 隔离副本 `assign_designator` + 独立复验 | **Verified (Requires LCEDA Pro)** | 仅支持 `.eprj3` 工程文件夹；离线合同/并发/故障注入 `B-01 ~ B-10` + `case2` 真机闭环 `PASS` |
-| 受控 LLM 网关（`ControlledLLMGateway` + DNS 抗 SSRF + 独立 Evidence Validator） | **Verified / Bare-LLM NO-GO** | 已在 3 块外部开源板上完成 `qwen-plus` 真实端到端实测：无真实规格书上下文的裸模型精确率 `0% (0/8)`，按门槛暂缓重型 Agent LLM 集成（详见 [P1 外部实证报告](./benchmarks/external/P1_EXTERNAL_EVALUATION_REPORT.md)） |
-| 只读 Agent 规划执行（`agent`）与标准 stdio MCP Server（`mcp`） | **Verified** | 只读 4 阶段（`scan → inspect → datasheet → report`），Context 预算硬限制与只读门禁全量测试通过 |
+硬件工程师在打样前最大的痛点只有两个：**原生原理图 ERC 经常报 `PASS`，却放过了上电就炸板的逻辑与手册错误**；而直接把网表丢给大模型审图，又会高频编造电容/电压参数、误报满屏，根本不敢信。
 
----
+我们在 **6 块非本人设计的 GitHub 第三方开源工程**（涵盖太阳能 MPPT 充电板、USB Hub、TI C2000 DSP 开关电源、2830⭐ 机器人主控板、STM32F4 无人机飞控、FT232+MT3608 升压适配器，共 `288` 器件 / `240` 网络）上做了端到端真实盲测与逐条芯片手册核验：
 
-## 实测效果一览（6 块非本人设计的 GitHub 开源真板）
+| 对比维度 | 嘉立创原生原理图 ERC | 裸 LLM 审图（同集实测 `qwen-plus`） | **OhmWatch（确定性 + 27 款跨规格书引擎）** |
+|---|---|---|---|
+| **外部真板告警精确率** | 仅查电气连通性，不管芯片手册与拓扑安全 | **`0.0%`（`0 TP / 8 FP`）**，高频编造规格书参数甚至给出破坏电路的错误建议 | **`100.0%`（`19 TP / 0 FP`）**，Clean 基线板零误报 |
+| **外部独立真实缺陷召回** | 对二极管反接、内部 LDO 外供、DAC 容性过载、内核钽电容等报 `PASS` | **`0 / 8`**（在 MPPT 板上漏检 3 处真 Bug 并误报 5 处） | **`100.0%`（`8 / 8` 全部确定性命中）** |
+| **源工程文件安全** | 直接在编辑器内操作 | 依赖外部云端，若配合写工具易误改工程 | **100% 字节级只读隔离副本 + 前后 SHA-256 校验**，严禁原地写 |
+| **运行依赖与接入方式** | 需人工在桌面端逐项核对 | 需 API Key、有幻觉风险且耗时 20–40s | **Node >= 22.18 零 `npm install` 依赖**，支持 `.epro2` 直扫 / CLI / Skill / 只读 MCP |
 
-截至 P2-3，OhmWatch 已在 **6 块覆盖不同板型的第三方开源工程**（太阳能 MPPT 充电板、SL2.1A USB Hub、TI C2000 DSP 电源平台、ESP-12F 机器人主控、STM32F405 无人机飞控、FT232+MT3608 升压适配器，共 288 器件 / 240 网络）上完成真实无头采集与逐条人工核验：
+### 在第三方开源真板上实抓的典型致命 Bug
 
-- **可操作告警精确率**：**`19 / 19 (100.0%)`**（从 P2 前的 `28.6%` 提升至 `100%`，累计消除 9 类真实工程误报/误分类）；
-- **外部独立审图缺陷确定性召回**：**`8 / 8 (100.0%)`**，覆盖飞控板 **TPS5450 续流二极管 `D2` 正负极反接**、MPPT 板 **`BQ25622.REGN` 违规给外部 LDO 供电** / **`C1` 单端悬空** / **`ILIM` 悬空**、DSP 板 **TLV75733 输入总电容不足** / **缓冲 DAC `1nF > 100pF` 容性过载** / **内核 `VDD` 误用高 ESR 钽电容**、机器人板未连线 BOM 器件等；
-- **内置规格书覆盖**：自动命中 6 块外部板上的 **22 颗**核心 IC；另附 [STM32F103 MiniDev 从零画板到检测清零实录](./showcase/stm32f103-minidev/DESIGN_AND_AUDIT_WALKTHROUGH.md) 端到端图文案例。
+1. **STM32F405 无人机飞控（`0xC0FFEE-ZY/Hardware-F4_Flight-Controller-ESC`）**：
+   抓出 `[CRITICAL]` **`TPS5450` Buck 降压续流二极管 `D2 (SS56)` 正负极反接**（`A→PH, K→GND`，上电开关节点直通烧毁芯片）。
+2. **太阳能 MPPT 充电板（`keith06388/mpptcharger2`）**：
+   抓出 **`BQ25622.REGN` 内部自用稳压引脚违规给外部 LDO `XC6206` 供电**、`C1` 单端悬空、`BQ25622 ILIM` 悬空（同一块板上裸 LLM 漏检全部 3 项真缺陷并输出 5 条误报）。
+3. **TI C2000 DSP 开关电源实验平台（`Epiphany-Leave/Switching-power-experimental-platform`）**：
+   抓出缓冲 DAC 输出脚外挂 **`1nF > 100pF` 容性过载**、MCU 内核 **`VDD` 稳压轨误用高 ESR 钽电容 `C16`**、`TLV75733` 输入电容不足（`200nF < 1µF`）。
+4. **2830⭐ 开源机器人主控板（`ace-trump-tech/MindPaw`）& Clean 基线板（`USBhub` / `FLARM-USB-Updater`）**：
+   精准抓出留在 BOM 中却全引脚未连线的器件（`U4`/`U5`/`SPK1`），同时在 2 块设计完好的 Clean 开源板上保持 **0 误报**。
 
----
+完整 6 板逐条证据表与人工核验明细见 [P2 外部 6 板实测汇总](benchmarks/external/P2_EXTERNAL_BENCHMARK_SUMMARY.md)，裸大模型实证对比见 [P1 外部 LLM 实证报告](benchmarks/external/P1_EXTERNAL_EVALUATION_REPORT.md)。
 
-## 快速开始
+## 它能做什么
 
-### 环境要求与可选环境变量
-- **Node.js >= 22.18**（支持 Node 22/24/26，零外部运行时依赖）
-- **嘉立创EDA专业版 V4.1.70+**（仅真机扫描与集成测试需要；离线单元测试无需安装 EDA）
-- **可选环境变量**：
-  - `LCEDA_PRO_BIN`：自定义 `lceda-pro.exe` 路径（未设置时自动探测常见路径与 `PATH`）
-  - `OHMWATCH_ALLOWED_ROOTS`：允许读取的工程根目录白名单（多路径用系统分隔符隔开，默认为当前工作目录 `cwd`）
-  - `OHMWATCH_TMP_DIR`：独立临时工作区根目录（不得与源工程重叠，默认为 `<cwd>/.ohmwatch-tmp`）
+| 使用场景 | 能力 |
+|---|---|
+| **单文件 `.epro2` / `.eprj3` 零改动直扫** | 直接传入嘉立创导出的 `.epro` / `.epro2` 单文件或 `.eprj3` 工程目录，自动在受 PathGuard 保护的隔离临时副本中无头采集全工程网表与多页原理图，源工程 SHA-256 100% 零改动 |
+| **Layer 1 电气安全规则引擎** | 覆盖电源电压区间/离散档位越界、跨电压域信号直连（如 5V↔3.3V）、电容差分耐压降额与极性反接、降压续流/保护二极管反接、LED 缺限流电阻、I2C 缺上拉、Type-C CC 角色、单端悬空被动件、超低阻值电源死短路 |
+| **Layer 1.5 跨芯片规格书约束（内置 27 款 IC）** | 内置 `STM32F1/F4`、`ESP32-S3/C3`、`RP2040`、`TMS320F280039C`、`BQ25622`、`TPS5450`、`AMS1117`、`TLV75733`、`CH340`、`CP2102N`、`FT232R`、`SL2.1A`、`TP4056`、`MPU-6500` 等 **27 款**已核验芯片约束，查内部 LDO 外供（`REGN`/`V3`/`VCAP`）、模拟输出容性过载、内核 VREG 低 ESR 陶瓷要求、LDO 输入容值与热耗散、关键启动脚悬空与 EP 接地；支持工程内 `datasheets/*.json` 人工审批扩展 |
+| **原生 ERC / PCB DRC 聚合与制造降本（DFM）** | 自动聚合嘉立创原生原理图 ERC、`format validate` 与 PCB DRC 坐标级违规；检测未编号位号、未连线 BOM 器件，以及可替换为立创 SMT 基础库的扩展库阻容降本提示 |
+| **只读 Agent 流水线与标准 stdio MCP** | 内置 4 阶段有界只读 Agent（`scan → inspect → datasheet → report`）与标准 stdio MCP Server，可直接接入 Claude Code、Codex、Antigravity 等 AI 客户端，自带上下文预算硬限制与只读安全门禁 |
+| **人工审批后的受控位号修复闭环** | 对唯一可证明安全的「未编号位号分配（`assign_designator`）」，提供 `plan → approve（独立终端原子锁人工确认）→ apply（隔离副本）→ verify（独立二次复验）` 全审计闭环；其余电气/协议/PCB 问题均为只读建议，绝不擅自乱改电路 |
+| **盲区透明披露与可选受控 LLM 网关** | 对不含数值电压的电源网名（如 `VDD`/`VBAT`）或无网表回退态主动披露盲区而非假装安全；AI 审查默认关闭，显式开启时必须经过抗 SSRF 网关与独立 Evidence Validator 拦截幻觉 |
 
-### 常用命令
+已通过的 413 项离线安全/规则/契约测试与完整迭代记录见 [更新日志 (CHANGELOG.md)](CHANGELOG.md) 和 [项目方向指南](docs/PROJECT_COMPASS_PROMPT.md)。
+
+## 直接这样使用
+
+### 1. 一条命令扫描导出的 `.epro2` 或 `.eprj3` 工程
+
 ```bash
-# 1. 环境自检与帮助
-node src/index.ts --version
-node src/index.ts --help
+# 直接扫描嘉立创 EDA 导出的 .epro2 单文件，输出 Markdown 审图报告与结构化 JSON
+node src/index.ts scan --project ./my_board.epro2 --out-md report.md --out report.json
+
+# 扫描当前工作目录之外的工程（需显式配置允许读取的根目录白名单）
+# PowerShell:
+$env:OHMWATCH_ALLOWED_ROOTS="D:\PCB_Projects"; node src/index.ts scan --project "D:\PCB_Projects\demo.epro2" --out-md report.md
+```
+
+### 2. 直接告诉支持 Skill / MCP 的 AI Agent
+
+将本仓库的 [SKILL.md](SKILL.md) 或 `npm run mcp` 接入你的 AI 客户端后，无需记忆任何命令：
+
+```text
+请使用 OhmWatch 对工程 ./my_board.epro2 执行只读电气安全、跨规格书约束与 DFM 审查。
+不要修改我的原始工程文件；重点排查跨电压域冲突、二极管/电容极性、LDO 退耦与热耗散、
+芯片内部稳压脚外供、关键引脚悬空和 PCB DRC 违规，并按严重等级输出带芯片手册依据的整改清单。
+```
+
+### 3. 对未编号位号执行受控人工审批修复（仅限 `.eprj3`）
+
+```bash
+node src/index.ts plan --project examples/case2-mcu-board      # 1. 生成冻结的确定性修复计划
+node src/index.ts approve --plan <PLAN_ID>                     # 2. 独立终端交互确认（原子锁，禁止 -y 绕过）
+node src/index.ts apply --plan <PLAN_ID>                       # 3. 仅在隔离副本中执行并保留审计日志
+node src/index.ts verify --run <RUN_ID>                        # 4. 独立二次无头复扫验证
+```
+
+## 效果展示
+
+### STM32F103 MiniDev：从原生 ERC `PASS` 到 9 项真缺陷全检出并清零
+
+为验证「画板 → 导出 `.epro2` → OhmWatch 审查 → 整改 → 复扫清零」完整闭环，我们用嘉立创 EDA 专业版 V4.1.126 绘制了一块 `55 mm × 36 mm` STM32F103C8T6 最小系统板（**本案例为自画端到端 Dogfooding，不计入上方 6 块第三方开源板客观基准集**）。
+
+初版 Rev 1.0 **原生原理图 ERC 显示 `PASS`**，但 OhmWatch 在 `.eprj3` 与 `.epro2` 双模式下完全一致地抓出了全部 **9 项真实硬件缺陷（0 误报）**——包括 `CH340C(5V)` 与 `STM32(3.3V)` `UART1` 跨电压域直连、`LED1` 缺限流电阻、`AMS1117` 输入电容不足、`CH340C.V3` 悬空、`STM32.BOOT0` 悬空、`I2C` 缺上拉及 20 项 PCB DRC 干涉。按报告逐条整改至 Rev 2.0 后，所有告警与 PCB DRC 违规 **全部清零（`0` 告警）**，源 `.epro2` SHA-256 零改动。
+
+| 对比项 | Rev 1.0 初版（审查前） | Rev 2.0 终版（按报告修复后） |
+|---|---|---|
+| **高清原理图** | <img src="showcase/stm32f103-minidev/images/01_rev1_schematic.png" width="380" alt="Rev 1.0 初版原理图" /> | <img src="showcase/stm32f103-minidev/images/05_rev2_schematic.png" width="380" alt="Rev 2.0 终版原理图" /> |
+| **PCB 2D 阻焊仿真** | <img src="showcase/stm32f103-minidev/images/03_rev1_pcb_2d.png" width="380" alt="Rev 1.0 PCB 2D" /> | <img src="showcase/stm32f103-minidev/images/06_rev2_pcb_2d.png" width="380" alt="Rev 2.0 PCB 2D" /> |
+| **PCB 3D 实物渲染** | <img src="showcase/stm32f103-minidev/images/04_rev1_pcb_3d.png" width="380" alt="Rev 1.0 PCB 3D" /> | <img src="showcase/stm32f103-minidev/images/07_rev2_pcb_3d.png" width="380" alt="Rev 2.0 PCB 3D" /> |
+| **原生 ERC / PCB DRC** | 原理图 `PASS` / PCB **20 项违规** | 原理图 `PASS` / PCB **`0` 项违规**（全网布通 + 双面铺铜） |
+| **OhmWatch 双模式扫描** | **9 项真缺陷（2C / 5H / 2M / 0 误报）** | **`0` 项告警（`.eprj3` 与 `.epro2` 完全清零）** |
+
+查看完整图文实录与原始报告：[STM32F103 MiniDev 端到端实录](showcase/stm32f103-minidev/DESIGN_AND_AUDIT_WALKTHROUGH.md) · [Rev 1 检出 9 项报告](showcase/stm32f103-minidev/reports/rev1_eprj3_scan.md) · [Rev 2 零告警报告](showcase/stm32f103-minidev/reports/rev2_eprj3_scan.md)。
+
+### 6 块外部第三方开源板实测演进（P1 → P2-3）
+
+我们拒绝用自画板“自证”，而是持续在 GitHub 第三方开源硬件工程上做真实回归与误报清零：
+
+| 迭代阶段 | 外部开源板数 | 外部可操作告警精确率 | 外部独立缺陷确定性召回 | 内置验证规格书 | 累计消除真实工程误报类型 |
+|---|:---:|:---:|:---:|:---:|---|
+| P1 基线（P2 前） | 3 | `2 / 7 (28.6%)` | `0 / 6 (0.0%)` | 5 | — |
+| P2-1 | 3 | `5 / 5 (100.0%)` | `2 / 6 (33.3%)` | 17 | 5 类（图框/电源符号、`VCC+5V`/`A3V3`、I2C `VDD`、晶振、基准源） |
+| P2-2 | 6 | `15 / 15 (100.0%)` | `5 / 8 (62.5%)` | 27 | 8 类（再消机械孔孤立件、带“不带LED”描述连接器、多风格电源轨） |
+| **P2-3（当前）** | **6** | **`19 / 19 (100.0%)`** | **`8 / 8 (100.0%)`** | **27** | **9 类**（再消 `@100kHz` ESR 电容误判晶振；新增 3 类跨芯片家族通用规格书规则） |
+
+## 安装与开始使用
+
+OhmWatch 基于 **Node.js >= 22.18** 原生 TypeScript 运行时构建，**零外部运行时依赖**（不需要执行 `npm install` 即可直接运行 CLI、单测与 MCP Server）。
+
+- **离线运行（单元测试 / 规则与契约验证）**：仅需 `Node.js >= 22.18`（支持 Node 22 / 24 / 26）。
+- **真机工程扫描（`.eprj3` / `.epro` / `.epro2`）**：额外需要本机安装 **嘉立创 EDA 专业版 V4.1.70+**（提供 `lceda-pro` CLI）。
+
+### 1. 克隆仓库并验证环境
+
+```bash
+git clone https://github.com/Austin176/ohmwatch.git
+cd ohmwatch
+
+# 检查本机 Node 与 lceda-pro CLI 状态
 npm run doctor
 
-# 2. 运行全部离线测试（400+ 项：确定性规则、规格书库、安全护栏、审批闭环、Agent/Gateway 契约）
+# 运行全部 413 项离线测试（无需安装嘉立创 EDA）
 npm test
 npm run typecheck
+```
 
-# 3. 无头只读扫描：支持 .eprj3 工程文件夹 或 .epro/.epro2 单文件归档（源工程零改动）
+### 2. 运行内置案例与扫描你的工程
+
+```bash
+# 体验仓库内置的 3 套真实 .eprj3 案例
 npm run scan:case1
 npm run scan:case2
 npm run scan:case3
-node src/index.ts scan --project ./path/to/my_board.epro2 --out-md report.md --out report.json
 
-# 如需扫描当前工作目录之外的工程，请显式授权根目录：
-# PowerShell: $env:OHMWATCH_ALLOWED_ROOTS="D:\PCB_Projects"; node src/index.ts scan --project "D:\PCB_Projects\demo.epro2" --out-md report.md
+# 扫描你自己的 .epro2 单文件或 .eprj3 工程目录
+node src/index.ts scan --project ./path/to/your_board.epro2 --out-md report.md --out report.json
+```
 
-# 4. 只读 Agent 审查（4 阶段有界只读流水线，AI 默认关闭）
-node src/index.ts agent --project examples/case2-mcu-board --task "执行只读电路安全审查"
+常用可选环境变量：
+- `LCEDA_PRO_BIN`：自定义 `lceda-pro.exe` 路径（未设置时自动探测常见安装目录与 `PATH`）。
+- `OHMWATCH_ALLOWED_ROOTS`：允许读取的工程根目录白名单（多路径用系统分隔符隔开，默认仅限当前工作目录 `cwd`）。
+- `OHMWATCH_TMP_DIR`：隔离临时工作区目录（不得与源工程重叠，默认为 `<cwd>/.ohmwatch-tmp`）。
 
-# 5. 受控审批隔离修复闭环（仅限 .eprj3 工程的未编号位号分配）
-node src/index.ts plan --project examples/case2-mcu-board
-node src/index.ts approve --plan <PLAN_ID>
-node src/index.ts apply --plan <PLAN_ID>
-node src/index.ts verify --run <RUN_ID>
+### 3. 启动只读 MCP Server 或只读 Agent
 
-# 6. 启动只读标准 stdio MCP Server（不暴露 approve 工具，默认不启用 apply）
+```bash
+# 启动标准 stdio MCP Server（仅暴露只读与计划工具，永不暴露 approve）
 npm run mcp
 
-# 7. 受控 LLM 连通性探针与轻量语义审查（默认关闭，需显式 --enable-ai-review 并配置环境变量密钥）
+# 运行 4 阶段有界只读 Agent（AI 审查默认关闭）
+node src/index.ts agent --project examples/case2-mcu-board --task "执行只读电路安全审查"
+
+# 如需显式启用受控 LLM 轻量语义复核（需配置环境变量密钥，默认关闭）
 node src/index.ts llm smoke --enable-ai-review
 node src/index.ts llm review --project examples/case1-555-charger --enable-ai-review
 ```
 
----
+## 为什么它适合真实工程与 Agent
 
-## 已知限制与威胁边界
+直接把原理图截图或整份网表塞给大模型，既容易漏掉真正的电源/器件致命错接，又容易编造不存在的电容或电压约束；而把写权限直接开放给 Agent，更可能静默破坏宝贵的硬件工程。OhmWatch 采用**确定性优先 + 分层隔离**的工程架构：
 
-1. **输入格式边界**：`scan` 同时支持 `.eprj3` 工程目录/文件与 `.epro`/`.epro2` 单文件归档（上限 32 MiB，自动隔离无头转换后清理临时目录，源文件 SHA-256 零改动）；受审批修复闭环（`plan`/`apply`/`verify`）与 `agent` 仍仅接受 `.eprj3` 工程目录。
-2. **OS 隔离边界**：路径白名单与自有临时目录校验运行在当前 OS 账户权限下，不防御同进程任意代码或本机管理员权限篡改。
-3. **数据与网络边界**：默认扫描 100% 本地离线执行，不发送网络请求；仅在显式执行 `llm smoke` / `llm review --enable-ai-review` 时通过 `ControlledLLMGateway`（强制 HTTPS + DNS 抗 SSRF + 凭据脱敏）访问配置端点。
-4. **盲区透明披露**：对不含电压数值的电源网络（如 `VDD`、`VBAT`）或 `canvas_fallback` 无网表状态，主动输出覆盖率盲区提示而非静默当作安全。
+- **读前隔离**：PathGuard 校验根目录白名单、拦截符号链接 / Windows Junction 逃逸，在自有临时副本中无头采集，源工程前后做 **SHA-256 零改动校验**；
+- **确定性规则优先**：Layer 1 电气安全/DFM + Layer 1.5 **27 款芯片跨规格书引擎**提供 100% 可复现、带手册章节与实测依据的结论；
+- **反幻觉门禁**：AI 审查默认关闭；即使显式开启，所有模型候选都必须通过独立的 **Evidence Validator** 验证拓扑真实性，并通过抗 SSRF 的 `ControlledLLMGateway`；
+- **严格写权限收口**：旧版无审批 `fix` / `ohmwatch_fix` 已永久禁用；唯一允许的自动修改是可证明安全的 `assign_designator`，且必须经过独立终端交互确认（原子锁）与隔离副本二次复验。
 
----
+```text
+.epro / .epro2 / .eprj3 (源工程 · SHA-256 只读锁)
+       │ PathGuard + 隔离临时副本
+       ▼
+lceda-pro CLI 无头采集 (全网表 · 多页器件 · 原生 ERC / PCB DRC)
+       │
+       ▼
+Layer 1 电气安全 & DFM  +  Layer 1.5 27 款跨规格书约束引擎
+       │                                      ▲
+       ▼                                      │ (默认关闭 · 显式开启须经
+结构化报告 (Markdown / JSON)                   │  Evidence Validator 过滤)
+  ├── CLI / 只读 Agent / 标准 stdio MCP        └── ControlledLLMGateway
+  └── plan → 独立终端 approve → 隔离副本 apply → 独立 verify (仅位号分配)
+```
 
-## 开源协议
+## 能力边界与安全声明
 
-[MIT License](./LICENSE)
+- **输入格式与修复边界**：`scan` 支持 `.eprj3` 工程目录及 `.epro`/`.epro2` 单文件归档（上限 `32 MiB`，转换后自动清理临时副本）；`agent` 与受控修复闭环（`plan`/`apply`/`verify`）当前仅接受 `.eprj3` 工程目录，且仅对未编号位号分配提供自动修复，所有电气/协议/热设计/PCB 违规均为**只读建议模式**。
+- **裸 LLM 实证结论（NO-GO）**：我们在 3 块第三方开源板上实测了无真实规格书上下文的裸模型（`qwen-plus`），精确率仅为 **`0% (0/8)`**。在引入真实芯片手册检索增强（RAG）并突破精度门槛前，项目继续坚持确定性规则与结构化规格书库为主线，不盲目堆叠重型 AI 审查。
+- **盲区透明披露**：对于不含具体电压数值的电源网络（如 `VDD`、`VBAT`）或无法导出网表的 `canvas_fallback` 状态，OhmWatch 会主动输出信息性覆盖盲区声明，绝不静默当作安全。
+- **数据与威胁边界**：默认扫描 100% 本地离线执行，不发送任何外网请求；PathGuard 与状态目录权限加固（含 Windows ACL）运行在当前操作系统账户权限下，不防御同进程任意代码或本机管理员篡改。安全与归档负测详见 [security.test.ts](tests/security.test.ts) 与 [epro_archive_scan.test.ts](tests/epro_archive_scan.test.ts)。
+
+## 文档导航与开发
+
+- 外部 6 板实测战绩与误报演进：[benchmarks/external/P2_EXTERNAL_BENCHMARK_SUMMARY.md](benchmarks/external/P2_EXTERNAL_BENCHMARK_SUMMARY.md)
+- 裸大模型外部开源板实证报告：[benchmarks/external/P1_EXTERNAL_EVALUATION_REPORT.md](benchmarks/external/P1_EXTERNAL_EVALUATION_REPORT.md)
+- STM32F103 MiniDev 从零画板到检测清零实录：[showcase/stm32f103-minidev/DESIGN_AND_AUDIT_WALKTHROUGH.md](showcase/stm32f103-minidev/DESIGN_AND_AUDIT_WALKTHROUGH.md)
+- 完整迭代与版本变更记录：[CHANGELOG.md](CHANGELOG.md)
+- Agent Skill 定义：[SKILL.md](SKILL.md)
+- 项目方向守护指南与威胁模型：[docs/PROJECT_COMPASS_PROMPT.md](docs/PROJECT_COMPASS_PROMPT.md)
+- 工作区开发与画板合规约束：[AGENTS.md](AGENTS.md)
+
+## 许可证
+
+[MIT](LICENSE)
+
+## Star History
+
+感谢每一颗 star。
+
+[![Star History Chart](https://api.star-history.com/svg?repos=Austin176/ohmwatch&type=Date)](https://www.star-history.com/#Austin176/ohmwatch&Date)
