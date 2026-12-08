@@ -1,4 +1,25 @@
 import {
+  EXPOSED_PAD_PIN_RE,
+  GROUND_NET_RE,
+  isPositivePowerRailNet,
+  parseVoltageFromNetName,
+} from '../analyzer/netParsers.ts';
+import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollector.ts';
+import {
+  loadProjectDatasheetProfilesWithTrust,
+  matchDatasheetProfile,
+} from '../datasheet/specs.ts';
+import {
+  ALL_FIX_OPERATION_KINDS,
+  type FixOperation,
+  type FixOperationKind,
+} from '../fixer/operations.ts';
+import {
+  detectDominantSmdPackage,
+  resolvePassivePart,
+  type PassivePackage,
+} from '../fixer/passiveCatalog.ts';
+import {
   computePlanHash,
   generateId,
   WorkflowStore,
@@ -8,7 +29,11 @@ import {
 } from '../security/approval.ts';
 import { executeScan, type ExecuteScanOptions } from './scan.ts';
 
-export const POLICY_VERSION = 'v0.6.1-assign-designator-only';
+export const POLICY_VERSION = 'v0.7.0-tier1-schematic-safe';
+
+function isGroundNet(net: string): boolean {
+  return GROUND_NET_RE.test(net.trim());
+}
 
 function inferPrefix(designator: string, partNumber: string): string {
   const m = designator.trim().match(/^([A-Za-z]+)\??$/);
@@ -19,20 +44,91 @@ function inferPrefix(designator: string, partNumber: string): string {
   return 'U';
 }
 
+function sanitizeNetSegment(raw: string): string {
+  return raw.replace(/[^A-Za-z0-9_]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '').slice(0, 20) || 'PIN';
+}
+
+/**
+ * Infers a single unambiguous positive I/O power rail (<= 5.5V) for an I2C net from
+ * the active ICs connected to that net. Returns null if zero or multiple conflicting
+ * rails exist so OhmWatch never blindly guesses 3.3V on unknown voltage domains.
+ */
+function inferUnambiguousI2cPullupRail(
+  snapshot: ProjectSnapshot,
+  i2cNetName: string,
+): { railNet: string; voltage: number } | null {
+  const net = snapshot.nets.find((n) => n.name === i2cNetName);
+  if (!net) return null;
+
+  const compById = new Map(snapshot.components.map((c) => [c.uniqueId, c]));
+  const compByDes = new Map(snapshot.components.map((c) => [c.designator.trim().toUpperCase(), c]));
+
+  const candidateRails = new Map<string, number>();
+  for (const pinRef of net.pins) {
+    const comp =
+      compById.get(pinRef.uniqueId) ?? compByDes.get(pinRef.designator.trim().toUpperCase());
+    if (!comp) continue;
+    // Only inspect ICs (multi-pin active devices, skipping bare headers/connectors)
+    if (!/^U\d+/i.test(comp.designator.trim()) && comp.pins.length < 6) continue;
+
+    for (const p of comp.pins) {
+      if (!p.net || isGroundNet(p.net)) continue;
+      if (!/^(vcc|vdd|vddio|vio|vdd_io|vdda|3v3|\+3v3|5v|\+5v|v_?io|dvdd)/i.test(p.name) && !isPositivePowerRailNet(p.net)) {
+        continue;
+      }
+      if (!isPositivePowerRailNet(p.net)) continue;
+      const v = parseVoltageFromNetName(p.net);
+      if (v === null || v <= 0 || v > 5.5) continue;
+      candidateRails.set(p.net, v);
+    }
+  }
+
+  if (candidateRails.size === 0) return null;
+
+  // All discovered rails must agree on the same nominal voltage domain (within 0.15V)
+  const voltages = [...candidateRails.values()];
+  const minV = Math.min(...voltages);
+  const maxV = Math.max(...voltages);
+  if (maxV - minV > 0.15) return null;
+
+  // Prefer canonical shortest rail name (e.g. +3V3 or 3V3 over +3V3_SUB)
+  const sortedRails = [...candidateRails.entries()].sort((a, b) => a[0].length - b[0].length || a[0].localeCompare(b[0]));
+  return { railNet: sortedRails[0][0], voltage: sortedRails[0][1] };
+}
+
+function findComponentForFinding(
+  snapshot: ProjectSnapshot,
+  finding: ScanRecord['findings'][number],
+): ProjectComponent | undefined {
+  if (finding.componentIds && finding.componentIds.length > 0) {
+    const byId = snapshot.components.find((c) => finding.componentIds!.includes(c.uniqueId));
+    if (byId) return byId;
+  }
+  if (finding.designators.length > 0) {
+    const raw = finding.designators[0].replace(/\[.*\]$/, '').trim().toUpperCase();
+    return snapshot.components.find((c) => c.designator.trim().toUpperCase() === raw);
+  }
+  return undefined;
+}
+
 export interface ExecutePlanFixOptions {
   scanId?: string;
   projectPath?: string;
   store?: WorkflowStore;
   ttlMs?: number;
   plannedBy?: string;
+  allowedKinds?: FixOperationKind[];
+  excludeOperationIds?: string[];
+  preferredPackage?: PassivePackage;
   scanOptions?: Omit<ExecuteScanOptions, 'projectPath' | 'store'>;
 }
 
 /**
  * Deterministically builds a frozen FixPlan from a persisted ScanRecord.
- * V0.6.1 policy: ONLY `assign_designator` for unannotated components is allowed as an
- * executable operation. All electrical / protocol / thermal / PCB issues are emitted as
- * `manualSuggestions` only.
+ * V0.7.0 Tier-1 safe policy: allows only zero-break schematic additive operations
+ * (`assign_designator`, `ground_exposed_pad`, `attach_pin_passive`, `add_i2c_pullup`)
+ * filtered by `allowedKinds` / `excludeOperationIds`. All other electrical, protocol,
+ * thermal, and PCB issues remain in `manualSuggestions`.
  */
 export async function executePlanFix(options: ExecutePlanFixOptions): Promise<FixPlan> {
   const store = options.store ?? new WorkflowStore();
@@ -53,6 +149,20 @@ export async function executePlanFix(options: ExecutePlanFixOptions): Promise<Fi
     throw new Error('Either scanId or projectPath must be provided to build a FixPlan.');
   }
 
+  const allowedKindSet = new Set<FixOperationKind>(
+    options.allowedKinds && options.allowedKinds.length > 0
+      ? options.allowedKinds
+      : ALL_FIX_OPERATION_KINDS,
+  );
+  const excludedOpIds = new Set(
+    (options.excludeOperationIds ?? []).map((id) => id.trim()).filter(Boolean),
+  );
+  const packageInfo = detectDominantSmdPackage(scan.snapshot, options.preferredPackage);
+  const { trustedProfiles } = loadProjectDatasheetProfilesWithTrust({
+    projectRootDir: scan.projectPath,
+    store,
+  });
+
   const usedDesignators = new Set<string>();
   for (const c of scan.snapshot.components) {
     const d = c.designator.trim();
@@ -69,13 +179,13 @@ export async function executePlanFix(options: ExecutePlanFixOptions): Promise<Fi
     return next;
   };
 
-  const unannotatedFinding = scan.findings.find((f) => f.ruleId === 'DFM-UNANNOTATED-DESIGNATOR');
-  const operations: Operation[] = [];
+  const candidates: FixOperation[] = [];
+  const coveredFindingIds = new Set<string>();
+  let opSeq = 1;
+  const nextOpId = () => `op_${opSeq++}`;
 
-  // Deterministic ordering by uniqueId / componentId so planHash is reproducible.
-  // Combine snapshot components with '?' AND raw .esch2 unannotated source components
-  // (in case headless getNetlist() auto-annotated the staged copy during scan).
-  // P1-57 (9.6): Align BOM filtering with eprj3Loader and record excluded non-BOM components
+  // 1) assign_designator (existing deterministic unannotated allocation)
+  const unannotatedFinding = scan.findings.find((f) => f.ruleId === 'DFM-UNANNOTATED-DESIGNATOR');
   const unannotatedFromSnap = scan.snapshot.components
     .filter((c) => c.addIntoBom !== false && (!c.designator.trim() || c.designator.includes('?')))
     .map((c) => ({
@@ -109,23 +219,204 @@ export async function executePlanFix(options: ExecutePlanFixOptions): Promise<Fi
   }
   combinedUnannotated.sort((a, b) => a.componentId.localeCompare(b.componentId));
 
-  for (let i = 0; i < combinedUnannotated.length; i++) {
-    const comp = combinedUnannotated[i];
-    const prefix = inferPrefix(comp.expectedBefore, comp.partNumber);
-    const after = allocDesignator(prefix);
-    operations.push({
-      id: `op_${i + 1}`,
-      kind: 'assign_designator',
-      componentId: comp.componentId,
-      expectedBefore: comp.expectedBefore,
-      after,
-      findingId: unannotatedFinding?.findingId ?? 'fnd_unannotated',
-    });
+  if (allowedKindSet.has('assign_designator')) {
+    for (const comp of combinedUnannotated) {
+      const prefix = inferPrefix(comp.expectedBefore, comp.partNumber);
+      const after = allocDesignator(prefix);
+      const findingId = unannotatedFinding?.findingId ?? 'fnd_unannotated';
+      candidates.push({
+        id: nextOpId(),
+        kind: 'assign_designator',
+        componentId: comp.componentId,
+        expectedBefore: comp.expectedBefore,
+        after,
+        findingId,
+      });
+      if (unannotatedFinding) coveredFindingIds.add(unannotatedFinding.findingId);
+    }
+  }
+
+  // Deterministic ordering of non-unannotated findings
+  const sortedFindings = [...scan.findings].sort(
+    (a, b) => a.ruleId.localeCompare(b.ruleId) || a.fingerprint.localeCompare(b.fingerprint),
+  );
+
+  // 2) ground_exposed_pad (ONLY for trusted datasheet-mandated EP -> GND floating pins)
+  if (allowedKindSet.has('ground_exposed_pad')) {
+    const seenEpKeys = new Set<string>();
+    for (const f of sortedFindings) {
+      if (f.ruleId !== 'ELEC-IC-UNCONNECTED-POWER') continue;
+      const comp = findComponentForFinding(scan.snapshot, f);
+      if (!comp || !comp.uniqueId) continue;
+      const ds = matchDatasheetProfile(comp, trustedProfiles);
+      if (ds?.epConnection !== 'GND') continue;
+
+      const floatingEpPins = comp.pins.filter((p) => EXPOSED_PAD_PIN_RE.test(p.name) && !p.net);
+      for (const pin of floatingEpPins) {
+        const key = `${comp.uniqueId}:${pin.number}`;
+        if (seenEpKeys.has(key)) continue;
+        seenEpKeys.add(key);
+        candidates.push({
+          id: nextOpId(),
+          kind: 'ground_exposed_pad',
+          componentId: comp.uniqueId,
+          designator: comp.designator.trim(),
+          pinNumber: pin.number,
+          pinName: pin.name || 'EP',
+          targetNet: 'GND',
+          findingId: f.findingId,
+        });
+      }
+      // Only mark finding covered if ALL floating pins in that finding were mandated EPs
+      const nonEpFloating = comp.pins.filter((p) => !EXPOSED_PAD_PIN_RE.test(p.name) && /^(vcc|vdd|vbat|vin|vbus|gnd|vss|avss|dgnd)$/i.test(p.name) && !p.net);
+      if (floatingEpPins.length > 0 && nonEpFloating.length === 0) {
+        coveredFindingIds.add(f.findingId);
+      }
+    }
+  }
+
+  // 3) attach_pin_passive (STM32 BOOT0 10k, CH340 V3 100nF, Type-C CC1/CC2 5.1k)
+  if (allowedKindSet.has('attach_pin_passive')) {
+    const seenPinPassive = new Set<string>();
+    for (const f of sortedFindings) {
+      if (f.ruleId === 'DS-STM32-BOOT0-FLOAT' || f.ruleId === 'DS-STM32F4-BOOT0-FLOAT') {
+        const comp = findComponentForFinding(scan.snapshot, f);
+        const pin = comp?.pins.find((p) => /^BOOT0$/i.test(p.name) && !p.net);
+        if (!comp || !pin) continue;
+        const key = `${comp.uniqueId}:${pin.number}`;
+        if (seenPinPassive.has(key)) continue;
+        seenPinPassive.add(key);
+        const part = resolvePassivePart('res_10k', packageInfo.package);
+        const des = comp.designator.trim();
+        candidates.push({
+          id: nextOpId(),
+          kind: 'attach_pin_passive',
+          componentId: comp.uniqueId,
+          designator: des,
+          pinNumber: pin.number,
+          pinName: pin.name,
+          fallbackNetName: `FIX_${sanitizeNetSegment(des)}_BOOT0`,
+          targetRailNet: 'GND',
+          passiveRole: 'res_10k',
+          newDesignator: allocDesignator(part.designatorPrefix),
+          part,
+          findingId: f.findingId,
+          rationale: 'STM32 BOOT0 经 10kΩ 下拉至 GND，避免上电随机进入 Bootloader',
+        });
+        coveredFindingIds.add(f.findingId);
+      } else if (f.ruleId === 'DS-CH340-V3-DECOUPLE') {
+        const comp = findComponentForFinding(scan.snapshot, f);
+        const pin = comp?.pins.find((p) => /^V3$/i.test(p.name) && !p.net);
+        if (!comp || !pin) continue;
+        const key = `${comp.uniqueId}:${pin.number}`;
+        if (seenPinPassive.has(key)) continue;
+        seenPinPassive.add(key);
+        const part = resolvePassivePart('cap_100n', packageInfo.package);
+        const des = comp.designator.trim();
+        candidates.push({
+          id: nextOpId(),
+          kind: 'attach_pin_passive',
+          componentId: comp.uniqueId,
+          designator: des,
+          pinNumber: pin.number,
+          pinName: pin.name,
+          fallbackNetName: `FIX_${sanitizeNetSegment(des)}_V3`,
+          targetRailNet: 'GND',
+          passiveRole: 'cap_100n',
+          newDesignator: allocDesignator(part.designatorPrefix),
+          part,
+          findingId: f.findingId,
+          rationale: 'CH340 5V 供电下 V3 内部 3.3V LDO 经 100nF 退耦至 GND',
+        });
+        coveredFindingIds.add(f.findingId);
+      } else if (f.ruleId === 'PROTO-USBC-CC-PULLDOWN') {
+        const comp = findComponentForFinding(scan.snapshot, f);
+        if (!comp) continue;
+        const ccPins = comp.pins.filter((p) => /^CC[12]$/i.test(p.name));
+        let addedCount = 0;
+        for (const pin of ccPins) {
+          const existingNet = pin.net?.trim() || undefined;
+          // Skip pins that already have a resistor connecting this net to GND
+          if (existingNet) {
+            const alreadyPulled = scan.snapshot.components.some(
+              (other) =>
+                /^R\d+/i.test(other.designator.trim()) &&
+                other.pins.some((op) => op.net === existingNet) &&
+                other.pins.some((op) => op.net && isGroundNet(op.net)),
+            );
+            if (alreadyPulled) continue;
+          }
+          const key = `${comp.uniqueId}:${pin.number}`;
+          if (seenPinPassive.has(key)) continue;
+          seenPinPassive.add(key);
+          const part = resolvePassivePart('res_5k1', packageInfo.package);
+          const des = comp.designator.trim();
+          candidates.push({
+            id: nextOpId(),
+            kind: 'attach_pin_passive',
+            componentId: comp.uniqueId,
+            designator: des,
+            pinNumber: pin.number,
+            pinName: pin.name,
+            ...(existingNet ? { existingNet } : {}),
+            fallbackNetName: `FIX_${sanitizeNetSegment(des)}_${sanitizeNetSegment(pin.name)}`,
+            targetRailNet: 'GND',
+            passiveRole: 'res_5k1',
+            newDesignator: allocDesignator(part.designatorPrefix),
+            part,
+            findingId: f.findingId,
+            rationale: `USB Type-C Sink ${pin.name} 独立经 5.1kΩ 下拉至 GND（USB-C Rd 规范）`,
+          });
+          addedCount++;
+        }
+        if (addedCount > 0) coveredFindingIds.add(f.findingId);
+      }
+    }
+  }
+
+  // 4) add_i2c_pullup (ONLY when single unambiguous positive I/O rail <= 5.5V is verified)
+  if (allowedKindSet.has('add_i2c_pullup')) {
+    const seenI2cNets = new Set<string>();
+    for (const f of sortedFindings) {
+      if (f.ruleId !== 'PROTO-I2C-MISSING-PULLUP') continue;
+      const netName = f.nets[0]?.trim();
+      if (!netName || seenI2cNets.has(netName)) continue;
+      const inferred = inferUnambiguousI2cPullupRail(scan.snapshot, netName);
+      if (!inferred) continue; // Unknown or ambiguous voltage domain -> keep in manualSuggestions!
+      seenI2cNets.add(netName);
+      const part = resolvePassivePart('res_4k7', packageInfo.package);
+      candidates.push({
+        id: nextOpId(),
+        kind: 'add_i2c_pullup',
+        targetNet: netName,
+        pullupRailNet: inferred.railNet,
+        passiveRole: 'res_4k7',
+        newDesignator: allocDesignator(part.designatorPrefix),
+        part,
+        findingId: f.findingId,
+        rationale: `I2C 总线 ${netName} 经 4.7kΩ 上拉至已确认电源域 ${inferred.railNet} (${inferred.voltage}V)`,
+      });
+      coveredFindingIds.add(f.findingId);
+    }
+  }
+
+  // Apply explicit --exclude op IDs while re-verifying finding coverage
+  const operations: Operation[] = [];
+  const activeCoveredFindings = new Set<string>();
+  for (const op of candidates) {
+    if (excludedOpIds.has(op.id)) continue;
+    operations.push(op);
+    if (coveredFindingIds.has(op.findingId)) {
+      activeCoveredFindings.add(op.findingId);
+    }
   }
 
   const manualSuggestions: string[] = [];
   for (const f of scan.findings) {
-    if (f.ruleId === 'DFM-UNANNOTATED-DESIGNATOR') continue;
+    if (activeCoveredFindings.has(f.findingId)) continue;
+    if (f.ruleId === 'DFM-UNANNOTATED-DESIGNATOR' && operations.some((op) => op.kind === 'assign_designator')) {
+      continue;
+    }
     const subject =
       f.designators.length > 0
         ? f.designators.join(', ')
@@ -143,6 +434,7 @@ export async function executePlanFix(options: ExecutePlanFixOptions): Promise<Fi
     sourceHash: scan.sourceHash,
     baselineScanId: scan.scanId,
     operations,
+    packageInfo,
     ...(excluded.length > 0 ? { excluded } : {}),
     manualSuggestions,
     createdAt: now.toISOString(),
@@ -165,6 +457,7 @@ export async function executePlanFix(options: ExecutePlanFixOptions): Promise<Fi
     baselineScanId: plan.baselineScanId,
     operationCount: plan.operations.length,
     manualSuggestionCount: plan.manualSuggestions.length,
+    package: packageInfo.package,
     state: 'AWAITING_APPROVAL',
   });
 

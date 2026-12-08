@@ -233,6 +233,7 @@ test('P1-82 & P1-83: designator rename does not falsely fail verify on co-locate
     });
     const plan = await executePlanFix({ scanId: beforeScan.scanId, store });
     assert.equal(plan.operations.length, 1);
+    assert.equal(plan.operations[0].kind, 'assign_designator');
     assert.equal(plan.operations[0].after, 'R1');
 
     const verify = await executeVerify({

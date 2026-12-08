@@ -1,8 +1,14 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { closeSession, invokeCode, LcedaInvokeError, openProjectSession } from '../cli/lceda.ts';
+import { closeSession, LcedaInvokeError } from '../cli/lceda.ts';
 import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
+import {
+  executeLcedaSchematicOperations,
+  SchematicApplyTimeoutError,
+  type SchematicExecutorParams,
+  type SchematicExecutorResult,
+} from '../fixer/lcedaSchematicExecutor.ts';
 import {
   assertValidPlanIntegrity,
   consumeApprovalAtomic,
@@ -27,150 +33,22 @@ export class ApplyTimeoutError extends Error {
   }
 }
 
-export type DesignatorExecutor = (params: {
-  eprj3File: string;
-  operations: Operation[];
-}) => Promise<{ appliedIds: string[] }>;
+export type DesignatorExecutor = (
+  params: SchematicExecutorParams,
+) => Promise<SchematicExecutorResult>;
 
 /**
- * Default EasyEDA Pro headless executor that applies ONLY approved `assign_designator`
- * operations across all schematic pages (N2):
- * 1) Collects all schematic pages across all boards;
- * 2) Read-only locates every target component across all pages before mutating anything;
- * 3) Groups operations by page, verifies preconditions, mutates, and saves each page immediately.
+ * Default EasyEDA Pro headless executor powered by official CLI `SCH_Source*` APIs
+ * (supporting all V0.7.0 Tier-1 safe schematic operations across multi-page projects).
  */
-export const defaultLcedaDesignatorExecutor: DesignatorExecutor = async ({ eprj3File, operations }) => {
-  if (operations.length === 0) return { appliedIds: [] };
-
-  const opened = await openProjectSession(eprj3File, true);
-  const scriptDir = mkdtempSync(join(tmpdir(), 'ohmwatch-script-'));
+export const defaultLcedaDesignatorExecutor: DesignatorExecutor = async (params) => {
   try {
-    const opsJson = JSON.stringify(operations);
-    const scriptSource = `
-        const ops = ${opsJson};
-        const sleep = (ms) => new Promise(r => eda.sys_Timer.setTimeoutTimer('ap-' + Math.random(), ms, r));
-        let proj = null;
-        for (let i = 0; i < 40; i++) {
-          proj = await eda.dmt_Project.getCurrentProjectInfo().catch(() => null);
-          if (proj && proj.uuid) break;
-          await sleep(250);
-        }
-        if (!proj || !proj.uuid) throw new Error('Timed out loading project for approved apply');
-        await eda.dmt_Project.waitForReady().catch(() => false);
-
-        // 1) Collect all schematic pages across all boards (N2 & P2-56: never swallow API errors)
-        const boards = await eda.dmt_Board.getAllBoardsInfo();
-        const pageUuids = [];
-        for (const b of boards ?? []) {
-          const schUuid = b?.schematic?.uuid;
-          if (!schUuid) continue;
-          const schInfo = await eda.dmt_Schematic.getSchematicInfo(schUuid);
-          for (const pg of schInfo?.page ?? []) {
-            if (pg?.uuid && !pageUuids.includes(pg.uuid)) {
-              pageUuids.push(pg.uuid);
-            }
-          }
-        }
-        if (pageUuids.length === 0) throw new Error('No schematic page found');
-
-        // 2) Read-only locate every target component across all pages before modifying anything
-        const located = new Map();
-        for (const pageUuid of pageUuids) {
-          const tabId = await eda.dmt_EditorControl.openDocument(pageUuid);
-          if (tabId && eda.dmt_EditorControl.waitForDocumentReady) {
-            await eda.dmt_EditorControl.waitForDocumentReady(tabId);
-          }
-          await sleep(800);
-          const compsRaw = await eda.sch_PrimitiveComponent.getAll();
-          if (!Array.isArray(compsRaw)) {
-            throw new Error('sch_PrimitiveComponent.getAll() returned non-array on page ' + pageUuid);
-          }
-          for (const c of compsRaw) {
-            const pid = String(c.getState_PrimitiveId?.() || '');
-            if (pid && !located.has(pid)) located.set(pid, pageUuid);
-          }
-        }
-
-        const missing = ops.filter((op) => !located.has(op.componentId)).map((op) => op.componentId);
-        if (missing.length > 0) {
-          throw new Error('Target component not found: ' + missing.join(', '));
-        }
-
-        // 3) Group operations by page, mutate with precondition check, and save each page immediately
-        const byPage = new Map();
-        for (const op of ops) {
-          const pg = located.get(op.componentId);
-          if (!byPage.has(pg)) byPage.set(pg, []);
-          byPage.get(pg).push(op);
-        }
-
-        const applied = [];
-        for (const [pageUuid, pageOps] of byPage) {
-          const tabId = await eda.dmt_EditorControl.openDocument(pageUuid);
-          if (tabId && eda.dmt_EditorControl.waitForDocumentReady) {
-            await eda.dmt_EditorControl.waitForDocumentReady(tabId);
-          }
-          await sleep(800);
-          const compsRaw = await eda.sch_PrimitiveComponent.getAll();
-          if (!Array.isArray(compsRaw)) {
-            throw new Error('sch_PrimitiveComponent.getAll() returned non-array on page ' + pageUuid);
-          }
-          const byId = new Map();
-          for (const c of compsRaw) {
-            const pid = String(c.getState_PrimitiveId?.() || '');
-            if (pid) byId.set(pid, c);
-          }
-
-          for (const op of pageOps) {
-            if (op.kind !== 'assign_designator') {
-              throw new Error('Unsupported operation kind: ' + op.kind);
-            }
-            const comp = byId.get(op.componentId);
-            if (!comp) {
-              throw new Error('Component disappeared on page ' + pageUuid + ': ' + op.componentId);
-            }
-            const currentDes = String(comp.getState_Designator?.() || '').trim() || '?';
-            const bothUnannotated = (currentDes === '?' || currentDes.includes('?')) && (op.expectedBefore === '?' || op.expectedBefore.includes('?'));
-            if (currentDes !== op.expectedBefore && !bothUnannotated) {
-              throw new Error('Precondition mismatch for ' + op.componentId + ': expected ' + op.expectedBefore + ', got ' + currentDes);
-            }
-            const modRes = await eda.sch_PrimitiveComponent.modify(op.componentId, { designator: op.after });
-            if (modRes === false) {
-              throw new Error('sch_PrimitiveComponent.modify returned false for ' + op.componentId);
-            }
-            applied.push(op.id);
-          }
-
-          // P0-54: Explicitly verify save() exists and did not return false for each modified page
-          if (typeof eda.sch_Document?.save !== 'function') {
-            throw new Error('sch_Document.save() is unavailable');
-          }
-          const saved = await eda.sch_Document.save();
-          if (saved === false) {
-            throw new Error('sch_Document.save() returned false on page ' + pageUuid);
-          }
-          await sleep(500);
-        }
-        return applied;
-      `;
-    const scriptFile = join(scriptDir, 'apply-designator.js');
-    writeFileSync(scriptFile, scriptSource, 'utf-8');
-    const appliedIds = await invokeCode<string[]>(opened.sessionId, '', 90_000, { codeFile: scriptFile });
-    await closeSession(opened.sessionId, true);
-    return { appliedIds };
+    return await executeLcedaSchematicOperations(params);
   } catch (err) {
-    const isTimeout =
-      err instanceof LcedaInvokeError
-        ? err.isTimeout()
-        : err instanceof Error && /REQUEST_TIMEOUT/i.test(err.message);
-    if (isTimeout) {
-      // N1: Keep session alive because the injected script may still be running inside the editor
-      throw new ApplyTimeoutError(opened.sessionId, err);
+    if (err instanceof SchematicApplyTimeoutError) {
+      throw new ApplyTimeoutError(err.sessionId, err.cause);
     }
-    await closeSession(opened.sessionId, true);
     throw err;
-  } finally {
-    rmSync(scriptDir, { recursive: true, force: true });
   }
 };
 
@@ -180,6 +58,8 @@ export interface ExecuteApplyFixOptions {
   allowedRoots?: string[];
   workspaceRootDir?: string;
   now?: Date;
+  exportEpro2?: boolean;
+  exportPng?: boolean;
   executor?: DesignatorExecutor;
   snapshotProvider?: (rootDir: string) => Promise<ProjectSnapshot>;
 }
@@ -251,9 +131,14 @@ export async function executeApplyFix(options: ExecuteApplyFixOptions): Promise<
     store.saveRun(run);
 
     const executor = options.executor ?? defaultLcedaDesignatorExecutor;
+    const exportOutputDir =
+      options.exportEpro2 || options.exportPng ? join(isolated.containerDir, 'exports') : undefined;
     const execRes = await executor({
       eprj3File: isolated.eprj3File,
       operations: plan.operations,
+      ...(options.exportEpro2 ? { exportEpro2: true } : {}),
+      ...(options.exportPng ? { exportPng: true } : {}),
+      ...(exportOutputDir ? { exportOutputDir } : {}),
     });
     run.appliedOperationIds = execRes.appliedIds;
 
@@ -282,6 +167,10 @@ export async function executeApplyFix(options: ExecuteApplyFixOptions): Promise<
     if (verifyResult.status === 'PASS') {
       run.state = 'SUCCEEDED';
       run.publishedOutputDir = isolated.rootDir;
+      if (execRes.exportedEpro2Path) run.exportedEpro2Path = execRes.exportedEpro2Path;
+      if (execRes.exportedPngPaths && execRes.exportedPngPaths.length > 0) {
+        run.exportedPngPaths = execRes.exportedPngPaths;
+      }
     } else if (verifyResult.status === 'INCOMPLETE') {
       run.state = 'VERIFY_INCOMPLETE';
       run.publishedOutputDir = undefined;

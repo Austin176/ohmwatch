@@ -200,6 +200,7 @@ test('B-02: rejects expired approval, tampered plan, and cross-project mismatch'
       sessionId: 'tty-2',
       decision: 'APPROVED',
     });
+    assert.equal(plan2.operations[0].kind, 'assign_designator');
     const tampered: FixPlan = {
       ...plan2,
       operations: [{ ...plan2.operations[0], after: 'U999' }],
@@ -470,6 +471,7 @@ test('B-08 & B-09: approved assign_designator succeeds with unique designators, 
     const plan1 = await executePlanFix({ scanId: scan1.scanId, store });
     assert.equal(plan1.planHash, computePlanHash(plan1));
     assert.equal(plan1.operations.length, 1);
+    assert.equal(plan1.operations[0].kind, 'assign_designator');
     assert.equal(plan1.operations[0].expectedBefore, 'U?');
     assert.equal(plan1.operations[0].after, 'U2');
 

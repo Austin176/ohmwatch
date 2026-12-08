@@ -166,6 +166,7 @@ test('P1-57: executePlanFix skips unannotated components with addIntoBom=false',
     });
 
     assert.equal(plan.operations.length, 1);
+    assert.equal(plan.operations[0].kind, 'assign_designator');
     assert.equal(plan.operations[0].componentId, 'bom_1');
     assert.deepEqual(plan.excluded, [{ componentId: 'non_bom_1', reason: 'Add into BOM = no' }]);
   } finally {

@@ -22,6 +22,12 @@ import { createInterface } from 'node:readline/promises';
 import type { AuditFinding } from '../analyzer/rules.ts';
 import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import {
+  validateFixOperation,
+  type AssignDesignatorOperation,
+  type FixOperation,
+} from '../fixer/operations.ts';
+import type { DetectedPackageResult } from '../fixer/passiveCatalog.ts';
+import {
   isSameOrInside,
   isUncPath,
   resolveTrustedProjectPath,
@@ -46,16 +52,8 @@ export type RunState =
   | 'TIMED_OUT'
   | 'CLEANED';
 
-export interface AssignDesignatorOperation {
-  id: string;
-  kind: 'assign_designator';
-  componentId: string;
-  expectedBefore: string;
-  after: string;
-  findingId: string;
-}
-
-export type Operation = AssignDesignatorOperation;
+export type { AssignDesignatorOperation };
+export type Operation = FixOperation;
 
 export interface FixPlan {
   schemaVersion: 1;
@@ -65,6 +63,7 @@ export interface FixPlan {
   sourceHash: string;
   baselineScanId: string;
   operations: Operation[];
+  packageInfo?: DetectedPackageResult;
   excluded?: Array<{ componentId: string; reason: string }>;
   manualSuggestions: string[];
   createdAt: string;
@@ -129,6 +128,8 @@ export interface VerifyResult {
   newFindings: string[];
   regressions: string[];
   limitations: string[];
+  pcbSyncRequired?: boolean;
+  pcbSyncNote?: string;
 }
 
 export interface ScanRecord {
@@ -152,6 +153,8 @@ export interface RunRecord {
   approvalId?: string;
   isolatedContainerDir?: string;
   publishedOutputDir?: string;
+  exportedEpro2Path?: string;
+  exportedPngPaths?: string[];
   orphanedSessionId?: string;
   orphanedContainerDir?: string;
   appliedOperationIds: string[];
@@ -206,12 +209,7 @@ export function assertValidPlanIntegrity(plan: FixPlan): void {
     throw new Error('Security error [INVALID_PLAN]: operations must be an array.');
   }
   for (const op of plan.operations) {
-    if (op.kind !== 'assign_designator') {
-      throw new Error(`Security error [UNSUPPORTED_OPERATION]: operation kind "${String((op as { kind?: unknown }).kind)}" is prohibited.`);
-    }
-    if (!op.componentId || !op.after || !/^[A-Za-z]+\d+$/.test(op.after)) {
-      throw new Error(`Security error [INVALID_OPERATION]: invalid designator assignment "${op.after}".`);
-    }
+    validateFixOperation(op);
   }
   const expected = computePlanHash(plan);
   if (plan.planHash !== expected) {

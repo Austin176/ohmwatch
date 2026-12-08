@@ -51,9 +51,13 @@ export interface FormatValidateResult {
 
 const DEFAULT_CANDIDATES = [
   process.env.LCEDA_PRO_BIN,
+  process.env.EASYEDA_PRO_BIN,
   'E:\\lceda-pro\\lceda-pro.exe',
   'C:\\Program Files\\lceda-pro\\lceda-pro.exe',
+  'C:\\Program Files\\easyeda-pro\\easyeda-pro.exe',
   'C:\\Program Files\\EasyEDA-Pro\\easyeda-pro.exe',
+  '/Applications/JLCEDA-Pro.app/Contents/MacOS/lceda-pro',
+  '/Applications/EasyEDA-Pro.app/Contents/MacOS/easyeda-pro',
 ].filter((p): p is string => Boolean(p));
 
 export function toPosixPath(p: string): string {

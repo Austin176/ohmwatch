@@ -1,5 +1,11 @@
 import type { Severity } from '../analyzer/rules.ts';
-import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
+import { GROUND_NET_RE } from '../analyzer/netParsers.ts';
+import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollector.ts';
+import { isSchematicAdditivePlan } from '../fixer/operations.ts';
+
+function isGroundNet(net: string): boolean {
+  return GROUND_NET_RE.test(net.trim());
+}
 import { verifyDirectoryUnchanged } from '../security/integrity.ts';
 import {
   WorkflowStore,
@@ -135,26 +141,66 @@ export async function executeVerify(options: ExecuteVerifyOptions): Promise<Veri
     }
   };
 
-  const beforeMap = new Map<string, { count: number; total: number; maxSeverity: Severity }>();
-  for (const f of beforeScan.findings) {
-    const aggTotal = f.aggregate?.total ?? 1;
+  const additive = isSchematicAdditivePlan(plan.operations);
+  const isTransientGgeId = (id: string) => /^gge\d+$/i.test(id.trim());
+
+  // Stable fingerprint normalizer for additive plans where EasyEDA Pro re-numbers
+  // transient `ggeN` netlist IDs after inserting new schematic components.
+  const stableCompareKey = (
+    f: ScanRecord['findings'][number],
+    mapDes?: (d: string) => string,
+  ): string => {
+    const mappedDes = mapDes ? f.designators.map(mapDes) : f.designators;
+    const hasOnlyTransientGge =
+      Boolean(f.componentIds && f.componentIds.length > 0) &&
+      f.componentIds!.every((id) => isTransientGgeId(id));
+    if (additive && hasOnlyTransientGge && mappedDes.length > 0) {
+      return findingFingerprint({ ...f, componentIds: undefined, designators: mappedDes });
+    }
     if (
       f.ruleId !== 'DFM-UNANNOTATED-DESIGNATOR' &&
       (!f.componentIds || f.componentIds.length === 0) &&
-      designatorRenameMap.size > 0 &&
+      mapDes &&
       f.designators.length > 0
     ) {
-      const mappedDes = f.designators.map((d) => designatorRenameMap.get(d.trim().toUpperCase()) ?? d);
-      const renamedFp = findingFingerprint({ ...f, designators: mappedDes });
-      addToMap(beforeMap, renamedFp, f.severity, aggTotal);
-    } else {
-      addToMap(beforeMap, f.fingerprint, f.severity, aggTotal);
+      return findingFingerprint({ ...f, designators: mappedDes });
     }
+    return f.fingerprint;
+  };
+
+  const beforeMap = new Map<string, { count: number; total: number; maxSeverity: Severity }>();
+  for (const f of beforeScan.findings) {
+    const aggTotal = f.aggregate?.total ?? 1;
+    const key = stableCompareKey(
+      f,
+      designatorRenameMap.size > 0
+        ? (d) => designatorRenameMap.get(d.trim().toUpperCase()) ?? d
+        : undefined,
+    );
+    addToMap(beforeMap, key, f.severity, aggTotal);
   }
   const afterMap = new Map<string, { count: number; total: number; maxSeverity: Severity }>();
   for (const f of afterScan.findings) {
-    addToMap(afterMap, f.fingerprint, f.severity, f.aggregate?.total ?? 1);
+    const key = stableCompareKey(f);
+    addToMap(afterMap, key, f.severity, f.aggregate?.total ?? 1);
   }
+
+  const hasExistingPcb =
+    beforeScan.snapshot.pcbDrcState !== 'empty' &&
+    beforeScan.snapshot.pcbDrcState !== 'notChecked';
+  const addedPassiveOps = plan.operations.filter(
+    (op) => op.kind === 'attach_pin_passive' || op.kind === 'add_i2c_pullup',
+  );
+  const pcbSyncRequired = hasExistingPcb && addedPassiveOps.length > 0;
+
+  // Count how many PCB DRC items in afterScan are expected schematic-vs-PCB netlist sync mismatches
+  const isPcbNetlistSyncItem = (item: { ruleName?: string; errorType?: string; explanation?: string }) =>
+    /netlist|inconsist|网表|未导入|sync/i.test(
+      `${item.ruleName ?? ''} ${item.errorType ?? ''} ${item.explanation ?? ''}`,
+    );
+  const beforeSyncPcbCount = beforeScan.snapshot.pcbDrcItems.filter(isPcbNetlistSyncItem).length;
+  const afterSyncPcbCount = afterScan.snapshot.pcbDrcItems.filter(isPcbNetlistSyncItem).length;
+  const expectedPcbSyncDelta = pcbSyncRequired ? Math.max(0, afterSyncPcbCount - beforeSyncPcbCount) : 0;
 
   const resolved: string[] = [];
   const improvements: string[] = [];
@@ -167,20 +213,40 @@ export async function executeVerify(options: ExecuteVerifyOptions): Promise<Veri
       resolved.push(fp);
       continue;
     }
-    if (afterEntry.total > beforeEntry.total) {
+    const isPcbViolationFp = fp.startsWith('DFM-PCB-DRC-VIOLATION|');
+    const effectiveAfterTotal =
+      isPcbViolationFp && expectedPcbSyncDelta > 0
+        ? Math.max(beforeEntry.total, afterEntry.total - expectedPcbSyncDelta)
+        : afterEntry.total;
+    if (effectiveAfterTotal > beforeEntry.total) {
       regressions.push(`${fp} (total ${beforeEntry.total} -> ${afterEntry.total})`);
     } else if (afterEntry.total < beforeEntry.total) {
       improvements.push(`${fp} (total ${beforeEntry.total} -> ${afterEntry.total})`);
+    } else if (isPcbViolationFp && afterEntry.total > beforeEntry.total && expectedPcbSyncDelta > 0) {
+      limitations.push(
+        `PCB DRC increased by ${afterEntry.total - beforeEntry.total} expected schematic-to-PCB netlist sync item(s) because existing PCB was intentionally left untouched.`,
+      );
     }
     if (SEVERITY_RANK[afterEntry.maxSeverity] > SEVERITY_RANK[beforeEntry.maxSeverity]) {
       regressions.push(`${fp} (${beforeEntry.maxSeverity} -> ${afterEntry.maxSeverity})`);
     }
-    if (afterEntry.count > beforeEntry.count && afterEntry.total === beforeEntry.total) {
+    if (afterEntry.count > beforeEntry.count && effectiveAfterTotal === beforeEntry.total) {
       regressions.push(`${fp} (count ${beforeEntry.count} -> ${afterEntry.count})`);
     }
   }
   for (const fp of afterMap.keys()) {
     if (!beforeMap.has(fp)) {
+      if (
+        fp.startsWith('DFM-PCB-DRC-VIOLATION|') &&
+        pcbSyncRequired &&
+        afterScan.snapshot.pcbDrcItems.length > 0 &&
+        afterScan.snapshot.pcbDrcItems.every(isPcbNetlistSyncItem)
+      ) {
+        limitations.push(
+          `PCB DRC reported ${afterScan.snapshot.pcbDrcItems.length} expected schematic-to-PCB netlist sync item(s) because existing PCB was intentionally left untouched.`,
+        );
+        continue;
+      }
       newFindings.push(fp);
     }
   }
@@ -201,29 +267,164 @@ export async function executeVerify(options: ExecuteVerifyOptions): Promise<Veri
   const afterByDes = new Map(
     afterScan.snapshot.components.map((c) => [c.designator.trim().toUpperCase(), c]),
   );
+
+  // Resolve a pre-existing component in afterScan safely even when EasyEDA Pro shifts transient ggeN IDs
+  const resolveAfterComponent = (componentId: string, designator?: string, expectedPartNumber?: string): ProjectComponent | undefined => {
+    const byDes = designator ? afterByDes.get(designator.trim().toUpperCase()) : undefined;
+    if (byDes && (!expectedPartNumber || byDes.partNumber === expectedPartNumber)) return byDes;
+    const byId = afterById.get(componentId);
+    if (byId && (!expectedPartNumber || byId.partNumber === expectedPartNumber)) return byId;
+    if (isTransientGgeId(componentId)) return undefined;
+    return byDes ?? byId;
+  };
+
+  // Verify each approved operation took effect in the independent re-scan
+  const allowedTargetPinKeys = new Set<string>(); // "uid|DES::pinNum"
+  const allowedNewDesignators = new Set<string>();
+  const renamedDesignators = new Set<string>();
+  const addedPassiveDesignators: string[] = [];
+
   for (const op of plan.operations) {
-    const compById = afterById.get(op.componentId);
-    const matchedById = compById && compById.designator.trim().toUpperCase() === op.after.toUpperCase();
-    // P3-87: When falling back to matchedByUniqueAfter, also verify partNumber matches the original component
-    const afterCompByDes = afterByDes.get(op.after.toUpperCase());
-    const beforeComp = beforeCompById.get(op.componentId);
-    const partMatches = !beforeComp || !afterCompByDes || afterCompByDes.partNumber === beforeComp.partNumber;
-    const matchedByUniqueAfter =
-      !compById &&
-      Boolean(afterCompByDes) &&
-      partMatches &&
-      !(afterScan.snapshot.unannotatedFromSource ?? []).some((u) => u.includes(op.expectedBefore));
-    if (!matchedById && !matchedByUniqueAfter) {
-      regressions.push(`OPERATION_NOT_REFLECTED:${op.componentId}:${op.after}`);
+    if (op.kind === 'assign_designator') {
+      renamedDesignators.add(op.after.trim().toUpperCase());
+      const compById = afterById.get(op.componentId);
+      const matchedById = compById && compById.designator.trim().toUpperCase() === op.after.toUpperCase();
+      // P3-87: When falling back to matchedByUniqueAfter, also verify partNumber matches the original component
+      const afterCompByDes = afterByDes.get(op.after.toUpperCase());
+      const beforeComp = beforeCompById.get(op.componentId);
+      const partMatches = !beforeComp || !afterCompByDes || afterCompByDes.partNumber === beforeComp.partNumber;
+      const matchedByUniqueAfter =
+        Boolean(afterCompByDes) &&
+        partMatches &&
+        !(afterScan.snapshot.unannotatedFromSource ?? []).some((u) => u.includes(op.expectedBefore));
+      if (!matchedById && !matchedByUniqueAfter) {
+        regressions.push(`OPERATION_NOT_REFLECTED:${op.componentId}:${op.after}`);
+      }
+      continue;
+    }
+
+    if (op.kind === 'ground_exposed_pad') {
+      allowedTargetPinKeys.add(`${op.componentId}::${op.pinNumber}`);
+      allowedTargetPinKeys.add(`${op.designator.trim().toUpperCase()}::${op.pinNumber}`);
+      const beforeComp = beforeCompById.get(op.componentId);
+      const targetComp = resolveAfterComponent(op.componentId, op.designator, beforeComp?.partNumber);
+      const pin = targetComp?.pins.find(
+        (p) => p.number === op.pinNumber || p.name.toUpperCase() === op.pinName.toUpperCase(),
+      );
+      if (!pin || !pin.net || !isGroundNet(pin.net)) {
+        regressions.push(`OPERATION_NOT_REFLECTED:${op.id}:${op.designator}.${op.pinName}->GND`);
+      }
+      continue;
+    }
+
+    if (op.kind === 'attach_pin_passive') {
+      allowedTargetPinKeys.add(`${op.componentId}::${op.pinNumber}`);
+      allowedTargetPinKeys.add(`${op.designator.trim().toUpperCase()}::${op.pinNumber}`);
+      allowedNewDesignators.add(op.newDesignator.trim().toUpperCase());
+      addedPassiveDesignators.push(op.newDesignator);
+
+      const beforeComp = beforeCompById.get(op.componentId);
+      const targetComp = resolveAfterComponent(op.componentId, op.designator, beforeComp?.partNumber);
+      const targetPin = targetComp?.pins.find(
+        (p) => p.number === op.pinNumber || p.name.toUpperCase() === op.pinName.toUpperCase(),
+      );
+      const newComp = afterByDes.get(op.newDesignator.trim().toUpperCase());
+      const pinNet = targetPin?.net?.trim() || '';
+      const railMatch = (net: string) =>
+        isGroundNet(op.targetRailNet) ? isGroundNet(net) : net.trim().toUpperCase() === op.targetRailNet.trim().toUpperCase();
+      const newCompConnected =
+        Boolean(newComp) &&
+        Boolean(pinNet) &&
+        newComp!.pins.some((p) => p.net.trim() === pinNet) &&
+        newComp!.pins.some((p) => railMatch(p.net));
+      if (!targetPin || !pinNet || !newCompConnected) {
+        regressions.push(
+          `OPERATION_NOT_REFLECTED:${op.id}:${op.designator}.${op.pinName}->${op.newDesignator}->${op.targetRailNet}`,
+        );
+      }
+      continue;
+    }
+
+    if (op.kind === 'add_i2c_pullup') {
+      allowedNewDesignators.add(op.newDesignator.trim().toUpperCase());
+      addedPassiveDesignators.push(op.newDesignator);
+      const newComp = afterByDes.get(op.newDesignator.trim().toUpperCase());
+      const newCompConnected =
+        Boolean(newComp) &&
+        newComp!.pins.some((p) => p.net.trim() === op.targetNet) &&
+        newComp!.pins.some((p) => p.net.trim().toUpperCase() === op.pullupRailNet.trim().toUpperCase());
+      if (!newCompConnected) {
+        regressions.push(
+          `OPERATION_NOT_REFLECTED:${op.id}:${op.targetNet}->${op.newDesignator}->${op.pullupRailNet}`,
+        );
+      }
     }
   }
 
-  // Verify component/pin/net topology invariance
-  const beforeTopo = topologySignature(beforeScan.snapshot);
-  const afterTopo = topologySignature(afterScan.snapshot);
-  if (beforeTopo.length !== afterTopo.length || beforeTopo.some((v, i) => v !== afterTopo[i])) {
-    regressions.push('TOPOLOGY_CHANGED_UNEXPECTEDLY');
+  // Verify topology preservation:
+  // - Pure designator plans enforce 100% byte-for-byte topology invariance.
+  // - Additive Tier-1 schematic plans enforce allowlisted topology diff:
+  //   all pre-existing components & non-target pins stay identical, and ONLY approved new passives may appear.
+  if (!additive) {
+    const beforeTopo = topologySignature(beforeScan.snapshot);
+    const afterTopo = topologySignature(afterScan.snapshot);
+    if (beforeTopo.length !== afterTopo.length || beforeTopo.some((v, i) => v !== afterTopo[i])) {
+      regressions.push('TOPOLOGY_CHANGED_UNEXPECTEDLY');
+    }
+  } else {
+    const beforeDesMap = new Map(
+      beforeScan.snapshot.components.map((c) => [c.designator.trim().toUpperCase(), c]),
+    );
+    const matchedAfterIds = new Set<string>();
+    const isAllowedPin = (c: ProjectComponent, pinNum: string) =>
+      allowedTargetPinKeys.has(`${c.uniqueId}::${pinNum}`) ||
+      allowedTargetPinKeys.has(`${c.designator.trim().toUpperCase()}::${pinNum}`);
+
+    for (const bc of beforeScan.snapshot.components) {
+      const bcDes = bc.designator.trim().toUpperCase();
+      const renamedDes = designatorRenameMap.get(bcDes) ?? bcDes;
+      const ac =
+        resolveAfterComponent(bc.uniqueId, renamedDes, bc.partNumber) ??
+        afterScan.snapshot.components.find(
+          (cand) =>
+            !matchedAfterIds.has(cand.uniqueId) &&
+            renamedDesignators.has(cand.designator.trim().toUpperCase()) &&
+            cand.partNumber === bc.partNumber,
+        );
+      if (!ac) {
+        regressions.push(`PREEXISTING_COMPONENT_MISSING:${bc.designator}(${bc.uniqueId})`);
+        continue;
+      }
+      matchedAfterIds.add(ac.uniqueId);
+      if (ac.partNumber !== bc.partNumber || (ac.footprint || '') !== (bc.footprint || '')) {
+        regressions.push(`PREEXISTING_COMPONENT_MUTATED:${bc.designator}`);
+      }
+      const afterPinMap = new Map(ac.pins.map((p) => [`${p.number}:${p.name}`, p.net || '']));
+      for (const bp of bc.pins) {
+        if (isAllowedPin(bc, bp.number)) continue;
+        const afterNet = afterPinMap.get(`${bp.number}:${bp.name}`);
+        if (afterNet !== (bp.net || '')) {
+          regressions.push(
+            `UNAPPROVED_PIN_NET_CHANGE:${bc.designator}.${bp.name}(#${bp.number}):${bp.net || 'OPEN'}->${afterNet ?? 'MISSING'}`,
+          );
+        }
+      }
+    }
+
+    for (const ac of afterScan.snapshot.components) {
+      const acDes = ac.designator.trim().toUpperCase();
+      if (matchedAfterIds.has(ac.uniqueId) || beforeDesMap.has(acDes) || renamedDesignators.has(acDes)) {
+        continue;
+      }
+      if (!allowedNewDesignators.has(acDes)) {
+        regressions.push(`UNEXPECTED_NEW_COMPONENT:${ac.designator}(${ac.partNumber})`);
+      }
+    }
   }
+
+  const pcbSyncNote = pcbSyncRequired
+    ? `原理图已安全新增 ${addedPassiveDesignators.length} 颗器件（${addedPassiveDesignators.join(', ')}），既有 PCB 未被改动；导入嘉立创 EDA 后请点击「设计 → 更新/转换原理图到 PCB」完成新器件布局布线。`
+    : undefined;
 
   const passed = sourceCheck.unchanged && newFindings.length === 0 && regressions.length === 0;
 
@@ -237,5 +438,6 @@ export async function executeVerify(options: ExecuteVerifyOptions): Promise<Veri
     newFindings,
     regressions,
     limitations,
+    ...(pcbSyncRequired ? { pcbSyncRequired, pcbSyncNote } : {}),
   };
 }

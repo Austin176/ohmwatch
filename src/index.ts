@@ -22,6 +22,13 @@ import {
 import { executePlanFix } from './application/planFix.ts';
 import { executeApplyFix, executeCleanupOrphanedRuns } from './application/applyFix.ts';
 import {
+  ALL_FIX_OPERATION_KINDS,
+  formatOperationSummary,
+  isFixOperationKind,
+  type FixOperationKind,
+} from './fixer/operations.ts';
+import { isSupportedPassivePackage, type PassivePackage } from './fixer/passiveCatalog.ts';
+import {
   assertValidPlanIntegrity,
   executeInteractiveDatasheetApproval,
   recordHumanApproval,
@@ -321,28 +328,70 @@ async function cmdFix(args: string[]): Promise<void> {
 }
 
 async function cmdPlan(args: string[]): Promise<void> {
+  assertKnownFlags(args, ['--project', '--scan', '--kinds', '--exclude', '--pkg'], ['--json']);
   const projectPath = getArgValue(args, '--project');
   const scanId = getArgValue(args, '--scan');
+  const kindsRaw = getArgValue(args, '--kinds');
+  const excludeRaw = getArgValue(args, '--exclude');
+  const pkgRaw = getArgValue(args, '--pkg');
   const asJson = args.includes('--json');
   if (!projectPath && !scanId) {
     throw new Error('请通过 --project <dir_or_eprj3> 或 --scan <SCAN_ID> 生成修复计划。');
   }
+
+  let allowedKinds: FixOperationKind[] | undefined;
+  if (kindsRaw) {
+    const parsed = kindsRaw.split(',').map((s) => s.trim()).filter(Boolean);
+    for (const k of parsed) {
+      if (!isFixOperationKind(k)) {
+        throw new Error(
+          `参数错误：未知 --kinds 值 "${k}"。合法值：${ALL_FIX_OPERATION_KINDS.join(', ')}`,
+        );
+      }
+    }
+    allowedKinds = parsed as FixOperationKind[];
+  }
+
+  const excludeOperationIds = excludeRaw
+    ? excludeRaw.split(',').map((s) => s.trim()).filter(Boolean)
+    : undefined;
+
+  let preferredPackage: PassivePackage | undefined;
+  if (pkgRaw) {
+    if (!isSupportedPassivePackage(pkgRaw.trim())) {
+      throw new Error(`参数错误：--pkg 仅支持 0402 / 0603 / 0805（收到 "${pkgRaw}"）。`);
+    }
+    preferredPackage = pkgRaw.trim() as PassivePackage;
+  }
+
   const trustedProjectPath = projectPath ? resolveTrustedProjectPath(projectPath.trim()).realPath : undefined;
   const store = new WorkflowStore(undefined, trustedProjectPath ? { projectPath: trustedProjectPath } : undefined);
-  const plan = await executePlanFix({ projectPath: trustedProjectPath ?? projectPath, scanId, store });
+  const plan = await executePlanFix({
+    projectPath: trustedProjectPath ?? projectPath,
+    scanId,
+    store,
+    allowedKinds,
+    excludeOperationIds,
+    preferredPackage,
+  });
   if (asJson) {
     console.log(JSON.stringify(plan, null, 2));
     return;
   }
-  console.log(`[OhmWatch] Plan Created: ${plan.planId}`);
+  console.log(`[OhmWatch] Plan Created: ${plan.planId} (policy=${plan.policyVersion})`);
   console.log(`[OhmWatch] Project: ${plan.projectId} | Source SHA-256: ${plan.sourceHash.slice(0, 16)}...`);
+  if (plan.packageInfo) {
+    console.log(
+      `[OhmWatch] Passive Package: ${plan.packageInfo.package} (source=${plan.packageInfo.source}, 0402=${plan.packageInfo.counts['0402']}, 0603=${plan.packageInfo.counts['0603']}, 0805=${plan.packageInfo.counts['0805']})`,
+    );
+  }
   console.log(`[OhmWatch] Plan Hash: ${plan.planHash.slice(0, 16)}... | Expires: ${plan.expiresAt}`);
-  console.log(`[OhmWatch] Safe Operations (${plan.operations.length}, assign_designator only):`);
+  console.log(`[OhmWatch] Safe Operations (${plan.operations.length}):`);
   for (const op of plan.operations) {
-    console.log(`  - ${op.id}: ${op.componentId} (${op.expectedBefore} -> ${op.after})`);
+    console.log(`  - ${formatOperationSummary(op)}`);
   }
   if (plan.operations.length === 0) {
-    console.log('  (NO_SAFE_OPERATION: 无可安全自动执行的位号分配项)');
+    console.log('  (NO_SAFE_OPERATION: 无可安全自动执行的一档修复项)');
   }
   console.log(`[OhmWatch] Manual Suggestions (${plan.manualSuggestions.length}):`);
   for (const s of plan.manualSuggestions) {
@@ -378,7 +427,7 @@ async function cmdApprove(args: string[]): Promise<void> {
   console.log(`Output Mode : 唯一隔离副本 (.ohmwatch-tmp/ohmwatch-fix-*)，绝不修改原工程`);
   console.log(`Operations  : ${plan.operations.length}`);
   for (const op of plan.operations) {
-    console.log(`  + [${op.kind}] ${op.componentId}: ${op.expectedBefore} -> ${op.after}`);
+    console.log(`  + ${formatOperationSummary(op)}`);
   }
 
   const confirmPhrase = `APPROVE ${plan.planId.slice(0, 8)}`;
@@ -410,13 +459,16 @@ async function cmdApprove(args: string[]): Promise<void> {
 }
 
 async function cmdApply(args: string[]): Promise<void> {
+  assertKnownFlags(args, ['--plan'], ['--json', '--export-epro2', '--export-png']);
   const planId = getArgValue(args, '--plan');
   const asJson = args.includes('--json');
+  const exportEpro2 = args.includes('--export-epro2');
+  const exportPng = args.includes('--export-png');
   if (!planId) {
     throw new Error('请通过 --plan <PLAN_ID> 指定已批准的计划。');
   }
   const store = new WorkflowStore();
-  const run = await executeApplyFix({ planId, store });
+  const run = await executeApplyFix({ planId, store, exportEpro2, exportPng });
   if (asJson) {
     console.log(JSON.stringify(run, null, 2));
     return;
@@ -425,10 +477,19 @@ async function cmdApply(args: string[]): Promise<void> {
   if (run.publishedOutputDir) {
     console.log(`[OhmWatch] Verified Isolated Output: ${run.publishedOutputDir}`);
   }
+  if (run.exportedEpro2Path) {
+    console.log(`[OhmWatch] Exported .epro2 Archive : ${run.exportedEpro2Path}`);
+  }
+  if (run.exportedPngPaths && run.exportedPngPaths.length > 0) {
+    console.log(`[OhmWatch] Exported Schematic PNGs : ${run.exportedPngPaths.join(', ')}`);
+  }
   if (run.verifyResult) {
     console.log(
       `[OhmWatch] Verify: status=${run.verifyResult.status} | sourceUnchanged=${run.verifyResult.sourceUnchanged} | resolved=${run.verifyResult.resolved.length} | new=${run.verifyResult.newFindings.length} | regressions=${run.verifyResult.regressions.length}`,
     );
+    if (run.verifyResult.pcbSyncNote) {
+      console.log(`[OhmWatch] PCB Sync Notice: ${run.verifyResult.pcbSyncNote}`);
+    }
   }
   if (run.state !== 'SUCCEEDED') {
     process.exitCode = 1;
