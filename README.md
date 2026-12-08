@@ -9,12 +9,12 @@
 </p>
 
 <p align="center">
-  <a href="#核心亮点6-块第三方开源真板-100-精确率与-100-缺陷召回"><b>核心亮点</b></a> ·
-  <a href="#它能做什么"><b>能力矩阵</b></a> ·
-  <a href="#效果展示"><b>实战效果展示</b></a> ·
+  <a href="#有了嘉立创自带-ercdrc为什么还需要-ohmwatch"><b>比原生 DRC 强在哪</b></a> ·
+  <a href="#核心亮点6-块第三方开源真板-100-精确率与-100-缺陷召回"><b>6 板外部盲测</b></a> ·
+  <a href="#关于自动修复受控审批--隔离副本闭环"><b>自动修复机制</b></a> ·
+  <a href="#效果展示"><b>STM32 前后对比</b></a> ·
   <a href="#安装与开始使用"><b>快速开始</b></a> ·
-  <a href="benchmarks/external/P2_EXTERNAL_BENCHMARK_SUMMARY.md"><b>6 板外部盲测</b></a> ·
-  <a href="benchmarks/external/P1_EXTERNAL_EVALUATION_REPORT.md"><b>裸 LLM 实证报告</b></a> ·
+  <a href="benchmarks/external/P1_EXTERNAL_EVALUATION_REPORT.md"><b>裸 LLM 实证</b></a> ·
   <a href="SKILL.md"><b>Agent Skill</b></a> ·
   <a href="CHANGELOG.md"><b>更新日志</b></a>
 </p>
@@ -22,6 +22,24 @@
 ![OhmWatch 确定性硬件审查流程与外部真板实测战绩](docs/assets/ohmwatch-workflow.svg)
 
 `OhmWatch` 是面向 **嘉立创 EDA 专业版（`lceda-pro` V4.1.70+）**、**`.eprj3` 工程目录** 及 **`.epro` / `.epro2` 单文件工程归档** 的硬件电气安全、跨芯片规格书约束与 DFM 联合审查引擎。你只需要把工程交给 OhmWatch（CLI / Agent Skill / 标准 stdio MCP），它会在隔离副本中通过官方 `lceda-pro` CLI 提取真实网表、器件属性与原生 DRC，**对源工程保持字节级只读（SHA-256 零改动）**，只输出经确定性规则与芯片数据手册证据锚定的真实电路隐患。
+
+## 有了嘉立创自带 ERC/DRC，为什么还需要 OhmWatch？
+
+一句话总结：**嘉立创原生 ERC/DRC 查的是“画得合不合几何与连通语法”（线断没断、间距够不够）；OhmWatch 查的是“连上了但上电会烧板、会跑飞、会不稳定的电路逻辑与芯片手册硬约束”。**
+
+在实际打样中，大量返工恰恰出在 **原生原理图 ERC 显示 `PASS`** 的板子上：
+
+| 真实硬件隐患（全部来自已验证真板） | 嘉立创原生 ERC / DRC | **OhmWatch** |
+|---|:---:|---|
+| **5V CH340 与 3.3V STM32 串口直连**（跨电压域击穿 IO） | `PASS`（不管电压域） | **`[CRITICAL]` 精确拦下**，标出涉事网络与压差 |
+| **Buck 续流二极管正负极反接**（飞控板 `TPS5450 D2: A→PH, K→GND`） | `PASS`（连通即合法） | **`[CRITICAL]` 精确拦下**，避免上电直通烧芯片 |
+| **芯片内部稳压脚违规给外部芯片供电**（`BQ25622.REGN → XC6206`） | `PASS`（不知芯片手册） | **`[HIGH]` 跨规格书规则命中**，覆盖 5 大 IC 家族 |
+| **DAC 模拟输出外挂过大电容 / 内核 `VDD` 误用高 ESR 钽电容** | `PASS` | **`[HIGH]` 命中**（`1nF > 100pF`、`C16` 钽电容风险） |
+| **LDO 输入电容不足 / 压差热耗散超限 / 电容耐压降额不足** | `PASS` | **`[HIGH]` 命中**，附芯片手册章节与立创 Datasheet 链接 |
+| **LED 缺限流电阻 / I2C 缺上拉 / `BOOT0`、`V3`、`ILIM` 悬空** | `PASS` | **`[HIGH/MED]` 全检出**，并给出计算公式与推荐值 |
+| **SMT 贴片降本 & 无头自动化接入 Agent/CI** | 需手工核对 BOM / 桌面点击 | **自动标出可替换基础库的扩展库阻容** + CLI / MCP 零改动盲审 |
+
+> OhmWatch 不是替代原生 DRC，而是在**聚合嘉立创原生 ERC / PCB DRC** 的基础上，把硬件老工程师「核对芯片手册 + 查电源拓扑 + 控贴片成本」的审图经验固化成确定性规则。
 
 ## 核心亮点：6 块第三方开源真板 `100%` 精确率与 `100%` 缺陷召回
 
@@ -48,6 +66,17 @@
    精准抓出留在 BOM 中却全引脚未连线的器件（`U4`/`U5`/`SPK1`），同时在 2 块设计完好的 Clean 开源板上保持 **0 误报**。
 
 完整 6 板逐条证据表与人工核验明细见 [P2 外部 6 板实测汇总](benchmarks/external/P2_EXTERNAL_BENCHMARK_SUMMARY.md)，裸大模型实证对比见 [P1 外部 LLM 实证报告](benchmarks/external/P1_EXTERNAL_EVALUATION_REPORT.md)。
+
+## 关于自动修复：受控审批 + 隔离副本闭环
+
+OhmWatch **内置受控自动修复能力**，但刻意不走“一键静默改板”的危险路线：
+
+- **已跑通真机闭环的受控自动修复（`plan → approve → apply → verify`）**：
+  - 当前对唯一可证明 100% 无电路副作用的**多页原理图未编号位号分配（`assign_designator`）**开放自动执行；
+  - 执行前生成哈希冻结的 `FixPlan`，必须由工程师在**独立真实终端交互确认**（带原子锁，禁止 `-y` 或 MCP 绕过），仅在**隔离副本**中写入并自动执行**独立二次无头复扫**，源工程 SHA-256 始终零改动。
+- **为什么对电气/协议/PCB 问题坚持“只给可执行整改清单、不盲目自动改图”？**
+  - 嘉立创扩展 API **不提供编程式 Undo**，自动破线插电阻、强改电源域或推挤高速/阻抗走线，一旦误判就会静默破坏原本的电路意图（OhmWatch 早期 v0.5 曾实现过 LED 限流电阻、I2C 上拉、EP 接地与 PCB 走线推挤自动修复，在 v0.6.1 安全审计后主动收口为隔离审批架构）；
+  - 对所有电气、手册与 PCB 违规，OhmWatch 输出**精确到位号、引脚、网络、芯片手册章节、计算公式与立创基础库参考料号**的结构化建议，既可由工程师对照秒改，也可交由支持人工复核的绘图 Agent 执行。
 
 ## 它能做什么
 
