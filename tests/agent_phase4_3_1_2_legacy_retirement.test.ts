@@ -304,10 +304,10 @@ test('P4312-06: bench CLI fails closed with LEGACY_LLM_PATH_DISABLED', () => {
 });
 
 // ============================================================================
-// P4312-07: Arbitrary non-builtin HTTPS domains rejected in BOTH validators
+// P4312-07: Arbitrary unconfigured non-builtin HTTPS domains rejected in BOTH validators
 // ============================================================================
 
-test('P4312-07: arbitrary custom HTTPS domains are rejected by both validateProviderEndpoint and validateStrictLlmEndpoint', () => {
+test('P4312-07: arbitrary unconfigured custom HTTPS domains are rejected by both validateProviderEndpoint and validateStrictLlmEndpoint', () => {
   const arbitraryDomains = [
     'https://evil.example.com/v1',
     'https://attacker-proxy.org/v1',
@@ -323,13 +323,18 @@ test('P4312-07: arbitrary custom HTTPS domains are rejected by both validateProv
       `validateProviderEndpoint must reject arbitrary domain: ${url}`,
     );
     assert.throws(
+      () => validateStrictLlmEndpoint(url),
+      /CUSTOM_ENDPOINT_DISABLED/,
+      `validateStrictLlmEndpoint must reject unconfigured custom domain: ${url}`,
+    );
+    assert.throws(
       () =>
         validateStrictLlmEndpoint(url, {
           allowCustomEndpoint: true,
-          trustedCustomHosts: [new URL(url).hostname],
+          trustedCustomHosts: ['some-other-host.example.com'],
         }),
       /CUSTOM_ENDPOINT_DISABLED/,
-      `validateStrictLlmEndpoint must reject arbitrary domain: ${url}`,
+      `validateStrictLlmEndpoint must reject mismatched trustedCustomHosts for: ${url}`,
     );
   }
 

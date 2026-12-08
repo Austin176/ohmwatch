@@ -531,3 +531,4 @@ export * from './providers/openaiCompatibleProvider.ts';
 export * from './providerFactory.ts';
 export * from './providerAudit.ts';
 export * from './controlledGateway.ts';
+export * from './controlledSemanticReview.ts';

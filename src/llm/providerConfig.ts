@@ -1,3 +1,4 @@
+import { lookup as dnsLookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { LlmGatewayError } from './providerErrors.ts';
 
@@ -57,6 +58,11 @@ export const HARD_MAX_LLM_RETRIES = 2;
 export const LLM_API_PROTOCOL_VERSION = 'openai-chat-completions-v1' as const;
 
 const SAFE_MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
+const SAFE_TRUSTED_HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
+export type DnsLookupFn = (
+  hostname: string,
+) => Promise<ReadonlyArray<{ readonly address: string; readonly family?: number }>>;
 
 const TRUSTED_BUILTIN_OPENAI_COMPAT_HOSTS: ReadonlySet<string> = new Set(
   Object.values(OPENAI_COMPATIBLE_VENDOR_PRESETS)
@@ -144,6 +150,132 @@ const BLOCKED_HOSTNAMES: ReadonlySet<string> = new Set([
   'instance-data',
 ]);
 
+function isBlockedHostname(bareHost: string): boolean {
+  return (
+    BLOCKED_HOSTNAMES.has(bareHost) ||
+    bareHost.endsWith('.localhost') ||
+    bareHost.endsWith('.local') ||
+    bareHost.endsWith('.internal')
+  );
+}
+
+/**
+ * Parses comma-separated trusted custom hostnames from operator runtime env (`OHMWATCH_LLM_TRUSTED_HOSTS`).
+ * Strictly accepts exact public FQDN hostnames only (rejects wildcards, schemes, paths, ports, IP literals, and internal hosts).
+ */
+export function parseTrustedCustomHosts(raw?: string): string[] {
+  if (!raw || !raw.trim()) return [];
+  const hosts: string[] = [];
+  const seen = new Set<string>();
+  for (const part of raw.split(',')) {
+    const h = part.trim().toLowerCase();
+    if (!h) continue;
+    if (
+      h.includes('*') ||
+      h.includes('/') ||
+      h.includes(':') ||
+      h.includes('@') ||
+      /\s/.test(h) ||
+      isIP(h) !== 0 ||
+      looksLikeObfuscatedIp(h) ||
+      isBlockedHostname(h) ||
+      !SAFE_TRUSTED_HOST_RE.test(h)
+    ) {
+      throw new LlmGatewayError(
+        'LLM_CONFIG_INVALID',
+        `Security error [INVALID_TRUSTED_HOST]: "${part.trim()}" is not a valid exact public FQDN for OHMWATCH_LLM_TRUSTED_HOSTS.`,
+        { retryable: false },
+      );
+    }
+    if (!seen.has(h)) {
+      seen.add(h);
+      hosts.push(h);
+    }
+  }
+  return hosts;
+}
+
+/**
+ * Pre-flight DNS SSRF guard: resolves the endpoint hostname and rejects any private,
+ * loopback, CGNAT, link-local, ULA, multicast, or cloud-metadata IPv4/IPv6 address.
+ */
+export async function assertResolvedEndpointNotPrivate(
+  parsedUrl: URL,
+  lookupFn?: DnsLookupFn,
+): Promise<void> {
+  const bareHost = parsedUrl.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (!bareHost || isBlockedHostname(bareHost) || looksLikeObfuscatedIp(bareHost)) {
+    throw new LlmGatewayError(
+      'LLM_CONFIG_INVALID',
+      `Security error [SSRF_HOST_BLOCKED]: endpoint host "${bareHost}" is prohibited.`,
+      { retryable: false },
+    );
+  }
+  const literalVer = isIP(bareHost);
+  if (literalVer === 4 && isBlockedIpv4(bareHost)) {
+    throw new LlmGatewayError(
+      'LLM_CONFIG_INVALID',
+      `Security error [SSRF_PRIVATE_IP_BLOCKED]: private/loopback/metadata IPv4 "${bareHost}" is prohibited.`,
+      { retryable: false },
+    );
+  }
+  if (literalVer === 6 && isBlockedIpv6(bareHost)) {
+    throw new LlmGatewayError(
+      'LLM_CONFIG_INVALID',
+      `Security error [SSRF_PRIVATE_IP_BLOCKED]: private/loopback/link-local IPv6 "${bareHost}" is prohibited.`,
+      { retryable: false },
+    );
+  }
+  if (literalVer !== 0) return;
+
+  let records: ReadonlyArray<{ readonly address: string; readonly family?: number }>;
+  try {
+    records = lookupFn
+      ? await lookupFn(bareHost)
+      : await dnsLookup(bareHost, { all: true, verbatim: true });
+  } catch (err) {
+    throw new LlmGatewayError(
+      'LLM_PROVIDER_UNAVAILABLE',
+      `DNS lookup failed for provider host "${bareHost}": ${err instanceof Error ? err.message : String(err)}`,
+      { retryable: true },
+    );
+  }
+
+  if (!Array.isArray(records) || records.length === 0) {
+    throw new LlmGatewayError(
+      'LLM_PROVIDER_UNAVAILABLE',
+      `DNS lookup returned zero addresses for provider host "${bareHost}".`,
+      { retryable: true },
+    );
+  }
+
+  for (const rec of records) {
+    const addr = String(rec?.address ?? '').trim().toLowerCase();
+    const ver = isIP(addr);
+    if (ver === 4 && isBlockedIpv4(addr)) {
+      throw new LlmGatewayError(
+        'LLM_CONFIG_INVALID',
+        `Security error [SSRF_DNS_PRIVATE_IP_BLOCKED]: host "${bareHost}" resolved to prohibited IPv4 address "${addr}".`,
+        { retryable: false },
+      );
+    }
+    if (ver === 6 && isBlockedIpv6(addr)) {
+      throw new LlmGatewayError(
+        'LLM_CONFIG_INVALID',
+        `Security error [SSRF_DNS_PRIVATE_IP_BLOCKED]: host "${bareHost}" resolved to prohibited IPv6 address "${addr}".`,
+        { retryable: false },
+      );
+    }
+    if (ver === 0) {
+      throw new LlmGatewayError(
+        'LLM_CONFIG_INVALID',
+        `Security error [SSRF_DNS_PRIVATE_IP_BLOCKED]: host "${bareHost}" resolved to invalid IP address "${addr}".`,
+        { retryable: false },
+      );
+    }
+  }
+}
+
 /**
  * Strictly validates an LLM provider API endpoint against:
  * - Non-HTTPS schemes (plaintext HTTP rejected by default)
@@ -204,12 +336,7 @@ export function validateStrictLlmEndpoint(
     });
   }
 
-  if (
-    BLOCKED_HOSTNAMES.has(bareHost) ||
-    bareHost.endsWith('.localhost') ||
-    bareHost.endsWith('.local') ||
-    bareHost.endsWith('.internal')
-  ) {
+  if (isBlockedHostname(bareHost)) {
     throw new LlmGatewayError(
       'LLM_CONFIG_INVALID',
       `Security error [SSRF_HOST_BLOCKED]: endpoint host "${bareHost}" is prohibited.`,
@@ -243,11 +370,28 @@ export function validateStrictLlmEndpoint(
 
   const isBuiltinHost = TRUSTED_BUILTIN_OPENAI_COMPAT_HOSTS.has(bareHost);
   if (!isBuiltinHost) {
-    throw new LlmGatewayError(
-      'LLM_CONFIG_INVALID',
-      `Security error [CUSTOM_ENDPOINT_DISABLED]: custom LLM endpoint host "${bareHost}" is disabled to prevent DNS Rebinding SSRF TOCTOU; only built-in official HTTPS provider hosts are permitted.`,
-      { retryable: false },
-    );
+    let explicitlyTrusted = false;
+    if (
+      options?.allowCustomEndpoint === true &&
+      Array.isArray(options.trustedCustomHosts) &&
+      options.trustedCustomHosts.length > 0 &&
+      ipVer === 0 &&
+      SAFE_TRUSTED_HOST_RE.test(bareHost)
+    ) {
+      const normalizedTrusted = new Set(
+        options.trustedCustomHosts
+          .map((h) => (typeof h === 'string' ? h.trim().toLowerCase() : ''))
+          .filter((h) => Boolean(h) && !h.includes('*') && SAFE_TRUSTED_HOST_RE.test(h) && !isBlockedHostname(h)),
+      );
+      explicitlyTrusted = normalizedTrusted.has(bareHost);
+    }
+    if (!explicitlyTrusted) {
+      throw new LlmGatewayError(
+        'LLM_CONFIG_INVALID',
+        `Security error [CUSTOM_ENDPOINT_DISABLED]: custom LLM endpoint host "${bareHost}" is not in built-in official HTTPS hosts or explicit operator OHMWATCH_LLM_TRUSTED_HOSTS allowlist.`,
+        { retryable: false },
+      );
+    }
   }
 
   return parsed;
@@ -354,22 +498,39 @@ export function resolveLlmConfigFromEnv(
   }
 
   const customEndpoint = (env.OHMWATCH_LLM_ENDPOINT ?? '').trim();
-  if (customEndpoint || env.OHMWATCH_LLM_ALLOW_CUSTOM_ENDPOINT === 'true') {
-    // Reject custom endpoints fail-closed to eliminate DNS Rebinding TOCTOU (only built-in official HTTPS hosts allowed)
-    if (customEndpoint) {
+  const trustedHostsRaw = (env.OHMWATCH_LLM_TRUSTED_HOSTS ?? '').trim();
+  let endpoint = preset?.baseUrl || '';
+  let allowCustomEndpoint = false;
+  let trustedCustomHosts: string[] | undefined;
+
+  if (customEndpoint) {
+    const parsedTrustedHosts = parseTrustedCustomHosts(trustedHostsRaw);
+    if (parsedTrustedHosts.length > 0) {
+      validateStrictLlmEndpoint(customEndpoint, {
+        allowCustomEndpoint: true,
+        trustedCustomHosts: parsedTrustedHosts,
+      });
+      endpoint = customEndpoint;
+      allowCustomEndpoint = true;
+      trustedCustomHosts = parsedTrustedHosts;
+    } else {
+      // Allow built-in official HTTPS endpoint overrides even without OHMWATCH_LLM_TRUSTED_HOSTS,
+      // but reject any non-builtin domain fail-closed with CUSTOM_ENDPOINT_DISABLED.
       validateStrictLlmEndpoint(customEndpoint);
+      endpoint = customEndpoint;
     }
+  } else if (env.OHMWATCH_LLM_ALLOW_CUSTOM_ENDPOINT === 'true') {
     throw new LlmGatewayError(
       'LLM_CONFIG_INVALID',
-      'Security error [CUSTOM_ENDPOINT_DISABLED]: OHMWATCH_LLM_ENDPOINT / OHMWATCH_LLM_ALLOW_CUSTOM_ENDPOINT is disabled to prevent DNS Rebinding SSRF TOCTOU.',
+      'Security error [CUSTOM_ENDPOINT_DISABLED]: OHMWATCH_LLM_ALLOW_CUSTOM_ENDPOINT alone is disabled; set both OHMWATCH_LLM_ENDPOINT and exact hostname allowlist OHMWATCH_LLM_TRUSTED_HOSTS.',
       { retryable: false },
     );
   }
-  const endpoint = preset?.baseUrl || '';
+
   if (!endpoint) {
     throw new LlmGatewayError(
       'LLM_CONFIG_INVALID',
-      'Missing LLM API endpoint: set OHMWATCH_LLM_PROVIDER to a built-in HTTPS provider (qwen, deepseek, openai, moonshot, zhipu).',
+      'Missing LLM API endpoint: set OHMWATCH_LLM_PROVIDER to a built-in HTTPS provider (qwen, deepseek, openai, moonshot, zhipu) or configure OHMWATCH_LLM_ENDPOINT with OHMWATCH_LLM_TRUSTED_HOSTS.',
       { retryable: false },
     );
   }
@@ -395,13 +556,18 @@ export function resolveLlmConfigFromEnv(
     );
   }
 
-  validateStrictLlmEndpoint(endpoint);
+  validateStrictLlmEndpoint(endpoint, { allowCustomEndpoint, trustedCustomHosts });
 
   return {
-    providerId: preset ? `openai-compatible:${presetKey}` : 'openai-compatible:custom',
+    providerId: allowCustomEndpoint
+      ? `openai-compatible:custom:${new URL(endpoint).hostname.toLowerCase()}`
+      : preset
+        ? `openai-compatible:${presetKey}`
+        : 'openai-compatible:custom',
     endpoint,
     model,
     apiKey,
     apiKeySourceEnv,
+    ...(allowCustomEndpoint ? { allowCustomEndpoint: true, trustedCustomHosts } : {}),
   };
 }

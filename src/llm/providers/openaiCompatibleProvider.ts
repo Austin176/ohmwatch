@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto';
 import {
+  assertResolvedEndpointNotPrivate,
   LLM_API_PROTOCOL_VERSION,
   MAX_LLM_OUTPUT_BYTES,
   MAX_LLM_OUTPUT_TOKENS,
   MAX_LLM_TIMEOUT_MS,
   validateModelId,
   validateStrictLlmEndpoint,
+  type DnsLookupFn,
   type OpenAiCompatibleProviderConfig,
 } from '../providerConfig.ts';
 import { LlmGatewayError, redactLlmSecrets } from '../providerErrors.ts';
@@ -132,13 +134,14 @@ function mapFinishReason(raw: unknown): LlmGenerateResponse['finishReason'] {
 
 export interface OpenAiCompatibleProviderDeps {
   readonly fetchFn?: typeof fetch;
+  readonly dnsLookupFn?: DnsLookupFn;
 }
 
 /**
  * First Phase 4.3.1 real LLM Provider: OpenAI-compatible HTTP Chat Completions API.
  * Strictly read-only:
  * - Never sends `tools`, `tool_choice`, `functions`, or `function_call`.
- * - Rejects plaintext HTTP, SSRF targets, disabled TLS verification, and HTTP 3xx redirects.
+ * - Rejects plaintext HTTP, SSRF targets (including DNS pre-flight private/loopback/metadata IP blocking), disabled TLS verification, and HTTP 3xx redirects.
  * - Enforces streaming UTF-8 byte limits, fatal UTF-8 decoding, AbortSignal cancellation, and secret redaction.
  */
 export class OpenAiCompatibleLlmProvider implements LLMProvider {
@@ -146,6 +149,8 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
   readonly model: string;
   private readonly config: OpenAiCompatibleProviderConfig;
   private readonly fetchFn: typeof fetch;
+  private readonly usesDefaultFetch: boolean;
+  private readonly dnsLookupFn?: DnsLookupFn;
   private readonly defaultTimeoutMs: number;
   private readonly defaultMaxOutputTokens: number;
   private readonly defaultMaxOutputBytes: number;
@@ -154,7 +159,9 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
     this.config = { ...config };
     this.providerId = config.providerId.trim() || 'openai-compatible';
     this.model = (config.model ?? '').trim();
+    this.usesDefaultFetch = deps?.fetchFn === undefined;
     this.fetchFn = deps?.fetchFn ?? globalThis.fetch;
+    this.dnsLookupFn = deps?.dnsLookupFn;
     this.defaultTimeoutMs = config.timeoutMs ?? MAX_LLM_TIMEOUT_MS;
     this.defaultMaxOutputTokens = config.maxOutputTokens ?? MAX_LLM_OUTPUT_TOKENS;
     this.defaultMaxOutputBytes = config.maxOutputBytes ?? MAX_LLM_OUTPUT_BYTES;
@@ -206,7 +213,7 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
         { retryable: false, providerId: this.providerId, requestId, knownSecrets },
       );
     }
-    validateStrictLlmEndpoint(this.config.endpoint, {
+    const parsedEndpoint = validateStrictLlmEndpoint(this.config.endpoint, {
       allowCustomEndpoint: this.config.allowCustomEndpoint,
       trustedCustomHosts: this.config.trustedCustomHosts,
     });
@@ -218,6 +225,11 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
         requestId,
         knownSecrets,
       });
+    }
+
+    // Pre-flight DNS SSRF check for real network requests (or when a test injects dnsLookupFn)
+    if (this.usesDefaultFetch || this.dnsLookupFn !== undefined) {
+      await assertResolvedEndpointNotPrivate(parsedEndpoint, this.dnsLookupFn);
     }
 
     if (request.abortSignal?.aborted) {

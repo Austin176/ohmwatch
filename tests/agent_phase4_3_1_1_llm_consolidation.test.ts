@@ -469,19 +469,25 @@ test('P4311-09 & P4311-10: Gateway ignores forged provider responseHash and alwa
 });
 
 // ============================================================================
-// P4311-11: Custom Endpoint Disabled to Prevent DNS Rebinding TOCTOU
+// P4311-11: Custom Endpoint Policy (Fail-Closed Default + Explicit Operator Allowlist + DNS SSRF Guard)
 // ============================================================================
 
-test('P4311-11: custom endpoints are disabled fail-closed with CUSTOM_ENDPOINT_DISABLED to eliminate DNS Rebinding TOCTOU', () => {
+test('P4311-11: unconfigured custom endpoints stay fail-closed with CUSTOM_ENDPOINT_DISABLED; explicit exact OHMWATCH_LLM_TRUSTED_HOSTS + DNS guard works safely', async () => {
+  // Without explicit allowlist or with mismatched/wildcard host -> strictly rejected
+  assert.throws(
+    () => validateStrictLlmEndpoint('https://rebind-attacker.example.com/v1'),
+    /CUSTOM_ENDPOINT_DISABLED/,
+  );
   assert.throws(
     () =>
       validateStrictLlmEndpoint('https://rebind-attacker.example.com/v1', {
         allowCustomEndpoint: true,
-        trustedCustomHosts: ['rebind-attacker.example.com'],
+        trustedCustomHosts: ['other-host.example.com', '*.example.com'],
       }),
     /CUSTOM_ENDPOINT_DISABLED/,
   );
 
+  // OHMWATCH_LLM_ALLOW_CUSTOM_ENDPOINT alone (without OHMWATCH_LLM_TRUSTED_HOSTS) -> still rejected
   assert.throws(
     () =>
       resolveLlmConfigFromEnv({
@@ -493,6 +499,53 @@ test('P4311-11: custom endpoints are disabled fail-closed with CUSTOM_ENDPOINT_D
       }),
     /CUSTOM_ENDPOINT_DISABLED/,
   );
+
+  // Wildcard or internal host in OHMWATCH_LLM_TRUSTED_HOSTS -> rejected
+  assert.throws(
+    () =>
+      resolveLlmConfigFromEnv({
+        OHMWATCH_LLM_ENDPOINT: 'https://custom-llm.example.com/v1',
+        OHMWATCH_LLM_TRUSTED_HOSTS: '*.example.com',
+        OHMWATCH_LLM_MODEL: 'custom-model',
+        OHMWATCH_LLM_API_KEY: 'sk-custom-test-key',
+      }),
+    /INVALID_TRUSTED_HOST/,
+  );
+
+  // Explicit exact operator allowlist -> accepted for static config
+  const cfg = resolveLlmConfigFromEnv({
+    OHMWATCH_LLM_ENDPOINT: 'https://custom-llm.example.com/v1',
+    OHMWATCH_LLM_TRUSTED_HOSTS: 'custom-llm.example.com',
+    OHMWATCH_LLM_MODEL: 'qwen-plus',
+    DASHSCOPE_API_KEY: 'sk-custom-test-key',
+  });
+  assert.equal(cfg.endpoint, 'https://custom-llm.example.com/v1');
+  assert.equal(cfg.allowCustomEndpoint, true);
+  assert.deepEqual(cfg.trustedCustomHosts, ['custom-llm.example.com']);
+
+  // DNS pre-flight SSRF protection rejects private/loopback/metadata resolution BEFORE fetch is called
+  let fetchCalled = 0;
+  const ssrfProvider = new OpenAiCompatibleLlmProvider(cfg, {
+    dnsLookupFn: async () => [{ address: '169.254.169.254', family: 4 }],
+    fetchFn: (async () => {
+      fetchCalled++;
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch,
+  });
+  await assert.rejects(
+    () =>
+      ssrfProvider.generate({
+        requestId: 'req-ssrf-dns',
+        systemPrompt: 'sys',
+        userPrompt: 'usr',
+        timeoutMs: 5000,
+        maxOutputTokens: 128,
+        maxOutputBytes: 4096,
+        responseSchema: { type: 'object' },
+      }),
+    /SSRF_DNS_PRIVATE_IP_BLOCKED/,
+  );
+  assert.equal(fetchCalled, 0);
 
   // Built-in official HTTPS hosts still validate cleanly
   assert.equal(

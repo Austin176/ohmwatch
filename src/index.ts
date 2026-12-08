@@ -30,7 +30,11 @@ import {
 import { validateProjectDatasheetProfile } from './datasheet/specs.ts';
 import { resolveTrustedProjectPath } from './security/pathGuard.ts';
 import { runPlannedAgent } from './agent/executor.ts';
-import { ControlledLLMGateway, createLlmProviderFromEnv } from './llm/provider.ts';
+import {
+  ControlledLLMGateway,
+  createLlmProviderFromEnv,
+  runControlledSemanticReview,
+} from './llm/provider.ts';
 import { startMcpStdioServer } from './mcp/server.ts';
 import { renderScanMarkdown } from './report/markdown.ts';
 
@@ -665,48 +669,108 @@ async function cmdLlm(args: string[]): Promise<void> {
     console.log(
       'Usage:\n' +
         '  node src/index.ts llm smoke --enable-ai-review [--json]\n' +
+        '  node src/index.ts llm review --project <dir_or_eprj3> --enable-ai-review [--json] [--out <file.json>]\n' +
         '\n' +
         'Security:\n' +
         '  - Disabled by default; --enable-ai-review must be passed explicitly.\n' +
-        '  - Read-only smoke test only (zero EDA files, zero datasheets, zero tools, zero FixPlan).\n' +
-        '  - API key is read strictly from runtime environment variables (never CLI args or project files).',
+        '  - Strictly read-only (zero tools, zero FixPlan, zero project modifications); every candidate passes Evidence Validator.\n' +
+        '  - API key & trusted custom endpoint are read strictly from runtime env vars (never CLI args or project files).',
     );
     return;
   }
-  if (subcmd !== 'smoke') {
-    throw new Error(`参数错误：未知 llm 子命令 "${subcmd}"（Phase 4.3.1 仅支持 smoke）。`);
+  if (subcmd === 'smoke') {
+    assertKnownFlags(rest, [], ['--enable-ai-review', '--json']);
+
+    const enableAiReview = rest.includes('--enable-ai-review');
+    const asJson = rest.includes('--json');
+
+    const store = new WorkflowStore();
+    const gateway = new ControlledLLMGateway({
+      enableAiReview,
+      provider: () => createLlmProviderFromEnv(),
+      store,
+    });
+
+    const runId = `llmsmoke_${Date.now().toString(36)}`;
+    const result = await gateway.invoke({
+      runId,
+      taskLabel: 'Phase 4.3.1 Controlled LLM Provider Smoke Test',
+      untrustedData: {
+        probe: 'ohmwatch-phase4.3.1-smoke',
+        instruction: 'Return minimal JSON confirming connectivity.',
+      },
+    });
+
+    if (asJson) {
+      console.log(JSON.stringify(result, null, 2));
+    } else if (!result.executed) {
+      console.log('[OhmWatch] LLM Gateway disabled by default (pass --enable-ai-review to run real provider smoke test).');
+    } else if (result.output) {
+      console.log(
+        `[OhmWatch] LLM Smoke OK | provider=${result.output.providerId} | model=${result.output.model} | trustLevel=${result.output.trustLevel} | validationStatus=${result.output.validationStatus} | latency=${result.output.latencyMs}ms | responseHash=${result.output.responseHash}`,
+      );
+    }
+    return;
   }
-  assertKnownFlags(rest, [], ['--enable-ai-review', '--json']);
 
-  const enableAiReview = rest.includes('--enable-ai-review');
-  const asJson = rest.includes('--json');
+  if (subcmd === 'review') {
+    assertKnownFlags(rest, ['--project', '--out'], ['--enable-ai-review', '--json']);
+    const rawProject = getArgValue(rest, '--project');
+    const outPath = getArgValue(rest, '--out');
+    const enableAiReview = rest.includes('--enable-ai-review');
+    const asJson = rest.includes('--json');
 
-  const store = new WorkflowStore();
-  const gateway = new ControlledLLMGateway({
-    enableAiReview,
-    provider: () => createLlmProviderFromEnv(),
-    store,
-  });
+    if (!rawProject || !rawProject.trim()) {
+      throw new Error('参数错误：llm review 必须提供 --project <dir_or_eprj3>。');
+    }
 
-  const runId = `llmsmoke_${Date.now().toString(36)}`;
-  const result = await gateway.invoke({
-    runId,
-    taskLabel: 'Phase 4.3.1 Controlled LLM Provider Smoke Test',
-    untrustedData: {
-      probe: 'ohmwatch-phase4.3.1-smoke',
-      instruction: 'Return minimal JSON confirming connectivity.',
-    },
-  });
+    const { realPath: trustedProjectPath } = resolveTrustedProjectPath(rawProject.trim());
+    const store = new WorkflowStore(undefined, { projectPath: trustedProjectPath });
+    const loaded = await collectSnapshotFromEprj3(trustedProjectPath);
+    const { findings: deterministicFindings } = runDeterministicAuditWithCoverage(loaded.snapshot, {
+      projectRootDir: loaded.manifest.rootDir,
+    });
 
-  if (asJson) {
-    console.log(JSON.stringify(result, null, 2));
-  } else if (!result.executed) {
-    console.log('[OhmWatch] LLM Gateway disabled by default (pass --enable-ai-review to run real provider smoke test).');
-  } else if (result.output) {
+    const reviewResult = await runControlledSemanticReview({
+      enableAiReview,
+      snapshot: loaded.snapshot,
+      deterministicFindings,
+      store,
+    });
+
+    if (outPath) {
+      writeFileEnsuringDir(outPath, JSON.stringify(reviewResult, null, 2));
+    }
+
+    if (asJson) {
+      console.log(JSON.stringify(reviewResult, null, 2));
+      return;
+    }
+
     console.log(
-      `[OhmWatch] LLM Smoke OK | provider=${result.output.providerId} | model=${result.output.model} | trustLevel=${result.output.trustLevel} | validationStatus=${result.output.validationStatus} | latency=${result.output.latencyMs}ms | responseHash=${result.output.responseHash}`,
+      `[OhmWatch] Controlled Review | project=${reviewResult.project.name} | det=${reviewResult.deterministic.count} | payload=${reviewResult.projection.payloadBytes}B (comps=${reviewResult.projection.includedComponents}/${reviewResult.projection.totalComponents}, nets=${reviewResult.projection.includedNets}/${reviewResult.projection.totalNets}, truncated=${reviewResult.projection.truncated})`,
     );
+    if (!reviewResult.executed) {
+      console.log('[OhmWatch] AI Semantic Review disabled by default (pass --enable-ai-review to run via ControlledLLMGateway).');
+      return;
+    }
+    console.log(
+      `[OhmWatch] LLM Gateway | provider=${reviewResult.gateway?.providerId} | model=${reviewResult.gateway?.model} | latency=${reviewResult.gateway?.latencyMs}ms | tokens=${reviewResult.gateway?.usage.inputTokens ?? '?'}/${reviewResult.gateway?.usage.outputTokens ?? '?'}`,
+    );
+    console.log(
+      `[OhmWatch] Evidence Validator | raw=${reviewResult.semantic.rawCandidateCount} | accepted=${reviewResult.semantic.acceptedCount} | droppedHallucination=${reviewResult.semantic.hallucinationDroppedCount} | droppedUnrelatedNet=${reviewResult.semantic.unrelatedNetDroppedCount} | droppedDuplicate=${reviewResult.semantic.duplicateDroppedCount}${reviewResult.semantic.parseError ? ` | parseError=${reviewResult.semantic.parseError}` : ''}`,
+    );
+    for (const f of reviewResult.semantic.verifiedFindings) {
+      console.log(`\n  [${f.severity.toUpperCase()} | ${f.validationLevel}/${f.evidenceStatus}] ${f.ruleId} - ${f.title}`);
+      if (f.designators.length > 0) console.log(`    Devices: ${f.designators.join(', ')}`);
+      if (f.nets.length > 0) console.log(`    Nets/Pins: ${f.nets.join(', ')}`);
+      console.log(`    Evidence: ${f.evidence}`);
+      console.log(`    Suggestion: ${f.suggestion}`);
+    }
+    return;
   }
+
+  throw new Error(`参数错误：未知 llm 子命令 "${subcmd}"（仅支持 smoke 或 review）。`);
 }
 
 function printUsage(): void {
@@ -715,6 +779,7 @@ function printUsage(): void {
       '  node src/index.ts doctor\n' +
       '  node src/index.ts agent --project <dir_or_eprj3> --task "<review task>" [--json]\n' +
       '  node src/index.ts llm smoke --enable-ai-review [--json]\n' +
+      '  node src/index.ts llm review --project <dir_or_eprj3> --enable-ai-review [--json] [--out <file.json>]\n' +
       '  node src/index.ts scan [--project <dir_or_eprj3>] [--ai] [--provider <qwen|deepseek|openai|gemini|anthropic|ollama>] [--model <name>] [--json] [--out <file.json>] [--out-md <file.md>]\n' +
       '  node src/index.ts plan --project <dir_or_eprj3> [--json]\n' +
       '  node src/index.ts approve --plan <PLAN_ID>\n' +
