@@ -18,8 +18,8 @@
 | 能力模块 | 当前状态 | 验证方式与实测证据 |
 | --- | --- | --- |
 | `.eprj3` 与 `.epro`/`.epro2` 隔离副本无头只读扫描（源 SHA-256 零改动） | **Verified (Requires LCEDA Pro)** | 本机 `lceda-pro.exe` 实测 3 块自画工程 + 6 块 GitHub 第三方开源工程全部跑通，源哈希 100% 不变 |
-| Layer 1 确定性电气安全与 DFM 规则引擎 | **Verified (6 外部真板 `15/15` 零误报)** | 覆盖电源电压范围、跨电压域、电容降额与极性反接、LED 限流、I2C 上拉、Type-C 角色、单端悬空被动件、超低阻值电源死短路、降压续流/电源保护二极管反接、未编号位号与 SMT 扩展库；见 [P2_EXTERNAL_BENCHMARK_SUMMARY.md](./benchmarks/external/P2_EXTERNAL_BENCHMARK_SUMMARY.md) |
-| Layer 1.5 跨规格书约束引擎（内置 **27 款**验证芯片 + 工程 `datasheets/*.json` 审批扩展） | **Verified** | 内置 `TP4056`/`NE555`/`STM32F1`/`STM32F4`/`CH340`/`AMS1117-3.3/5.0`/`BQ25622`/`XC6206`/`TLV75733`/`SL2.1A`/`REF2033`/`TMS320F280039C`/`ATtiny1616`/`ME6211`/`ESP32-S3`/`ESP32-C3`/`RP2040`/`CP2102N`/`TPS5450`/`SC662K`/`W25Q`/`MPU-6500`/`BMP280`/`FT232R`/`MAX3232`/`MT3608`，支持关键引脚悬空/误接、EP 接地、LDO 压差/热耗散与**输入电容下限**检查 |
+| Layer 1 确定性电气安全与 DFM 规则引擎 | **Verified (6 外部真板 `19/19` 零误报)** | 覆盖电源电压范围、跨电压域、电容降额与极性反接、LED 限流、I2C 上拉、Type-C 角色、单端悬空被动件、超低阻值电源死短路、降压续流/电源保护二极管反接、未编号位号与 SMT 扩展库；见 [P2_EXTERNAL_BENCHMARK_SUMMARY.md](./benchmarks/external/P2_EXTERNAL_BENCHMARK_SUMMARY.md) |
+| Layer 1.5 跨规格书约束引擎（内置 **27 款**验证芯片 + 工程 `datasheets/*.json` 审批扩展） | **Verified** | 内置 `TP4056`/`NE555`/`STM32F1`/`STM32F4`/`CH340`/`AMS1117-3.3/5.0`/`BQ25622`/`XC6206`/`TLV75733`/`SL2.1A`/`REF2033`/`TMS320F280039C`/`ATtiny1616`/`ME6211`/`ESP32-S3`/`ESP32-C3`/`RP2040`/`CP2102N`/`TPS5450`/`SC662K`/`W25Q`/`MPU-6500`/`BMP280`/`FT232R`/`MAX3232`/`MT3608`，支持关键引脚悬空/误接、EP 接地、LDO 压差/热耗散/输入电容下限、**内部稳压脚禁止外供**、**模拟输出最大容性负载**及 **内核 VREG 低 ESR 陶瓷电容**检查 |
 | 路径守卫 / 符号链接与 Junction 防护 / 自有临时目录安全清理 | **Verified** | 离线安全负测与单文件归档边界测试全通过（[security.test.ts](./tests/security.test.ts)、[epro_archive_scan.test.ts](./tests/epro_archive_scan.test.ts)） |
 | 确定性计划 + 独立人工终端审批（原子锁）+ 隔离副本 `assign_designator` + 独立复验 | **Verified (Requires LCEDA Pro)** | 仅支持 `.eprj3` 工程文件夹；离线合同/并发/故障注入 `B-01 ~ B-10` + `case2` 真机闭环 `PASS` |
 | 受控 LLM 网关（`ControlledLLMGateway` + DNS 抗 SSRF + 独立 Evidence Validator） | **Verified / Bare-LLM NO-GO** | 已在 3 块外部开源板上完成 `qwen-plus` 真实端到端实测：无真实规格书上下文的裸模型精确率 `0% (0/8)`，按门槛暂缓重型 Agent LLM 集成（详见 [P1 外部实证报告](./benchmarks/external/P1_EXTERNAL_EVALUATION_REPORT.md)） |
@@ -29,11 +29,11 @@
 
 ## 实测效果一览（6 块非本人设计的 GitHub 开源真板）
 
-截至 P2-2，OhmWatch 已在 **6 块覆盖不同板型的第三方开源工程**（太阳能 MPPT 充电板、SL2.1A USB Hub、TI C2000 DSP 电源平台、ESP-12F 机器人主控、STM32F405 无人机飞控、FT232+MT3608 升压适配器，共 288 器件 / 240 网络）上完成真实无头采集与逐条人工核验：
+截至 P2-3，OhmWatch 已在 **6 块覆盖不同板型的第三方开源工程**（太阳能 MPPT 充电板、SL2.1A USB Hub、TI C2000 DSP 电源平台、ESP-12F 机器人主控、STM32F405 无人机飞控、FT232+MT3608 升压适配器，共 288 器件 / 240 网络）上完成真实无头采集与逐条人工核验：
 
-- **可操作告警精确率**：**`15 / 15 (100.0%)`**（从 P2 前的 `28.6%` 提升至 `100%`，累计消除 8 类真实工程误报）；
-- **外部独立审图缺陷确定性召回**：**`5 / 8 (62.5%)`**，包括直接检出飞控板 **TPS5450 续流二极管 `D2` 正负极反接**（上电即短路烧毁）、DSP 板 **TLV75733 输入总电容仅 `200nF < 1µF`**、MPPT 板 **`C1` 单端悬空** 与 **`BQ25622` `ILIM` 引脚悬空**、机器人板未连线 BOM 器件等；
-- **内置规格书覆盖**：自动命中 6 块外部板上的 **22 颗**核心 IC。
+- **可操作告警精确率**：**`19 / 19 (100.0%)`**（从 P2 前的 `28.6%` 提升至 `100%`，累计消除 9 类真实工程误报/误分类）；
+- **外部独立审图缺陷确定性召回**：**`8 / 8 (100.0%)`**，覆盖飞控板 **TPS5450 续流二极管 `D2` 正负极反接**、MPPT 板 **`BQ25622.REGN` 违规给外部 LDO 供电** / **`C1` 单端悬空** / **`ILIM` 悬空**、DSP 板 **TLV75733 输入总电容不足** / **缓冲 DAC `1nF > 100pF` 容性过载** / **内核 `VDD` 误用高 ESR 钽电容**、机器人板未连线 BOM 器件等；
+- **内置规格书覆盖**：自动命中 6 块外部板上的 **22 颗**核心 IC；另附 [STM32F103 MiniDev 从零画板到检测清零实录](./showcase/stm32f103-minidev/DESIGN_AND_AUDIT_WALKTHROUGH.md) 端到端图文案例。
 
 ---
 

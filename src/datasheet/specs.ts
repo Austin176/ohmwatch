@@ -2,14 +2,19 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import {
-  extractCapacitorRatedVoltage,
+  formatCompLabel,
   isCapacitor,
+  isIcOrActive,
+  isTantalumOrElectrolyticCapacitor,
+} from '../analyzer/componentClassifiers.ts';
+import {
+  GROUND_NET_RE,
+  POSITIVE_POWER_PIN_RE,
+  extractCapacitorRatedVoltage,
   parseCapacitanceUf,
   parseVoltageFromNetName,
-  type AuditCoverage,
-  type AuditFinding,
-  type Severity,
-} from '../analyzer/rules.ts';
+} from '../analyzer/netParsers.ts';
+import type { AuditCoverage, AuditFinding, Severity } from '../analyzer/types.ts';
 import {
   computeDatasheetProfileHash,
   verifyDatasheetProfileApproval,
@@ -55,6 +60,18 @@ export interface PinDatasheetRule {
   mustNotConnectToNetRegex?: string;
   wrongNetRuleCode?: string;
   wrongNetTitle?: string;
+  /** If true, this pin is an internal bias/gate-drive LDO output that must NOT power an external IC's positive supply input pin. */
+  forbidExternalIcSupply?: boolean;
+  externalSupplyRuleCode?: string;
+  externalSupplyTitle?: string;
+  /** Optional maximum capacitive load (in pF) directly connected from this pin's net to GND (e.g. buffered DAC / reference output). */
+  maxCapacitiveLoadPf?: number;
+  maxCapRuleCode?: string;
+  maxCapTitle?: string;
+  /** If true, capacitors decoupling this pin's net to GND must be low-ESR ceramic (flags high-ESR tantalum/electrolytic capacitors). */
+  requireLowEsrCeramicCap?: boolean;
+  capDielectricRuleCode?: string;
+  capDielectricTitle?: string;
   whenSupplyAboveV?: number;
   severity: Severity;
   ruleCode: string;
@@ -445,6 +462,18 @@ export function validateProjectDatasheetProfile(raw: unknown): { ok: true; profi
       }
       if (r.whenSupplyAboveV !== undefined && (typeof r.whenSupplyAboveV !== 'number' || !Number.isFinite(r.whenSupplyAboveV))) {
         return { ok: false, reason: 'pinRules entry has invalid whenSupplyAboveV' };
+      }
+      if (r.forbidExternalIcSupply !== undefined && typeof r.forbidExternalIcSupply !== 'boolean') {
+        return { ok: false, reason: 'pinRules entry has invalid forbidExternalIcSupply' };
+      }
+      if (r.requireLowEsrCeramicCap !== undefined && typeof r.requireLowEsrCeramicCap !== 'boolean') {
+        return { ok: false, reason: 'pinRules entry has invalid requireLowEsrCeramicCap' };
+      }
+      if (
+        r.maxCapacitiveLoadPf !== undefined &&
+        (typeof r.maxCapacitiveLoadPf !== 'number' || !Number.isFinite(r.maxCapacitiveLoadPf) || r.maxCapacitiveLoadPf <= 0)
+      ) {
+        return { ok: false, reason: 'pinRules entry has invalid maxCapacitiveLoadPf' };
       }
     }
   }
@@ -1131,6 +1160,10 @@ export function runCrossDatasheetChecks(
     const compSupplyV = getComponentSupplyVoltage(comp);
     const label = /\?$/.test(comp.designator) ? `${comp.designator}[${comp.partNumber}]` : comp.designator;
 
+    const emittedExternalSupplyKeys = new Set<string>();
+    const emittedCapLoadKeys = new Set<string>();
+    const emittedCapDielectricKeys = new Set<string>();
+
     for (const pr of profile.pinRules ?? []) {
       if (pr.whenSupplyAboveV !== undefined && (compSupplyV === null || compSupplyV <= pr.whenSupplyAboveV)) {
         continue;
@@ -1168,6 +1201,151 @@ export function runCrossDatasheetChecks(
               datasheetUrl: comp.datasheetUrl,
               autoFixable: false,
             });
+          }
+        }
+
+        // P2-3a: Internal bias/gate-drive LDO pin must NOT power external IC supply input pins
+        if (
+          pr.forbidExternalIcSupply &&
+          mp.net &&
+          !GROUND_NET_RE.test(mp.net.trim()) &&
+          snapshot.netlistSource !== 'canvas_fallback'
+        ) {
+          const dedupeKey = `${pr.externalSupplyRuleCode || 'DS-INTERNAL-LDO-EXTERNAL-LOAD'}|${mp.net}`;
+          if (!emittedExternalSupplyKeys.has(dedupeKey)) {
+            const suppliedIcs: Array<{ ic: ProjectComponent; pinDesc: string }> = [];
+            for (const other of snapshot.components) {
+              if (other === comp || !isIcOrActive(other)) continue;
+              const pwrPin = other.pins.find(
+                (p) => p.net === mp.net && (POSITIVE_POWER_PIN_RE.test(p.name) || /^in$/i.test(p.name)),
+              );
+              if (pwrPin) {
+                suppliedIcs.push({
+                  ic: other,
+                  pinDesc: `${formatCompLabel(other)}.${pwrPin.name}(#${pwrPin.number})`,
+                });
+              }
+            }
+            if (suppliedIcs.length > 0) {
+              emittedExternalSupplyKeys.add(dedupeKey);
+              findings.push({
+                ruleId: pr.externalSupplyRuleCode || 'DS-INTERNAL-LDO-EXTERNAL-LOAD',
+                category: 'electrical',
+                severity: 'high',
+                title:
+                  pr.externalSupplyTitle ||
+                  `规格书约束违规：芯片内部自用稳压引脚 ${mp.name} 违规为外部 IC 供电`,
+                designators: [label, ...suppliedIcs.map((s) => formatCompLabel(s.ic))],
+                componentIds: [comp.uniqueId, ...suppliedIcs.map((s) => s.ic.uniqueId)].filter(Boolean),
+                nets: [mp.net],
+                evidence: `[${pr.sectionRef}] ${label}(${comp.partNumber}) 的内部稳压/偏置引脚 ${mp.name}(#${mp.number}) 通过网络 ${mp.net} 直接接入了外部器件电源输入脚 ${suppliedIcs.map((s) => s.pinDesc).join('、')}。${pr.requirement}`,
+                suggestion: pr.suggestion,
+                datasheetUrl: comp.datasheetUrl,
+                autoFixable: false,
+                reviewStatus: 'CONFIRMED',
+              });
+            }
+          }
+        }
+
+        // P2-3b: Pin maximum direct capacitive load to GND (e.g., buffered DAC outputs)
+        if (
+          pr.maxCapacitiveLoadPf !== undefined &&
+          pr.maxCapacitiveLoadPf > 0 &&
+          mp.net &&
+          !GROUND_NET_RE.test(mp.net.trim()) &&
+          snapshot.netlistSource !== 'canvas_fallback'
+        ) {
+          const dedupeKey = `${pr.maxCapRuleCode || 'DS-PIN-CAP-LOAD-EXCEEDED'}|${mp.net}`;
+          if (!emittedCapLoadKeys.has(dedupeKey)) {
+            const loadCaps = snapshot.components.filter((cap) => {
+              if (!isCapacitor(cap) || cap.addIntoBom === false || cap.pins.length !== 2) return false;
+              const n0 = cap.pins[0].net?.trim();
+              const n1 = cap.pins[1].net?.trim();
+              if (!n0 || !n1) return false;
+              return (
+                (n0 === mp.net && GROUND_NET_RE.test(n1)) ||
+                (n1 === mp.net && GROUND_NET_RE.test(n0))
+              );
+            });
+            let totalPf = 0;
+            const parsedCaps: Array<{ cap: ProjectComponent; pf: number }> = [];
+            for (const cap of loadCaps) {
+              const uf = parseCapacitanceUf(cap);
+              if (uf !== null && uf > 0) {
+                const pf = uf * 1e6;
+                totalPf += pf;
+                parsedCaps.push({ cap, pf });
+              }
+            }
+            if (parsedCaps.length > 0 && totalPf > pr.maxCapacitiveLoadPf * 1.05) {
+              emittedCapLoadKeys.add(dedupeKey);
+              const fmtCap = (pf: number): string =>
+                pf >= 1e6
+                  ? `${Number((pf / 1e6).toFixed(2))}µF`
+                  : pf >= 1e3
+                    ? `${Number((pf / 1e3).toFixed(2))}nF`
+                    : `${Math.round(pf)}pF`;
+              findings.push({
+                ruleId: pr.maxCapRuleCode || 'DS-PIN-CAP-LOAD-EXCEEDED',
+                category: 'electrical',
+                severity: pr.severity,
+                title:
+                  pr.maxCapTitle ||
+                  `规格书约束违规：${mp.name} 直接容性负载超标（${fmtCap(totalPf)} > ${pr.maxCapacitiveLoadPf}pF）`,
+                designators: [label, ...parsedCaps.map((p) => formatCompLabel(p.cap))],
+                componentIds: [comp.uniqueId, ...parsedCaps.map((p) => p.cap.uniqueId)].filter(Boolean),
+                nets: [mp.net],
+                evidence: `[${pr.sectionRef}] ${label}(${comp.partNumber}) 的 ${mp.name}(#${mp.number}) 输出网络 ${mp.net} 对地直挂电容 ${parsedCaps.map((p) => `${formatCompLabel(p.cap)}(${fmtCap(p.pf)})`).join(' + ')}（合计 ${fmtCap(totalPf)}），超过规格书最大容性负载上限 ${pr.maxCapacitiveLoadPf}pF。${pr.requirement}`,
+                suggestion: pr.suggestion,
+                datasheetUrl: comp.datasheetUrl,
+                autoFixable: false,
+                reviewStatus: 'CONFIRMED',
+              });
+            }
+          }
+        }
+
+        // P2-3c: Low-ESR ceramic capacitor requirement on internal VREG / core rails (flag tantalum/electrolytic)
+        if (
+          pr.requireLowEsrCeramicCap &&
+          mp.net &&
+          !GROUND_NET_RE.test(mp.net.trim()) &&
+          snapshot.netlistSource !== 'canvas_fallback'
+        ) {
+          const dedupeKey = `${pr.capDielectricRuleCode || 'DS-VREG-CAP-DIELECTRIC-ESR'}|${mp.net}`;
+          if (!emittedCapDielectricKeys.has(dedupeKey)) {
+            const badCaps = snapshot.components.filter((cap) => {
+              if (!isTantalumOrElectrolyticCapacitor(cap) || cap.addIntoBom === false || cap.pins.length !== 2) {
+                return false;
+              }
+              const n0 = cap.pins[0].net?.trim();
+              const n1 = cap.pins[1].net?.trim();
+              if (!n0 || !n1) return false;
+              return (
+                (n0 === mp.net && GROUND_NET_RE.test(n1)) ||
+                (n1 === mp.net && GROUND_NET_RE.test(n0))
+              );
+            });
+            if (badCaps.length > 0) {
+              emittedCapDielectricKeys.add(dedupeKey);
+              findings.push({
+                ruleId: pr.capDielectricRuleCode || 'DS-VREG-CAP-DIELECTRIC-ESR',
+                category: 'electrical',
+                severity: pr.severity,
+                title:
+                  pr.capDielectricTitle ||
+                  `规格书约束违规：${mp.name} 内核稳压轨误用高 ESR 钽/电解电容（须用低 ESR 陶瓷电容）`,
+                designators: [label, ...badCaps.map((cap) => formatCompLabel(cap))],
+                componentIds: [comp.uniqueId, ...badCaps.map((cap) => cap.uniqueId)].filter(Boolean),
+                nets: [mp.net],
+                evidence: `[${pr.sectionRef}] ${label}(${comp.partNumber}) 的 ${mp.name} 稳压去耦网络 ${mp.net} 上挂载了高 ESR 钽/电解电容 ${badCaps.map((cap) => `${formatCompLabel(cap)}(${cap.partNumber})`).join('、')}，违反规格书低 ESR 陶瓷电容（MLCC X5R/X7R）稳定性要求。${pr.requirement}`,
+                suggestion: pr.suggestion,
+                datasheetUrl: comp.datasheetUrl,
+                autoFixable: false,
+                reviewStatus: 'CONFIRMED',
+              });
+            }
           }
         }
       }

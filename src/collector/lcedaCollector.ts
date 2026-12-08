@@ -195,6 +195,7 @@ if (netlistJson && netlistJson.components && typeof netlistJson.components === '
     ).trim();
 
     const ratedVoltage = String(
+      props['Voltage Rating'] ||
       props['Voltage Rated'] ||
       props['Voltage - Rated'] ||
       props['Rated Voltage'] ||
@@ -241,12 +242,28 @@ if (netlistJson && netlistJson.components && typeof netlistJson.components === '
       name: String(p.getState_PinName?.() || '').trim(),
       net: ''
     }));
+    const fallbackValue = String(
+      other['Value'] ||
+      other['Resistance'] ||
+      other['Capacitance'] ||
+      other['Inductance'] ||
+      ''
+    ).trim();
+    const fallbackRatedVoltage = String(
+      other['Voltage Rating'] ||
+      other['Voltage Rated'] ||
+      other['Voltage - Rated'] ||
+      other['Rated Voltage'] ||
+      ''
+    ).trim();
     components.push({
       uniqueId: uid,
       designator: designator || '?',
       partNumber,
       displayName: lcscPartName ? (partNumber + ' (' + lcscPartName + ')') : partNumber,
       lcscId: String(c.getState_SupplierId?.() || '').trim() || undefined,
+      value: fallbackValue || undefined,
+      ratedVoltage: fallbackRatedVoltage || undefined,
       pins
     });
   }

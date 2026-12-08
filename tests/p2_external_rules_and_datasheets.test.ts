@@ -870,3 +870,276 @@ test('P2.2-RULE-02 & P2.2-DS-02: DS-LDO-INPUT-CAP-INSUFFICIENT catches undersize
   assert.ok(icRuleIds.has('DS-MPU6500-REGOUT-OPEN'));
   assert.ok(icRuleIds.has('DS-MT3608-EN-FLOAT'));
 });
+
+test('P2-3: DS-INTERNAL-LDO-EXTERNAL-LOAD catches BQ25622.REGN/CH340(5V).V3/STM32F4.VCAP feeding external ICs without FP in 3.3V mode', () => {
+  // 1. BQ25622.REGN feeding external XC6206.Vin (EXT01-ERR-03) -> MUST trigger
+  const regnSnap = makeBaseSnapshot({
+    components: [
+      {
+        uniqueId: 'u_chg',
+        designator: 'U6',
+        partNumber: 'BQ25622ERYKR',
+        displayName: 'BQ25622ERYKR',
+        lcscId: 'C17702457',
+        pins: [
+          { number: '2', name: 'REGN', net: 'REGN' },
+          { number: '4', name: 'ILIM', net: 'ILIM_R' },
+          { number: '6', name: 'TS', net: 'TS_DIV' },
+          { number: '9', name: 'SYS', net: 'SYS' },
+          { number: '15', name: 'GND', net: 'GND' },
+          { number: '18', name: 'VBUS', net: 'VBUS' },
+        ],
+      },
+      {
+        uniqueId: 'u_ldo',
+        designator: 'U2',
+        partNumber: 'XC6206P332MR-G',
+        displayName: 'XC6206P332MR-G',
+        lcscId: 'C5446',
+        pins: [
+          { number: '1', name: 'GND', net: 'GND' },
+          { number: '2', name: 'Vout', net: 'VDD' },
+          { number: '3', name: 'Vin', net: 'REGN' },
+        ],
+      },
+    ],
+  });
+  const regnFindings = runDeterministicAuditWithCoverage(regnSnap).findings;
+  const regnHit = regnFindings.find((f) => f.ruleId === 'DS-INTERNAL-LDO-EXTERNAL-LOAD');
+  assert.ok(regnHit, 'BQ25622.REGN supplying XC6206.Vin must trigger DS-INTERNAL-LDO-EXTERNAL-LOAD');
+  assert.equal(regnHit.severity, 'high');
+  assert.deepEqual(regnHit.designators, ['U6', 'U2']);
+
+  // 2. Clean BQ25622.REGN driving only decoupling cap + XC6206 fed from SYS -> ZERO FP
+  const cleanRegnSnap = makeBaseSnapshot({
+    components: [
+      regnSnap.components[0],
+      {
+        uniqueId: 'u_ldo_ok',
+        designator: 'U2',
+        partNumber: 'XC6206P332MR-G',
+        displayName: 'XC6206P332MR-G',
+        pins: [
+          { number: '1', name: 'GND', net: 'GND' },
+          { number: '2', name: 'Vout', net: '+3V3' },
+          { number: '3', name: 'Vin', net: 'SYS' },
+        ],
+      },
+      {
+        uniqueId: 'c_regn',
+        designator: 'C4',
+        partNumber: 'CL10A475KP8NNNC',
+        displayName: '4.7uF 10V',
+        value: '4.7uF',
+        ratedVoltage: '10V',
+        pins: [
+          { number: '1', name: '1', net: 'REGN' },
+          { number: '2', name: '2', net: 'GND' },
+        ],
+      },
+    ],
+  });
+  assert.ok(
+    !runDeterministicAuditWithCoverage(cleanRegnSnap).findings.some((f) => f.ruleId === 'DS-INTERNAL-LDO-EXTERNAL-LOAD'),
+    'REGN with only decoupling cap must not trigger DS-INTERNAL-LDO-EXTERNAL-LOAD',
+  );
+
+  // 3. CH340C in native 3.3V mode (VCC=+3V3, V3=+3V3 shared with STM32 VDD=+3V3) -> ZERO FP!
+  const ch340_3v3Snap = makeBaseSnapshot({
+    components: [
+      {
+        uniqueId: 'u_ch',
+        designator: 'U2',
+        partNumber: 'CH340C',
+        displayName: 'CH340C',
+        pins: [
+          { number: '1', name: 'GND', net: 'GND' },
+          { number: '4', name: 'V3', net: '+3V3' },
+          { number: '16', name: 'VCC', net: '+3V3' },
+        ],
+      },
+      {
+        uniqueId: 'u_mcu',
+        designator: 'U1',
+        partNumber: 'STM32F103C8T6',
+        displayName: 'STM32F103C8T6',
+        pins: [
+          { number: '24', name: 'VDD', net: '+3V3' },
+          { number: '23', name: 'VSS', net: 'GND' },
+          { number: '44', name: 'BOOT0', net: 'BOOT0' },
+        ],
+      },
+    ],
+  });
+  assert.ok(
+    !runDeterministicAuditWithCoverage(ch340_3v3Snap).findings.some((f) => f.ruleId === 'DS-INTERNAL-LDO-EXTERNAL-LOAD'),
+    'CH340C powered by 3.3V sharing +3V3 rail with MCU must not trigger DS-INTERNAL-LDO-EXTERNAL-LOAD',
+  );
+
+  // 4. CH340C in 5V mode feeding STM32 VDD directly from V3 -> MUST trigger!
+  const ch340_5vBadSnap = makeBaseSnapshot({
+    components: [
+      {
+        uniqueId: 'u_ch_5v',
+        designator: 'U2',
+        partNumber: 'CH340C',
+        displayName: 'CH340C',
+        pins: [
+          { number: '1', name: 'GND', net: 'GND' },
+          { number: '4', name: 'V3', net: 'CH_V3' },
+          { number: '16', name: 'VCC', net: '+5V' },
+        ],
+      },
+      {
+        uniqueId: 'u_mcu_bad',
+        designator: 'U1',
+        partNumber: 'STM32F103C8T6',
+        displayName: 'STM32F103C8T6',
+        pins: [
+          { number: '24', name: 'VDD', net: 'CH_V3' },
+          { number: '23', name: 'VSS', net: 'GND' },
+          { number: '44', name: 'BOOT0', net: 'BOOT0' },
+        ],
+      },
+    ],
+  });
+  assert.ok(
+    runDeterministicAuditWithCoverage(ch340_5vBadSnap).findings.some((f) => f.ruleId === 'DS-INTERNAL-LDO-EXTERNAL-LOAD'),
+    'CH340C in 5V mode powering STM32 VDD from internal V3 pin must trigger DS-INTERNAL-LDO-EXTERNAL-LOAD',
+  );
+});
+
+test('P2-3: DS-PIN-CAP-LOAD-EXCEEDED & DS-VREG-CAP-DIELECTRIC-ESR catch F280039C DAC overload and tantalum VREG cap without MLCC FP', () => {
+  const dspSnap = makeBaseSnapshot({
+    components: [
+      {
+        uniqueId: 'u_dsp',
+        designator: 'U1',
+        partNumber: 'F280039CSPMR',
+        displayName: 'F280039CSPMR',
+        lcscId: 'C20345419',
+        pins: [
+          { number: '4', name: 'VDD', net: 'VDD' },
+          { number: '27', name: 'VDD', net: 'VDD' },
+          { number: '44', name: 'VDD', net: 'VDD' },
+          { number: '59', name: 'VDD', net: 'VDD' },
+          { number: '28', name: 'VDDIO', net: 'D3V3' },
+          { number: '15', name: 'A0-B15-C15-DACA_OUT', net: 'A0-B15-C15-DACA_OUT' },
+          { number: '14', name: 'A1-B7-DACB_OUT', net: 'A1-B7-DACB_OUT' },
+        ],
+      },
+      {
+        uniqueId: 'c_dac_a',
+        designator: 'C29',
+        partNumber: 'CAP_0603',
+        displayName: 'CAP_0603',
+        value: '1nF',
+        pins: [
+          { number: '1', name: '1', net: 'AGND' },
+          { number: '2', name: '2', net: 'A0-B15-C15-DACA_OUT' },
+        ],
+      },
+      {
+        uniqueId: 'c_dac_b_ok',
+        designator: 'C30',
+        partNumber: 'CAP_0603',
+        displayName: 'CAP_0603',
+        value: '47pF',
+        pins: [
+          { number: '1', name: '1', net: 'AGND' },
+          { number: '2', name: '2', net: 'A1-B7-DACB_OUT' },
+        ],
+      },
+      {
+        uniqueId: 'c_tant',
+        designator: 'C16',
+        partNumber: 'TAJA106K016RNJ',
+        displayName: 'TAJA106K016RNJ (10uF ±10% 16V)',
+        value: '10uF',
+        footprint: 'CASE-A-3216-18(mm)',
+        description: '容值:10uF;精度:±10%;额定电压:16V;等效串联电阻(ESR):3Ω@100kHz;',
+        pins: [
+          { number: '1', name: '1', net: 'VDD' },
+          { number: '2', name: '2', net: 'GND' },
+        ],
+      },
+    ],
+  });
+  const findings = runDeterministicAuditWithCoverage(dspSnap).findings;
+  const dacFindings = findings.filter((f) => f.ruleId === 'DS-PIN-CAP-LOAD-EXCEEDED');
+  assert.equal(dacFindings.length, 1, '1nF on DACA_OUT must flag while 47pF on DACB_OUT must pass');
+  assert.deepEqual(dacFindings[0].designators, ['U1', 'C29']);
+
+  const esrFindings = findings.filter((f) => f.ruleId === 'DS-VREG-CAP-DIELECTRIC-ESR');
+  assert.equal(esrFindings.length, 1, '4 VDD pins sharing VDD rail with C16 tantalum must emit exactly 1 deduplicated finding');
+  assert.deepEqual(esrFindings[0].designators, ['U1', 'C16']);
+
+  // Replacing C16 with an X7R MLCC ceramic cap must yield zero DS-VREG-CAP-DIELECTRIC-ESR findings
+  const mlccSnap = makeBaseSnapshot({
+    components: [
+      dspSnap.components[0],
+      {
+        uniqueId: 'c_mlcc',
+        designator: 'C16',
+        partNumber: 'CL21A106KAYNNNE',
+        displayName: 'CL21A106KAYNNNE (10uF ±10% 25V X5R MLCC)',
+        value: '10uF',
+        footprint: '0805',
+        pins: [
+          { number: '1', name: '1', net: 'VDD' },
+          { number: '2', name: '2', net: 'GND' },
+        ],
+      },
+    ],
+  });
+  assert.ok(
+    !runDeterministicAuditWithCoverage(mlccSnap).findings.some((f) => f.ruleId === 'DS-VREG-CAP-DIELECTRIC-ESR'),
+    'low-ESR MLCC ceramic capacitor on VDD must not trigger DS-VREG-CAP-DIELECTRIC-ESR',
+  );
+});
+
+test('P2-3: collector reads LCEDA Pro Voltage Rating attribute and project datasheet validator enforces new pinRule types', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { validateProjectDatasheetProfile } = await import('../src/datasheet/specs.ts');
+  const collectorSrc = readFileSync(new URL('../src/collector/lcedaCollector.ts', import.meta.url), 'utf8');
+  assert.match(collectorSrc, /props\['Voltage Rating'\]/, 'lcedaCollector netlist path must read props["Voltage Rating"]');
+  assert.match(collectorSrc, /other\['Voltage Rating'\]/, 'lcedaCollector fallback path must read other["Voltage Rating"]');
+
+  const badCapLoad = validateProjectDatasheetProfile({
+    profileId: 'TEST-BAD-CAP',
+    partNumberRegex: '^TESTIC',
+    summary: 'test',
+    pinRules: [
+      {
+        pinNameRegex: '^DAC_OUT$',
+        maxCapacitiveLoadPf: -10,
+        severity: 'medium',
+        ruleCode: 'DS-TEST-DAC',
+        sectionRef: 'Test §1',
+        title: 't',
+        requirement: 'r',
+        suggestion: 's',
+      },
+    ],
+  });
+  assert.equal(badCapLoad.ok, false);
+
+  const badBool = validateProjectDatasheetProfile({
+    profileId: 'TEST-BAD-BOOL',
+    partNumberRegex: '^TESTIC',
+    summary: 'test',
+    pinRules: [
+      {
+        pinNameRegex: '^REGN$',
+        forbidExternalIcSupply: 'yes',
+        severity: 'high',
+        ruleCode: 'DS-TEST-REGN',
+        sectionRef: 'Test §1',
+        title: 't',
+        requirement: 'r',
+        suggestion: 's',
+      },
+    ],
+  });
+  assert.equal(badBool.ok, false);
+});
