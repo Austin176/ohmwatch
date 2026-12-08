@@ -1,16 +1,19 @@
-## 变更摘要
+## Summary / 变更摘要
 
-- 本次 PR 解决的问题 / 目标阶段（如 v0.7.0 Phase 2）：
-- 主要修改模块：
+- Problem solved or target milestone / 解决的问题或目标阶段:
+- Key modules changed / 主要修改模块:
+- Hardware value (how this catches more real bugs or reduces false positives) / 工程价值说明:
 
-## 测试与验证
+## Testing & Verification / 测试与验证
 
-- [ ] `npm test` 全部通过（记录通过数与耗时）
-- [ ] 如涉及真机 EDA 采集或修复逻辑，已运行 `npm run test:integration` 并附实测结果
+- [ ] `npm test` passes (record pass count and duration / 记录通过数与耗时)
+- [ ] `npm run typecheck` passes with 0 errors
+- [ ] If touching `lceda-pro` collector, `.epro2` import, or Tier-1 fixer logic, ran real EDA verification (`npm run test:integration` or `scan:case1~3`) and attached evidence
 
-## 安全与规范自查
+## Safety & Accuracy Checklist / 安全与合规自查
 
-- [ ] 未包含真实 API Key、`.env`、`.ohmwatch.models.json` 或敏感凭证
-- [ ] 未包含本机绝对路径或大型临时文件
-- [ ] 未破坏只读边界与受控审批隔离架构（`plan -> approve -> apply -> verify`）
-- [ ] README / CHANGELOG 如实反映已实现能力，无未完成功能提前宣传
+- [ ] No real API keys, `.env`, `.ohmwatch.models.json`, secrets, or third-party copyrighted `.eprj3`/`.epro2`/PDF files included
+- [ ] No machine-specific absolute paths or large temporary build/cache artifacts
+- [ ] Preserves zero-mutation read-only boundary (`PathGuard` + SHA-256 unchanged) and human-approved Tier-1 loop (`plan -> approve -> apply -> verify`)
+- [ ] Does not expose `approve`, `apply`, or `shell` in MCP tools and keeps bare LLM review OFF by default
+- [ ] Documentation (`README.md`, `README.zh-CN.md`, `CHANGELOG.md`, `docs/BENCHMARK.md`) reflects only verified behavior with zero fabricated metrics

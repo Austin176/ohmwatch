@@ -1,0 +1,68 @@
+name: Bug Report / 缺陷或误报反馈
+description: Report a bug, false positive, false negative, or EasyEDA Pro CLI issue / 反馈程序 Bug、规则误报/漏报或嘉立创 CLI 兼容性问题
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! For security vulnerabilities, please follow `SECURITY.md` instead of opening a public issue.
+        感谢反馈！如涉及安全漏洞，请按 `SECURITY.md` 私密披露，勿公开细节。
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: Issue Category / 问题类型
+      options:
+        - False Positive (规则误报)
+        - False Negative (规则漏报)
+        - EasyEDA Pro CLI / .epro2 / .eprj3 Collection (工程采集或格式问题)
+        - Controlled Repair (plan / approve / apply / verify)
+        - MCP Server / Agent / Policy / Datasheet Compiler
+        - Other (其他)
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened? / 问题描述
+      description: Clearly describe the bug or false positive, including the Rule ID (if applicable) and expected behavior.
+      placeholder: "Example: Rule PROTO-I2C-MISSING-PULLUP triggered on net SCL even though R12 (4.7k) pulls up to +3V3_IO..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps & Command to Reproduce / 复现命令与步骤
+      description: Paste the exact command run (anonymize any local private paths or API keys).
+      placeholder: |
+        1. Run `node src/index.ts scan --project ./demo.epro2 --json`
+        2. Observe finding `...`
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment / 运行环境
+      description: OS, Node.js version (`node --version`), OhmWatch version (`node src/index.ts --version`), and EasyEDA Pro version.
+      placeholder: "Windows 11 / Node v24.x / OhmWatch v0.6.1 / EasyEDA Pro V4.1.126"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Output or Datasheet Evidence / 相关日志或芯片手册依据
+      description: Paste sanitized terminal output, JSON finding snippet, or datasheet section reference.
+      render: text
+
+  - type: checkboxes
+    id: safety-check
+    attributes:
+      label: Privacy & Safety Check / 隐私与安全自查
+      options:
+        - label: I removed all API keys, secrets, and proprietary customer schematics/PDFs from this report. / 我已移除所有 API Key、密钥及未授权公开的商业原理图或 PDF。
+          required: true

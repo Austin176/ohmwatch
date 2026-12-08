@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability Reporting / 安全漏洞私密披露
+    url: https://github.com/Austin176/ohmwatch/blob/main/SECURITY.md
+    about: Please read SECURITY.md before reporting security issues — do not disclose exploits publicly.
+  - name: Benchmark Results & Methodology / 评测基准与外部盲测数据
+    url: https://github.com/Austin176/ohmwatch/blob/main/docs/BENCHMARK.md
+    about: Inspect real external 6-board benchmark results, bare-LLM empirical data, and reproduction commands.
+  - name: Project Roadmap / 项目路线图
+    url: https://github.com/Austin176/ohmwatch/blob/main/docs/ROADMAP.md
+    about: Check planned IC profiles, unseen-domain benchmarks, and upcoming milestones before requesting a feature.

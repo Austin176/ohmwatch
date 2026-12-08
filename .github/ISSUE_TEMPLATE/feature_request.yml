@@ -1,0 +1,46 @@
+name: Feature or IC Datasheet Request / 功能建议或芯片规格库需求
+description: Propose a new deterministic rule, IC datasheet profile, board preset, or workflow enhancement / 提议新增审查规则、芯片规格书支持、板型预设或功能改进
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: type
+    attributes:
+      label: Request Type / 需求类型
+      options:
+        - New Built-In IC Datasheet Profile (新增内置芯片规格库)
+        - New Deterministic Electrical / DFM Rule (新增电气安全或 DFM 规则)
+        - New Board Policy Preset (新增板型策略预设)
+        - Controlled Tier-1 Safe Repair Op (受控安全修复能力)
+        - External Benchmark Board Candidate (外部开源评测板推荐)
+        - CLI / MCP / UX Improvement (工具链与体验优化)
+    validations:
+      required: true
+
+  - type: textarea
+    id: value
+    attributes:
+      label: Hardware Engineering Problem & Value / 要解决的真实硬件问题与价值
+      description: Explain what real pre-tapeout hardware bug this catches or how it reduces false positives.
+      placeholder: "Describe the real failure mode on a PCB and why native ERC/DRC misses it..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: details
+    attributes:
+      label: Technical Specification & Official Datasheet Reference / 技术方案与原厂手册依据
+      description: For IC profiles or rules, include exact part numbers, LCSC C-numbers, pin names, and official manufacturer PDF datasheet URL/section numbers.
+      placeholder: |
+        - Part Number / Family:
+        - Official Datasheet Link & Section:
+        - Expected Rule Behavior & Edge Cases:
+    validations:
+      required: true
+
+  - type: textarea
+    id: examples
+    attributes:
+      label: Reference Open-Source Board (Optional) / 参考开源工程（可选）
+      description: Link to a public GitHub or OSHWHub board that demonstrates this circuit pattern.
+      placeholder: "https://github.com/..."

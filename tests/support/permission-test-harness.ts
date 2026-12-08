@@ -162,7 +162,8 @@ export function createWindowsPermissionFaultEnv(
   }
 
   const sep = process.platform === 'win32' ? ';' : ':';
-  env.PATH = `${binDir}${sep}${env.PATH ?? ''}`;
+  const existingPath = env.PATH ?? env.Path ?? '';
+  env.PATH = `${binDir}${sep}${existingPath}`;
   // Windows case-insensitive Path env var hygiene
   if ('Path' in env && 'PATH' in env) {
     delete env.Path;

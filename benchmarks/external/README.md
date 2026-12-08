@@ -1,6 +1,6 @@
 # OhmWatch 外部第三方开源评测集（P1-B）
 
-本目录用于验证 OhmWatch 的核心假设（见 [PROJECT_COMPASS_PROMPT.md](../../docs/PROJECT_COMPASS_PROMPT.md)）：
+本目录用于验证 OhmWatch 的核心假设（见 [BENCHMARK.md](../../docs/BENCHMARK.md)）：
 
 > **AI 能否发现确定性规则发现不了的真实电路问题，且误报率可接受？**
 
@@ -24,7 +24,7 @@
 
 ## 三、接入第三方工程的标准步骤
 
-1. 从 [CANDIDATES.md](./CANDIDATES.md) 或 OSHWHub / GitHub 下载目标开源工程。
+1. 从 OSHWHub / GitHub 下载目标开源工程（本地候选清单见未入库的 `CANDIDATES.md`）。
 2. 若原工程为 `.epro` / `.epro2` 单文件包：
    - 用本机嘉立创 EDA 专业版（LCEDA Pro）打开后，另存/导出为 `.eprj3` 文件夹格式；
    - 放入 `benchmarks/external/<case-id>/source/`（本地留存，不入 Git）。
@@ -45,7 +45,6 @@
 ```text
 benchmarks/external/
   README.md                 # 本规范（入库）
-  CANDIDATES.md             # 外部开源工程候选清单（入库）
   manifest.template.json    # Manifest 模板（入库）
   <case-id>/
     manifest.json           # 来源、许可证、SHA-256、勘误说明（入库）

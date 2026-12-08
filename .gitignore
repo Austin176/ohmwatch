@@ -18,3 +18,12 @@ benchmarks/external/**/*.ecfg
 *.log
 .DS_Store
 Thumbs.db
+
+# Historical / internal development artifacts (kept locally, excluded from public repo)
+benchmarks/cases/
+benchmarks/manifests/
+benchmarks/reports/
+benchmarks/external/CANDIDATES.md
+docs/DEVELOPMENT_WORKFLOW.md
+docs/benchmark/CROSS_PROJECT_BENCHMARK_SPEC.md
+evidence/baseline/

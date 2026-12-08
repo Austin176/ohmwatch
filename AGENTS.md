@@ -1,6 +1,6 @@
 # OhmWatch Workspace Rules
 
-在 `E:\antigravity\ohmwatch` 工作区开展开发或画板任务前，请先阅读并遵守 [PROJECT_COMPASS_PROMPT.md](./docs/PROJECT_COMPASS_PROMPT.md)。
+在 `E:\antigravity\ohmwatch` 工作区开展开发或画板任务前，请先阅读并遵守 [README.md](./README.md)、[ROADMAP.md](./docs/ROADMAP.md) 与 [BENCHMARK.md](./docs/BENCHMARK.md)。
 
 ## 嘉立创 EDA 画板与赛事合规硬约束（每次画图必守）
 

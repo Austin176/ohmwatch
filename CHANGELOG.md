@@ -48,7 +48,6 @@
 
 ### 验证 (Verified)
 - `npm test`：**14/14** 单元测试全部通过；`npm run scan:case1` 无头只读扫描通过（`FormatProblems=0`）。
-- 详单见：[docs/iteration-5-review.md](./docs/iteration-5-review.md)
 
 ---
 
@@ -69,7 +68,6 @@
 
 ### 验证 (Verified)
 - `npm test`：9/9 通过；`npm run fix:case1`（7→4，二次 0 动作幂等）；`npm run fix:case3`（PCB 违规 6→4，Safe Spacing 清零）。
-- 详单见：[docs/iteration-4-review.md](./docs/iteration-4-review.md)
 
 ---
 
@@ -87,7 +85,6 @@
 
 ### 验证 (Verified)
 - 10 大规则族与 `PCB_Drc.checkDetailed` 全部在真实 `.eprj3` 工程实测打通；`fix:case1`（5→3）、`fix:case2`（5→2）复验通过；`npm test` 6/6 通过。
-- 详单见：[docs/iteration-3-review.md](./docs/iteration-3-review.md)
 
 ---
 
@@ -103,7 +100,6 @@
 
 ### 验证 (Verified)
 - 对 `ReadOnlyTest` 扫描前后全目录 SHA-256 校验 `HASH_IDENTICAL=True`；`npm test` 5/5 通过。
-- 详单见：[docs/iteration-2-review.md](./docs/iteration-2-review.md)
 
 ---
 
@@ -121,7 +117,6 @@
 
 ### 验证 (Verified)
 - 在嘉立创 EDA 实景连线 555 工程上检出 `U1` 欠压、`LED1` 无限流与 `U2.EP` 悬空；`npm test` 3/3 通过。
-- 详单见：[docs/iteration-1-review.md](./docs/iteration-1-review.md)
 
 ---
 

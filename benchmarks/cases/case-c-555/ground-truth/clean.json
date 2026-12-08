@@ -1,9 +1,0 @@
-{
-  "caseId": "case-c-555",
-  "variantId": "clean",
-  "sourceProject": "examples/case1-555-charger",
-  "note": "Temporary Case C (555 charger board); does NOT substitute for the missing independent motor driver board required for Final Benchmark.",
-  "variantSha256": "ac4e5548f0aa9a101a3af204fc6b428c5343420a4a2450ece082a6867b356ace",
-  "manualReviewConfirmedZeroTargetDefects": true,
-  "expectedDeterministicFindings": []
-}

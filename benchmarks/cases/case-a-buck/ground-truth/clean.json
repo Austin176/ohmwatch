@@ -1,9 +1,0 @@
-{
-  "caseId": "case-a-buck",
-  "variantId": "clean",
-  "sourceProject": "examples/case3-buck-power",
-  "note": "Actual topology is 5V->3.3V AMS1117-3.3 LDO regulator (repaired from original 12V LDO board); NOT a switching buck converter.",
-  "variantSha256": "90fed785b8049a8d0526c71e43e05157682c2b67145569a2221cccfb62a537a0",
-  "manualReviewConfirmedZeroTargetDefects": true,
-  "expectedDeterministicFindings": []
-}
