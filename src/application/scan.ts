@@ -8,6 +8,11 @@ import {
   resolveEproArchiveTarget,
 } from '../collector/eproImporter.ts';
 import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
+import {
+  loadEffectiveBoardPolicy,
+  type BoardPolicy,
+  type BoardPresetName,
+} from '../policy/boardPolicy.ts';
 import { computeDirectoryHash, computeFileHash } from '../security/integrity.ts';
 import { generateId, WorkflowStore, type ScanRecord } from '../security/approval.ts';
 
@@ -32,6 +37,9 @@ export interface ExecuteScanOptions {
   allowedRoots?: string[];
   enforceAllowedRoots?: boolean;
   stagingBaseDir?: string;
+  policy?: BoardPolicy;
+  policyPath?: string;
+  presetName?: BoardPresetName;
   snapshotProvider?: (rootDir: string) => Promise<ProjectSnapshot>;
 }
 
@@ -95,10 +103,19 @@ export async function executeScan(options: ExecuteScanOptions): Promise<ScanReco
     edaExecuted = snapshot.pcbDrcState !== 'error' && snapshot.pcbDrcState !== 'apiFailed';
   }
 
+  const effectivePolicy =
+    options.policy ??
+    loadEffectiveBoardPolicy({
+      projectPath: targetInfo.recordPath,
+      explicitPolicyPath: options.policyPath,
+      presetName: options.presetName,
+    }).policy;
+
   const rawFindings = runDeterministicAudit(snapshot, {
     projectRootDir: targetInfo.datasheetRootDir,
     store,
     allowedRoots: options.allowedRoots,
+    policy: effectivePolicy,
   });
   const findings = rawFindings.map((f, idx) => {
     const fingerprint = findingFingerprint(f);

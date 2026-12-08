@@ -50,6 +50,7 @@ export interface AttachPinPassiveOperation {
   passiveRole: PassiveRole;
   newDesignator: string;
   part: PassivePartSpec;
+  placementMode?: 'hybrid' | 'safe-zone-only';
   findingId: string;
   rationale: string;
 }
@@ -59,7 +60,7 @@ export interface AddI2cPullupOperation {
   kind: 'add_i2c_pullup';
   targetNet: string;
   pullupRailNet: string;
-  passiveRole: 'res_4k7';
+  passiveRole: 'res_4k7' | 'res_2k2';
   newDesignator: string;
   part: PassivePartSpec;
   findingId: string;
@@ -79,7 +80,7 @@ export function isFixOperationKind(value: string): value is FixOperationKind {
 const VALID_DESIGNATOR_RE = /^[A-Za-z]+\d+$/;
 const VALID_LCSC_RE = /^C\d{3,10}$/;
 const VALID_NET_RE = /^[A-Za-z0-9_+./#-]{1,64}$/;
-const VALID_ROLES = new Set<PassiveRole>(['res_10k', 'res_4k7', 'res_5k1', 'cap_100n']);
+const VALID_ROLES = new Set<PassiveRole>(['res_10k', 'res_4k7', 'res_2k2', 'res_5k1', 'cap_100n']);
 
 function assertValidPassivePart(part: unknown, context: string): void {
   const p = part as Partial<PassivePartSpec> | undefined;
@@ -154,7 +155,7 @@ export function validateFixOperation(rawOp: unknown): void {
         !VALID_NET_RE.test(op.targetNet) ||
         !op.pullupRailNet ||
         !VALID_NET_RE.test(op.pullupRailNet) ||
-        op.passiveRole !== 'res_4k7' ||
+        (op.passiveRole !== 'res_4k7' && op.passiveRole !== 'res_2k2') ||
         !op.newDesignator ||
         !VALID_DESIGNATOR_RE.test(op.newDesignator)
       ) {

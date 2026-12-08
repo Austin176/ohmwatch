@@ -16,6 +16,7 @@ import {
   parseResistanceOhms,
   parseVoltageFromNetName,
 } from './netParsers.ts';
+import type { BoardPolicy } from '../policy/boardPolicy.ts';
 import type { AuditFinding } from './types.ts';
 
 export interface PassiveAndDfmContext {
@@ -23,6 +24,8 @@ export interface PassiveAndDfmContext {
   netlistAvailable: boolean;
   netToComponents: Map<string, ProjectComponent[]>;
   findings: AuditFinding[];
+  policy?: BoardPolicy;
+  bumpSkipped?: (ruleId: string) => void;
 }
 
 /**
@@ -31,7 +34,7 @@ export interface PassiveAndDfmContext {
  * JLCPCB SMT extended parts, and native SCH/PCB DRC propagation.
  */
 export function runPassiveAndDfmRules(ctx: PassiveAndDfmContext): void {
-  const { snapshot, netlistAvailable, netToComponents, findings } = ctx;
+  const { snapshot, netlistAvailable, netToComponents, findings, policy, bumpSkipped } = ctx;
 
   // Rule 5: ELEC-LED-CURRENT-LIMIT (covers direct power-to-GND AND direct GPIO/active-driver connections without series resistor)
   for (const c of snapshot.components) {
@@ -271,24 +274,28 @@ export function runPassiveAndDfmRules(ctx: PassiveAndDfmContext): void {
     });
   }
 
-  // Rule 10: DFM-JLCPCB-SMT-EXTENDED + Hard SCH/PCB DRC violations (P1-66 pure designators + P3-69 truncation notice)
-  const extendedParts = snapshot.components.filter(
-    (c) => /extended|扩展库/i.test(c.partClass ?? '') && (isResistor(c) || isCapacitor(c)),
-  );
-  if (extendedParts.length > 0) {
-    findings.push({
-      ruleId: 'DFM-JLCPCB-SMT-EXTENDED',
-      category: 'dfm',
-      severity: 'low',
-      title: '被动阻容器件使用了立创 SMT 扩展库（可替换基础库降本）',
-      designators: extendedParts.map((c) => formatCompLabel(c)),
-      componentIds: extendedParts.map((c) => c.uniqueId).filter(Boolean),
-      relatedParts: extendedParts.map((c) => c.lcscId || c.partNumber).filter(Boolean),
-      nets: [],
-      evidence: `检测到 ${extendedParts.length} 颗常规阻容属于 JLCPCB Extended Part（${extendedParts.map((c) => `${formatCompLabel(c)}=${c.lcscId || c.partNumber}`).join('、')}），SMT 贴片将产生额外换料费（每款约 ¥15~20）。`,
-      suggestion: '建议替换为同参数同封装的立创基础库（Basic Part）料号以显著降低打样贴片成本。',
-      autoFixable: false,
-    });
+  // Rule 10: DFM-JLCPCB-SMT-EXTENDED (skipped on hand-solder / precision-audio boards when smtExtendedCheck=false)
+  if (policy?.rules.smtExtendedCheck !== false) {
+    const extendedParts = snapshot.components.filter(
+      (c) => /extended|扩展库/i.test(c.partClass ?? '') && (isResistor(c) || isCapacitor(c)),
+    );
+    if (extendedParts.length > 0) {
+      findings.push({
+        ruleId: 'DFM-JLCPCB-SMT-EXTENDED',
+        category: 'dfm',
+        severity: 'low',
+        title: '被动阻容器件使用了立创 SMT 扩展库（可替换基础库降本）',
+        designators: extendedParts.map((c) => formatCompLabel(c)),
+        componentIds: extendedParts.map((c) => c.uniqueId).filter(Boolean),
+        relatedParts: extendedParts.map((c) => c.lcscId || c.partNumber).filter(Boolean),
+        nets: [],
+        evidence: `检测到 ${extendedParts.length} 颗常规阻容属于 JLCPCB Extended Part（${extendedParts.map((c) => `${formatCompLabel(c)}=${c.lcscId || c.partNumber}`).join('、')}），SMT 贴片将产生额外换料费（每款约 ¥15~20）。`,
+        suggestion: '建议替换为同参数同封装的立创基础库（Basic Part）料号以显著降低打样贴片成本。',
+        autoFixable: false,
+      });
+    }
+  } else {
+    bumpSkipped?.('DFM-JLCPCB-SMT-EXTENDED');
   }
 
   const hardSchErrors = snapshot.schDrcItems.filter((i) => i.type === 'fatalError' || i.type === 'error');

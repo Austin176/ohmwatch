@@ -29,6 +29,16 @@ import {
 } from './fixer/operations.ts';
 import { isSupportedPassivePackage, type PassivePackage } from './fixer/passiveCatalog.ts';
 import {
+  ALL_BOARD_PRESETS,
+  BUILTIN_BOARD_PRESETS,
+  clonePresetPolicy,
+  isBoardPresetName,
+  loadEffectiveBoardPolicy,
+  profileBoardFromSnapshot,
+  validateBoardPolicy,
+  type BoardPresetName,
+} from './policy/boardPolicy.ts';
+import {
   assertValidPlanIntegrity,
   executeInteractiveDatasheetApproval,
   recordHumanApproval,
@@ -140,6 +150,8 @@ async function cmdScan(args: string[]): Promise<void> {
       '--out',
       '--out-md',
       '--dump-snapshot',
+      '--policy',
+      '--preset',
       '--provider',
       '--vendor',
       '--protocol',
@@ -153,8 +165,17 @@ async function cmdScan(args: string[]): Promise<void> {
   const outPath = getArgValue(args, '--out');
   const outMdPath = getArgValue(args, '--out-md');
   const dumpSnapshotPath = getArgValue(args, '--dump-snapshot');
+  const policyPath = getArgValue(args, '--policy');
+  const presetRaw = getArgValue(args, '--preset');
   const asJson = args.includes('--json');
   const enableAi = args.includes('--ai');
+  let presetName: BoardPresetName | undefined;
+  if (presetRaw) {
+    if (!isBoardPresetName(presetRaw.trim())) {
+      throw new Error(`参数错误：未知 --preset "${presetRaw}"（可选：${ALL_BOARD_PRESETS.join(', ')}）。`);
+    }
+    presetName = presetRaw.trim() as BoardPresetName;
+  }
   if (enableAi) {
     throw new Error(
       '安全限制 [LEGACY_LLM_PATH_DISABLED]：旧版 scan --ai 直接真实模型网络出口已停用，防止绕过 ControlledLLMGateway 策略、预算与审计。请运行不带 --ai 的确定性 scan，或等待 Phase 4.3.3 受控 AI 语义审查。',
@@ -201,7 +222,15 @@ async function cmdScan(args: string[]): Promise<void> {
     writeFileEnsuringDir(dumpSnapshotPath, JSON.stringify(snapshot, null, 2));
   }
 
-  const { findings: deterministicFindings, coverage } = runDeterministicAuditWithCoverage(snapshot, { projectRootDir });
+  const resolvedPolicy = loadEffectiveBoardPolicy({
+    projectPath: projectPath ?? projectRootDir,
+    explicitPolicyPath: policyPath,
+    presetName,
+  });
+  const { findings: deterministicFindings, coverage } = runDeterministicAuditWithCoverage(snapshot, {
+    projectRootDir,
+    policy: resolvedPolicy.policy,
+  });
   const uncoveredIcs = findUncoveredActiveIcs(snapshot, { projectRootDir });
   let semanticResult: SemanticAuditResult | undefined;
   let semanticError: string | null = null;
@@ -263,6 +292,7 @@ async function cmdScan(args: string[]): Promise<void> {
     semanticError,
     coverage,
     uncoveredIcs,
+    activePolicy: resolvedPolicy,
     summary: {
       total: allFindings.length,
       deterministicCount: deterministicFindings.length,
@@ -294,6 +324,15 @@ async function cmdScan(args: string[]): Promise<void> {
   console.log(
     `[OhmWatch] Native DRC: SCH=${report.project.schDrcPassed ? 'PASS' : 'FAIL'} (items=${report.project.schDrcItemCount}) | PCB=${report.project.pcbDrcState} (violations=${report.project.pcbDrcCount}) | FormatProblems=${formatValidationProblems}`,
   );
+  if (resolvedPolicy.source !== 'default' || (coverage.waivedFindings?.length ?? 0) > 0) {
+    const p = resolvedPolicy.policy;
+    console.log(
+      `[OhmWatch] Active Policy: source=${resolvedPolicy.source}${resolvedPolicy.policyPath ? ` (${resolvedPolicy.policyPath})` : ` (${resolvedPolicy.presetName ?? p.preset ?? 'custom'})`} | derate=${p.rules.capDeratingFactor}x | i2c=${p.rules.i2cPullupPolicy} | smtExt=${p.rules.smtExtendedCheck} | waived=${coverage.waivedFindings?.length ?? 0}`,
+    );
+    for (const w of coverage.waivedFindings ?? []) {
+      console.log(`  [WAIVED] ${w.ruleId} (${w.waiver.target}) — 理由: ${w.waiver.reason}`);
+    }
+  }
   if (semanticResult) {
     console.log(
       `[OhmWatch] AI Semantic: vendor=${semanticResult.vendor} | model=${semanticResult.model} | accepted=${semanticResult.findings.length} | droppedHallucinations=${semanticResult.hallucinationDroppedCount} | ${semanticResult.durationMs}ms`,
@@ -345,15 +384,24 @@ async function cmdFix(args: string[]): Promise<void> {
 }
 
 async function cmdPlan(args: string[]): Promise<void> {
-  assertKnownFlags(args, ['--project', '--scan', '--kinds', '--exclude', '--pkg'], ['--json']);
+  assertKnownFlags(args, ['--project', '--scan', '--kinds', '--exclude', '--pkg', '--policy', '--preset'], ['--json']);
   const projectPath = getArgValue(args, '--project');
   const scanId = getArgValue(args, '--scan');
   const kindsRaw = getArgValue(args, '--kinds');
   const excludeRaw = getArgValue(args, '--exclude');
   const pkgRaw = getArgValue(args, '--pkg');
+  const policyPath = getArgValue(args, '--policy');
+  const presetRaw = getArgValue(args, '--preset');
   const asJson = args.includes('--json');
   if (!projectPath && !scanId) {
     throw new Error('请通过 --project <dir_or_eprj3> 或 --scan <SCAN_ID> 生成修复计划。');
+  }
+  let presetName: BoardPresetName | undefined;
+  if (presetRaw) {
+    if (!isBoardPresetName(presetRaw.trim())) {
+      throw new Error(`参数错误：未知 --preset "${presetRaw}"（可选：${ALL_BOARD_PRESETS.join(', ')}）。`);
+    }
+    presetName = presetRaw.trim() as BoardPresetName;
   }
 
   let allowedKinds: FixOperationKind[] | undefined;
@@ -390,6 +438,8 @@ async function cmdPlan(args: string[]): Promise<void> {
     allowedKinds,
     excludeOperationIds,
     preferredPackage,
+    policyPath,
+    presetName,
   });
   if (asJson) {
     console.log(JSON.stringify(plan, null, 2));
@@ -947,21 +997,143 @@ async function cmdLlm(args: string[]): Promise<void> {
   throw new Error(`参数错误：未知 llm 子命令 "${subcmd}"（仅支持 smoke 或 review）。`);
 }
 
+async function cmdPolicy(args: string[]): Promise<void> {
+  const subcmd = args[0];
+  const rest = args.slice(1);
+  if (!subcmd || subcmd === '--help' || subcmd === '-h') {
+    console.log(
+      'Usage:\n' +
+        '  node src/index.ts policy presets [--json]\n' +
+        '  node src/index.ts policy init --project <dir_or_epro2> [--preset <name>] [--out <ohmwatch.policy.json>] [--json]\n' +
+        '  node src/index.ts policy validate --file <ohmwatch.policy.json> [--json]\n' +
+        '\n' +
+        `Built-in Presets: ${ALL_BOARD_PRESETS.join(', ')}\n` +
+        'Safety: Fatal hardware safety floor rules cannot be globally disabled; scoped per-device/per-net waivers require an explicit reason.',
+    );
+    return;
+  }
+
+  if (subcmd === 'presets') {
+    assertKnownFlags(rest, [], ['--json']);
+    if (rest.includes('--json')) {
+      console.log(JSON.stringify(BUILTIN_BOARD_PRESETS, null, 2));
+      return;
+    }
+    console.log('[OhmWatch] Built-in Board Policy Presets:');
+    for (const name of ALL_BOARD_PRESETS) {
+      const p = BUILTIN_BOARD_PRESETS[name];
+      console.log(`  - ${name}: ${p.description}`);
+      console.log(
+        `      rules: derate=${p.rules.capDeratingFactor}x, i2c=${p.rules.i2cPullupPolicy}, smtExt=${p.rules.smtExtendedCheck} | autofix: pkg=${p.autofix.preferredPackage}, i2c=${p.autofix.i2cPullupValue}, mode=${p.autofix.placementMode}`,
+      );
+    }
+    return;
+  }
+
+  if (subcmd === 'init') {
+    assertKnownFlags(rest, ['--project', '--preset', '--out'], ['--json']);
+    const projectPath = getArgValue(rest, '--project');
+    const presetRaw = getArgValue(rest, '--preset');
+    const outPath = getArgValue(rest, '--out');
+    const asJson = rest.includes('--json');
+
+    let presetName: BoardPresetName | undefined;
+    if (presetRaw) {
+      if (!isBoardPresetName(presetRaw.trim())) {
+        throw new Error(`参数错误：未知 --preset "${presetRaw}"（可选：${ALL_BOARD_PRESETS.join(', ')}）。`);
+      }
+      presetName = presetRaw.trim() as BoardPresetName;
+    }
+
+    let recommendation;
+    if (projectPath) {
+      const loaded = await collectSnapshotFromProject(projectPath);
+      recommendation = profileBoardFromSnapshot(loaded.snapshot);
+    }
+    const finalPolicy = presetName
+      ? clonePresetPolicy(presetName)
+      : recommendation?.suggestedPolicy ?? clonePresetPolicy('mcu-mainboard');
+
+    if (outPath) {
+      writeFileEnsuringDir(outPath, JSON.stringify(finalPolicy, null, 2) + '\n');
+    }
+
+    if (asJson) {
+      console.log(
+        JSON.stringify(
+          {
+            recommendedPreset: recommendation?.recommendedPreset ?? finalPolicy.preset,
+            reasons: recommendation?.reasons ?? [],
+            signals: recommendation?.signals ?? null,
+            writtenPath: outPath ? resolve(outPath) : null,
+            policy: finalPolicy,
+          },
+          null,
+          2,
+        ),
+      );
+      return;
+    }
+
+    if (recommendation) {
+      console.log(
+        `[OhmWatch] Board Profile Recommendation: ${recommendation.recommendedPreset} (maxV=${recommendation.signals.maxVoltage ?? 'unknown'}, ICs=${recommendation.signals.activeIcCount}, pkg=${recommendation.signals.dominantPackage})`,
+      );
+      for (const r of recommendation.reasons) console.log(`  * ${r}`);
+    }
+    if (outPath) {
+      console.log(`[OhmWatch] Policy written to: ${resolve(outPath)}`);
+    } else {
+      console.log(JSON.stringify(finalPolicy, null, 2));
+    }
+    return;
+  }
+
+  if (subcmd === 'validate') {
+    assertKnownFlags(rest, ['--file'], ['--json']);
+    const filePath = getArgValue(rest, '--file');
+    const asJson = rest.includes('--json');
+    if (!filePath) {
+      throw new Error('参数错误：请通过 --file <ohmwatch.policy.json> 指定待校验的策略文件。');
+    }
+    const abs = resolve(filePath);
+    if (!existsSync(abs)) {
+      throw new Error(`未找到策略文件：${abs}`);
+    }
+    const parsed = JSON.parse(readFileSync(abs, 'utf-8'));
+    const res = validateBoardPolicy(parsed);
+    if (asJson) {
+      console.log(JSON.stringify({ file: abs, ...res }, null, 2));
+    } else {
+      console.log(`[OhmWatch] Policy Validation: ${res.ok ? 'PASS' : 'FAIL'} (${abs})`);
+      for (const e of res.errors) console.log(`  [ERROR] ${e}`);
+      if (res.ok && res.policy) {
+        const p = res.policy;
+        console.log(
+          `  Summary: preset=${p.preset ?? 'custom'} | derate=${p.rules.capDeratingFactor}x | i2c=${p.rules.i2cPullupPolicy} | smtExt=${p.rules.smtExtendedCheck} | autofix=(${p.autofix.allowedKinds.join(',')}; pkg=${p.autofix.preferredPackage}; i2c=${p.autofix.i2cPullupValue}; mode=${p.autofix.placementMode}) | waivers=${p.waivers?.length ?? 0}`,
+        );
+      }
+    }
+    if (!res.ok) process.exitCode = 1;
+    return;
+  }
+
+  throw new Error(`参数错误：未知 policy 子命令 "${subcmd}"（仅支持 presets、init 或 validate）。`);
+}
+
 function printUsage(): void {
   console.log(
     'Usage:\n' +
       '  node src/index.ts doctor\n' +
-      '  node src/index.ts agent --project <dir_or_eprj3> --task "<review task>" [--json]\n' +
-      '  node src/index.ts llm smoke --enable-ai-review [--json]\n' +
-      '  node src/index.ts llm review --project <dir_or_eprj3> --enable-ai-review [--json] [--out <file.json>]\n' +
-      '  node src/index.ts scan [--project <dir|.eprj3|.epro|.epro2>] [--json] [--out <file.json>] [--out-md <file.md>]\n' +
-      '  node src/index.ts plan --project <dir_or_eprj3> [--json]\n' +
+      '  node src/index.ts policy presets | init --project <path> [--preset <name>] [--out <file>] | validate --file <file>\n' +
+      '  node src/index.ts scan [--project <dir|.eprj3|.epro|.epro2>] [--policy <file>] [--preset <name>] [--json] [--out <file.json>] [--out-md <file.md>]\n' +
+      '  node src/index.ts datasheet gaps --project <path> | validate --file <json> [--project <path>] [--strict-quotes] | approve/revoke ...\n' +
+      '  node src/index.ts plan --project <dir_or_eprj3> [--policy <file>] [--preset <name>] [--kinds <list>] [--exclude <list>] [--pkg <0402|0603|0805>] [--json]\n' +
       '  node src/index.ts approve --plan <PLAN_ID>\n' +
-      '  node src/index.ts datasheet approve --project <dir_or_eprj3> --profile <profileId> --document <pdf_path> [--source <src>] [--revision <rev>]\n' +
-      '  node src/index.ts apply --plan <PLAN_ID> [--json]\n' +
+      '  node src/index.ts apply --plan <PLAN_ID> [--export-epro2] [--export-png] [--json]\n' +
       '  node src/index.ts verify --run <RUN_ID> [--json]\n' +
       '  node src/index.ts cleanup [--json]\n' +
-      '  node src/index.ts bench [--config <.ohmwatch.models.json>] [--examples <examples>] [--out-dir <reports>]\n' +
+      '  node src/index.ts agent --project <dir_or_eprj3> --task "<review task>" [--json]\n' +
       '  node src/index.ts mcp\n' +
       '  node src/index.ts --help | --version',
   );
@@ -979,6 +1151,8 @@ async function main(): Promise<void> {
   }
   if (cmd === 'doctor') {
     await cmdDoctor();
+  } else if (cmd === 'policy') {
+    await cmdPolicy(rest);
   } else if (cmd === 'agent') {
     await cmdAgent(rest);
   } else if (cmd === 'llm') {

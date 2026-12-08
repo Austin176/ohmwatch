@@ -7,6 +7,8 @@
 ## [Unreleased / v0.7.0-dev] — 2026-12-08（一档受控原理图自动修复闭环、`SCH_Source*` 执行器与外部 6 板 100% 精确率/召回率）
 
 ### 新增 (Added)
+- **板型自适应策略与定点豁免层**（[src/policy/boardPolicy.ts](./src/policy/boardPolicy.ts)）：新增 5 套内置板型预设（`mcu-mainboard` / `sensor-breakout` / `power-industrial` / `compact-fc` / `hand-solder-proto`）、确定性板型画像推荐（`policy init`）、硬底线防全局关闭校验（`policy validate`）、带理由的单器件/单网络 `waivers` 强制公示，以及 4 项自动修复旋钮（含经实测验证的 `2.2kΩ` 0402/0603/0805 立创基础库 C 号 `C25879`/`C4190`/`C17520`）。
+- **AI 芯片手册规则编译闭环**（[src/datasheet/draftValidator.ts](./src/datasheet/draftValidator.ts)）：新增 `datasheet gaps`（未收录主动 IC 缺口扫描与 AI 提取提示词）与 `datasheet validate --strict-quotes`（物理边界校验 + 当前板卡真实引脚干跑预览防编造）。
 - **一档高确定性不破线原理图受控自动修复闭环**（`v0.7.0-tier1-schematic-safe`）：
   - 新增 [src/fixer/passiveCatalog.ts](./src/fixer/passiveCatalog.ts)：固化经本机 `lceda-pro` 实测验证的 `0402`/`0603`/`0805` 立创 SMT 基础库 12 款阻容 C 号，自动嗅探当前板卡主流封装并支持 `plan --pkg` 覆盖；
   - 新增 [src/fixer/operations.ts](./src/fixer/operations.ts)：扩展 4 类一档安全操作（`assign_designator`、`ground_exposed_pad`、`attach_pin_passive`、`add_i2c_pullup`），审批单明示完整 C 号、耐压与落点方式，`plan` 新增 `--kinds` / `--exclude` / `--pkg` 筛选；
@@ -15,7 +17,7 @@
 - **P2-3 规则模块化拆分与外部 6 板 100% 精确率/召回率**：`src/analyzer/rules.ts` 拆分为 6 个模块，新增 3 类跨芯片家族通用规格书规则，6 块第三方开源板达成 `19/19 (100%)` 精确率与 `8/8 (100%)` 缺陷召回。
 
 ### 验证 (Verified)
-- 离线单元测试 `npm test`：**418 / 418** 全通过，`npm run typecheck` 零错误。
+- 离线单元测试 `npm test`：**425 / 425** 全通过，`npm run typecheck` 零错误。
 - 真机 `lceda-pro` 端到端闭环：`case1-555-charger`（3 项：EP + CC1/CC2）、`case2-mcu-board`（3 项：`?->C2` + V3 + BOOT0）、`STM32F103 MiniDev Rev1`（4 项：V3 + BOOT0 + I2C1_SCL/SDA + `pcbSyncRequired`）全部 `SUCCEEDED / PASS`，源工程 SHA-256 零改动，全部导出高清 PNG 视觉验收通过。
 
 ---

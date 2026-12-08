@@ -23,6 +23,7 @@ import {
   parseSupplySpec,
   parseVoltageFromNetName,
 } from './netParsers.ts';
+import type { BoardPolicy } from '../policy/boardPolicy.ts';
 import type { AuditFinding } from './types.ts';
 
 const NON_LOGIC_POWER_OR_REF_NET_RE =
@@ -41,6 +42,7 @@ export interface PowerRuleRunContext {
   unknownCapRatedSet: Set<string>;
   unknownMinVoltageSet: Set<string>;
   bumpSkipped: (ruleId: string) => void;
+  policy?: BoardPolicy;
 }
 
 /**
@@ -59,12 +61,22 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
     unknownCapRatedSet,
     unknownMinVoltageSet,
     bumpSkipped,
+    policy,
   } = ctx;
 
-  // Rule 1: PROTO-USBC-CC-PULLDOWN (role-aware; V0.6.1 advice-only, never modifies wrong/unknown role)
+  const capDeratingFactor = policy?.rules.capDeratingFactor ?? 1.5;
+  const i2cPullupPolicy = policy?.rules.i2cPullupPolicy ?? 'required';
+  const usbcRoleOverride = policy?.rules.usbcRoleOverride ?? 'auto';
+
+  // Rule 1: PROTO-USBC-CC-PULLDOWN (role-aware; honors policy usbcRoleOverride)
   for (const c of snapshot.components) {
     if (!/type[-_ ]?c|usbc/i.test(`${c.designator} ${c.partNumber}`)) continue;
-    const role = inferUsbCRole(c, snapshot);
+    const role =
+      usbcRoleOverride === 'auto'
+        ? inferUsbCRole(c, snapshot)
+        : usbcRoleOverride === 'drp'
+          ? 'controller_managed'
+          : usbcRoleOverride;
     if (role === 'controller_managed' || role === 'source') continue;
 
     const ccPins = c.pins.filter((p) => /^cc[12]$/i.test(p.name));
@@ -385,7 +397,7 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
       }
       const appliedV = Number(maxDiff.toFixed(2));
       const citedNets = Array.from(new Set([bestA.net, bestB.net]));
-      if (appliedV > 0 && ratedV < appliedV * 1.5) {
+      if (appliedV > 0 && ratedV < appliedV * capDeratingFactor) {
         findings.push({
           ruleId: 'DERATE-CAP-VOLTAGE',
           category: 'derating',
@@ -394,8 +406,8 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
           designators: [label],
           componentIds: c.uniqueId ? [c.uniqueId] : undefined,
           nets: citedNets,
-          evidence: `电容 ${label} 标称耐压 ${ratedV}V，两端实际电势差 ${appliedV}V（${citedNets.join(' ↔ ')}），低于 1.5x 工程降额要求（需 >= ${(appliedV * 1.5).toFixed(1)}V）。`,
-          suggestion: `建议结合纹波与瞬态尖峰更换为耐压 >= ${Math.ceil(appliedV * 2)}V 的 X5R/X7R 电容。`,
+          evidence: `电容 ${label} 标称耐压 ${ratedV}V，两端实际电势差 ${appliedV}V（${citedNets.join(' ↔ ')}），低于 ${capDeratingFactor}x 工程降额要求（需 >= ${(appliedV * capDeratingFactor).toFixed(1)}V）。`,
+          suggestion: `建议结合纹波与瞬态尖峰更换为耐压 >= ${Math.ceil(appliedV * Math.max(2, capDeratingFactor))}V 的 X5R/X7R 电容。`,
           autoFixable: false,
           reviewStatus: 'CONFIRMED',
         });
@@ -412,7 +424,7 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
           componentIds: c.uniqueId ? [c.uniqueId] : undefined,
           nets: [known.net, ...unknownNets],
           evidence: `电容 ${label}（耐压 ${ratedV}V）一端接 ${known.net}(${known.v}V)，另一端接未知电位网络 ${unknownNets.join(', ')}（如自举/开关/偏置节点），不能默认对地计算压差。`,
-          suggestion: '请结合拓扑人工复核该电容两端最大稳态与瞬态压差是否满足 >=1.5x 降额。',
+          suggestion: `请结合拓扑人工复核该电容两端最大稳态与瞬态压差是否满足 >=${capDeratingFactor}x 降额。`,
           autoFixable: false,
           reviewStatus: 'REVIEW_REQUIRED',
         });
@@ -420,33 +432,37 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
     }
   }
 
-  // Rule 6: PROTO-I2C-MISSING-PULLUP (verifies pull-up rail & bus domain; advice-only, autoFixable=false)
-  for (const net of snapshot.nets) {
-    if (!/(^|_)(sda|scl|i2c_sda|i2c_scl)($|_|\d)/i.test(net.name)) continue;
-    const compsOnNet = netToComponents.get(net.name) ?? [];
-    const pullUpResistors = compsOnNet.filter((c) => {
-      if (!isResistor(c)) return false;
-      const connectedToSignal = c.pins.some((p) => p.net === net.name);
-      const connectedToPositiveRail = c.pins.some(
-        (p) => p.net && p.net !== net.name && isPositivePowerRailNet(p.net),
-      );
-      return connectedToSignal && connectedToPositiveRail;
-    });
-
-    if (pullUpResistors.length === 0) {
-      findings.push({
-        ruleId: 'PROTO-I2C-MISSING-PULLUP',
-        category: 'protocol',
-        severity: 'medium',
-        title: 'I2C 总线网络未检测到上拉电阻',
-        designators: net.pins.map((p) => p.designator),
-        nets: [net.name],
-        evidence: `检测到 I2C 信号网络 ${net.name}，但未发现两端分别连接该信号与合法 I/O 正电源轨的上拉电阻。`,
-        suggestion: '请确认总线 I/O 电压域、速率模式与总线电容 Cb 后，按 NXP UM10204 公式 Rp_min=(Vpullup-VOLmax)/IOL、Rp_max=tr/(0.8473*Cb) 选型上拉电阻（未知电源域切勿盲目接 3.3V）。',
-        autoFixable: false,
-        reviewStatus: 'REVIEW_REQUIRED',
+  // Rule 6: PROTO-I2C-MISSING-PULLUP (skipped on sensor-breakout boards where host provides pull-ups)
+  if (i2cPullupPolicy === 'required') {
+    for (const net of snapshot.nets) {
+      if (!/(^|_)(sda|scl|i2c_sda|i2c_scl)($|_|\d)/i.test(net.name)) continue;
+      const compsOnNet = netToComponents.get(net.name) ?? [];
+      const pullUpResistors = compsOnNet.filter((c) => {
+        if (!isResistor(c)) return false;
+        const connectedToSignal = c.pins.some((p) => p.net === net.name);
+        const connectedToPositiveRail = c.pins.some(
+          (p) => p.net && p.net !== net.name && isPositivePowerRailNet(p.net),
+        );
+        return connectedToSignal && connectedToPositiveRail;
       });
+
+      if (pullUpResistors.length === 0) {
+        findings.push({
+          ruleId: 'PROTO-I2C-MISSING-PULLUP',
+          category: 'protocol',
+          severity: 'medium',
+          title: 'I2C 总线网络未检测到上拉电阻',
+          designators: net.pins.map((p) => p.designator),
+          nets: [net.name],
+          evidence: `检测到 I2C 信号网络 ${net.name}，但未发现两端分别连接该信号与合法 I/O 正电源轨的上拉电阻。`,
+          suggestion: '请确认总线 I/O 电压域、速率模式与总线电容 Cb 后，按 NXP UM10204 公式 Rp_min=(Vpullup-VOLmax)/IOL、Rp_max=tr/(0.8473*Cb) 选型上拉电阻（未知电源域切勿盲目接 3.3V）。',
+          autoFixable: false,
+          reviewStatus: 'REVIEW_REQUIRED',
+        });
+      }
     }
+  } else {
+    bumpSkipped('PROTO-I2C-MISSING-PULLUP');
   }
 
   // Rule 7: ELEC-IC-UNCONNECTED-POWER + Explicit EP/Thermal Pad Datasheet Review

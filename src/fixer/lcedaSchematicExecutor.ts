@@ -382,7 +382,7 @@ for (const op of operations) {
     let directSourcePin = null;
     const signalNet = op.existingNet || op.fallbackNetName;
 
-    if (!op.existingNet && (side === 'left' || side === 'right')) {
+    if (op.placementMode !== 'safe-zone-only' && !op.existingNet && (side === 'left' || side === 'right')) {
       const dx = side === 'left' ? -1 : 1;
       const candX = pin.x + dx * 55;
       const candY = pin.y - 25;

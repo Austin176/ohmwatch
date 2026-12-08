@@ -1,6 +1,7 @@
 import type { AuditCoverage, AuditFinding } from '../analyzer/rules.ts';
 import type { UncoveredIcGap } from '../datasheet/draftValidator.ts';
 import type { AutoFixClosedLoopReport } from '../fixer/autoFixer.ts';
+import type { ResolvedBoardPolicy } from '../policy/boardPolicy.ts';
 
 export interface ScanReportData {
   tool: string;
@@ -41,6 +42,7 @@ export interface ScanReportData {
   semanticError?: string | null;
   coverage?: AuditCoverage;
   uncoveredIcs?: UncoveredIcGap[];
+  activePolicy?: ResolvedBoardPolicy;
   summary: {
     total: number;
     deterministicCount: number;
@@ -103,6 +105,33 @@ export function renderScanMarkdown(report: ScanReportData): string {
       `> ⚠️ **AI 语义层未执行（已安全降级）**：${report.semanticError}`,
       `> 本报告仅包含 Layer 1 / 1.5 确定性审查结果。`,
     );
+  }
+
+  if (report.activePolicy && (report.activePolicy.source !== 'default' || (report.coverage?.waivedFindings?.length ?? 0) > 0)) {
+    const ap = report.activePolicy;
+    const p = ap.policy;
+    const srcLabel =
+      ap.policyPath
+        ? `${ap.source} (\`${ap.policyPath}\`)`
+        : `${ap.source} (\`${ap.presetName ?? p.preset ?? 'custom'}\`)`;
+    lines.push(
+      ``,
+      `> 📋 **当前生效板型策略**：${srcLabel} · 电容降额 \`${p.rules.capDeratingFactor}x\` · I2C 上拉 \`${p.rules.i2cPullupPolicy}\` · SMT 降本提示 \`${p.rules.smtExtendedCheck ? '开' : '关'}\` · 自动修复封装 \`${p.autofix.preferredPackage}\` / I2C \`${p.autofix.i2cPullupValue}\` / 落点 \`${p.autofix.placementMode}\``,
+    );
+    const waived = report.coverage?.waivedFindings ?? [];
+    if (waived.length > 0) {
+      lines.push(
+        ``,
+        `### ⚠️ 已人工豁免告警（Waivers：${waived.length} 项，强制公示）`,
+        ``,
+        `| 规则 ID | 涉事对象/网络 | 豁免理由 |`,
+        `| --- | --- | --- |`,
+      );
+      for (const w of waived) {
+        const subj = [...w.designators, ...w.nets].join(', ') || w.waiver.target;
+        lines.push(`| \`${w.ruleId}\` | \`${subj}\` | ${w.waiver.reason} |`);
+      }
+    }
   }
 
   if (report.coverage) {

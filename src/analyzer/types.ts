@@ -1,3 +1,4 @@
+import type { BoardPolicy, WaivedFindingRecord } from '../policy/boardPolicy.ts';
 import type { WorkflowStore } from '../security/approval.ts';
 
 export type Severity = 'critical' | 'high' | 'medium' | 'low';
@@ -34,6 +35,8 @@ export interface DeterministicAuditOptions {
   store?: WorkflowStore;
   /** Optional PathGuard allowedRoots used when verifying project-bound datasheet approvals. */
   allowedRoots?: string[];
+  /** Optional board-type policy customizing contextual thresholds, rule modes, and explicit waivers. */
+  policy?: BoardPolicy;
 }
 
 export interface AuditCoverage {
@@ -45,4 +48,5 @@ export interface AuditCoverage {
   datasheetLoadWarnings?: string[];
   skippedRules?: string[];
   skippedByRule?: Record<string, number>;
+  waivedFindings?: WaivedFindingRecord[];
 }

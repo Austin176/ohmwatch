@@ -23,10 +23,11 @@ Trigger this skill when the user asks to:
 - MCP server is read-only / plan-only and never exposes `approve`.
 - All electrical, protocol, thermal, and PCB DRC issues are advice-only (`autoFixable: false`).
 
-## What AI Actually Does in OhmWatch (Two Official Roles)
+## What AI Actually Does in OhmWatch (Three Official Roles)
 
 1. **External AI Agent calls OhmWatch (Skill / MCP)**: Claude Code, Codex, or Antigravity invokes `ohmwatch scan` / `plan` as a deterministic, zero-hallucination hardware safety verifier and controlled fixer.
-2. **AI Datasheet Compiler (PDF → `datasheets/<chip>.json`)**: Instead of guessing rules from memory (bare LLM review is NO-GO at `0%` precision), when `scan` or `datasheet gaps` reports an uncovered IC outside the 27 builtin chips, the AI reads the **real official PDF datasheet**, compiles a grounded `datasheets/<chip>.json` draft with `sectionRef` + verbatim `sourceQuote`, runs `datasheet validate --strict-quotes --project <path>` for a real-board pin dry-run, and hands it to the engineer for one-time `datasheet approve` (SHA-256 PDF binding).
+2. **AI Datasheet Compiler (PDF → `datasheets/<chip>.json`)**: When `scan` or `datasheet gaps` reports an uncovered IC outside the 27 builtin chips, the AI reads the **real official PDF datasheet**, compiles a grounded `datasheets/<chip>.json` draft with `sectionRef` + verbatim `sourceQuote`, runs `datasheet validate --strict-quotes --project <path>` for a real-board pin dry-run, and hands it to the engineer for one-time `datasheet approve` (SHA-256 PDF binding).
+3. **AI Board Policy Strategist (`ohmwatch.policy.json`)**: Different boards have different valid rules and auto-fix preferences (e.g. sensor breakouts omit on-board I2C pull-ups, 24V industrial boards need `2.0x` cap derating, hand-solder boards skip SMT extended warnings, compact FCs prefer `0402` + `2.2kΩ` 400kHz I2C). Run `policy init --project <path>` to profile the board, tailor `ohmwatch.policy.json` from the user's intent, and run `policy validate --file ohmwatch.policy.json` (hard fatal safety floor rules can NEVER be globally disabled; scoped per-device/per-net `waivers` require an explicit `reason` and are always disclosed in reports).
 
 ## PDF → Datasheet Rule Compilation Protocol
 
@@ -47,6 +48,11 @@ node src/index.ts doctor
 
 # 2. Read-only headless .eprj3 / .epro2 audit (100% zero mutation on source files)
 node src/index.ts scan --project <path/to/project_dir_or_epro2> [--out-md report.md] [--out report.json] [--json]
+
+# 2.5 Profile board type and generate/validate ohmwatch.policy.json (5 presets + waivers + autofix knobs)
+node src/index.ts policy presets
+node src/index.ts policy init --project <path/to/project_or_epro2> [--preset sensor-breakout] [--out ohmwatch.policy.json]
+node src/index.ts policy validate --file ohmwatch.policy.json
 
 # 3. Discover uncovered ICs & validate AI-extracted datasheet drafts with real-board pin dry-run
 node src/index.ts datasheet gaps --project <path/to/project_or_epro2>

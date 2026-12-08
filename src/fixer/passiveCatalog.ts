@@ -2,7 +2,7 @@ import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
 
 export type PassivePackage = '0402' | '0603' | '0805';
 
-export type PassiveRole = 'res_10k' | 'res_4k7' | 'res_5k1' | 'cap_100n';
+export type PassiveRole = 'res_10k' | 'res_4k7' | 'res_2k2' | 'res_5k1' | 'cap_100n';
 
 export interface PassivePartSpec {
   role: PassiveRole;
@@ -39,6 +39,16 @@ export const VERIFIED_BASIC_PASSIVE_CATALOG: Record<PassivePackage, Record<Passi
       value: '4.7kΩ',
       ratedVoltage: '50V',
       specSummary: '4.7kΩ ±1% 62.5mW 50V 0402 立创基础库',
+      designatorPrefix: 'R',
+    },
+    res_2k2: {
+      role: 'res_2k2',
+      package: '0402',
+      lcscId: 'C25879',
+      partNumber: '0402WGF2201TCE',
+      value: '2.2kΩ',
+      ratedVoltage: '50V',
+      specSummary: '2.2kΩ ±1% 62.5mW 50V 0402 立创基础库',
       designatorPrefix: 'R',
     },
     res_5k1: {
@@ -83,6 +93,16 @@ export const VERIFIED_BASIC_PASSIVE_CATALOG: Record<PassivePackage, Record<Passi
       specSummary: '4.7kΩ ±1% 100mW 75V 0603 立创基础库',
       designatorPrefix: 'R',
     },
+    res_2k2: {
+      role: 'res_2k2',
+      package: '0603',
+      lcscId: 'C4190',
+      partNumber: '0603WAF2201T5E',
+      value: '2.2kΩ',
+      ratedVoltage: '75V',
+      specSummary: '2.2kΩ ±1% 100mW 75V 0603 立创基础库',
+      designatorPrefix: 'R',
+    },
     res_5k1: {
       role: 'res_5k1',
       package: '0603',
@@ -123,6 +143,16 @@ export const VERIFIED_BASIC_PASSIVE_CATALOG: Record<PassivePackage, Record<Passi
       value: '4.7kΩ',
       ratedVoltage: '150V',
       specSummary: '4.7kΩ ±1% 125mW 150V 0805 立创基础库',
+      designatorPrefix: 'R',
+    },
+    res_2k2: {
+      role: 'res_2k2',
+      package: '0805',
+      lcscId: 'C17520',
+      partNumber: '0805W8F2201T5E',
+      value: '2.2kΩ',
+      ratedVoltage: '150V',
+      specSummary: '2.2kΩ ±1% 125mW 150V 0805 立创基础库',
       designatorPrefix: 'R',
     },
     res_5k1: {

@@ -20,6 +20,11 @@ import {
   type PassivePackage,
 } from '../fixer/passiveCatalog.ts';
 import {
+  loadEffectiveBoardPolicy,
+  type BoardPolicy,
+  type BoardPresetName,
+} from '../policy/boardPolicy.ts';
+import {
   computePlanHash,
   generateId,
   WorkflowStore,
@@ -120,6 +125,9 @@ export interface ExecutePlanFixOptions {
   allowedKinds?: FixOperationKind[];
   excludeOperationIds?: string[];
   preferredPackage?: PassivePackage;
+  policy?: BoardPolicy;
+  policyPath?: string;
+  presetName?: BoardPresetName;
   scanOptions?: Omit<ExecuteScanOptions, 'projectPath' | 'store'>;
 }
 
@@ -134,6 +142,14 @@ export async function executePlanFix(options: ExecutePlanFixOptions): Promise<Fi
   const store = options.store ?? new WorkflowStore();
   let scan: ScanRecord | null = null;
 
+  const resolvedPolicy = options.policy
+    ? { policy: options.policy }
+    : loadEffectiveBoardPolicy({
+        projectPath: options.projectPath,
+        explicitPolicyPath: options.policyPath,
+        presetName: options.presetName,
+      });
+
   if (options.scanId) {
     scan = store.getScan(options.scanId);
     if (!scan) {
@@ -143,21 +159,38 @@ export async function executePlanFix(options: ExecutePlanFixOptions): Promise<Fi
     scan = await executeScan({
       projectPath: options.projectPath,
       store,
+      policy: resolvedPolicy.policy,
       ...options.scanOptions,
     });
   } else {
     throw new Error('Either scanId or projectPath must be provided to build a FixPlan.');
   }
 
-  const allowedKindSet = new Set<FixOperationKind>(
+  const effectivePolicy = options.policy
+    ? options.policy
+    : loadEffectiveBoardPolicy({
+        projectPath: scan.projectPath,
+        explicitPolicyPath: options.policyPath,
+        presetName: options.presetName,
+      }).policy;
+
+  // Precedence: explicit CLI flags > BoardPolicy > builtin defaults
+  const effectiveAllowedKinds =
     options.allowedKinds && options.allowedKinds.length > 0
       ? options.allowedKinds
-      : ALL_FIX_OPERATION_KINDS,
-  );
+      : effectivePolicy.autofix.allowedKinds;
+  const allowedKindSet = new Set<FixOperationKind>(effectiveAllowedKinds);
   const excludedOpIds = new Set(
     (options.excludeOperationIds ?? []).map((id) => id.trim()).filter(Boolean),
   );
-  const packageInfo = detectDominantSmdPackage(scan.snapshot, options.preferredPackage);
+  const effectivePkgOverride =
+    options.preferredPackage ??
+    (effectivePolicy.autofix.preferredPackage !== 'auto'
+      ? effectivePolicy.autofix.preferredPackage
+      : undefined);
+  const packageInfo = detectDominantSmdPackage(scan.snapshot, effectivePkgOverride);
+  const placementMode = effectivePolicy.autofix.placementMode;
+  const i2cPullupRole = effectivePolicy.autofix.i2cPullupValue === '2.2k' ? 'res_2k2' : 'res_4k7';
   const { trustedProfiles } = loadProjectDatasheetProfilesWithTrust({
     projectRootDir: scan.projectPath,
     store,
@@ -300,6 +333,7 @@ export async function executePlanFix(options: ExecutePlanFixOptions): Promise<Fi
           passiveRole: 'res_10k',
           newDesignator: allocDesignator(part.designatorPrefix),
           part,
+          placementMode,
           findingId: f.findingId,
           rationale: 'STM32 BOOT0 经 10kΩ 下拉至 GND，避免上电随机进入 Bootloader',
         });
@@ -325,6 +359,7 @@ export async function executePlanFix(options: ExecutePlanFixOptions): Promise<Fi
           passiveRole: 'cap_100n',
           newDesignator: allocDesignator(part.designatorPrefix),
           part,
+          placementMode,
           findingId: f.findingId,
           rationale: 'CH340 5V 供电下 V3 内部 3.3V LDO 经 100nF 退耦至 GND',
         });
@@ -364,6 +399,7 @@ export async function executePlanFix(options: ExecutePlanFixOptions): Promise<Fi
             passiveRole: 'res_5k1',
             newDesignator: allocDesignator(part.designatorPrefix),
             part,
+            placementMode,
             findingId: f.findingId,
             rationale: `USB Type-C Sink ${pin.name} 独立经 5.1kΩ 下拉至 GND（USB-C Rd 规范）`,
           });
@@ -374,8 +410,8 @@ export async function executePlanFix(options: ExecutePlanFixOptions): Promise<Fi
     }
   }
 
-  // 4) add_i2c_pullup (ONLY when single unambiguous positive I/O rail <= 5.5V is verified)
-  if (allowedKindSet.has('add_i2c_pullup')) {
+  // 4) add_i2c_pullup (ONLY when single unambiguous positive I/O rail <= 5.5V is verified and policy requires on-board pull-ups)
+  if (allowedKindSet.has('add_i2c_pullup') && effectivePolicy.rules.i2cPullupPolicy === 'required') {
     const seenI2cNets = new Set<string>();
     for (const f of sortedFindings) {
       if (f.ruleId !== 'PROTO-I2C-MISSING-PULLUP') continue;
@@ -384,17 +420,17 @@ export async function executePlanFix(options: ExecutePlanFixOptions): Promise<Fi
       const inferred = inferUnambiguousI2cPullupRail(scan.snapshot, netName);
       if (!inferred) continue; // Unknown or ambiguous voltage domain -> keep in manualSuggestions!
       seenI2cNets.add(netName);
-      const part = resolvePassivePart('res_4k7', packageInfo.package);
+      const part = resolvePassivePart(i2cPullupRole, packageInfo.package);
       candidates.push({
         id: nextOpId(),
         kind: 'add_i2c_pullup',
         targetNet: netName,
         pullupRailNet: inferred.railNet,
-        passiveRole: 'res_4k7',
+        passiveRole: i2cPullupRole,
         newDesignator: allocDesignator(part.designatorPrefix),
         part,
         findingId: f.findingId,
-        rationale: `I2C 总线 ${netName} 经 4.7kΩ 上拉至已确认电源域 ${inferred.railNet} (${inferred.voltage}V)`,
+        rationale: `I2C 总线 ${netName} 经 ${part.value} 上拉至已确认电源域 ${inferred.railNet} (${inferred.voltage}V)`,
       });
       coveredFindingIds.add(f.findingId);
     }

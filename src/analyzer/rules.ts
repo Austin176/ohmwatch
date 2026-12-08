@@ -3,6 +3,7 @@ import {
   loadProjectDatasheetProfilesWithTrust,
   runCrossDatasheetChecks,
 } from '../datasheet/specs.ts';
+import { applyPolicyWaivers } from '../policy/boardPolicy.ts';
 import { runPassiveAndDfmRules } from './passiveAndDfmRules.ts';
 import { runPowerAndProtocolRules } from './powerAndProtocolRules.ts';
 import type {
@@ -104,6 +105,7 @@ export function runDeterministicAuditWithCoverage(
     unknownCapRatedSet,
     unknownMinVoltageSet,
     bumpSkipped,
+    policy: options?.policy,
   });
 
   // Layer 1b: LED current limiting, isolated/open passives, power-rail shorting resistors, diode polarity, DFM & DRC
@@ -112,6 +114,8 @@ export function runDeterministicAuditWithCoverage(
     netlistAvailable,
     netToComponents,
     findings,
+    policy: options?.policy,
+    bumpSkipped,
   });
 
   // Transparent coverage notice for unnamed/non-numeric positive power rails
@@ -134,6 +138,8 @@ export function runDeterministicAuditWithCoverage(
   // Layer 1.5: Cross-datasheet pin, thermal & load specification checks (includes project datasheets/*.json)
   findings.push(...runCrossDatasheetChecks(snapshot, profiles));
 
+  const { activeFindings, waivedFindings } = applyPolicyWaivers(findings, options?.policy);
+
   if (!netlistAvailable) {
     for (const rid of CANVAS_FALLBACK_SKIPPED_RULES) {
       bumpSkipped(rid);
@@ -153,9 +159,10 @@ export function runDeterministicAuditWithCoverage(
         }),
     ...(Object.keys(skippedByRule).length > 0 ? { skippedByRule } : {}),
     ...(datasheetLoadWarnings.length > 0 ? { datasheetLoadWarnings } : {}),
+    ...(waivedFindings.length > 0 ? { waivedFindings } : {}),
   };
 
-  return { findings, coverage };
+  return { findings: activeFindings, coverage };
 }
 
 /**
