@@ -244,32 +244,17 @@ export async function inspectEprj3OnDisk(
 }
 
 /**
- * Opens a .eprj3 project inside an isolated temporary staging directory (defaulting to
- * `<cwd>/.ohmwatch-tmp`) using `lceda-pro open --headless true`, collects the full
- * ProjectSnapshot, and destroys the headless session + staging directory afterwards.
- *
- * Guarantees 100% zero side effects on the user's original .eprj3 project files.
+ * Opens an already-isolated staged `.eprj3` file in headless LCEDA Pro, collects the full
+ * ProjectSnapshot, attaches on-disk unannotated source metadata, and destroys the session.
+ * Caller is responsible for staging isolation and temp container cleanup.
  */
-export async function collectSnapshotFromEprj3(
-  inputPath: string,
-  options?: {
-    stagingBaseDir?: string;
-    validateFormat?: boolean;
-    allowedRoots?: string[];
-    enforceAllowedRoots?: boolean;
-  },
-): Promise<{ snapshot: ProjectSnapshot; manifest: Eprj3ManifestInfo }> {
-  const pathOpts: WorkspaceCopyOptions = {
-    baseTmpDir: options?.stagingBaseDir,
-    allowedRoots: options?.allowedRoots,
-    enforceAllowedRoots: options?.enforceAllowedRoots ?? true,
-  };
-  const manifest = await inspectEprj3OnDisk(inputPath, options?.validateFormat ?? true, pathOpts);
-  const staged = createIsolatedStageCopy(manifest.rootDir, pathOpts);
+export async function collectSnapshotFromStagedEprj3(
+  stagedEprj3File: string,
+  manifest: Eprj3ManifestInfo,
+): Promise<ProjectSnapshot> {
   let sessionId: string | undefined;
-
   try {
-    const opened = await openProjectSession(staged.eprj3File, true);
+    const opened = await openProjectSession(stagedEprj3File, true);
     sessionId = opened.sessionId;
 
     // Poll until asynchronous .eprj3 loading finishes inside the headless renderer, then open sheet 1
@@ -308,11 +293,42 @@ export async function collectSnapshotFromEprj3(
     snapshot.unannotatedFromSource = manifest.unannotatedParts;
     (snapshot as ProjectSnapshot & { unannotatedSourceComponents?: UnannotatedSourceComponent[] }).unannotatedSourceComponents =
       manifest.unannotatedComponents;
-    return { snapshot, manifest };
+    return snapshot;
   } finally {
     if (sessionId) {
       await closeSession(sessionId, true);
     }
+  }
+}
+
+/**
+ * Opens a .eprj3 project inside an isolated temporary staging directory (defaulting to
+ * `<cwd>/.ohmwatch-tmp`) using `lceda-pro open --headless true`, collects the full
+ * ProjectSnapshot, and destroys the headless session + staging directory afterwards.
+ *
+ * Guarantees 100% zero side effects on the user's original .eprj3 project files.
+ */
+export async function collectSnapshotFromEprj3(
+  inputPath: string,
+  options?: {
+    stagingBaseDir?: string;
+    validateFormat?: boolean;
+    allowedRoots?: string[];
+    enforceAllowedRoots?: boolean;
+  },
+): Promise<{ snapshot: ProjectSnapshot; manifest: Eprj3ManifestInfo }> {
+  const pathOpts: WorkspaceCopyOptions = {
+    baseTmpDir: options?.stagingBaseDir,
+    allowedRoots: options?.allowedRoots,
+    enforceAllowedRoots: options?.enforceAllowedRoots ?? true,
+  };
+  const manifest = await inspectEprj3OnDisk(inputPath, options?.validateFormat ?? true, pathOpts);
+  const staged = createIsolatedStageCopy(manifest.rootDir, pathOpts);
+
+  try {
+    const snapshot = await collectSnapshotFromStagedEprj3(staged.eprj3File, manifest);
+    return { snapshot, manifest };
+  } finally {
     cleanupOwnedTempDir(staged.containerDir, options?.stagingBaseDir);
   }
 }

@@ -1,9 +1,14 @@
 import { createHash } from 'node:crypto';
 import { basename } from 'node:path';
 import { runDeterministicAudit, type AuditFinding } from '../analyzer/rules.ts';
-import { collectSnapshotFromEprj3, resolveEprj3Target } from '../collector/eprj3Loader.ts';
+import { resolveEprj3Target } from '../collector/eprj3Loader.ts';
+import {
+  collectSnapshotFromProject,
+  isEproArchivePath,
+  resolveEproArchiveTarget,
+} from '../collector/eproImporter.ts';
 import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
-import { computeDirectoryHash } from '../security/integrity.ts';
+import { computeDirectoryHash, computeFileHash } from '../security/integrity.ts';
 import { generateId, WorkflowStore, type ScanRecord } from '../security/approval.ts';
 
 export function findingFingerprint(f: AuditFinding): string {
@@ -31,28 +36,57 @@ export interface ExecuteScanOptions {
 }
 
 export async function executeScan(options: ExecuteScanOptions): Promise<ScanRecord> {
-  const resolved = resolveEprj3Target(options.projectPath, {
-    allowedRoots: options.allowedRoots,
-    enforceAllowedRoots: options.enforceAllowedRoots ?? true,
-  });
+  const isArchive = isEproArchivePath(options.projectPath);
+  const targetInfo = isArchive
+    ? (() => {
+        const arc = resolveEproArchiveTarget(options.projectPath, {
+          allowedRoots: options.allowedRoots,
+          enforceAllowedRoots: options.enforceAllowedRoots ?? true,
+        });
+        return {
+          recordPath: arc.archiveFile,
+          projectId: basename(arc.archiveFile),
+          datasheetRootDir: arc.parentDir,
+          isolationCheckPath: arc.parentDir,
+          sourceHash: computeFileHash(arc.archiveFile),
+        };
+      })()
+    : (() => {
+        const resolved = resolveEprj3Target(options.projectPath, {
+          allowedRoots: options.allowedRoots,
+          enforceAllowedRoots: options.enforceAllowedRoots ?? true,
+        });
+        return {
+          recordPath: resolved.rootDir,
+          projectId: basename(resolved.rootDir),
+          datasheetRootDir: resolved.rootDir,
+          isolationCheckPath: resolved.rootDir,
+          sourceHash: computeDirectoryHash(resolved.rootDir),
+        };
+      })();
+
   const store =
     options.store ??
     new WorkflowStore(undefined, {
-      projectPath: resolved.rootDir,
+      projectPath: targetInfo.isolationCheckPath,
       allowedRoots: options.allowedRoots,
       enforceAllowedRoots: options.enforceAllowedRoots ?? true,
     });
-  store.assertIsolatedFromProject(resolved.rootDir, options.allowedRoots, options.enforceAllowedRoots ?? true);
-  const sourceHash = computeDirectoryHash(resolved.rootDir);
+  store.assertIsolatedFromProject(
+    targetInfo.isolationCheckPath,
+    options.allowedRoots,
+    options.enforceAllowedRoots ?? true,
+  );
+  const sourceHash = targetInfo.sourceHash;
 
   let snapshot: ProjectSnapshot;
   let edaExecuted = true;
 
   if (options.snapshotProvider) {
-    snapshot = await options.snapshotProvider(resolved.rootDir);
+    snapshot = await options.snapshotProvider(targetInfo.recordPath);
     edaExecuted = snapshot.pcbDrcState !== 'error' && snapshot.pcbDrcState !== 'apiFailed';
   } else {
-    const loaded = await collectSnapshotFromEprj3(resolved.rootDir, {
+    const loaded = await collectSnapshotFromProject(targetInfo.recordPath, {
       stagingBaseDir: options.stagingBaseDir,
       allowedRoots: options.allowedRoots,
       enforceAllowedRoots: options.enforceAllowedRoots ?? true,
@@ -62,7 +96,7 @@ export async function executeScan(options: ExecuteScanOptions): Promise<ScanReco
   }
 
   const rawFindings = runDeterministicAudit(snapshot, {
-    projectRootDir: resolved.rootDir,
+    projectRootDir: targetInfo.datasheetRootDir,
     store,
     allowedRoots: options.allowedRoots,
   });
@@ -77,8 +111,8 @@ export async function executeScan(options: ExecuteScanOptions): Promise<ScanReco
 
   const scanRecord: ScanRecord = {
     scanId: generateId('scan'),
-    projectId: basename(resolved.rootDir),
-    projectPath: resolved.rootDir,
+    projectId: targetInfo.projectId,
+    projectPath: targetInfo.recordPath,
     sourceHash,
     createdAt: new Date().toISOString(),
     edaExecuted,

@@ -5,7 +5,7 @@ import { createInterface } from 'node:readline/promises';
 import { userInfo } from 'node:os';
 import { listSessions, resolveLcedaBinary } from './cli/lceda.ts';
 import { collectProjectSnapshot } from './collector/lcedaCollector.ts';
-import { collectSnapshotFromEprj3 } from './collector/eprj3Loader.ts';
+import { collectSnapshotFromProject, isEproArchivePath } from './collector/eproImporter.ts';
 import {
   runDeterministicAuditWithCoverage,
   type AuditFinding,
@@ -156,13 +156,18 @@ async function cmdScan(args: string[]): Promise<void> {
   let projectRootDir: string | undefined;
 
   if (projectPath) {
-    modeLabel = 'eprj3-readonly-stage';
+    const isArchive = isEproArchivePath(projectPath);
+    modeLabel = isArchive ? 'epro-readonly-stage' : 'eprj3-readonly-stage';
     if (!asJson) {
-      console.log(`[OhmWatch] Loading .eprj3 project (read-only staged headless mode): ${resolve(projectPath)}`);
+      console.log(
+        isArchive
+          ? `[OhmWatch] Loading .epro/.epro2 archive (read-only isolated headless import): ${resolve(projectPath)}`
+          : `[OhmWatch] Loading .eprj3 project (read-only staged headless mode): ${resolve(projectPath)}`,
+      );
     }
-    const loaded = await collectSnapshotFromEprj3(projectPath);
+    const loaded = await collectSnapshotFromProject(projectPath);
     snapshot = loaded.snapshot;
-    projectRootDir = loaded.manifest.rootDir;
+    projectRootDir = loaded.projectRootDir;
     formatValidationProblems = loaded.manifest.formatChecks.reduce((acc, c) => acc + c.problemCount, 0);
     formatValidationWarnings = loaded.manifest.formatChecks.reduce((acc, c) => acc + (c.warningCount ?? 0), 0);
   } else {
@@ -726,9 +731,9 @@ async function cmdLlm(args: string[]): Promise<void> {
 
     const { realPath: trustedProjectPath } = resolveTrustedProjectPath(rawProject.trim());
     const store = new WorkflowStore(undefined, { projectPath: trustedProjectPath });
-    const loaded = await collectSnapshotFromEprj3(trustedProjectPath);
+    const loaded = await collectSnapshotFromProject(trustedProjectPath);
     const { findings: deterministicFindings } = runDeterministicAuditWithCoverage(loaded.snapshot, {
-      projectRootDir: loaded.manifest.rootDir,
+      projectRootDir: loaded.projectRootDir,
     });
 
     const reviewResult = await runControlledSemanticReview({
@@ -780,7 +785,7 @@ function printUsage(): void {
       '  node src/index.ts agent --project <dir_or_eprj3> --task "<review task>" [--json]\n' +
       '  node src/index.ts llm smoke --enable-ai-review [--json]\n' +
       '  node src/index.ts llm review --project <dir_or_eprj3> --enable-ai-review [--json] [--out <file.json>]\n' +
-      '  node src/index.ts scan [--project <dir_or_eprj3>] [--ai] [--provider <qwen|deepseek|openai|gemini|anthropic|ollama>] [--model <name>] [--json] [--out <file.json>] [--out-md <file.md>]\n' +
+      '  node src/index.ts scan [--project <dir|.eprj3|.epro|.epro2>] [--json] [--out <file.json>] [--out-md <file.md>]\n' +
       '  node src/index.ts plan --project <dir_or_eprj3> [--json]\n' +
       '  node src/index.ts approve --plan <PLAN_ID>\n' +
       '  node src/index.ts datasheet approve --project <dir_or_eprj3> --profile <profileId> --document <pdf_path> [--source <src>] [--revision <rev>]\n' +

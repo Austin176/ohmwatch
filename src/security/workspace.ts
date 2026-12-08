@@ -19,7 +19,12 @@ import {
   resolveTrustedProjectPath,
 } from './pathGuard.ts';
 
-export { computeDirectoryHash, verifyDirectoryUnchanged } from './integrity.ts';
+export {
+  computeDirectoryHash,
+  computeFileHash,
+  verifyDirectoryUnchanged,
+  verifyFileUnchanged,
+} from './integrity.ts';
 export {
   assertNoSymlinksRecursive,
   getTrustedProjectRoots,
@@ -132,6 +137,22 @@ export function cleanupOwnedTempDir(containerDir: string, baseTmpDir?: string): 
   }
 
   rmSync(realContainer, { recursive: true, force: true });
+}
+
+/**
+ * Creates an empty, program-owned staging container directory (`ohmwatch-stage-*`) outside
+ * `sourceReal` with the ownership marker required by `cleanupOwnedTempDir`.
+ */
+export function createOwnedStageContainer(
+  sourceReal: string,
+  options?: string | WorkspaceCopyOptions,
+): { containerDir: string; baseTmpDir: string } {
+  const opts = normalizeCopyOptions(options);
+  const baseTmp = resolveSafeWorkspaceRoot(sourceReal, opts.baseTmpDir);
+  mkdirSync(baseTmp, { recursive: true });
+  const containerDir = mkdtempSync(join(baseTmp, 'ohmwatch-stage-'));
+  writeOwnedMarker(containerDir, 'stage');
+  return { containerDir, baseTmpDir: baseTmp };
 }
 
 /**

@@ -1,7 +1,33 @@
 import { createHash } from 'node:crypto';
-import { readdirSync, readFileSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { assertNoSymlinksRecursive } from './pathGuard.ts';
+
+/**
+ * Computes a deterministic SHA-256 digest of a single regular file (rejecting symlinks/directories).
+ */
+export function computeFileHash(filePath: string): string {
+  const st = lstatSync(filePath);
+  if (st.isSymbolicLink()) {
+    throw new Error(`Security error: symbolic link / junction is not allowed: ${filePath}`);
+  }
+  if (!st.isFile()) {
+    throw new Error(`Expected a regular file: ${filePath}`);
+  }
+  const buf = readFileSync(filePath);
+  return createHash('sha256').update(buf).digest('hex');
+}
+
+export function verifyFileUnchanged(
+  filePath: string,
+  expectedHash: string,
+): { unchanged: boolean; currentHash: string } {
+  const currentHash = computeFileHash(filePath);
+  return {
+    unchanged: currentHash === expectedHash,
+    currentHash,
+  };
+}
 
 /**
  * Computes a deterministic SHA-256 content digest of all regular files in `rootDir`.
