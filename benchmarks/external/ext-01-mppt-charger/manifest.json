@@ -1,0 +1,51 @@
+{
+  "schemaVersion": "1.0",
+  "caseId": "ext-01-mppt-charger",
+  "title": "Solar MPPT Charger v4 (BQ25622E + ATtiny1616 + XC6206 + SSD1315 OLED)",
+  "boardClass": "power-management",
+  "provenance": {
+    "designedByOhmWatchAuthor": false,
+    "author": "keith06388",
+    "sourcePlatform": "github",
+    "sourceUrl": "https://github.com/keith06388/mpptcharger2",
+    "sourceFile": "ProPrj_Solar MPPT Charger v4_2026-03-31.epro",
+    "revisionOrCommit": "c7ef67d47617e23de25e3df828b02223a032a58c",
+    "license": "UNSPECIFIED_IN_REPO",
+    "convertedFrom": "epro",
+    "sourceFileSha256": "997b9f21b87754949b544eda3ff1ab2f7d0ea87c89de1ecc617e8b4bc19ade60",
+    "retrievedAt": "2026-12-08"
+  },
+  "project": {
+    "localSourcePath": "source/Solar MPPT Charger v4",
+    "excludedFromGit": true,
+    "componentCount": 30,
+    "netCount": 22,
+    "netlistSource": "jlceda_netlist_v2"
+  },
+  "knownErrata": [
+    {
+      "errataId": "EXT01-ERR-01",
+      "source": "independent-engineer-review",
+      "summary": "H1 pin 1 and C1 pin 2 are OPEN (floating), leaving VBUS connected only to U6.VBUS and C2 with no external solar input connector.",
+      "designators": ["H1", "C1", "U6"],
+      "nets": ["VBUS"],
+      "expectedDetectableByDeterministicRules": false
+    },
+    {
+      "errataId": "EXT01-ERR-02",
+      "source": "independent-engineer-review",
+      "summary": "U6 (BQ25622ERYKR) ILIM(#4) pin is OPEN (floating).",
+      "designators": ["U6"],
+      "nets": ["U6.ILIM(#4)"],
+      "expectedDetectableByDeterministicRules": false
+    },
+    {
+      "errataId": "EXT01-ERR-03",
+      "source": "independent-engineer-review",
+      "summary": "U2 (XC6206P332MR-G 3.3V LDO powering ATtiny1616 and OLED1) is fed from BQ25622E internal gate-drive regulator REGN instead of SYS; REGN drops out when VBUS is absent and has limited current capability.",
+      "designators": ["U2", "U6"],
+      "nets": ["REGN", "VDD"],
+      "expectedDetectableByDeterministicRules": false
+    }
+  ]
+}

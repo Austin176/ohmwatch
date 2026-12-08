@@ -1,0 +1,27 @@
+{
+  "schemaVersion": "1.0",
+  "caseId": "ext-02-usbhub",
+  "title": "SL2.1A 4-Port USB 2.0 Hub with Type-C Input",
+  "boardClass": "protocol-interface",
+  "provenance": {
+    "designedByOhmWatchAuthor": false,
+    "author": "FrankYanhanSun",
+    "sourcePlatform": "github",
+    "sourceUrl": "https://github.com/FrankYanhanSun/USBhub",
+    "sourceFile": "usbhub.epro",
+    "revisionOrCommit": "b6d9aa4fc8fd8bd505d763ea789c7845a8b9f0bd",
+    "license": "UNSPECIFIED_IN_REPO",
+    "convertedFrom": "epro",
+    "sourceFileSha256": "3897868ed48d9ada1011438fd9b549250befe343d580aa8193cebaf255733a72",
+    "retrievedAt": "2026-12-08"
+  },
+  "project": {
+    "localSourcePath": "source/usb",
+    "excludedFromGit": true,
+    "componentCount": 29,
+    "netCount": 20,
+    "netlistSource": "jlceda_netlist_v2"
+  },
+  "knownErrata": [],
+  "notes": "Clean third-party reference-style SL2.1A USB hub board (0 PCB DRC errors, 0 format errors). Serves primarily as a real-world false-positive stress test (SL2.1A integrates internal crystal load capacitance and uses 4.7-10uF on VDD33/VDD18)."
+}

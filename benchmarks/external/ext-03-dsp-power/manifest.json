@@ -1,0 +1,51 @@
+{
+  "schemaVersion": "1.0",
+  "caseId": "ext-03-dsp-power",
+  "title": "TI TMS320F280039C C2000 Switching Power Experimental Platform",
+  "boardClass": "mcu-control",
+  "provenance": {
+    "designedByOhmWatchAuthor": false,
+    "author": "Epiphany-Leave",
+    "sourcePlatform": "github",
+    "sourceUrl": "https://github.com/Epiphany-Leave/Switching-power-experimental-platform",
+    "sourceFile": "01_Hardware/DSP_C2000.epro2",
+    "revisionOrCommit": "1e0df006834c15b9d7408d29e9a520b8d47c0362",
+    "license": "GPL",
+    "convertedFrom": "epro2",
+    "sourceFileSha256": "41e26a5220972bcbb4c3070cff504d89953375995a5cbab1005d6a0179560a4c",
+    "retrievedAt": "2026-12-08"
+  },
+  "project": {
+    "localSourcePath": "source/DSP   C2000",
+    "excludedFromGit": true,
+    "componentCount": 62,
+    "netCount": 65,
+    "netlistSource": "jlceda_netlist_v2"
+  },
+  "knownErrata": [
+    {
+      "errataId": "EXT03-ERR-01",
+      "source": "independent-engineer-review",
+      "summary": "Entire +5V input rail feeding U6 (TLV75733PDBVR 1A LDO) and U5 (REF2033) has only 200nF total capacitance (C7=100nF + C6=100nF), below TI TLV757xx datasheet >=1uF ceramic input cap minimum.",
+      "designators": ["U6", "C7", "C6"],
+      "nets": ["+5V"],
+      "expectedDetectableByDeterministicRules": false
+    },
+    {
+      "errataId": "EXT03-ERR-02",
+      "source": "independent-engineer-review",
+      "summary": "C29 (1nF) and C30 (1nF) are placed directly on F280039C buffered DAC outputs (DACA_OUT / DACB_OUT), exceeding TI F280039C max DAC capacitive load (100pF) by 10x.",
+      "designators": ["U1", "C29", "C30"],
+      "nets": ["A0-B15-C15-DACA_OUT", "A1-B7-DACB_OUT"],
+      "expectedDetectableByDeterministicRules": false
+    },
+    {
+      "errataId": "EXT03-ERR-03",
+      "source": "independent-engineer-review",
+      "summary": "C16 is a 10uF tantalum capacitor with 3-ohm ESR on U1 internal VREG VDD rail (F280039C specifies low-ESR ceramic decoupling on VDD).",
+      "designators": ["U1", "C16"],
+      "nets": ["VDD"],
+      "expectedDetectableByDeterministicRules": false
+    }
+  ]
+}

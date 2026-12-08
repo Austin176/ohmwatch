@@ -1,0 +1,32 @@
+{
+  "schemaVersion": "1.0",
+  "caseId": "ext-01-replace-me",
+  "title": "Third-party Open-Source LCEDA Pro Board",
+  "boardClass": "mcu-control | power-management | motor-driver | protocol-interface",
+  "provenance": {
+    "designedByOhmWatchAuthor": false,
+    "author": "<upstream author or org>",
+    "sourcePlatform": "github | oshwhub",
+    "sourceUrl": "https://...",
+    "revisionOrCommit": "<git commit sha or OSHWHub version tag>",
+    "license": "<MIT | Apache-2.0 | CERN-OHL-P-v2 | CC-BY-SA-4.0 | ...>",
+    "convertedFrom": "eprj3 | epro2 | epro",
+    "retrievedAt": "2026-12-08"
+  },
+  "project": {
+    "localSourcePath": "source/",
+    "sourceDirSha256": "<compute after placing local .eprj3>",
+    "excludedFromGit": true
+  },
+  "knownErrata": [
+    {
+      "errataId": "ERR-01",
+      "source": "upstream-v1-to-v2-changelog | community-issue | independent-engineer-review",
+      "summary": "Brief description of real hardware bug verified in upstream or manual review",
+      "designators": [],
+      "nets": [],
+      "expectedDetectableByDeterministicRules": false
+    }
+  ],
+  "groundTruthRef": "ground-truth.json"
+}
