@@ -4,7 +4,7 @@
 
 ---
 
-## [Unreleased / v0.7.0-dev] — 2026-12-08（一档受控原理图自动修复闭环、`SCH_Source*` 执行器与外部 6 板 100% 精确率/召回率）
+## [v0.7.0] — 2026-12-08（一档受控原理图自动修复闭环、`SCH_Source*` 执行器、外部 6 板 100% 精确率/召回率与 AGPL-3.0 双重授权）
 
 ### 新增 (Added)
 - **板型自适应策略与定点豁免层**（[src/policy/boardPolicy.ts](./src/policy/boardPolicy.ts)）：新增 5 套内置板型预设（`mcu-mainboard` / `sensor-breakout` / `power-industrial` / `compact-fc` / `hand-solder-proto`）、确定性板型画像推荐（`policy init`）、硬底线防全局关闭校验（`policy validate`）、带理由的单器件/单网络 `waivers` 强制公示，以及 4 项自动修复旋钮（含经实测验证的 `2.2kΩ` 0402/0603/0805 立创基础库 C 号 `C25879`/`C4190`/`C17520`）。
@@ -21,8 +21,9 @@
 - **双重授权体系升级（`v0.7.0+`）**：自 `v0.7.0` 起，OhmWatch 社区版由 `MIT` 迁移为 **`AGPL-3.0-only`**（[LICENSE](./LICENSE)），并为闭源集成与专有部署提供独立商业授权说明（[COMMERCIAL-LICENSING.md](./COMMERCIAL-LICENSING.md)）；`v0.6.1` 及此前版本仍保持原 **MIT License** 授权，不会被追溯撤销。同步新增版权审计 [docs/legal/LICENSE_AUDIT.md](./docs/legal/LICENSE_AUDIT.md)、第三方声明 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) 与贡献者协议草案 [CLA-DRAFT.md](./CLA-DRAFT.md)。
 
 ### 验证 (Verified)
-- 离线单元测试 `npm test`：**425 / 425** 全通过，`npm run typecheck` 零错误。
-- 真机 `lceda-pro` 端到端闭环：`case1-555-charger`（3 项：EP + CC1/CC2）、`case2-mcu-board`（3 项：`?->C2` + V3 + BOOT0）、`STM32F103 MiniDev Rev1`（4 项：V3 + BOOT0 + I2C1_SCL/SDA + `pcbSyncRequired`）全部 `SUCCEEDED / PASS`，源工程 SHA-256 零改动，全部导出高清 PNG 视觉验收通过。
+- 离线单元测试 `npm test`：**428 / 428** 全通过，`npm run typecheck` 零错误。
+- 外部 6 板实测端到端延迟与零回归：`ext-01`（`10.23s`）至 `ext-06`（`11.65s`），平均 **`27.73s`**，全部保持 `19 TP / 0 FP` 与源工程 SHA-256 零改动（详单见 [docs/BENCHMARK.md](./docs/BENCHMARK.md)）。
+- 真机 `lceda-pro` 端到端闭环：`npm run test:integration`（Stage F Case 1~3 扫描 + Case 2 受控修复幂等闭环）、`case1-555-charger`（3 项：EP + CC1/CC2）、`case2-mcu-board`（3 项：`?->C2` + V3 + BOOT0）、`STM32F103 MiniDev Rev1`（4 项：V3 + BOOT0 + I2C1_SCL/SDA + `pcbSyncRequired`）全部 `SUCCEEDED / PASS`，源工程 SHA-256 零改动，全部导出高清 PNG 视觉验收通过。
 
 ---
 

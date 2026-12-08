@@ -1,8 +1,8 @@
 {
   "fixtureBase": "examples/case2-mcu-board (temp copy)",
-  "planId": "plan_mxaj7pn2_0c92ee9dfadf",
-  "planHash": "e377ed91c4923df01c50e8069fea7ab7ac80832834e12ad151ec62f0a342ba9e",
-  "operationCount": 1,
+  "planId": "plan_mxei38zi_bd9bd4cb5b06",
+  "planHash": "9a2b80a7134ebb2c3ad0ef13381b13331cbf19a3facfd790dd84c2dccc032287",
+  "operationCount": 3,
   "operations": [
     {
       "id": "op_1",
@@ -11,23 +11,78 @@
       "expectedBefore": "?",
       "after": "C2",
       "findingId": "fnd_88f8656cae"
+    },
+    {
+      "id": "op_2",
+      "kind": "attach_pin_passive",
+      "componentId": "gge2",
+      "designator": "U2",
+      "pinNumber": "4",
+      "pinName": "V3",
+      "fallbackNetName": "FIX_U2_V3",
+      "targetRailNet": "GND",
+      "passiveRole": "cap_100n",
+      "newDesignator": "C3",
+      "part": {
+        "role": "cap_100n",
+        "package": "0402",
+        "lcscId": "C1525",
+        "partNumber": "CL05B104KO5NNNC",
+        "value": "100nF",
+        "ratedVoltage": "16V",
+        "specSummary": "100nF 16V X7R ±10% 0402 立创基础库",
+        "designatorPrefix": "C"
+      },
+      "placementMode": "hybrid",
+      "findingId": "fnd_8d09dd4b9a",
+      "rationale": "CH340 5V 供电下 V3 内部 3.3V LDO 经 100nF 退耦至 GND"
+    },
+    {
+      "id": "op_3",
+      "kind": "attach_pin_passive",
+      "componentId": "gge1",
+      "designator": "U1",
+      "pinNumber": "44",
+      "pinName": "BOOT0",
+      "fallbackNetName": "FIX_U1_BOOT0",
+      "targetRailNet": "GND",
+      "passiveRole": "res_10k",
+      "newDesignator": "R1",
+      "part": {
+        "role": "res_10k",
+        "package": "0402",
+        "lcscId": "C25744",
+        "partNumber": "0402WGF1002TCE",
+        "value": "10kΩ",
+        "ratedVoltage": "50V",
+        "specSummary": "10kΩ ±1% 62.5mW 50V 0402 立创基础库",
+        "designatorPrefix": "R"
+      },
+      "placementMode": "hybrid",
+      "findingId": "fnd_92443dcc92",
+      "rationale": "STM32 BOOT0 经 10kΩ 下拉至 GND，避免上电随机进入 Bootloader"
     }
   ],
   "unapprovedRejected": true,
-  "runId": "run_mxaj7png_68f7f2aefe8b",
+  "runId": "run_mxei38zs_11947fa4e7d9",
   "state": "SUCCEEDED",
   "appliedOperationIds": [
-    "op_1"
+    "op_1",
+    "op_2",
+    "op_3"
   ],
   "sourceUnchanged": true,
   "verifyResult": {
     "status": "PASS",
     "sourceUnchanged": true,
-    "beforeScanId": "scan_mxaj7pn0_8a314932ed61",
-    "afterScanId": "scan_mxaj8fdf_8560d9c2eb63",
+    "beforeScanId": "scan_mxei38z7_e1d45875eb53",
+    "afterScanId": "scan_mxei3ql1_e28e02de5069",
     "resolved": [
-      "DFM-UNANNOTATED-DESIGNATOR|dfm|?[CL05B104KO5NNNC]|"
+      "DFM-UNANNOTATED-DESIGNATOR|dfm|?[CL05B104KO5NNNC]|",
+      "DS-STM32-BOOT0-FLOAT|electrical|U1|U1.BOOT0(#44)",
+      "DS-CH340-V3-DECOUPLE|electrical|U2|U2.V3(#4)"
     ],
+    "improvements": [],
     "newFindings": [],
     "regressions": [],
     "limitations": []

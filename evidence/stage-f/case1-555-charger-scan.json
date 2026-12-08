@@ -1,10 +1,10 @@
 {
   "summary": {
     "caseId": "case1-555-charger",
-    "scanId": "scan_mxaj6fsj_21a9db246e6e",
-    "durationMs": 17233,
-    "sourceHashBefore": "96a65d1a5964d531a73bfe6bd80f094d6939a40e98989508f028e5d3e046b1d4",
-    "sourceHashAfter": "96a65d1a5964d531a73bfe6bd80f094d6939a40e98989508f028e5d3e046b1d4",
+    "scanId": "scan_mxei2hp7_3276d59180ca",
+    "durationMs": 9696,
+    "sourceHashBefore": "833b8322ec6aeb1464f65901aeb82f059a2671a9e56006232afd212f513b28ce",
+    "sourceHashAfter": "833b8322ec6aeb1464f65901aeb82f059a2671a9e56006232afd212f513b28ce",
     "sourceUnchanged": true,
     "edaExecuted": true,
     "componentCount": 5,
@@ -34,6 +34,9 @@
       "designators": [
         "USBC1"
       ],
+      "componentIds": [
+        "gge3"
+      ],
       "nets": [
         "USBC1.CC1",
         "USBC1.CC2"
@@ -42,8 +45,8 @@
       "suggestion": "若确认为纯 5V 受电端 (Sink/UFP)，请在 CC1 与 CC2 各自独立串联 5.1kΩ (Rd) 电阻至 GND（禁止两脚共用单颗电阻）。",
       "autoFixable": false,
       "reviewStatus": "CONFIRMED",
-      "fingerprint": "PROTO-USBC-CC-PULLDOWN|protocol|USBC1|USBC1.CC1,USBC1.CC2",
-      "findingId": "fnd_9cfb25558d"
+      "fingerprint": "PROTO-USBC-CC-PULLDOWN|protocol|gge3|USBC1.CC1,USBC1.CC2",
+      "findingId": "fnd_d42a1b0b99"
     },
     {
       "ruleId": "ELEC-POWER-VOLTAGE-RANGE",
@@ -53,6 +56,9 @@
       "designators": [
         "U1"
       ],
+      "componentIds": [
+        "gge1"
+      ],
       "nets": [
         "3V3"
       ],
@@ -60,26 +66,8 @@
       "suggestion": "请将供电改至 4.5V~16V 范围内的电源轨，或更换宽压型号。",
       "autoFixable": false,
       "reviewStatus": "CONFIRMED",
-      "fingerprint": "ELEC-POWER-VOLTAGE-RANGE|electrical|U1|3V3",
-      "findingId": "fnd_36e4d128e1"
-    },
-    {
-      "ruleId": "ELEC-LED-CURRENT-LIMIT",
-      "category": "electrical",
-      "severity": "high",
-      "title": "LED 两端直连电源与地（缺少串联限流电阻）",
-      "designators": [
-        "LED1"
-      ],
-      "nets": [
-        "VBUS",
-        "GND"
-      ],
-      "evidence": "检测到 LED LED1 引脚直接接入了 VBUS 与 GND，回路中未串联限流电阻。",
-      "suggestion": "请确认 LED 正向压降 Vf、目标电流 I 与电阻功耗后，按简化直流模型 R=(Vdrive-Vf)/I 串联合适限流电阻。",
-      "autoFixable": false,
-      "fingerprint": "ELEC-LED-CURRENT-LIMIT|electrical|LED1|GND,VBUS",
-      "findingId": "fnd_7a87796514"
+      "fingerprint": "ELEC-POWER-VOLTAGE-RANGE|electrical|gge1|3V3",
+      "findingId": "fnd_1794e23157"
     },
     {
       "ruleId": "ELEC-IC-UNCONNECTED-POWER",
@@ -89,6 +77,9 @@
       "designators": [
         "U2"
       ],
+      "componentIds": [
+        "gge2"
+      ],
       "nets": [
         "U2.EP(#9)"
       ],
@@ -96,8 +87,29 @@
       "suggestion": "请按芯片规格书将 VCC/VDD、GND 及明确要求接地的散热焊盘连接至对应网络，并就近配置去耦电容。",
       "autoFixable": false,
       "reviewStatus": "CONFIRMED",
-      "fingerprint": "ELEC-IC-UNCONNECTED-POWER|electrical|U2|U2.EP(#9)",
-      "findingId": "fnd_9b500da8c2"
+      "fingerprint": "ELEC-IC-UNCONNECTED-POWER|electrical|gge2|U2.EP(#9)",
+      "findingId": "fnd_a21a96ae7f"
+    },
+    {
+      "ruleId": "ELEC-LED-CURRENT-LIMIT",
+      "category": "electrical",
+      "severity": "high",
+      "title": "LED 两端直连电源与地（缺少串联限流电阻）",
+      "designators": [
+        "LED1"
+      ],
+      "componentIds": [
+        "gge4"
+      ],
+      "nets": [
+        "VBUS",
+        "GND"
+      ],
+      "evidence": "检测到 LED LED1 引脚直接接入了 VBUS 与 GND，回路中未串联限流电阻。",
+      "suggestion": "请确认 LED 正向压降 Vf、目标电流 I 与电阻功耗后，按简化直流模型 R=(Vdrive-Vf)/I 串联合适限流电阻。",
+      "autoFixable": false,
+      "fingerprint": "ELEC-LED-CURRENT-LIMIT|electrical|gge4|GND,VBUS",
+      "findingId": "fnd_f9bc2fc133"
     },
     {
       "ruleId": "ELEC-ISOLATED-COMPONENT",
@@ -107,12 +119,15 @@
       "designators": [
         "R1"
       ],
+      "componentIds": [
+        "gge5"
+      ],
       "nets": [],
       "evidence": "共有 1 个器件的所有引脚均未连接任何导线或网络标签，疑似漏连或冗余放置。",
       "suggestion": "核实这些器件是否遗漏连线，或将其从原理图中移除。",
       "autoFixable": false,
-      "fingerprint": "ELEC-ISOLATED-COMPONENT|electrical|R1|",
-      "findingId": "fnd_53b126403b"
+      "fingerprint": "ELEC-ISOLATED-COMPONENT|electrical|gge5|",
+      "findingId": "fnd_ea28a5789e"
     },
     {
       "ruleId": "DS-NE555-RESET-FLOAT",
@@ -122,6 +137,9 @@
       "designators": [
         "U1"
       ],
+      "componentIds": [
+        "gge1"
+      ],
       "nets": [
         "U1.RESET(#4)"
       ],
@@ -129,8 +147,8 @@
       "suggestion": "不使用外部复位时，请将 RESET(#4) 直接连接至 VCC。",
       "datasheetUrl": "https://www.ti.com/cn/lit/ds/symlink/ne555.pdf",
       "autoFixable": false,
-      "fingerprint": "DS-NE555-RESET-FLOAT|electrical|U1|U1.RESET(#4)",
-      "findingId": "fnd_21447c64f3"
+      "fingerprint": "DS-NE555-RESET-FLOAT|electrical|gge1|U1.RESET(#4)",
+      "findingId": "fnd_748539f126"
     },
     {
       "ruleId": "DS-TP4056-PROG-OPEN",
@@ -140,6 +158,9 @@
       "designators": [
         "U2"
       ],
+      "componentIds": [
+        "gge2"
+      ],
       "nets": [
         "U2.PROG(#2)"
       ],
@@ -147,8 +168,8 @@
       "suggestion": "在 PROG(#2) 与 GND 之间串联 1.2kΩ（1A）~ 10kΩ（130mA）精度 1% 电阻。",
       "datasheetUrl": "https://item.szlcsc.com/datasheet/TP4056-42-ESOP8/17264.html",
       "autoFixable": false,
-      "fingerprint": "DS-TP4056-PROG-OPEN|electrical|U2|U2.PROG(#2)",
-      "findingId": "fnd_34265471fa"
+      "fingerprint": "DS-TP4056-PROG-OPEN|electrical|gge2|U2.PROG(#2)",
+      "findingId": "fnd_eecfe6cb3e"
     }
   ]
 }

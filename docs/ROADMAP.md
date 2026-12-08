@@ -4,7 +4,7 @@
 
 ---
 
-## Current Milestone: `v0.6.1 → v0.7.0` (Implemented on `feat/v0.7.0-agent-core`)
+## Current Milestone: `v0.6.1 → v0.7.0` (Released `v0.7.0`)
 
 - [x] **Zero-Mutation Read-Only Ingestion**: `.eprj3` staged headless collection + `.epro` / `.epro2` direct archive scan (`<= 32 MiB`) with `PathGuard` and before/after SHA-256 verification.
 - [x] **Modular Layer-1 Electrical & DFM Engine**: Split into 6 focused modules (`src/analyzer/`), covering voltage range/discrete rails/AbsMax, cross-voltage-domain conflicts, milliohm rail shorts, differential cap derating, diode & cap polarity, single-ended open passives, LED/I2C/USB-C, native SCH ERC / PCB DRC aggregation, and JLCPCB Basic Part cost hints.
@@ -14,7 +14,7 @@
 - [x] **AI PDF-to-Rule Datasheet Compiler**: `datasheet gaps`, `datasheet validate --strict-quotes` (real-board pin dry-run), and `datasheet approve` (SHA-256 PDF binding).
 - [x] **Controlled Tier-1 Schematic Repair Loop**: `plan → real-TTY HMAC approve → isolated SCH_Source* apply → allowlisted topology-diff verify` with `--export-epro2` & `--export-png` for 4 safe non-destructive schematic operations.
 - [x] **Agent & MCP Ecosystem**: Bounded 4-stage read-only Agent, read-only/plan-only standard stdio MCP server, and `SKILL.md`.
-- [ ] **Merge & Publish `v0.7.0`**: Merge `feat/v0.7.0-agent-core` to `main`, tag `v0.7.0`, and publish GitHub Release notes.
+- [x] **Merge & Tag `v0.7.0`**: Merge `feat/v0.7.0-agent-core` to `main`, tag `v0.7.0` (`AGPL-3.0-only` + commercial dual-licensing), and prepare GitHub Release notes.
 
 ---
 

@@ -1,20 +1,21 @@
 {
   "summary": {
     "caseId": "case3-buck-power",
-    "scanId": "scan_mxaj7a89_caa5ad5941bd",
-    "durationMs": 18185,
-    "sourceHashBefore": "63bc415c6c5bf6c2ea355498ce9010dd03aec9e65274f774af8b19c053eb1833",
-    "sourceHashAfter": "63bc415c6c5bf6c2ea355498ce9010dd03aec9e65274f774af8b19c053eb1833",
+    "scanId": "scan_mxei2z3f_12afef3e61db",
+    "durationMs": 9849,
+    "sourceHashBefore": "c5c43baaababe45ffd73a07b824726f1ffec8512a1098c217f20977d73afcec4",
+    "sourceHashAfter": "c5c43baaababe45ffd73a07b824726f1ffec8512a1098c217f20977d73afcec4",
     "sourceUnchanged": true,
     "edaExecuted": true,
     "componentCount": 4,
     "netCount": 3,
     "pcbDrcState": "failed",
     "pcbDrcCount": 6,
-    "findingCount": 4,
-    "expectedDeterministicCount": 4,
+    "findingCount": 5,
+    "expectedDeterministicCount": 5,
     "matchedExpected": [
       "DERATE-CAP-VOLTAGE",
+      "ELEC-POWER-RAIL-SHORT-RESISTOR",
       "DFM-PCB-DRC-VIOLATION",
       "DFM-JLCPCB-SMT-EXTENDED",
       "DS-LDO-THERMAL-DISSIPATION"
@@ -31,6 +32,9 @@
       "designators": [
         "C1"
       ],
+      "componentIds": [
+        "gge2"
+      ],
       "nets": [
         "12V",
         "GND"
@@ -39,8 +43,30 @@
       "suggestion": "建议结合纹波与瞬态尖峰更换为耐压 >= 24V 的 X5R/X7R 电容。",
       "autoFixable": false,
       "reviewStatus": "CONFIRMED",
-      "fingerprint": "DERATE-CAP-VOLTAGE|derating|C1|12V,GND",
-      "findingId": "fnd_fe0aaf749e"
+      "fingerprint": "DERATE-CAP-VOLTAGE|derating|gge2|12V,GND",
+      "findingId": "fnd_8cc3430877"
+    },
+    {
+      "ruleId": "ELEC-POWER-RAIL-SHORT-RESISTOR",
+      "category": "electrical",
+      "severity": "critical",
+      "title": "超低阻值电阻直跨正电源与地（电源死短路/烧毁风险）",
+      "designators": [
+        "R1"
+      ],
+      "componentIds": [
+        "gge4"
+      ],
+      "nets": [
+        "3V3",
+        "GND"
+      ],
+      "evidence": "检测到电阻 R1(RLT10FTIR0015，阻值 1.5mΩ) 直接跨接在 3V3 与 GND 之间，在 3.30V 压差下理论短路电流约 2200.0A、功耗约 7260.0W。",
+      "suggestion": "请立即核查原理图连线与阻值选型：电流采样电阻应串联在负载/电源支路中（切勿并联在电源与地之间），0Ω 跳线不得跨接不同电势电源轨与地。",
+      "autoFixable": false,
+      "reviewStatus": "CONFIRMED",
+      "fingerprint": "ELEC-POWER-RAIL-SHORT-RESISTOR|electrical|gge4|3V3,GND",
+      "findingId": "fnd_bc594ebcda"
     },
     {
       "ruleId": "DFM-JLCPCB-SMT-EXTENDED",
@@ -50,6 +76,9 @@
       "designators": [
         "R1"
       ],
+      "componentIds": [
+        "gge4"
+      ],
       "relatedParts": [
         "C7463372"
       ],
@@ -57,8 +86,8 @@
       "evidence": "检测到 1 颗常规阻容属于 JLCPCB Extended Part（R1=C7463372），SMT 贴片将产生额外换料费（每款约 ¥15~20）。",
       "suggestion": "建议替换为同参数同封装的立创基础库（Basic Part）料号以显著降低打样贴片成本。",
       "autoFixable": false,
-      "fingerprint": "DFM-JLCPCB-SMT-EXTENDED|dfm|R1|",
-      "findingId": "fnd_493c3c25e1"
+      "fingerprint": "DFM-JLCPCB-SMT-EXTENDED|dfm|gge4|",
+      "findingId": "fnd_af9afa869b"
     },
     {
       "ruleId": "DFM-PCB-DRC-VIOLATION",
@@ -80,8 +109,11 @@
         "shown": 5,
         "total": 6
       },
+      "aggregate": {
+        "total": 6
+      },
       "fingerprint": "DFM-PCB-DRC-VIOLATION|dfm||",
-      "findingId": "fnd_a05a982162"
+      "findingId": "fnd_aa9e9c87bd"
     },
     {
       "ruleId": "DS-LDO-THERMAL-DISSIPATION",
@@ -91,6 +123,9 @@
       "designators": [
         "U1"
       ],
+      "componentIds": [
+        "gge1"
+      ],
       "nets": [
         "12V"
       ],
@@ -99,8 +134,8 @@
       "datasheetUrl": "https://item.szlcsc.com/datasheet/AMS1117-3.3/6652.html",
       "autoFixable": false,
       "reviewStatus": "REVIEW_REQUIRED",
-      "fingerprint": "DS-LDO-THERMAL-DISSIPATION|derating|U1|12V",
-      "findingId": "fnd_fd5c7e3add"
+      "fingerprint": "DS-LDO-THERMAL-DISSIPATION|derating|gge1|12V",
+      "findingId": "fnd_595aad3d05"
     }
   ]
 }

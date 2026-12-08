@@ -20,7 +20,7 @@
 
 <p align="center">
   <a href="https://github.com/Austin176/ohmwatch/actions/workflows/ci.yml"><img src="https://github.com/Austin176/ohmwatch/actions/workflows/ci.yml/badge.svg" alt="Offline CI" /></a>
-  <img src="https://img.shields.io/badge/version-v0.6.1%20(v0.7.0--dev)-0EA5E9?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/version-v0.7.0-0EA5E9?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22.18%20(Zero%20Deps)-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 22.18" />
   <img src="https://img.shields.io/badge/EasyEDA%20Pro-V4.1.70%2B%20CLI-2563EB?style=flat-square" alt="EasyEDA Pro V4.1.70+" />
   <a href="docs/BENCHMARK.md"><img src="https://img.shields.io/badge/External%206--Board%20Precision-100%25%20(19%2F19)-10B981?style=flat-square" alt="External Precision 100%" /></a>
@@ -354,8 +354,8 @@ node src/index.ts verify --run <RUN_ID>
 
 | Horizon | Focus | Status |
 |---|---|:---:|
-| **Current (`v0.6.1 → v0.7.0`)** | 27 built-in ICs, 6-board external `100%` precision / `100%` recall, `.epro2` direct scan, Board Policy layer, AI PDF→JSON datasheet compiler, Tier-1 `plan → approve → apply → verify` loop | **Implemented on `feat/v0.7.0-agent-core` (pending merge &amp; v0.7.0 release)** |
-| **Next (`v0.7.x`)** | Modularize `src/datasheet/specs.ts`, expand blind external benchmark to new domains (CAN bus, H-bridge motor drivers, multi-rail SMPS), community datasheet packs &amp; early-adopter trials | **Planned** |
+| **Current (`v0.7.0`)** | 27 built-in ICs, modular `src/datasheet/` engine, 6-board external `100%` precision / `100%` recall (`27.7s` avg), `.epro2` direct scan, Board Policy layer, AI PDF→JSON datasheet compiler, Tier-1 `plan → approve → apply → verify` loop | **Released (`v0.7.0`)** |
+| **Next (`v0.7.x`)** | Expand blind external benchmark to new domains (CAN bus, H-bridge motor drivers, multi-rail SMPS), community datasheet packs (40–50 ICs) &amp; early-adopter trials | **Next Up** |
 | **Mid-Term (`v0.8.x`)** | Grounded Datasheet-RAG re-evaluation (subject to strict `≥60%` external precision Go/No-Go gate), interactive terminal `.gif` &amp; CI GitHub Action packaging | **Planned** |
 | **Long-Term (`v0.9+`)** | Additional EDA adapters (e.g., KiCad) only after real-board benchmark parity | **Exploring** |
 

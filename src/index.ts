@@ -61,7 +61,7 @@ import {
 import { startMcpStdioServer } from './mcp/server.ts';
 import { renderScanMarkdown } from './report/markdown.ts';
 
-export const TOOL_VERSION = '0.6.1';
+export const TOOL_VERSION = '0.7.0';
 
 const SEVERITY_ORDER: Record<Severity, number> = {
   critical: 0,

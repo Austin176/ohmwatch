@@ -20,7 +20,7 @@
 
 <p align="center">
   <a href="https://github.com/Austin176/ohmwatch/actions/workflows/ci.yml"><img src="https://github.com/Austin176/ohmwatch/actions/workflows/ci.yml/badge.svg" alt="Offline CI" /></a>
-  <img src="https://img.shields.io/badge/版本-v0.6.1%20(v0.7.0--dev)-0EA5E9?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/版本-v0.7.0-0EA5E9?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22.18%20(零运行时依赖)-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 22.18" />
   <img src="https://img.shields.io/badge/嘉立创%20EDA%20专业版-V4.1.70%2B%20CLI-2563EB?style=flat-square" alt="EasyEDA Pro V4.1.70+" />
   <a href="docs/BENCHMARK.md"><img src="https://img.shields.io/badge/外部%206%20板精确率-100%25%20(19%2F19)-10B981?style=flat-square" alt="External Precision 100%" /></a>
@@ -343,8 +343,8 @@ node src/index.ts verify --run <RUN_ID>
 
 | 阶段 | 重点内容 | 当前状态 |
 |---|---|:---:|
-| **当前（`v0.6.1 → v0.7.0`）** | 27 款内置芯片、6 块外部板 `100%` 精确率/召回率、`.epro2` 直扫、板型策略层、AI 读 PDF 规则编译器、一档 `plan → approve → apply → verify` 闭环 | **已在 `feat/v0.7.0-agent-core` 完成，待合入 `main` 并发布 `v0.7.0`** |
-| **下一阶段（`v0.7.x`）** | 拆分 `src/datasheet/specs.ts`、引入全新盲测第三方板（CAN / 电机驱动 / 多路开关电源）、社区芯片规格包与真实画板用户试用 | **规划中** |
+| **当前（`v0.7.0`）** | 27 款内置芯片、模块化 `src/datasheet/` 引擎、6 块外部板 `100%` 精确率/召回率（均耗时 `27.7s`）、`.epro2` 直扫、板型策略层、AI 读 PDF 规则编译器、一档 `plan → approve → apply → verify` 闭环 | **已发布（`v0.7.0`）** |
+| **下一阶段（`v0.7.x`）** | 引入全新盲测第三方板（CAN / 电机驱动 / 多路开关电源）、扩充社区芯片规格包（40–50 款）与真实画板用户试用 | **即将启动** |
 | **中期（`v0.8.x`）** | 基于真实芯片手册 RAG 的 AI 语义复验（须通过外部精确率 `≥60%` 门槛）、终端演示 GIF 与 CI Action 封装 | **规划中** |
 | **长期（`v0.9+`）** | 探索 KiCad 等多 EDA 适配器（以真实板卡评测达标为前提） | **探索中** |
 

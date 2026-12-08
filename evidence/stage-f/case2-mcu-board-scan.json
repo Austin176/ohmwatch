@@ -1,10 +1,10 @@
 {
   "summary": {
     "caseId": "case2-mcu-board",
-    "scanId": "scan_mxaj6w6j_c1d4f3572b15",
-    "durationMs": 21214,
-    "sourceHashBefore": "cd00aaa37ccb989ab249d5690dad387920af6461f9714f106b675cfe591b7ad1",
-    "sourceHashAfter": "cd00aaa37ccb989ab249d5690dad387920af6461f9714f106b675cfe591b7ad1",
+    "scanId": "scan_mxei2rho_2e995d078bca",
+    "durationMs": 12687,
+    "sourceHashBefore": "0f745b37f6e66dcbdf95fd1fd25618b09529a44193fb10cfecafa6cdd5bdf57c",
+    "sourceHashAfter": "0f745b37f6e66dcbdf95fd1fd25618b09529a44193fb10cfecafa6cdd5bdf57c",
     "sourceUnchanged": true,
     "edaExecuted": true,
     "componentCount": 4,
@@ -33,6 +33,9 @@
       "designators": [
         "U1"
       ],
+      "componentIds": [
+        "gge1"
+      ],
       "nets": [
         "5V"
       ],
@@ -40,8 +43,8 @@
       "suggestion": "必须将供电电压降至推荐工作范围内（绝对最大上限 4V 并非可长期工作的推荐范围）。",
       "autoFixable": false,
       "reviewStatus": "CONFIRMED",
-      "fingerprint": "ELEC-POWER-VOLTAGE-RANGE|electrical|U1|5V",
-      "findingId": "fnd_018d7b87cb"
+      "fingerprint": "ELEC-POWER-VOLTAGE-RANGE|electrical|gge1|5V",
+      "findingId": "fnd_e91672dd32"
     },
     {
       "ruleId": "ELEC-CROSS-VOLTAGE-DOMAIN",
@@ -52,14 +55,18 @@
         "U1",
         "U2"
       ],
+      "componentIds": [
+        "gge1",
+        "gge2"
+      ],
       "nets": [
         "UART_5V_TX"
       ],
       "evidence": "信号网络 UART_5V_TX 同时直连了 U1(3.3V) 与 U2(5V)，供电域无交集且最小压差达 1.7V。",
       "suggestion": "请确认低压侧引脚是否支持 5V-Tolerant，否则必须增加电平转换芯片或电阻分压/钳位保护。",
       "autoFixable": false,
-      "fingerprint": "ELEC-CROSS-VOLTAGE-DOMAIN|electrical|U1,U2|UART_5V_TX",
-      "findingId": "fnd_67f27f9d18"
+      "fingerprint": "ELEC-CROSS-VOLTAGE-DOMAIN|electrical|gge1,gge2|UART_5V_TX",
+      "findingId": "fnd_928f67ed56"
     },
     {
       "ruleId": "PROTO-I2C-MISSING-PULLUP",
@@ -122,6 +129,9 @@
       "designators": [
         "U1"
       ],
+      "componentIds": [
+        "gge1"
+      ],
       "nets": [
         "U1.BOOT0(#44)"
       ],
@@ -129,8 +139,8 @@
       "suggestion": "将 BOOT0 串联 10kΩ 下拉电阻至 GND（若需 ISP 升级可预留跳线至 3V3）。",
       "datasheetUrl": "https://item.szlcsc.com/datasheet/STM32F103C8T6/9243.html",
       "autoFixable": false,
-      "fingerprint": "DS-STM32-BOOT0-FLOAT|electrical|U1|U1.BOOT0(#44)",
-      "findingId": "fnd_d1f12c8621"
+      "fingerprint": "DS-STM32-BOOT0-FLOAT|electrical|gge1|U1.BOOT0(#44)",
+      "findingId": "fnd_92443dcc92"
     },
     {
       "ruleId": "DS-CH340-V3-DECOUPLE",
@@ -140,6 +150,9 @@
       "designators": [
         "U2"
       ],
+      "componentIds": [
+        "gge2"
+      ],
       "nets": [
         "U2.V3(#4)"
       ],
@@ -147,8 +160,8 @@
       "suggestion": "在 CH340 的 V3 引脚与 GND 之间就近连接一颗 100nF (0.1uF) 退耦电容。",
       "datasheetUrl": "https://item.szlcsc.com/datasheet/CH340C/85852.html",
       "autoFixable": false,
-      "fingerprint": "DS-CH340-V3-DECOUPLE|electrical|U2|U2.V3(#4)",
-      "findingId": "fnd_1360c43c84"
+      "fingerprint": "DS-CH340-V3-DECOUPLE|electrical|gge2|U2.V3(#4)",
+      "findingId": "fnd_8d09dd4b9a"
     }
   ]
 }
