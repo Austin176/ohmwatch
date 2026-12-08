@@ -25,7 +25,7 @@
   <img src="https://img.shields.io/badge/嘉立创%20EDA%20专业版-V4.1.70%2B%20CLI-2563EB?style=flat-square" alt="EasyEDA Pro V4.1.70+" />
   <a href="docs/BENCHMARK.md"><img src="https://img.shields.io/badge/外部%206%20板精确率-100%25%20(19%2F19)-10B981?style=flat-square" alt="External Precision 100%" /></a>
   <a href="docs/BENCHMARK.md"><img src="https://img.shields.io/badge/外部真缺陷召回率-100%25%20(8%2F8)-059669?style=flat-square" alt="External Recall 100%" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/开源协议-MIT-F59E0B?style=flat-square" alt="MIT License" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/授权协议-AGPL--3.0--only%20%2B%20Commercial-F59E0B?style=flat-square" alt="AGPL-3.0-only + Commercial" /></a>
 </p>
 
 <p align="center">
@@ -363,9 +363,15 @@ node src/index.ts verify --run <RUN_ID>
 
 ---
 
-## 开源协议
+## 开源协议与商业授权
 
-本项目基于 **[MIT License](LICENSE)** 开源。
+自 **`v0.7.0`** 起，OhmWatch 采用 **双重授权（Dual Licensing）** 模式：
+
+- **社区版（`AGPL-3.0-only`）**：依据 **[GNU Affero General Public License v3.0](LICENSE)**（`AGPL-3.0-only`）开源发布。商业使用者在遵守 `AGPL-3.0-only` 条款（包括修改源码及网络服务源码披露义务）的前提下，可以自由使用社区版本。
+- **商业授权（Commercial License）**：如企业希望进行闭源商业集成、专有分发或不依据 `AGPL-3.0-only` 公开对应修改源码的专有部署，可联系项目版权持有者获取独立商业授权。商业授权的具体范围与条款以双方正式签署的书面协议为准，详情见 **[COMMERCIAL-LICENSING.md](COMMERCIAL-LICENSING.md)**。
+- **历史版本说明（`<= v0.6.1`）**：`v0.6.1` 及此前版本继续适用原 **MIT License**（记录于 Git 历史与标签），不会被追溯撤销。
+- **第三方声明**：详见 **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**。
+- **授权与贡献入口**：[开源协议 (`AGPL-3.0-only`)](LICENSE) · [商业授权说明](COMMERCIAL-LICENSING.md) · [授权常见问题 FAQ](docs/legal/LICENSING_FAQ.md) · [贡献指南](CONTRIBUTING.md) / [CLA 协议草案（待律师审核）](CLA-DRAFT.md)
 
 ### Star History
 

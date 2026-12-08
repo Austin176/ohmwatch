@@ -6,8 +6,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting an issue! For security vulnerabilities, please follow `SECURITY.md` instead of opening a public issue.
-        感谢反馈！如涉及安全漏洞，请按 `SECURITY.md` 私密披露，勿公开细节。
+        Thanks for reporting an issue! Opening a Bug Report does **not** require signing a CLA. For security vulnerabilities, please follow `SECURITY.md` instead of opening a public issue.
+        感谢反馈！提交 Bug 报告**无需签署 CLA**。如涉及安全漏洞，请按 `SECURITY.md` 私密披露，勿公开细节。
 
   - type: dropdown
     id: category

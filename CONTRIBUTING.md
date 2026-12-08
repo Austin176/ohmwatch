@@ -4,18 +4,51 @@ Thank you for helping make open-source hardware reviews safer, more verifiable, 
 
 ---
 
-## High-Impact Ways to Contribute
+## Welcomed Community Contributions
 
-1. **Add Verified IC Datasheet Profiles (`src/datasheet/builtinProfiles.ts`)**
-   - Every electrical limit, pin rule, and thermal parameter **must** be anchored to an official manufacturer PDF datasheet with exact section citations (`sectionRef`).
-   - Never rely on LLM memory for pin names, capacitance limits, or voltage ratings.
-2. **Submit External Open-Source Benchmark Boards (`benchmarks/external/`)**
-   - Real third-party open-source boards (with public errata, v1→v2 hardware bug fixes, or clean baselines) are our most valuable quality signal.
-   - Only commit `manifest.json` (repo URL, commit hash, license, SHA-256) and `ground-truth.json` — **never commit third-party copyrighted `.eprj3`/`.epro2` files or PDFs**.
-3. **Report & Fix False Positives**
-   - If OhmWatch flags a valid circuit pattern, open a [Bug Report](.github/ISSUE_TEMPLATE/bug_report.yml) with the rule ID, anonymized net/component snippet, and why the circuit is valid.
-4. **Strengthen Deterministic Electrical / DFM Rules (`src/analyzer/`)**
-   - New rules must include unit tests in `tests/` and must not regress existing fixtures or external benchmark precision.
+We warmly welcome community participation across all of the following areas:
+
+1. **Bug Reports**: Report false positives, false negatives, EasyEDA Pro CLI compatibility issues, or crashes via our [Bug Report template](.github/ISSUE_TEMPLATE/bug_report.yml).
+2. **Feature Requests**: Propose new deterministic rules, IC datasheet profiles, board presets, or UX improvements via our [Feature Request template](.github/ISSUE_TEMPLATE/feature_request.yml).
+3. **Technical Discussions**: Share hardware failure modes, schematic review edge cases, and DFM best practices in GitHub Issues or Discussions.
+4. **Documentation Improvements**: Improve guides, examples, bilingual READMEs, and technical explanations.
+5. **Test Case Contributions**: Contribute anonymized regression tests in `tests/` or external open-source benchmark metadata (`manifest.json` + `ground-truth.json` only — **never commit third-party copyrighted `.eprj3`/`.epro2`/PDF files**).
+6. **Code Pull Requests**:
+   - **Verified IC Datasheet Profiles** (`src/datasheet/builtinProfiles.ts`) anchored to official manufacturer PDFs (`sectionRef`).
+   - **Deterministic Electrical / DFM Rules** (`src/analyzer/`) with unit tests covering both positive detection and false-positive prevention.
+   - **Bug Fixes & Tooling Polish** preserving all core safety invariants.
+
+---
+
+## Licensing & Contributor License Agreement (CLA) Rules
+
+Starting from **`v0.7.0`**, OhmWatch is dual-licensed under **GNU AGPL-3.0-only** (Community Edition) and an optional **Commercial License** (see [`LICENSE`](LICENSE), [`COMMERCIAL-LICENSING.md`](COMMERCIAL-LICENSING.md), and [`docs/legal/LICENSING_FAQ.md`](docs/legal/LICENSING_FAQ.md)). Releases `v0.6.1` and earlier remain under the **MIT License** and are not retroactively revoked.
+
+> **Important Note on Commercial Use:** `AGPL-3.0-only` does **not** prohibit commercial use; enterprises may use the Community Edition commercially as long as they comply with `AGPL-3.0-only` obligations.
+
+### When a CLA Applies vs. When It Does NOT
+
+- **No CLA Required**:
+  - Opening Issues, Bug Reports, or Feature Requests.
+  - Participating in general technical discussions, Q&A, or feedback threads.
+- **CLA Required (For Copyrightable Pull Requests)**:
+  - Pull Requests containing code, tests, documentation, or other copyrightable works are governed by the project's **Contributor License Agreement** (currently published as a draft for legal review at [`CLA-DRAFT.md`](CLA-DRAFT.md)).
+  - **Key Principles**:
+    1. **You retain your copyright** — the CLA does **not** transfer or assign your copyright ownership.
+    2. **Dual-licensing permission** — you grant the project maintainer (`Austin176`) a non-exclusive, worldwide, perpetual, royalty-free license to use, modify, distribute, and sublicense your contribution under both **`AGPL-3.0-only`** and **independent Commercial Licenses**.
+    3. **Third-party / Employer / Academic rights** — contributors must confirm they have full authority to submit the contribution (including any employer or university IP clearance).
+    4. **Merge Gate**: Code contributions without an applicable executed CLA (once the CLA is formally finalized and activated after legal review) cannot be merged into the dual-licensed repository.
+  - **Current Status**: [`CLA-DRAFT.md`](CLA-DRAFT.md) is **pending legal review**. No automated CLA bot is enabled, and existing PR merge rules remain unchanged until legal sign-off.
+
+---
+
+## Community Governance
+
+- **Project Maintainer**: **`Austin176`** is the maintainer and copyright holder of OhmWatch.
+- **Official Releases**: Official releases, version tags, and distribution packages are reviewed, approved, and published solely by the maintainer.
+- **Open Participation**: Community members are encouraged to participate in technical discussions, issue triage, testing, and Pull Requests.
+- **Review & Testing Gate**: All code and documentation contributions must pass code review and automated tests (`npm test` and `npm run typecheck`); direct unreviewed merges are not permitted.
+- **Editorial Discretion**: Not every feature request or Pull Request can be accepted; proposals are evaluated against OhmWatch's hardware safety, determinism, and maintainability principles.
 
 ---
 

@@ -16,6 +16,9 @@
 - **白名单拓扑差分复验与既有 PCB 同步提示**（`src/application/verify.ts`）：在隔离副本独立复扫中校验既有器件与非目标引脚 100% 不变、仅允许已审批目标引脚与新增阻容变化、自动适配 EasyEDA Pro 瞬态 `ggeN` 编号漂移，并在不改动既有 PCB 时输出 `pcbSyncRequired` 提示。
 - **P2-3 规则模块化拆分与外部 6 板 100% 精确率/召回率**：`src/analyzer/rules.ts` 拆分为 6 个模块，新增 3 类跨芯片家族通用规格书规则，6 块第三方开源板达成 `19/19 (100%)` 精确率与 `8/8 (100%)` 缺陷召回。
 
+### 变更与授权升级 (Changed & Licensing)
+- **双重授权体系升级（`v0.7.0+`）**：自 `v0.7.0` 起，OhmWatch 社区版由 `MIT` 迁移为 **`AGPL-3.0-only`**（[LICENSE](./LICENSE)），并为闭源集成与专有部署提供独立商业授权说明（[COMMERCIAL-LICENSING.md](./COMMERCIAL-LICENSING.md)）；`v0.6.1` 及此前版本仍保持原 **MIT License** 授权，不会被追溯撤销。同步新增版权审计 [docs/legal/LICENSE_AUDIT.md](./docs/legal/LICENSE_AUDIT.md)、第三方声明 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) 与贡献者协议草案 [CLA-DRAFT.md](./CLA-DRAFT.md)。
+
 ### 验证 (Verified)
 - 离线单元测试 `npm test`：**425 / 425** 全通过，`npm run typecheck` 零错误。
 - 真机 `lceda-pro` 端到端闭环：`case1-555-charger`（3 项：EP + CC1/CC2）、`case2-mcu-board`（3 项：`?->C2` + V3 + BOOT0）、`STM32F103 MiniDev Rev1`（4 项：V3 + BOOT0 + I2C1_SCL/SDA + `pcbSyncRequired`）全部 `SUCCEEDED / PASS`，源工程 SHA-256 零改动，全部导出高清 PNG 视觉验收通过。

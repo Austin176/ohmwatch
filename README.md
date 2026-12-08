@@ -25,7 +25,7 @@
   <img src="https://img.shields.io/badge/EasyEDA%20Pro-V4.1.70%2B%20CLI-2563EB?style=flat-square" alt="EasyEDA Pro V4.1.70+" />
   <a href="docs/BENCHMARK.md"><img src="https://img.shields.io/badge/External%206--Board%20Precision-100%25%20(19%2F19)-10B981?style=flat-square" alt="External Precision 100%" /></a>
   <a href="docs/BENCHMARK.md"><img src="https://img.shields.io/badge/External%20Errata%20Recall-100%25%20(8%2F8)-059669?style=flat-square" alt="External Recall 100%" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-F59E0B?style=flat-square" alt="MIT License" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only%20%2B%20Commercial-F59E0B?style=flat-square" alt="AGPL-3.0-only + Commercial" /></a>
 </p>
 
 <p align="center">
@@ -374,9 +374,15 @@ Contributions are welcome — especially **verified IC datasheet profiles** (bac
 
 ---
 
-## License
+## License & Dual Licensing
 
-Released under the **[MIT License](LICENSE)**.
+Starting from **`v0.7.0`**, OhmWatch uses a **Dual-Licensing** model:
+
+- **Community Edition (`AGPL-3.0-only`)**: Released under the **[GNU Affero General Public License v3.0](LICENSE)** (`AGPL-3.0-only`). Commercial organizations are welcome to use the Community Edition in commercial environments provided they comply with all `AGPL-3.0-only` terms (including source disclosure obligations).
+- **Commercial License**: Organizations requiring closed-source integration, proprietary distribution, or hosted/internal deployment without `AGPL-3.0-only` source-disclosure obligations may obtain an independent commercial license from the copyright holder. The scope and terms of commercial licensing are governed solely by a mutually signed written agreement — see **[COMMERCIAL-LICENSING.md](COMMERCIAL-LICENSING.md)**.
+- **Prior Releases (`<= v0.6.1`)**: Releases `v0.6.1` and earlier remain licensed under the **MIT License** (preserved in Git history/tags) and are not retroactively revoked.
+- **Third-Party Notices**: See **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**.
+- **Quick Links**: [License (`AGPL-3.0-only`)](LICENSE) · [Commercial Licensing](COMMERCIAL-LICENSING.md) · [Licensing FAQ](docs/legal/LICENSING_FAQ.md) · [Contributing](CONTRIBUTING.md) / [CLA Draft (Pending Legal Review)](CLA-DRAFT.md)
 
 ### Star History
 

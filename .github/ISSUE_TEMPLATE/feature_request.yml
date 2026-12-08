@@ -3,6 +3,12 @@ description: Propose a new deterministic rule, IC datasheet profile, board prese
 title: "[Feature]: "
 labels: ["enhancement"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for sharing ideas! Feature requests and technical discussions do **not** require signing a CLA.
+        感谢提出建议！功能建议与技术讨论**无需签署 CLA**。
+
   - type: dropdown
     id: type
     attributes:
