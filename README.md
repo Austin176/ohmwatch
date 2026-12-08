@@ -67,16 +67,21 @@
 
 完整 6 板逐条证据表与人工核验明细见 [P2 外部 6 板实测汇总](benchmarks/external/P2_EXTERNAL_BENCHMARK_SUMMARY.md)，裸大模型实证对比见 [P1 外部 LLM 实证报告](benchmarks/external/P1_EXTERNAL_EVALUATION_REPORT.md)。
 
-## 关于自动修复：受控审批 + 隔离副本闭环
+## 关于自动修复：受控审批 + 隔离副本闭环（官方 CLI `SCH_Source*` 通道）
 
-OhmWatch **内置受控自动修复能力**，但刻意不走“一键静默改板”的危险路线：
+OhmWatch **内置一档高确定性原理图受控自动修复闭环**（基于嘉立创官方 `lceda-pro` CLI `SCH_Source*` 源数据接口 + `waitForPersistReady` 落盘屏障），坚持「绝不静默改原板、绝不擅动既有 PCB」的安全路线：
 
-- **已跑通真机闭环的受控自动修复（`plan → approve → apply → verify`）**：
-  - 当前对唯一可证明 100% 无电路副作用的**多页原理图未编号位号分配（`assign_designator`）**开放自动执行；
-  - 执行前生成哈希冻结的 `FixPlan`，必须由工程师在**独立真实终端交互确认**（带原子锁，禁止 `-y` 或 MCP 绕过），仅在**隔离副本**中写入并自动执行**独立二次无头复扫**，源工程 SHA-256 始终零改动。
-- **为什么对电气/协议/PCB 问题坚持“只给可执行整改清单、不盲目自动改图”？**
-  - 嘉立创扩展 API **不提供编程式 Undo**，自动破线插电阻、强改电源域或推挤高速/阻抗走线，一旦误判就会静默破坏原本的电路意图（OhmWatch 早期 v0.5 曾实现过 LED 限流电阻、I2C 上拉、EP 接地与 PCB 走线推挤自动修复，在 v0.6.1 安全审计后主动收口为隔离审批架构）；
-  - 对所有电气、手册与 PCB 违规，OhmWatch 输出**精确到位号、引脚、网络、芯片手册章节、计算公式与立创基础库参考料号**的结构化建议，既可由工程师对照秒改，也可交由支持人工复核的绘图 Agent 执行。
+- **已跑通真机闭环的 4 类一档安全自动修复（`plan → approve → apply → verify`）**：
+  1. **`assign_designator`**：多页原理图未编号位号（`?`）确定性自动分配；
+  2. **`ground_exposed_pad`**：仅针对受控规格书明确规定 `EP→GND` 的悬空散热焊盘（如 `TP4056.EP`），顺引脚方向外挂 `GND` 标识（未知芯片 EP 严禁盲目接地）；
+  3. **`attach_pin_passive`**：确定性悬空关键脚外挂立创基础库阻容（`STM32 BOOT0` 10kΩ 下拉、`CH340(5V) V3` 100nF 退耦、`Type-C CC1/CC2` 独立 5.1kΩ 下拉）；
+  4. **`add_i2c_pullup`**：仅在确认唯一合法正电源域（`<= 5.5V`）时，为 `I2C SCL/SDA` 外挂 4.7kΩ 上拉（未知/混合电压域自动退回人工建议）。
+- **混合避让 + 封装自动嗅探 + 可交付产物**：
+  - 自动嗅探当前工程主流贴片封装（`0402`/`0603`/`0805`，支持 `plan --pkg` 覆盖）并匹配已验证的立创 SMT 基础库 C 号；在 `plan` 阶段支持 `--kinds` / `--exclude` 按需筛选，审批单明示完整 C 号、耐压与落点方式；
+  - 引脚外侧空位充足时就近直连，密集芯片引脚自动引出水平短线标注网名并将新增阻容整齐排入图框外侧的空白安全区，严格顺走线方向、零倒插、零叠字；
+  - 经独立终端原子锁审批并在隔离副本执行后，由白名单拓扑差分引擎完成独立二次复扫（校验非目标引脚 100% 不变、0 新电气告警、0 格式错误），支持 `--export-epro2` 直接吐出可导入嘉立创的 `*_fixed.epro2` 与 `--export-png` 导出高清原理图供视觉复核；若工程含既有 PCB，自动提示导入后执行「更新原理图到 PCB」。
+- **为什么对破线/跨电压域/PCB 走线仍坚持只读建议？**
+  - 嘉立创扩展 API 不提供编程式 Undo，破线改拓扑或推挤高速走线一旦误判会静默毁板；对这类高风险问题，OhmWatch 输出带位号、引脚、网络、芯片手册章节与计算公式的结构化整改清单供人工决策。
 
 ## 它能做什么
 
@@ -87,10 +92,10 @@ OhmWatch **内置受控自动修复能力**，但刻意不走“一键静默改�
 | **Layer 1.5 跨芯片规格书约束（内置 27 款 IC）** | 内置 `STM32F1/F4`、`ESP32-S3/C3`、`RP2040`、`TMS320F280039C`、`BQ25622`、`TPS5450`、`AMS1117`、`TLV75733`、`CH340`、`CP2102N`、`FT232R`、`SL2.1A`、`TP4056`、`MPU-6500` 等 **27 款**已核验芯片约束，查内部 LDO 外供（`REGN`/`V3`/`VCAP`）、模拟输出容性过载、内核 VREG 低 ESR 陶瓷要求、LDO 输入容值与热耗散、关键启动脚悬空与 EP 接地；支持工程内 `datasheets/*.json` 人工审批扩展 |
 | **原生 ERC / PCB DRC 聚合与制造降本（DFM）** | 自动聚合嘉立创原生原理图 ERC、`format validate` 与 PCB DRC 坐标级违规；检测未编号位号、未连线 BOM 器件，以及可替换为立创 SMT 基础库的扩展库阻容降本提示 |
 | **只读 Agent 流水线与标准 stdio MCP** | 内置 4 阶段有界只读 Agent（`scan → inspect → datasheet → report`）与标准 stdio MCP Server，可直接接入 Claude Code、Codex、Antigravity 等 AI 客户端，自带上下文预算硬限制与只读安全门禁 |
-| **人工审批后的受控位号修复闭环** | 对唯一可证明安全的「未编号位号分配（`assign_designator`）」，提供 `plan → approve（独立终端原子锁人工确认）→ apply（隔离副本）→ verify（独立二次复验）` 全审计闭环；其余电气/协议/PCB 问题均为只读建议，绝不擅自乱改电路 |
+| **人工审批后的受控自动修复闭环（一档 4 类）** | 覆盖 `assign_designator`（未编号位号）、`ground_exposed_pad`（受控手册规定 `EP→GND`）、`attach_pin_passive`（`BOOT0`/`V3`/`Type-C CC` 外挂基础库阻容）与 `add_i2c_pullup`（已确认电源域 I2C 上拉）；经 `plan (--kinds/--exclude/--pkg) → 独立终端 approve → 隔离副本 SCH_Source* apply (--export-epro2/--export-png) → 白名单拓扑差分 verify` 全审计闭环，绝不动源工程与既有 PCB |
 | **盲区透明披露与可选受控 LLM 网关** | 对不含数值电压的电源网名（如 `VDD`/`VBAT`）或无网表回退态主动披露盲区而非假装安全；AI 审查默认关闭，显式开启时必须经过抗 SSRF 网关与独立 Evidence Validator 拦截幻觉 |
 
-已通过的 413 项离线安全/规则/契约测试与完整迭代记录见 [更新日志 (CHANGELOG.md)](CHANGELOG.md) 和 [项目方向指南](docs/PROJECT_COMPASS_PROMPT.md)。
+已通过的 418 项离线安全/规则/契约测试与完整迭代记录见 [更新日志 (CHANGELOG.md)](CHANGELOG.md) 和 [项目方向指南](docs/PROJECT_COMPASS_PROMPT.md)。
 
 ## 直接这样使用
 
@@ -115,13 +120,18 @@ $env:OHMWATCH_ALLOWED_ROOTS="D:\PCB_Projects"; node src/index.ts scan --project 
 芯片内部稳压脚外供、关键引脚悬空和 PCB DRC 违规，并按严重等级输出带芯片手册依据的整改清单。
 ```
 
-### 3. 对未编号位号执行受控人工审批修复（仅限 `.eprj3`）
+### 3. 一档受控人工审批原理图自动修复（含导出 `_fixed.epro2` 与高清 PNG）
 
 ```bash
-node src/index.ts plan --project examples/case2-mcu-board      # 1. 生成冻结的确定性修复计划
-node src/index.ts approve --plan <PLAN_ID>                     # 2. 独立终端交互确认（原子锁，禁止 -y 绕过）
-node src/index.ts apply --plan <PLAN_ID>                       # 3. 仅在隔离副本中执行并保留审计日志
-node src/index.ts verify --run <RUN_ID>                        # 4. 独立二次无头复扫验证
+# 1. 生成冻结的确定性修复计划（自动嗅探 0402/0603/0805 主流封装，支持按类别/条目/封装筛选）
+node src/index.ts plan --project examples/case2-mcu-board [--kinds assign_designator,attach_pin_passive] [--exclude op_2] [--pkg 0603]
+
+# 2. 独立真实终端交互确认（原子锁，明示立创基础库 C 号与耐压，禁止 -y 绕过）
+node src/index.ts approve --plan <PLAN_ID>
+
+# 3. 仅在隔离副本经官方 CLI SCH_Source* 执行，自动完成白名单拓扑差分复扫，并可选导出 .epro2 与高清 PNG
+node src/index.ts apply --plan <PLAN_ID> --export-epro2 --export-png
+node src/index.ts verify --run <RUN_ID>
 ```
 
 ## 效果展示
@@ -169,7 +179,7 @@ cd ohmwatch
 # 检查本机 Node 与 lceda-pro CLI 状态
 npm run doctor
 
-# 运行全部 413 项离线测试（无需安装嘉立创 EDA）
+# 运行全部 418 项离线测试（无需安装嘉立创 EDA）
 npm test
 npm run typecheck
 ```
@@ -231,7 +241,7 @@ Layer 1 电气安全 & DFM  +  Layer 1.5 27 款跨规格书约束引擎
 
 ## 能力边界与安全声明
 
-- **输入格式与修复边界**：`scan` 支持 `.eprj3` 工程目录及 `.epro`/`.epro2` 单文件归档（上限 `32 MiB`，转换后自动清理临时副本）；`agent` 与受控修复闭环（`plan`/`apply`/`verify`）当前仅接受 `.eprj3` 工程目录，且仅对未编号位号分配提供自动修复，所有电气/协议/热设计/PCB 违规均为**只读建议模式**。
+- **输入格式与修复边界**：`scan` 支持 `.eprj3` 工程目录及 `.epro`/`.epro2` 单文件归档（上限 `32 MiB`，转换后自动清理临时副本）；`agent` 与受控修复闭环（`plan`/`apply`/`verify`）当前接受 `.eprj3` 工程目录（支持 `--export-epro2` 导出修复后的 `.epro2`），仅开放 4 类不破线一档原理图安全修复（`assign_designator` / `ground_exposed_pad` / `attach_pin_passive` / `add_i2c_pullup`），严禁修改既有 PCB，破线/跨电压域/热设计/PCB 违规均为**只读建议模式**。
 - **裸 LLM 实证结论（NO-GO）**：我们在 3 块第三方开源板上实测了无真实规格书上下文的裸模型（`qwen-plus`），精确率仅为 **`0% (0/8)`**。在引入真实芯片手册检索增强（RAG）并突破精度门槛前，项目继续坚持确定性规则与结构化规格书库为主线，不盲目堆叠重型 AI 审查。
 - **盲区透明披露**：对于不含具体电压数值的电源网络（如 `VDD`、`VBAT`）或无法导出网表的 `canvas_fallback` 状态，OhmWatch 会主动输出信息性覆盖盲区声明，绝不静默当作安全。
 - **数据与威胁边界**：默认扫描 100% 本地离线执行，不发送任何外网请求；PathGuard 与状态目录权限加固（含 Windows ACL）运行在当前操作系统账户权限下，不防御同进程任意代码或本机管理员篡改。安全与归档负测详见 [security.test.ts](tests/security.test.ts) 与 [epro_archive_scan.test.ts](tests/epro_archive_scan.test.ts)。

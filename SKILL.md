@@ -37,10 +37,10 @@ node src/index.ts scan --project <path/to/project_dir_or_eprj3> [--out-md report
 # 3. Optional Layer-2 LLM cross-datasheet semantic review (requires user-configured API key; degrades safely on error)
 node src/index.ts scan --project <path/to/project> --ai --provider <deepseek|qwen|openai|gemini|anthropic|ollama> --model <model_name>
 
-# 4. Controlled repair workflow (assign_designator only, isolated copy + independent re-verification)
-node src/index.ts plan --project <path/to/project>
-node src/index.ts approve --plan <PLAN_ID>     # Interactive human terminal confirmation required
-node src/index.ts apply --plan <PLAN_ID>
+# 4. Controlled Tier-1 schematic repair workflow (isolated copy + official CLI SCH_Source* + independent verify)
+node src/index.ts plan --project <path/to/project> [--kinds assign_designator,ground_exposed_pad,attach_pin_passive,add_i2c_pullup] [--exclude op_2] [--pkg 0603]
+node src/index.ts approve --plan <PLAN_ID>     # Interactive human terminal confirmation required (no -y)
+node src/index.ts apply --plan <PLAN_ID> [--export-epro2] [--export-png]
 node src/index.ts verify --run <RUN_ID>
 
 # 5. Start read-only standard stdio MCP server

@@ -4,6 +4,22 @@
 
 ---
 
+## [Unreleased / v0.7.0-dev] — 2026-12-08（一档受控原理图自动修复闭环、`SCH_Source*` 执行器与外部 6 板 100% 精确率/召回率）
+
+### 新增 (Added)
+- **一档高确定性不破线原理图受控自动修复闭环**（`v0.7.0-tier1-schematic-safe`）：
+  - 新增 [src/fixer/passiveCatalog.ts](./src/fixer/passiveCatalog.ts)：固化经本机 `lceda-pro` 实测验证的 `0402`/`0603`/`0805` 立创 SMT 基础库 12 款阻容 C 号，自动嗅探当前板卡主流封装并支持 `plan --pkg` 覆盖；
+  - 新增 [src/fixer/operations.ts](./src/fixer/operations.ts)：扩展 4 类一档安全操作（`assign_designator`、`ground_exposed_pad`、`attach_pin_passive`、`add_i2c_pullup`），审批单明示完整 C 号、耐压与落点方式，`plan` 新增 `--kinds` / `--exclude` / `--pkg` 筛选；
+  - 新增 [src/fixer/schematicPlacement.ts](./src/fixer/schematicPlacement.ts) 与 [src/fixer/lcedaSchematicExecutor.ts](./src/fixer/lcedaSchematicExecutor.ts)：遵循官方 `easyeda-cli-skill` 规范采用快速异步 `SCH_Source*` 源数据通道 + `waitForPersistReady` 落盘屏障 + 混合避让策略，并支持 `apply --export-epro2`（直接吐出 `*_fixed.epro2`）与 `--export-png` 高清原理图导出。
+- **白名单拓扑差分复验与既有 PCB 同步提示**（`src/application/verify.ts`）：在隔离副本独立复扫中校验既有器件与非目标引脚 100% 不变、仅允许已审批目标引脚与新增阻容变化、自动适配 EasyEDA Pro 瞬态 `ggeN` 编号漂移，并在不改动既有 PCB 时输出 `pcbSyncRequired` 提示。
+- **P2-3 规则模块化拆分与外部 6 板 100% 精确率/召回率**：`src/analyzer/rules.ts` 拆分为 6 个模块，新增 3 类跨芯片家族通用规格书规则，6 块第三方开源板达成 `19/19 (100%)` 精确率与 `8/8 (100%)` 缺陷召回。
+
+### 验证 (Verified)
+- 离线单元测试 `npm test`：**418 / 418** 全通过，`npm run typecheck` 零错误。
+- 真机 `lceda-pro` 端到端闭环：`case1-555-charger`（3 项：EP + CC1/CC2）、`case2-mcu-board`（3 项：`?->C2` + V3 + BOOT0）、`STM32F103 MiniDev Rev1`（4 项：V3 + BOOT0 + I2C1_SCL/SDA + `pcbSyncRequired`）全部 `SUCCEEDED / PASS`，源工程 SHA-256 零改动，全部导出高清 PNG 视觉验收通过。
+
+---
+
 ## [v0.6.1] — 2026-12-05（受控审批闭环、多页采集与第九轮审查全量修复）
 
 ### 变更与安全加固 (Changed & Security)
