@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import { generateId } from '../security/approval.ts';
 import type { TypedLlmProvider } from '../llm/provider.ts';
 import {

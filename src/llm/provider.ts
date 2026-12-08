@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import { isIP } from 'node:net';
 
 export type LlmProtocol = 'openai-compatible' | 'anthropic' | 'gemini';

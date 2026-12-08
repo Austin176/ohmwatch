@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import { MAX_LLM_OUTPUT_BYTES } from '../providerConfig.ts';
 import { LlmGatewayError } from '../providerErrors.ts';
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import type { ChatMessage, TypedLlmProvider } from '../llm/provider.ts';
 import { WorkflowStore, type RunRecord, type RunState } from '../security/approval.ts';

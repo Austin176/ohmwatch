@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 export type LlmGatewayErrorCode =
   | 'LLM_CONFIG_INVALID'
   | 'LLM_AUTH_FAILED'

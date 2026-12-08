@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * Backwards-compatible public facade for the OhmWatch datasheet engine (`src/datasheet/`).
  *

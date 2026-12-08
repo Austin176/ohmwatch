@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import type { AuditFinding } from '../analyzer/rules.ts';
 import {
   extractJsonObject,

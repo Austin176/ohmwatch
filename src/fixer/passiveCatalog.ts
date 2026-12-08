@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
 
 export type PassivePackage = '0402' | '0603' | '0805';

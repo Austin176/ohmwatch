@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import { readFileSync, writeFileSync } from 'node:fs';
 import { executeInteractiveDatasheetApproval, WorkflowStore } from '../../src/security/approval.ts';
 

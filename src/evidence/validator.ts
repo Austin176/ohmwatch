@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import type { AuditFinding, Severity } from '../analyzer/rules.ts';
 import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import { BUILTIN_DATASHEET_PROFILES } from '../datasheet/specs.ts';

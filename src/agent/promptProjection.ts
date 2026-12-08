@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import { createHash } from 'node:crypto';
 import { BUILTIN_DATASHEET_PROFILES } from '../datasheet/specs.ts';
 import { MAX_FINDINGS_PER_RESPONSE, MAX_RAW_RESPONSE_BYTES } from '../evidence/schema.ts';

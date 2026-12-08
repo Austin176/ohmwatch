@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import { existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { runDeterministicAuditWithCoverage, type AuditCoverage } from '../analyzer/rules.ts';

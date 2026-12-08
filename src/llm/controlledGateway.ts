@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import { createHash, randomBytes } from 'node:crypto';
 import { containsPromptInjection } from '../evidence/validator.ts';
 import type { WorkflowStore } from '../security/approval.ts';

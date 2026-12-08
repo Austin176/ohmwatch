@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import {
   HARD_MAX_LLM_OUTPUT_TOKENS,
   HARD_MAX_LLM_TIMEOUT_MS,

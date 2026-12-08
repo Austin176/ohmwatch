@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import type { DatasheetConstraintProfile } from './types.ts';
 
 const DANGEROUS_PROFILE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);

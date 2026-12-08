@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import type { ProjectComponent } from '../collector/lcedaCollector.ts';
 import { extractCapacitorRatedVoltage } from '../analyzer/netParsers.ts';
 import type { AuditCoverage } from '../analyzer/types.ts';

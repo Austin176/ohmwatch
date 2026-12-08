@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import type { AuditCoverage, AuditFinding } from '../analyzer/rules.ts';
 import type { UncoveredIcGap } from '../datasheet/draftValidator.ts';
 import type { AutoFixClosedLoopReport } from '../fixer/autoFixer.ts';

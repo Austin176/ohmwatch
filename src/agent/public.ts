@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import type { WorkflowStore } from '../security/approval.ts';
 import type { ContextBudgetSummary, StepExecutionRecord } from './context.ts';

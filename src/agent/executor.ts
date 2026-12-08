@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import { createHash } from 'node:crypto';
 import { basename } from 'node:path';
 import { resolveEprj3Target } from '../collector/eprj3Loader.ts';

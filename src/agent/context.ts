@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import { basename } from 'node:path';
 import { resolveEprj3Target } from '../collector/eprj3Loader.ts';
 import { MAX_FINDINGS_PER_RESPONSE, type VerifiedAuditFinding } from '../evidence/schema.ts';

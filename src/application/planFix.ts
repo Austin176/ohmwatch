@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import {
   EXPOSED_PAD_PIN_RE,
   GROUND_NET_RE,

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import {
   MAX_PROVIDER_HTTP_BODY_BYTES,
   ProviderError,

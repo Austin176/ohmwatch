@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import { isIcOrActive } from '../analyzer/componentClassifiers.ts';
 import type { AuditFinding } from '../analyzer/types.ts';
 import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollector.ts';

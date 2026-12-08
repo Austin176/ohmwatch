@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import type { AuditFinding, Severity } from '../analyzer/rules.ts';
 import type { EvidenceDocumentRef, VerifiedAuditFinding } from '../evidence/schema.ts';
 import type { TypedLlmResponse } from '../llm/provider.ts';

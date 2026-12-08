@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import type { WorkflowStore } from '../security/approval.ts';
 import type {
   PolicyDecision,

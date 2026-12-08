@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import type { BoardPolicy, WaivedFindingRecord } from '../policy/boardPolicy.ts';
 import type { WorkflowStore } from '../security/approval.ts';
 

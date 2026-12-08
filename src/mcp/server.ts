@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import { createInterface } from 'node:readline';
 import { dispatchMcpTool, MCP_TOOL_DEFINITIONS } from '../agent/toolRegistry.ts';
 import type { ToolExecutionContext } from '../agent/types.ts';
