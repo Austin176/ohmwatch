@@ -33,9 +33,22 @@ export interface Eprj3ManifestInfo {
   schParseMalformedLines: number;
 }
 
+const NON_COMPONENT_SYMBOL_DOCTYPES = new Set([18, 19, 20, 21, 22, 23]);
+const DRAWING_FRAME_ATTR_KEYS = new Set([
+  'Page Size',
+  'Title Block',
+  'Title Block Position',
+  '@Page No',
+  '@Page Count',
+  '@Schematic Name',
+]);
+
 /**
  * Directly parses .esch2 record streams on disk (100% pure read-only) to find
  * SCH_PAGE components whose Designator attribute is null, empty, or ends with '?'.
+ * Excludes non-BOM schematic symbols (drawing frames, power/net flags, net ports,
+ * short symbols) using embedded SYMBOL META.docType (18/19/20/21/22/23) and
+ * frame/net-flag attributes.
  */
 export function scanUnannotatedComponentsFromEsch2(
   esch2Files: string[],
@@ -45,7 +58,21 @@ export function scanUnannotatedComponentsFromEsch2(
   for (const file of esch2Files) {
     const lines = readFileSync(file, 'utf-8').split(/\r?\n/);
     let inSchPage = false;
-    const comps = new Map<string, { componentId: string; partId: string; addIntoBom: string; designator: string | null }>();
+    let currentSymbolUuid: string | null = null;
+    const symbolDocTypes = new Map<string, number>();
+    const comps = new Map<
+      string,
+      {
+        componentId: string;
+        partId: string;
+        symbolUuid: string;
+        addIntoBom: string;
+        designator: string | null;
+        hasDesignatorAttr: boolean;
+        hasDrawingFrameAttr: boolean;
+        hasGlobalNetAttr: boolean;
+      }
+    >();
 
     for (const rawLine of lines) {
       const sep = rawLine.indexOf('||');
@@ -60,6 +87,16 @@ export function scanUnannotatedComponentsFromEsch2(
 
         if (head.type === 'DOCHEAD') {
           inSchPage = body.docType === 'SCH_PAGE';
+          currentSymbolUuid =
+            body.docType === 'SYMBOL'
+              ? String(body.uuid || head.id || '').trim() || null
+              : null;
+          continue;
+        }
+        if (currentSymbolUuid && head.type === 'META') {
+          if (typeof body.docType === 'number' && Number.isFinite(body.docType)) {
+            symbolDocTypes.set(currentSymbolUuid, body.docType);
+          }
           continue;
         }
         if (!inSchPage) continue;
@@ -70,17 +107,30 @@ export function scanUnannotatedComponentsFromEsch2(
           comps.set(head.id, {
             componentId: head.id,
             partId: partId.replace(/\.\d+$/, ''),
+            symbolUuid: '',
             addIntoBom: '',
             designator: null,
+            hasDesignatorAttr: false,
+            hasDrawingFrameAttr: false,
+            hasGlobalNetAttr: false,
           });
         } else if (head.type === 'ATTR') {
           const parentId = String(body.parentId || '');
           const rec = comps.get(parentId);
           if (!rec) continue;
-          if (body.key === 'Add into BOM') {
-            rec.addIntoBom = String(body.value ?? '');
-          } else if (body.key === 'Designator') {
+          const attrKey = typeof body.key === 'string' ? body.key : '';
+          if (attrKey === 'Symbol') {
+            rec.symbolUuid = String(body.value ?? '').trim();
+          } else if (attrKey === 'Add into BOM') {
+            rec.addIntoBom = String(body.value ?? '').trim();
+          } else if (attrKey === 'Designator') {
+            rec.hasDesignatorAttr = true;
             rec.designator = body.value === null || body.value === undefined ? null : String(body.value).trim();
+          } else if (attrKey === 'Global Net Name') {
+            rec.hasGlobalNetAttr = true;
+          }
+          if (DRAWING_FRAME_ATTR_KEYS.has(attrKey)) {
+            rec.hasDrawingFrameAttr = true;
           }
         }
       } catch {
@@ -89,7 +139,11 @@ export function scanUnannotatedComponentsFromEsch2(
     }
 
     for (const rec of comps.values()) {
-      if (rec.addIntoBom === 'no') continue;
+      if (rec.addIntoBom.toLowerCase() === 'no') continue;
+      if (rec.hasDrawingFrameAttr) continue;
+      const symDocType = rec.symbolUuid ? symbolDocTypes.get(rec.symbolUuid) : undefined;
+      if (symDocType !== undefined && NON_COMPONENT_SYMBOL_DOCTYPES.has(symDocType)) continue;
+      if (rec.hasGlobalNetAttr && !rec.hasDesignatorAttr && rec.addIntoBom.toLowerCase() !== 'yes') continue;
       if (!rec.designator || rec.designator.includes('?')) {
         result.push({
           componentId: rec.componentId,

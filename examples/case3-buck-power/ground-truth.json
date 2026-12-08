@@ -3,6 +3,7 @@
   "title": "12V转3.3V LDO 电源降额、SMT 扩展库阻容与真实 PCB 间距/板框违规板",
   "expectedDeterministicRules": [
     "DERATE-CAP-VOLTAGE",
+    "ELEC-POWER-RAIL-SHORT-RESISTOR",
     "DFM-PCB-DRC-VIOLATION",
     "DFM-JLCPCB-SMT-EXTENDED",
     "DS-LDO-THERMAL-DISSIPATION"
@@ -39,6 +40,10 @@
     },
     {
       "fingerprint": "DS-LDO-THERMAL-DISSIPATION|derating|gge1|12V",
+      "count": 1
+    },
+    {
+      "fingerprint": "ELEC-POWER-RAIL-SHORT-RESISTOR|electrical|gge4|3V3,GND",
       "count": 1
     }
   ]

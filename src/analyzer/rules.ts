@@ -34,23 +34,97 @@ export interface AuditFinding {
   componentIds?: string[];
 }
 
-const CORE_POWER_PIN_RE = /^(vcc|vdd|vin|vbus|vbat|avdd|dvdd|vdda|vddd|gnd|vss|agnd|dgnd|pgnd)$/i;
+const CORE_POWER_PIN_RE = /^(vcc|vdd|vin|vbus|vbat|avdd|dvdd|vdda|vddd|vddio|vccio|vdd5|gnd|vss|agnd|dgnd|pgnd)$/i;
 const EXPOSED_PAD_PIN_RE = /^(ep|pad|thermal_pad|exposed_pad|epd)$/i;
-const POSITIVE_POWER_PIN_RE = /^(vcc|vdd|vin|vbus|vbat|avdd|dvdd|vdda|vddd)$/i;
+const POSITIVE_POWER_PIN_RE = /^(vcc|vdd|vin|vbus|vbat|avdd|dvdd|vdda|vddd|vddio|vccio|vdd5)$/i;
+const GROUND_NET_RE = /^(GND|VSS|AGND|DGND|PGND|GNDA|GNDD|CGND|SGND|EGND|0V)$/i;
+const NON_RAIL_SIGNAL_SUFFIX_RE =
+  /(?:^|_|-)(SENSE|ADC|EN|PG|PGOOD|FAULT|FB|CTRL|PWM|DET|TX|RX|TXD|RXD|SDA|SCL|CLK|CS|MOSI|MISO|RST|RESET|INT|IRQ|DRV|SW|SIGNAL|SIG)$/;
+const GENERIC_POSITIVE_RAIL_RE =
+  /^(?:\+)?(VCC|VDD|VDDA|VDDD|AVDD|DVDD|AVCC|DVCC|IOVDD|VDDIO|VCCIO|VIO|VCC_IO|VDD_IO|VSYS|V_SYS|VBAT|VIN|V_IN|VDD_MCU|VCC_MCU|VDD_CORE|VDD_MAIN|VCC_MAIN|VLOGIC|VDD_LOGIC|VPU|V_PU)$/i;
 
 export function parseVoltageFromNetName(netName: string): number | null {
   const upper = netName.trim().toUpperCase();
+  if (!upper || GROUND_NET_RE.test(upper)) return null;
   if (/(SENSE|ADC|EN|PG|PGOOD|FAULT|FB|CTRL|PWM|DET)$/.test(upper)) return null;
-  if (/^(?:\+)?(VBUS|5V0?|VCC_5V|VDD_5V|USB_5V|SYS_5V)$/.test(upper)) return 5.0;
-  if (/^(?:\+)?(3V3|3\.3V|VCC_3V3|VDD_3V3|SYS_3V3)$/.test(upper)) return 3.3;
-  if (/^(?:\+)?(1V8|1\.8V|VCC_1V8|VDD_1V8)$/.test(upper)) return 1.8;
-  if (/^(?:\+)?(12V|VCC_12V|VIN_12V)$/.test(upper)) return 12.0;
-  if (/^(?:\+)?(24V|VCC_24V|VIN_24V)$/.test(upper)) return 24.0;
-  const m = upper.match(/^(?:VCC_|VDD_|VIN_|VBUS_|\+)?(\d+)(?:V(\d+)|\.(\d+)V|V)$/);
+  if (NON_RAIL_SIGNAL_SUFFIX_RE.test(upper)) return null;
+  if (/^(?:\+)?(VBUS|5V0?|VCC[_+\-]?5V0?|VDD[_+\-]?5V0?|USB[_+\-]?5V0?|SYS[_+\-]?5V0?)$/.test(upper)) return 5.0;
+  if (/^(?:\+)?(3V3|3\.3V|VCC[_+\-]?3V3|VDD[_+\-]?3V3|SYS[_+\-]?3V3|VCC[_+\-]?3\.3V|VDD[_+\-]?3\.3V)$/.test(upper)) return 3.3;
+  if (/^(?:\+)?(1V8|1\.8V|VCC[_+\-]?1V8|VDD[_+\-]?1V8|VCC[_+\-]?1\.8V|VDD[_+\-]?1\.8V)$/.test(upper)) return 1.8;
+  if (/^(?:\+)?(12V|VCC[_+\-]?12V|VIN[_+\-]?12V)$/.test(upper)) return 12.0;
+  if (/^(?:\+)?(24V|VCC[_+\-]?24V|VIN[_+\-]?24V)$/.test(upper)) return 24.0;
+  const m = upper.match(
+    /^(?:(?:A|D|P|AV|DV|PV|IO)?(?:VCC|VDD|VIN|VBUS|VBAT|VSYS|SYS|USB|PWR)[_+\-]?|[ADP]\+?|\+)?(\d+)(?:V(\d+)|\.(\d+)V|V)(?:[_-]?(?:A|D|P|ANALOG|DIGITAL|SYS|IN|OUT|RAIL|PWR|MAIN|ISO|CORE|IO))?$/,
+  );
   if (!m) return null;
-  if (m[2]) return Number(`${m[1]}.${m[2]}`);
-  if (m[3]) return Number(`${m[1]}.${m[3]}`);
-  return Number(m[1]);
+  const val = m[2] ? Number(`${m[1]}.${m[2]}`) : m[3] ? Number(`${m[1]}.${m[3]}`) : Number(m[1]);
+  return Number.isFinite(val) && val > 0 ? val : null;
+}
+
+/**
+ * Returns true when `netName` denotes a positive power rail (either with an explicit
+ * parseable voltage like `3V3`, `VCC+5V`, `D3V3`, or a standard positive supply rail
+ * name such as `VDD`, `VCC`, `VDDIO`, `AVDD`, `VSYS`). Never matches GND/negative nets.
+ */
+export function isPositivePowerRailNet(netName: string): boolean {
+  const trimmed = netName.trim();
+  if (!trimmed || GROUND_NET_RE.test(trimmed) || trimmed.startsWith('-')) return false;
+  if (parseVoltageFromNetName(trimmed) !== null) return true;
+  return GENERIC_POSITIVE_RAIL_RE.test(trimmed);
+}
+
+/**
+ * Parses a resistor component's resistance in ohms strictly from `value` (with fallback
+ * to explicit ohm-unit tokens in `displayName`). Distinguishes milliohm (`mΩ`/`mR`)
+ * from megaohm (`MΩ`/`M`). Returns null when resistance cannot be reliably determined.
+ */
+export function parseResistanceOhms(c: ProjectComponent): number | null {
+  const parseToken = (raw: string, allowBareNumber: boolean): number | null => {
+    const s = raw.trim();
+    if (!s) return null;
+
+    // 1. Milliohm notation (strictly lowercase 'm' to avoid confusing megaohm 'M')
+    const milliMatch = s.match(/(?:^|[\s,;:/(])(\d+(?:\.\d+)?)\s*m(?:Ω|ω|[oO][hH][mM]|[rR])(?=$|[\s,;:/)%±])/);
+    if (milliMatch) return Number(milliMatch[1]) * 1e-3;
+
+    // 2. Megaohm notation (strictly uppercase 'M' or explicit Mohm/MΩ)
+    const megaMatch = s.match(/(?:^|[\s,;:/(])(\d+(?:\.\d+)?)\s*M(?:Ω|ω|[oO][hH][mM]|[rR])?(?=$|[\s,;:/)%±])/);
+    if (megaMatch) return Number(megaMatch[1]) * 1e6;
+    const megaInline = s.match(/(?:^|[\s,;:/(])(\d+)M(\d+)(?=$|[\s,;:/)%±])/);
+    if (megaInline) return Number(`${megaInline[1]}.${megaInline[2]}`) * 1e6;
+
+    // 3. Kiloohm notation (e.g. 10k, 4.7kΩ, 4K7)
+    const kiloMatch = s.match(/(?:^|[\s,;:/(])(\d+(?:\.\d+)?)\s*[kK](?:Ω|ω|ohm|r)?(?=$|[\s,;:/)%±])/);
+    if (kiloMatch) return Number(kiloMatch[1]) * 1e3;
+    const kiloInline = s.match(/(?:^|[\s,;:/(])(\d+)[kK](\d+)(?=$|[\s,;:/)%±])/);
+    if (kiloInline) return Number(`${kiloInline[1]}.${kiloInline[2]}`) * 1e3;
+
+    // 4. Shunt / fractional R notation (e.g. R0015 -> 0.0015Ω, R010 -> 0.01Ω, 0R05 -> 0.05Ω, 4R7 -> 4.7Ω)
+    const rLeadMatch = s.match(/(?:^|[\s,;:/(])[rR](\d+)(?=$|[\s,;:/)%±])/);
+    if (rLeadMatch) return Number(`0.${rLeadMatch[1]}`);
+    const rMidMatch = s.match(/(?:^|[\s,;:/(])(\d+)[rR](\d+)(?=$|[\s,;:/)%±])/);
+    if (rMidMatch) return Number(`${rMidMatch[1]}.${rMidMatch[2]}`);
+
+    // 5. Direct ohm notation (e.g. 0Ω, 0R, 0.1Ω, 100Ω, 100R, 10ohm)
+    const ohmMatch = s.match(/(?:^|[\s,;:/(])(\d+(?:\.\d+)?)\s*(?:Ω|ω|ohm|[rR])(?=$|[\s,;:/)%±])/i);
+    if (ohmMatch) return Number(ohmMatch[1]);
+
+    // 6. Bare number ONLY in explicit `value` field (e.g. "0", "100")
+    if (allowBareNumber && /^\d+(?:\.\d+)?$/.test(s)) {
+      return Number(s);
+    }
+    return null;
+  };
+
+  if (c.value) {
+    const v = parseToken(c.value, true);
+    if (v !== null && Number.isFinite(v) && v >= 0) return v;
+  }
+  if (c.displayName) {
+    const v = parseToken(c.displayName, false);
+    if (v !== null && Number.isFinite(v) && v >= 0) return v;
+  }
+  return null;
 }
 
 /**
@@ -68,7 +142,7 @@ export type SupplyVoltageSpec =
 
 export function parsePotentialFromNetName(netName: string): number | null {
   const upper = netName.trim().toUpperCase();
-  if (/^(GND|VSS|AGND|DGND|PGND|0V)$/.test(upper)) return 0;
+  if (GROUND_NET_RE.test(upper)) return 0;
   if (/(SENSE|ADC|EN|PG|PGOOD|FAULT|FB|CTRL|PWM|DET)$/.test(upper)) return null;
   const negMatch = upper.match(/^(?:VEE_|VSS_)?-(\d+)(?:V(\d+)|\.(\d+)V|V)$/);
   if (negMatch) {
@@ -250,10 +324,10 @@ export function inferUsbCRole(usbComp: ProjectComponent, snapshot: ProjectSnapsh
         }
         if (isResistor(other)) {
           const otherEnd = other.pins.find((p) => p.net && p.net !== netName)?.net;
-          if (otherEnd && parseVoltageFromNetName(otherEnd) !== null) {
+          if (otherEnd && isPositivePowerRailNet(otherEnd)) {
             return 'source';
           }
-          if (otherEnd && /^(gnd|vss|pgnd|agnd)$/i.test(otherEnd)) {
+          if (otherEnd && GROUND_NET_RE.test(otherEnd.trim())) {
             return 'sink';
           }
         }
@@ -263,7 +337,7 @@ export function inferUsbCRole(usbComp: ProjectComponent, snapshot: ProjectSnapsh
 
   // If VBUS is named as standard 5V/VBUS input rail feeding downstream circuit -> sink receptor
   const vbusPin = usbComp.pins.find((p) => /^vbus$/i.test(p.name) && p.net);
-  if (vbusPin && /^(?:\+)?(VBUS|USB_5V|5V)$/i.test(vbusPin.net.trim())) {
+  if (vbusPin && parseVoltageFromNetName(vbusPin.net) === 5.0) {
     return 'sink';
   }
 
@@ -280,11 +354,28 @@ export function extractCapacitorRatedVoltage(c: ProjectComponent): number | null
   return m ? Number(m[1]) : null;
 }
 
+const CRYSTAL_EVIDENCE_RE =
+  /\b(crystal|xtal|oscillator|resonator|tcxo|vcxo|mems\s*osc)\b|\d+(?:\.\d+)?\s*(?:mhz|khz)\b|晶振|晶体|谐振器|振荡器/i;
+
+function isCrystalOrOscillator(c: ProjectComponent): boolean {
+  if (/^(x|y|xtal|osc)(\d+|\?|_[a-z0-9_]+)$/i.test(c.designator)) return true;
+  return CRYSTAL_EVIDENCE_RE.test(
+    `${c.partNumber} ${c.displayName} ${c.value ?? ''} ${c.description ?? ''}`,
+  );
+}
+
 function isCapacitor(c: ProjectComponent): boolean {
-  if (/^(cn|conn|crystal)/i.test(c.designator)) return false;
+  if (isCrystalOrOscillator(c)) return false;
+  if (
+    /^(cn|conn|crystal|r|rn|rp|ra|l|fb|u|ic|q|d|led|j|p|h|sw|k|f|tp|usb|oled|screw|mh|bt|bat)(\d+|\?|_[a-z0-9_]+)?$/i.test(
+      c.designator,
+    )
+  ) {
+    return false;
+  }
   return (
     /^c(\d+|\?|_[a-z0-9_]+)$/i.test(c.designator) ||
-    /cap|mlcc|tantalum|electrolytic|\d+(?:\.\d+)?\s*(?:pf|nf|uf|µf)|电容|钽/i.test(
+    /\b(cap|capacitor|mlcc|tantalum|electrolytic)\b|\d+(?:\.\d+)?\s*(?:pf|nf|uf|µf)|电容|钽/i.test(
       `${c.partNumber} ${c.displayName} ${c.value ?? ''}`,
     )
   );
@@ -299,6 +390,14 @@ function isPolarizedCapacitor(c: ProjectComponent): boolean {
 }
 
 function isResistor(c: ProjectComponent): boolean {
+  if (isCrystalOrOscillator(c)) return false;
+  if (
+    /^(c|l|fb|u|ic|q|d|led|j|cn|conn|p|h|sw|k|f|tp|usb|oled|screw|mh|bt|bat)(\d+|\?|_[a-z0-9_]+)?$/i.test(
+      c.designator,
+    )
+  ) {
+    return false;
+  }
   return (
     /^r([npak]?\d+|\?|_[a-z0-9_]+)$/i.test(c.designator) ||
     /^(rn|rp|ra)\?$/i.test(c.designator) ||
@@ -306,8 +405,54 @@ function isResistor(c: ProjectComponent): boolean {
   );
 }
 
+function isInductorOrBead(c: ProjectComponent): boolean {
+  if (isCrystalOrOscillator(c)) return false;
+  return (
+    /^(l|fb)(\d+|\?|_[a-z0-9_]+)$/i.test(c.designator) ||
+    /\b(inductor|ferrite|bead|choke)\b|\d+(?:\.\d+)?\s*(?:nh|uh|µh|mh)\b|电感|磁珠/i.test(
+      `${c.partNumber} ${c.displayName} ${c.value ?? ''}`,
+    )
+  );
+}
+
+function isFuse(c: ProjectComponent): boolean {
+  return (
+    /^f(\d+|\?|_[a-z0-9_]+)$/i.test(c.designator) ||
+    /\b(fuse|ptc|polyfuse|pptc)\b|保险丝|自恢复/i.test(`${c.partNumber} ${c.displayName}`)
+  );
+}
+
+function isTwoPinDiode(c: ProjectComponent): boolean {
+  return (
+    c.pins.length === 2 &&
+    (/^d(\d+|\?|_[a-z0-9_]+)$/i.test(c.designator) ||
+      /\b(diode|schottky|zener|tvs)\b|二极管|肖特基|稳压管/i.test(`${c.partNumber} ${c.displayName}`))
+  );
+}
+
 function isLed(c: ProjectComponent): boolean {
   return /^led(\d+|\?)$/i.test(c.designator) || /\bled\b|发光二极管/i.test(`${c.partNumber} ${c.displayName}`);
+}
+
+function isTwoPinPassiveForOpenCheck(c: ProjectComponent): boolean {
+  if (c.pins.length !== 2 || c.addIntoBom === false) return false;
+  if (isCrystalOrOscillator(c)) return false;
+  if (/^(j|cn|conn|p|h|jp|sw|k|tp|mh|screw|bt|bat|ant|u|ic)(\d+|\?|_[a-z0-9_]+)?$/i.test(c.designator)) {
+    return false;
+  }
+  if (/\b(short|jumper|header|conn|connector|testpoint|fiducial|switch|button)\b|排针|排母|跳线|测试点|短接/i.test(
+    `${c.partNumber} ${c.displayName} ${c.footprint ?? ''}`,
+  )) {
+    return false;
+  }
+  return (
+    isResistor(c) ||
+    isCapacitor(c) ||
+    isInductorOrBead(c) ||
+    isFuse(c) ||
+    isLed(c) ||
+    isTwoPinDiode(c)
+  );
 }
 
 const IC_FOOTPRINT_RE = /\b(sop|soic|tssop|msop|qfn|qfp|lqfp|bga|lga|to-252|to-263|sot-23-5|sot-223|esop|dip-\d+)\b/i;
@@ -476,7 +621,7 @@ export function runDeterministicAuditWithCoverage(
       if (!p.net || !POSITIVE_POWER_PIN_RE.test(p.name)) continue;
       const netV = parseVoltageFromNetName(p.net);
       if (netV === null) {
-        if (!/^(gnd|vss|agnd|dgnd|pgnd)$/i.test(p.net.trim())) {
+        if (!GROUND_NET_RE.test(p.net.trim())) {
           unknownVoltagePowerNets.add(p.net);
           unknownVoltageDevices.add(formatCompLabel(c));
         }
@@ -593,11 +738,23 @@ export function runDeterministicAuditWithCoverage(
     }
   });
 
+const NON_LOGIC_POWER_OR_REF_NET_RE =
+  /^(vref|vref[+-]?|vrefhi|vreflo|vbias|vcm|avref|vreg|regn|vout|vsys|sys|bat|vbat)$/i;
+const NON_LOGIC_POWER_OR_REF_PIN_RE =
+  /^(vref|vref[+-]?|vrefhi|vreflo|vbias|vcm|vout|vreg|regn|vin|vcc|vdd|vbus|vbat|avdd|dvdd|vdda|vddd|vddio|vccio|vdd5|gnd|vss|agnd|dgnd|pgnd|vssa|vssd)$/i;
+
   for (const net of snapshot.nets) {
-    if (parseVoltageFromNetName(net.name) !== null || /^(gnd|vss|agnd|dgnd|pgnd)$/i.test(net.name)) continue;
+    if (
+      isPositivePowerRailNet(net.name) ||
+      GROUND_NET_RE.test(net.name.trim()) ||
+      NON_LOGIC_POWER_OR_REF_NET_RE.test(net.name.trim())
+    ) {
+      continue;
+    }
     const seenKeys = new Set<string>();
     const connectedDomains: Array<{ comp: ProjectComponent; rails: number[] }> = [];
     for (const pinRef of net.pins) {
+      if (pinRef.pinName && NON_LOGIC_POWER_OR_REF_PIN_RE.test(pinRef.pinName.trim())) continue;
       const uid = pinRef.uniqueId;
       let domain = uid ? compDomainsByUid.get(uid) : undefined;
       let dedupeKey = uid || '';
@@ -821,7 +978,7 @@ export function runDeterministicAuditWithCoverage(
       if (!isResistor(c)) return false;
       const connectedToSignal = c.pins.some((p) => p.net === net.name);
       const connectedToPositiveRail = c.pins.some(
-        (p) => p.net && p.net !== net.name && parseVoltageFromNetName(p.net) !== null,
+        (p) => p.net && p.net !== net.name && isPositivePowerRailNet(p.net),
       );
       return connectedToSignal && connectedToPositiveRail;
     });
@@ -890,7 +1047,8 @@ export function runDeterministicAuditWithCoverage(
     }
   }
 
-  // Rule 8: ELEC-ISOLATED-COMPONENT (P2-62/P2-68: skip under canvas_fallback where pin nets are always empty)
+  // Rule 8: ELEC-ISOLATED-COMPONENT + ELEC-PASSIVE-SINGLE-ENDED-OPEN + ELEC-POWER-RAIL-SHORT-RESISTOR
+  // (skip under canvas_fallback where pin nets are always empty)
   if (netlistAvailable) {
     const isolated = snapshot.components.filter((c) => c.pins.length > 0 && c.pins.every((p) => !p.net));
     if (isolated.length > 0) {
@@ -905,6 +1063,76 @@ export function runDeterministicAuditWithCoverage(
         evidence: `共有 ${isolated.length} 个器件的所有引脚均未连接任何导线或网络标签，疑似漏连或冗余放置。`,
         suggestion: '核实这些器件是否遗漏连线，或将其从原理图中移除。',
         autoFixable: false,
+      });
+    }
+
+    // Rule 8b: ELEC-PASSIVE-SINGLE-ENDED-OPEN (2-pin passive with exactly 1 pin connected and 1 pin OPEN)
+    for (const c of snapshot.components) {
+      if (!isTwoPinPassiveForOpenCheck(c)) continue;
+      const connectedPins = c.pins.filter((p) => Boolean(p.net));
+      const openPins = c.pins.filter((p) => !p.net);
+      if (connectedPins.length === 1 && openPins.length === 1) {
+        const label = formatCompLabel(c);
+        const connPin = connectedPins[0];
+        const openPin = openPins[0];
+        const openRef = `${label}.${openPin.name || openPin.number}(#${openPin.number})`;
+        findings.push({
+          ruleId: 'ELEC-PASSIVE-SINGLE-ENDED-OPEN',
+          category: 'electrical',
+          severity: 'high',
+          title: '两脚被动器件单端悬空（仅一端连线，未形成有效电气回路）',
+          designators: [label],
+          componentIds: c.uniqueId ? [c.uniqueId] : undefined,
+          nets: [connPin.net, openRef],
+          evidence: `检测到两脚被动器件 ${label}(${c.partNumber}${c.value ? ` ${c.value}` : ''}) 仅引脚 ${connPin.name || connPin.number}(#${connPin.number}) 接入 ${connPin.net}，另一端 ${openRef} 处于悬空状态（OPEN），该器件实际未接入电路。`,
+          suggestion: '请核实原理图导线/网络标号是否遗漏连接（如电源退耦电容、限流/上拉电阻或保险丝漏连）；若确为预留未贴片器件，请将其设为不加入 BOM（DNP）或移除。',
+          autoFixable: false,
+          reviewStatus: 'CONFIRMED',
+        });
+      }
+    }
+
+    // Rule 8c: ELEC-POWER-RAIL-SHORT-RESISTOR (ultra-low resistance <= 1 ohm directly bridging power<->GND or distinct power rails)
+    for (const c of snapshot.components) {
+      if (!isResistor(c) || c.pins.length !== 2 || c.addIntoBom === false) continue;
+      const netA = c.pins[0].net?.trim();
+      const netB = c.pins[1].net?.trim();
+      if (!netA || !netB || netA === netB) continue;
+      const ohms = parseResistanceOhms(c);
+      if (ohms === null || ohms > 1.0) continue;
+
+      const aIsGnd = GROUND_NET_RE.test(netA);
+      const bIsGnd = GROUND_NET_RE.test(netB);
+      const aIsPos = isPositivePowerRailNet(netA);
+      const bIsPos = isPositivePowerRailNet(netB);
+      const vA = parseVoltageFromNetName(netA);
+      const vB = parseVoltageFromNetName(netB);
+
+      const isPowerToGndShort = (aIsPos && bIsGnd) || (bIsPos && aIsGnd);
+      const isRailToRailShort = vA !== null && vB !== null && Math.abs(vA - vB) >= 0.5;
+      if (!isPowerToGndShort && !isRailToRailShort) continue;
+
+      const label = formatCompLabel(c);
+      const railV = isPowerToGndShort ? (aIsPos ? vA : vB) : Math.abs(vA! - vB!);
+      const rDisplay = c.value?.trim() || `${ohms}Ω`;
+      const estStr =
+        railV !== null && ohms > 0
+          ? `，在 ${railV.toFixed(2).replace(/\.00$/, '')}V 压差下理论短路电流约 ${(railV / ohms).toFixed(1)}A、功耗约 ${((railV * railV) / ohms).toFixed(1)}W`
+          : '，相当于直接死短路';
+      findings.push({
+        ruleId: 'ELEC-POWER-RAIL-SHORT-RESISTOR',
+        category: 'electrical',
+        severity: 'critical',
+        title: isPowerToGndShort
+          ? '超低阻值电阻直跨正电源与地（电源死短路/烧毁风险）'
+          : '超低阻值电阻直连不同电压电源轨（跨轨短路风险）',
+        designators: [label],
+        componentIds: c.uniqueId ? [c.uniqueId] : undefined,
+        nets: [netA, netB],
+        evidence: `检测到电阻 ${label}(${c.partNumber}，阻值 ${rDisplay}) 直接跨接在 ${netA} 与 ${netB} 之间${estStr}。`,
+        suggestion: '请立即核查原理图连线与阻值选型：电流采样电阻应串联在负载/电源支路中（切勿并联在电源与地之间），0Ω 跳线不得跨接不同电势电源轨与地。',
+        autoFixable: false,
+        reviewStatus: 'CONFIRMED',
       });
     }
   }
@@ -945,7 +1173,7 @@ export function runDeterministicAuditWithCoverage(
 
   // Rule 10: DFM-JLCPCB-SMT-EXTENDED + Hard SCH/PCB DRC violations (P1-66 pure designators + P3-69 truncation notice)
   const extendedParts = snapshot.components.filter(
-    (c) => /extended/i.test(c.partClass ?? '') && (isResistor(c) || isCapacitor(c)),
+    (c) => /extended|扩展库/i.test(c.partClass ?? '') && (isResistor(c) || isCapacitor(c)),
   );
   if (extendedParts.length > 0) {
     findings.push({
@@ -1042,6 +1270,8 @@ export function runDeterministicAuditWithCoverage(
   if (!netlistAvailable) {
     for (const rid of [
       'ELEC-ISOLATED-COMPONENT',
+      'ELEC-PASSIVE-SINGLE-ENDED-OPEN',
+      'ELEC-POWER-RAIL-SHORT-RESISTOR',
       'ELEC-POWER-VOLTAGE-RANGE',
       'ELEC-CROSS-VOLTAGE-DOMAIN',
       'DERATE-CAP-VOLTAGE',
@@ -1064,6 +1294,8 @@ export function runDeterministicAuditWithCoverage(
           netlistUnavailable: true,
           skippedRules: [
             'ELEC-ISOLATED-COMPONENT',
+            'ELEC-PASSIVE-SINGLE-ENDED-OPEN',
+            'ELEC-POWER-RAIL-SHORT-RESISTOR',
             'ELEC-POWER-VOLTAGE-RANGE',
             'ELEC-CROSS-VOLTAGE-DOMAIN',
             'DERATE-CAP-VOLTAGE',
