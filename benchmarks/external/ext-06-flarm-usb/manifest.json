@@ -1,0 +1,27 @@
+{
+  "schemaVersion": "1.0",
+  "caseId": "ext-06-flarm-usb",
+  "title": "FLARM USB Updater (FT232RL + MAX3232 + MT3608 12V Boost + AMS1117-3.3 + Type-C + RJ45)",
+  "boardClass": "usb-boost-rs232",
+  "provenance": {
+    "designedByOhmWatchAuthor": false,
+    "author": "rikvdb229",
+    "sourcePlatform": "github",
+    "sourceUrl": "https://github.com/rikvdb229/FLARM-USB-Updater",
+    "sourceFile": "EDA/ProPrj_USB_FLARM_UPDATER_2026-05-29.epro",
+    "revisionOrCommit": "f8a57d0c92b17d8cf69a88e4d9365f54a2f488d6",
+    "license": "CERN-OHL-S-2.0",
+    "convertedFrom": "epro",
+    "sourceFileSha256": "ed40d02033f715c7446a7c4b6f4454a03a80f21e273e85012808ca2197b9cc88",
+    "retrievedAt": "2026-12-08"
+  },
+  "project": {
+    "localSourcePath": "source/USB_FLARM_UPDATER",
+    "excludedFromGit": true,
+    "componentCount": 35,
+    "netCount": 29,
+    "netlistSource": "jlceda_netlist_v2"
+  },
+  "knownErrata": [],
+  "notes": "Clean CERN-OHL-S-2.0 open-hardware USB-to-RS232 + 12V boost adapter (0 PCB DRC errors). Exposed false-positive LED classification on 12-pin RJ45 connector RJ1 ('不带LED') and unparsed power rail names (FT_3V3, V3V3, VUSB, V12_OUT) prior to P2-2."
+}

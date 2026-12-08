@@ -1,0 +1,36 @@
+{
+  "schemaVersion": "1.0",
+  "caseId": "ext-05-f4-fc",
+  "title": "STM32F405 Flight Controller (TPS5450 5A Buck + 3x SC662K-3.3V LDO + MPU-6500 + BMP280 + AT7456E OSD + W25Q128)",
+  "boardClass": "flight-controller-dcdc",
+  "provenance": {
+    "designedByOhmWatchAuthor": false,
+    "author": "0xC0FFEE-ZY",
+    "sourcePlatform": "github",
+    "sourceUrl": "https://github.com/0xC0FFEE-ZY/Hardware-F4_Flight-Controller-ESC",
+    "sourceFile": "嘉立创EDAPro-飞控.epro2",
+    "revisionOrCommit": "ab27cc37ec2a04f84c1d4e00aea3e7ea3aafd4fa",
+    "license": "UNSPECIFIED_IN_REPO",
+    "convertedFrom": "epro2",
+    "sourceFileSha256": "a6c61ec5332b979c0556939141b162811459c621ab856f969e21879182509ced",
+    "retrievedAt": "2026-12-08"
+  },
+  "project": {
+    "localSourcePath": "source/嘉立创EDAPro-飞控",
+    "excludedFromGit": true,
+    "componentCount": 92,
+    "netCount": 85,
+    "netlistSource": "jlceda_netlist_v2"
+  },
+  "knownErrata": [
+    {
+      "errataId": "EXT05-ERR-01",
+      "source": "independent-engineer-review",
+      "summary": "TPS5450 non-synchronous buck freewheeling Schottky diode D2 (SS56 SMA) is wired upside-down with Anode A(#1) on switching node PH ($1N998) and Cathode K(#2) on GND, creating a direct high-side short to ground on power-up.",
+      "designators": ["D2", "U1"],
+      "nets": ["$1N998", "GND"],
+      "expectedDetectableByDeterministicRules": true
+    }
+  ],
+  "notes": "Complex 92-component STM32F4 flight controller board. Exposed mechanical screw isolation false positives (SCREW1-4), subsystem rail naming (+3V3_MCU/+3V3_IMU/+3V3_BARO/OSD), and catastrophic reversed buck catch diode D2."
+}

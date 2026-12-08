@@ -1,0 +1,36 @@
+{
+  "schemaVersion": "1.0",
+  "caseId": "ext-04-mindpaw",
+  "title": "MindPaw Robotic Platform (ESP-12F + Dual AMS1117-5.0/3.3 + OLED + Servo Headers)",
+  "boardClass": "iot-robotics",
+  "provenance": {
+    "designedByOhmWatchAuthor": false,
+    "author": "ace-trump-tech",
+    "sourcePlatform": "github",
+    "sourceUrl": "https://github.com/ace-trump-tech/MindPaw",
+    "sourceFile": "SCH&PCB/MindPaw_SCH&PCB.epro2",
+    "revisionOrCommit": "21c549252a60126a80874738626f1b8c36efc38c",
+    "license": "CUSTOM_IN_REPO",
+    "convertedFrom": "epro2",
+    "sourceFileSha256": "fb029387bcc64fab98c92c9015770b35fa2566bf83a0069f68977150e8d3b486",
+    "retrievedAt": "2026-12-08"
+  },
+  "project": {
+    "localSourcePath": "source/Robot",
+    "excludedFromGit": true,
+    "componentCount": 40,
+    "netCount": 19,
+    "netlistSource": "jlceda_netlist_v2"
+  },
+  "knownErrata": [
+    {
+      "errataId": "EXT04-ERR-01",
+      "source": "independent-engineer-review",
+      "summary": "U4 (OV2640 Camera Board, 18 pins), U5 (HLK-V20 Voice Module, 16 pins), and SPK1 (2-pin speaker) remain on the schematic with Add into BOM=yes and all pins completely unwired (OPEN).",
+      "designators": ["U4", "U5", "SPK1"],
+      "nets": ["U4.GND(#18)", "U5.VCC(#8)", "U5.GND(#9)"],
+      "expectedDetectableByDeterministicRules": true
+    }
+  ],
+  "notes": "Real high-star open-source robotics board (2830 GitHub stars). Exposed false-positive isolation alerts on mechanical mounting screws (SCREW1/SCREW2) prior to P2-2."
+}
