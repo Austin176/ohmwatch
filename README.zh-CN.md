@@ -1,6 +1,6 @@
 <p align="center">
   <a href="https://github.com/Austin176/ohmwatch">
-    <img src="docs/assets/ohmwatch-hero-banner.svg" alt="OHMWATCH — AI Hardware Design Auditor" width="100%" />
+    <img src="docs/assets/ohmwatch-hero-banner-zh.svg" alt="OHMWATCH — AI 驱动的硬件安全与 DFM 审查专家" width="100%" />
   </a>
 </p>
 
@@ -45,7 +45,7 @@
 
 ### 1. 工程导入、跨规格书证据追溯与受控安全修复闭环
 
-![OhmWatch 真实审查与受控安全修复能力展示](docs/assets/ohmwatch-showcase-loop.svg)
+![OhmWatch 真实审查与受控安全修复能力展示](docs/assets/ohmwatch-showcase-loop-zh.svg)
 
 > 上图展示的所有命令、规则编号、引脚/网络证据、芯片手册章节号与审批流程均采集自本机 `lceda-pro` 在 [`examples/case2-mcu-board`](examples/case2-mcu-board) 与 [`showcase/stm32f103-minidev`](showcase/stm32f103-minidev) 上的真实运行结果。*（交互终端录屏 GIF 待补充，详见发布前素材清单。）*
 

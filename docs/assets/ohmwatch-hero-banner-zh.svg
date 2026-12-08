@@ -1,0 +1,374 @@
+﻿<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-label="OHMWATCH — AI 驱动的嘉立创 EDA 硬件设计审查助手">
+  <defs>
+    <!-- Deep obsidian-navy background -->
+    <linearGradient id="bgBase" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#040812"/>
+      <stop offset="52%" stop-color="#081224"/>
+      <stop offset="100%" stop-color="#0A1930"/>
+    </linearGradient>
+
+    <!-- Ambient technical glows -->
+    <radialGradient id="cyanGlow" cx="76%" cy="48%" r="44%">
+      <stop offset="0%" stop-color="#0EA5E9" stop-opacity="0.22"/>
+      <stop offset="55%" stop-color="#0284C7" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#040812" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="redRiskGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#EF4444" stop-opacity="0.55"/>
+      <stop offset="45%" stop-color="#EF4444" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#EF4444" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="greenVerifyGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#10B981" stop-opacity="0.48"/>
+      <stop offset="45%" stop-color="#10B981" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Title & accent gradients -->
+    <linearGradient id="titleGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="65%" stop-color="#E2F1FF"/>
+      <stop offset="100%" stop-color="#7DD3FC"/>
+    </linearGradient>
+    <linearGradient id="accentBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="55%" stop-color="#10B981"/>
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="shieldStroke" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="55%" stop-color="#10B981"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+    <linearGradient id="pcbSubstrate" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#091527"/>
+      <stop offset="100%" stop-color="#050C18"/>
+    </linearGradient>
+    <linearGradient id="icBody" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1A2438"/>
+      <stop offset="50%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#090F1D"/>
+    </linearGradient>
+    <linearGradient id="traceBlue" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0284C7" stop-opacity="0.25"/>
+      <stop offset="45%" stop-color="#38BDF8" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#7DD3FC" stop-opacity="0.4"/>
+    </linearGradient>
+    <linearGradient id="traceGreen" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#059669" stop-opacity="0.35"/>
+      <stop offset="55%" stop-color="#34D399" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0.45"/>
+    </linearGradient>
+
+    <!-- Subtle CAD dot/line grid -->
+    <pattern id="cadGrid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#1E3A5F" stroke-width="0.6" stroke-opacity="0.32"/>
+      <circle cx="0" cy="0" r="0.9" fill="#38BDF8" fill-opacity="0.22"/>
+    </pattern>
+
+    <!-- Glow filter for neon circuit lines -->
+    <filter id="glowBlue" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="2.5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="glowRed" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="3.5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="glowGreen" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="3" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <style>
+    .sans { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif; }
+    .mono { font-family: ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, Menlo, monospace; }
+  </style>
+
+  <!-- ==================== BACKGROUND ==================== -->
+  <rect width="1280" height="640" fill="url(#bgBase)"/>
+  <rect width="1280" height="640" fill="url(#cadGrid)"/>
+  <rect width="1280" height="640" fill="url(#cyanGlow)"/>
+
+  <!-- Subtle outer precision frame -->
+  <rect x="18" y="18" width="1244" height="604" rx="14" fill="none" stroke="#1E3A5F" stroke-width="1.2" stroke-opacity="0.7"/>
+  <!-- Corner registration ticks -->
+  <g stroke="#38BDF8" stroke-width="1.8" stroke-opacity="0.65" fill="none">
+    <path d="M18 42 V18 H42"/>
+    <path d="M1238 18 H1262 V42"/>
+    <path d="M18 598 V622 H42"/>
+    <path d="M1238 622 H1262 V598"/>
+  </g>
+
+  <!-- ==================== RIGHT HALF: PRECISION MACRO PCB VISUAL ==================== -->
+  <g id="pcb-macro">
+    <!-- PCB Board Outline Card (right visual field) -->
+    <rect x="650" y="54" width="584" height="532" rx="16" fill="url(#pcbSubstrate)" stroke="#1E3A5F" stroke-width="1.5"/>
+    <!-- Silkscreen inner frame -->
+    <rect x="664" y="68" width="556" height="504" rx="10" fill="none" stroke="#334155" stroke-width="0.9" stroke-dasharray="4 4" stroke-opacity="0.6"/>
+
+    <!-- Mounting holes / Fiducials -->
+    <g>
+      <circle cx="684" cy="88" r="7" fill="#040812" stroke="#D97706" stroke-width="2.2"/>
+      <circle cx="1200" cy="88" r="7" fill="#040812" stroke="#D97706" stroke-width="2.2"/>
+      <circle cx="684" cy="552" r="7" fill="#040812" stroke="#D97706" stroke-width="2.2"/>
+      <circle cx="1200" cy="552" r="7" fill="#040812" stroke="#D97706" stroke-width="2.2"/>
+    </g>
+
+    <!-- Background copper trace bus (matte blue layer) -->
+    <g fill="none" stroke="#0EA5E9" stroke-opacity="0.28" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <!-- Top bus traces -->
+      <path d="M680 132 H780 L812 164 H880"/>
+      <path d="M680 144 H774 L806 176 H880"/>
+      <path d="M680 156 H768 L800 188 H880"/>
+      <path d="M990 120 V192"/>
+      <path d="M1004 120 V192"/>
+      <path d="M1018 120 V192"/>
+      <path d="M1032 108 L1068 144 H1196"/>
+      <path d="M1046 108 L1082 144 H1196"/>
+      <!-- Right differential pairs -->
+      <path d="M1066 264 H1130 L1158 292 H1206"/>
+      <path d="M1066 278 H1124 L1152 306 H1206"/>
+      <path d="M1066 320 H1148 L1176 348 H1206"/>
+      <path d="M1066 334 H1142 L1170 362 H1206"/>
+      <!-- Bottom traces -->
+      <path d="M880 426 V484 L852 512 H710"/>
+      <path d="M894 426 V492 L866 520 H710"/>
+      <path d="M908 426 V500 L880 528 H710"/>
+      <path d="M990 426 V478 L1022 510 H1176"/>
+      <path d="M1004 426 V470 L1036 502 H1176"/>
+    </g>
+
+    <!-- Active illuminated cyan signal pathways -->
+    <g fill="none" stroke="#38BDF8" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" filter="url(#glowBlue)">
+      <path d="M686 226 H792 L822 256 H874"/>
+      <path d="M686 242 H784 L814 272 H874"/>
+      <path d="M944 102 V192"/>
+      <path d="M958 102 V192"/>
+      <path d="M1066 236 H1126 L1156 206 H1204"/>
+      <path d="M950 426 V496 L986 532 H1164"/>
+    </g>
+
+    <!-- VERIFIED GREEN POWER/SIGNAL PATH -->
+    <g filter="url(#glowGreen)">
+      <path d="M694 446 H778 L818 406 H874" fill="none" stroke="url(#traceGreen)" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M694 462 H786 L826 422 H874" fill="none" stroke="#10B981" stroke-width="2.2" stroke-opacity="0.85" stroke-linecap="round" stroke-linejoin="round"/>
+      <!-- Verified via pads -->
+      <circle cx="778" cy="446" r="5" fill="#06281E" stroke="#34D399" stroke-width="2.2"/>
+      <circle cx="818" cy="406" r="5" fill="#06281E" stroke="#34D399" stroke-width="2.2"/>
+      <circle cx="694" cy="446" r="6" fill="#10B981"/>
+    </g>
+    <!-- Green ambient glow -->
+    <circle cx="754" cy="446" r="68" fill="url(#greenVerifyGlow)"/>
+
+    <!-- RED RISK TRACE (FAULT PATH) -->
+    <g filter="url(#glowRed)">
+      <path d="M1066 296 H1118 L1144 270 H1184" fill="none" stroke="#EF4444" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="1096" cy="296" r="4.5" fill="#2A0A0A" stroke="#F87171" stroke-width="2"/>
+    </g>
+    <!-- Red ambient glow around fault pin -->
+    <circle cx="1076" cy="296" r="76" fill="url(#redRiskGlow)"/>
+
+    <!-- Gold / Cyan Micro-Vias scattered realistically -->
+    <g>
+      <circle cx="780" cy="132" r="4" fill="#040812" stroke="#38BDF8" stroke-width="1.8"/>
+      <circle cx="792" cy="226" r="4.5" fill="#040812" stroke="#38BDF8" stroke-width="2"/>
+      <circle cx="1126" cy="236" r="4.5" fill="#040812" stroke="#38BDF8" stroke-width="2"/>
+      <circle cx="1068" cy="144" r="4" fill="#040812" stroke="#F59E0B" stroke-width="1.8"/>
+      <circle cx="1148" cy="320" r="4" fill="#040812" stroke="#F59E0B" stroke-width="1.8"/>
+      <circle cx="880" cy="484" r="4" fill="#040812" stroke="#38BDF8" stroke-width="1.8"/>
+      <circle cx="986" cy="532" r="4.5" fill="#040812" stroke="#38BDF8" stroke-width="2"/>
+      <circle cx="1022" cy="510" r="4" fill="#040812" stroke="#F59E0B" stroke-width="1.8"/>
+    </g>
+
+    <!-- Secondary SMD Passive Components (0603 Capacitors & Resistors) -->
+    <!-- C1 near verified rail -->
+    <g transform="translate(724, 384)">
+      <rect x="0" y="0" width="38" height="18" rx="3" fill="#0F172A" stroke="#34D399" stroke-width="1.2"/>
+      <rect x="2" y="2" width="8" height="14" rx="1.5" fill="#94A3B8"/>
+      <rect x="28" y="2" width="8" height="14" rx="1.5" fill="#94A3B8"/>
+      <rect x="11" y="3" width="16" height="12" rx="1" fill="#78350F"/>
+      <text x="19" y="-6" text-anchor="middle" class="mono" font-size="10" fill="#6EE7B7">C1 · 10uF</text>
+    </g>
+    <!-- R5 near top -->
+    <g transform="translate(722, 174)">
+      <rect x="0" y="0" width="36" height="16" rx="2.5" fill="#0F172A" stroke="#38BDF8" stroke-width="1"/>
+      <rect x="2" y="2" width="7" height="12" rx="1" fill="#CBD5E1"/>
+      <rect x="27" y="2" width="7" height="12" rx="1" fill="#CBD5E1"/>
+      <rect x="10" y="2.5" width="16" height="11" rx="1" fill="#1E293B"/>
+      <text x="18" y="-5" text-anchor="middle" class="mono" font-size="10" fill="#94A3B8">R5 · 10k</text>
+    </g>
+    <!-- U2 Secondary IC (SOT/SOIC) on right -->
+    <g transform="translate(1152, 232)">
+      <rect x="0" y="0" width="44" height="62" rx="4" fill="url(#icBody)" stroke="#475569" stroke-width="1.3"/>
+      <circle cx="10" cy="10" r="2.5" fill="#94A3B8"/>
+      <text x="22" y="36" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#CBD5E1">U2</text>
+      <text x="22" y="50" text-anchor="middle" class="mono" font-size="8.5" fill="#64748B">5V IO</text>
+    </g>
+
+    <!-- CENTRAL MACRO QFN/LQFP MICROCONTROLLER PACKAGE (U1) -->
+    <g transform="translate(884, 210)">
+      <!-- Copper exposed thermal pad hint under package -->
+      <rect x="-12" y="-12" width="194" height="222" rx="10" fill="none" stroke="#38BDF8" stroke-opacity="0.22" stroke-width="1" stroke-dasharray="3 3"/>
+
+      <!-- Left Pins (10 pins) -->
+      <g fill="#CBD5E1" stroke="#64748B" stroke-width="0.6">
+        <rect x="-18" y="18" width="18" height="7" rx="1.5"/>
+        <rect x="-18" y="34" width="18" height="7" rx="1.5"/>
+        <rect x="-18" y="50" width="18" height="7" rx="1.5"/>
+        <rect x="-18" y="66" width="18" height="7" rx="1.5"/>
+        <rect x="-18" y="82" width="18" height="7" rx="1.5"/>
+        <rect x="-18" y="98" width="18" height="7" rx="1.5"/>
+        <rect x="-18" y="114" width="18" height="7" rx="1.5"/>
+        <rect x="-18" y="130" width="18" height="7" rx="1.5"/>
+        <rect x="-18" y="146" width="18" height="7" rx="1.5"/>
+        <rect x="-18" y="162" width="18" height="7" rx="1.5"/>
+      </g>
+      <!-- Highlighted Green Verified Pin (bottom-left) -->
+      <rect x="-18" y="162" width="18" height="7" rx="1.5" fill="#34D399" filter="url(#glowGreen)"/>
+
+      <!-- Right Pins (10 pins) -->
+      <g fill="#CBD5E1" stroke="#64748B" stroke-width="0.6">
+        <rect x="170" y="18" width="18" height="7" rx="1.5"/>
+        <rect x="170" y="34" width="18" height="7" rx="1.5"/>
+        <rect x="170" y="50" width="18" height="7" rx="1.5"/>
+        <rect x="170" y="66" width="18" height="7" rx="1.5"/>
+        <rect x="170" y="82" width="18" height="7" rx="1.5"/>
+        <rect x="170" y="98" width="18" height="7" rx="1.5"/>
+        <rect x="170" y="114" width="18" height="7" rx="1.5"/>
+        <rect x="170" y="130" width="18" height="7" rx="1.5"/>
+        <rect x="170" y="146" width="18" height="7" rx="1.5"/>
+        <rect x="170" y="162" width="18" height="7" rx="1.5"/>
+      </g>
+      <!-- Highlighted Red Fault Pin (pin index 5 on right) -->
+      <rect x="170" y="82" width="18" height="7" rx="1.5" fill="#EF4444" filter="url(#glowRed)"/>
+
+      <!-- Top Pins (8 pins) -->
+      <g fill="#CBD5E1" stroke="#64748B" stroke-width="0.6">
+        <rect x="22" y="-18" width="7" height="18" rx="1.5"/>
+        <rect x="39" y="-18" width="7" height="18" rx="1.5"/>
+        <rect x="56" y="-18" width="7" height="18" rx="1.5"/>
+        <rect x="73" y="-18" width="7" height="18" rx="1.5"/>
+        <rect x="90" y="-18" width="7" height="18" rx="1.5"/>
+        <rect x="107" y="-18" width="7" height="18" rx="1.5"/>
+        <rect x="124" y="-18" width="7" height="18" rx="1.5"/>
+        <rect x="141" y="-18" width="7" height="18" rx="1.5"/>
+      </g>
+
+      <!-- Bottom Pins (8 pins) -->
+      <g fill="#CBD5E1" stroke="#64748B" stroke-width="0.6">
+        <rect x="22" y="198" width="7" height="18" rx="1.5"/>
+        <rect x="39" y="198" width="7" height="18" rx="1.5"/>
+        <rect x="56" y="198" width="7" height="18" rx="1.5"/>
+        <rect x="73" y="198" width="7" height="18" rx="1.5"/>
+        <rect x="90" y="198" width="7" height="18" rx="1.5"/>
+        <rect x="107" y="198" width="7" height="18" rx="1.5"/>
+        <rect x="124" y="198" width="7" height="18" rx="1.5"/>
+        <rect x="141" y="198" width="7" height="18" rx="1.5"/>
+      </g>
+
+      <!-- IC Molded Package Body -->
+      <rect x="0" y="0" width="170" height="198" rx="10" fill="url(#icBody)" stroke="#334155" stroke-width="2"/>
+      <rect x="9" y="9" width="152" height="180" rx="6" fill="none" stroke="#1E293B" stroke-width="1.2"/>
+      <!-- Pin-1 orientation dot -->
+      <circle cx="22" cy="22" r="5" fill="#38BDF8" fill-opacity="0.85"/>
+      <!-- Subtle laser-etched chip markings -->
+      <text x="85" y="88" text-anchor="middle" class="mono" font-size="14" font-weight="700" fill="#94A3B8" letter-spacing="2">U1 · MCU</text>
+      <text x="85" y="110" text-anchor="middle" class="mono" font-size="10.5" fill="#64748B" letter-spacing="1.2">VDD 3.3V</text>
+      <text x="85" y="129" text-anchor="middle" class="mono" font-size="9.5" fill="#475569">手册约束已锁定</text>
+    </g>
+
+    <!-- RED RISK LOCALIZATION TARGET RETICLE -->
+    <g transform="translate(1063, 295)">
+      <circle cx="0" cy="0" r="24" fill="none" stroke="#EF4444" stroke-width="1.8" stroke-dasharray="5 3" filter="url(#glowRed)"/>
+      <circle cx="0" cy="0" r="11" fill="#EF4444" fill-opacity="0.18" stroke="#FCA5A5" stroke-width="1.4"/>
+      <circle cx="0" cy="0" r="3.5" fill="#EF4444"/>
+      <!-- Crosshair ticks -->
+      <line x1="-32" y1="0" x2="-16" y2="0" stroke="#EF4444" stroke-width="1.5"/>
+      <line x1="16" y1="0" x2="32" y2="0" stroke="#EF4444" stroke-width="1.5"/>
+      <line x1="0" y1="-32" x2="0" y2="-16" stroke="#EF4444" stroke-width="1.5"/>
+      <line x1="0" y1="16" x2="0" y2="32" stroke="#EF4444" stroke-width="1.5"/>
+    </g>
+
+    <!-- Minimal Red Fault Callout Tag -->
+    <g transform="translate(972, 104)">
+      <path d="M91 165 L91 56 H112" fill="none" stroke="#EF4444" stroke-width="1.4" stroke-opacity="0.85"/>
+      <rect x="44" y="0" width="194" height="58" rx="8" fill="#1C0B10" fill-opacity="0.92" stroke="#EF4444" stroke-width="1.3"/>
+      <circle cx="59" cy="20" r="4.5" fill="#EF4444"/>
+      <text x="71" y="24" class="mono" font-size="11" font-weight="700" fill="#FCA5A5">风险已精准定位</text>
+      <text x="55" y="43" class="mono" font-size="10" fill="#FECACA">引脚与网络证据已锚定</text>
+    </g>
+
+    <!-- Minimal Green Verification Badge Tag -->
+    <g transform="translate(684, 486)">
+      <rect x="0" y="0" width="234" height="54" rx="8" fill="#06211A" fill-opacity="0.92" stroke="#10B981" stroke-width="1.3"/>
+      <circle cx="22" cy="27" r="11" fill="#10B981" fill-opacity="0.2" stroke="#34D399" stroke-width="1.4"/>
+      <path d="M17 27.2 L20.4 30.6 L27.2 23.6" fill="none" stroke="#34D399" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="42" y="23" class="mono" font-size="11" font-weight="700" fill="#6EE7B7">供电轨校验安全</text>
+      <text x="42" y="40" class="mono" font-size="9.8" fill="#A7F3D0">SHA-256 只读隔离校验</text>
+    </g>
+  </g>
+
+  <!-- ==================== LEFT HALF: BRAND TYPOGRAPHY ==================== -->
+  <g id="brand-hero" transform="translate(68, 86)">
+    <!-- Top industrial pill -->
+    <rect x="0" y="0" width="388" height="30" rx="15" fill="#0C1B33" stroke="#1E3A5F" stroke-width="1.2"/>
+    <circle cx="18" cy="15" r="4" fill="#38BDF8"/>
+    <text x="32" y="19.5" class="mono" font-size="11.5" font-weight="600" fill="#7DD3FC" letter-spacing="1.1">开源协议 · 嘉立创 EDA 专业版 (LCEDA)</text>
+
+    <!-- Shield-Ohm Brand Mark + Wordmark -->
+    <g transform="translate(0, 62)">
+      <!-- Compact Shield-Ohm Icon -->
+      <g transform="translate(0, 2) scale(0.72)">
+        <rect x="2" y="2" width="96" height="96" rx="22" fill="#0B1528" stroke="#1E3A5F" stroke-width="2.2"/>
+        <path d="M50 13 L81 25 V51 C81 71 67.5 86 50 93 C32.5 86 19 71 19 51 V25 Z"
+              fill="#0E1E38" stroke="url(#shieldStroke)" stroke-width="3.6" stroke-linejoin="round"/>
+        <path d="M33 67 H42.5 V61.5 C36.8 58.6 33.8 53 33.8 46.2 C33.8 36.8 40.9 30 50 30 C59.1 30 66.2 36.8 66.2 46.2 C66.2 53 63.2 58.6 57.5 61.5 V67 H67"
+              fill="none" stroke="#FFFFFF" stroke-width="5.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="77" cy="77" r="10.5" fill="#0B1528"/>
+        <circle cx="77" cy="77" r="8" fill="#10B981"/>
+        <path d="M73.5 77.2 L76 79.7 L80.8 74.8" fill="none" stroke="#052119" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+
+      <!-- Main Title: OHMWATCH -->
+      <text x="90" y="64" class="sans" font-size="66" font-weight="800" fill="url(#titleGrad)" letter-spacing="3">OHMWATCH</text>
+    </g>
+
+    <!-- Subtitle: AI 驱动的硬件安全与 DFM 审查专家 -->
+    <text x="4" y="178" class="mono" font-size="21" font-weight="700" fill="#38BDF8" letter-spacing="4.2">AI 驱动的硬件安全与 DFM 审查专家</text>
+
+    <!-- Gradient Divider Bar -->
+    <rect x="4" y="202" width="440" height="3.5" rx="2" fill="url(#accentBar)"/>
+
+    <!-- Three-line Manifesto Tagline -->
+    <g transform="translate(4, 248)">
+      <text x="0" y="0" class="sans" font-size="30" font-weight="700" fill="#F8FAFC" letter-spacing="0.4">证据驱动 ·</text>
+      <text x="0" y="44" class="sans" font-size="30" font-weight="700" fill="#E2E8F0" letter-spacing="0.4">安全优先 ·</text>
+      <text x="0" y="88" class="sans" font-size="30" font-weight="700" fill="#34D399" letter-spacing="0.4">可复现验证</text>
+    </g>
+
+    <!-- Bottom Technical Capability Strip (100% factual) -->
+    <g transform="translate(0, 396)">
+      <rect x="0" y="0" width="534" height="72" rx="10" fill="#091527" fill-opacity="0.88" stroke="#1E3A5F" stroke-width="1.2"/>
+      <g transform="translate(18, 26)">
+        <circle cx="0" cy="-4" r="3.5" fill="#38BDF8"/>
+        <text x="12" y="0" class="mono" font-size="12" fill="#E2E8F0">确定性电气/DFM 规则 + 27 款原厂手册实测档案</text>
+      </g>
+      <g transform="translate(18, 52)">
+        <circle cx="0" cy="-4" r="3.5" fill="#10B981"/>
+        <text x="12" y="0" class="mono" font-size="12" fill="#A7F3D0">SHA-256 零改写只读隔离 · 受控 Plan → Approve → Apply → Verify 闭环</text>
+      </g>
+    </g>
+  </g>
+</svg>
+

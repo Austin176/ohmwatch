@@ -1,0 +1,138 @@
+﻿<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 430" width="1120" height="430" role="img" aria-label="OhmWatch 真实审查与受控安全修复能力展示">
+  <defs>
+    <linearGradient id="darkBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#070D1A"/>
+      <stop offset="100%" stop-color="#0F1B31"/>
+    </linearGradient>
+    <linearGradient id="cardBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#111C33"/>
+      <stop offset="100%" stop-color="#0C1527"/>
+    </linearGradient>
+    <marker id="arrCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1 L9 5 L1 9 Z" fill="#38BDF8"/>
+    </marker>
+    <marker id="arrEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1 L9 5 L1 9 Z" fill="#10B981"/>
+    </marker>
+  </defs>
+
+  <style>
+    .sans { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif; }
+    .mono { font-family: ui-monospace, "Cascadia Code", Consolas, Menlo, monospace; }
+  </style>
+
+  <!-- Outer dark engineering card -->
+  <rect x="2" y="2" width="1116" height="426" rx="16" fill="url(#darkBg)" stroke="#1E3A5F" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="28" y="34" class="sans" font-size="14.5" font-weight="700" fill="#F8FAFC">真实审查与受控安全修复展示 — 内置 Case 2 与 STM32F103 MiniDev 实测输出</text>
+  <rect x="866" y="15" width="228" height="25" rx="12.5" fill="#0B2A22" stroke="#10B981" stroke-opacity="0.6"/>
+  <text x="980" y="31.5" text-anchor="middle" class="mono" font-size="10.8" font-weight="700" fill="#6EE7B7">100% 真实 CLI 输出 · 零 Mock</text>
+
+  <!-- ==================== TOP ROW: 3 AUDIT STAGES ==================== -->
+  <!-- Panel 1: Project Import -->
+  <g transform="translate(24, 56)">
+    <rect x="0" y="0" width="342" height="162" rx="10" fill="url(#cardBg)" stroke="#243B55" stroke-width="1.2"/>
+    <rect x="0" y="0" width="342" height="32" rx="10" fill="#162542"/>
+    <rect x="0" y="22" width="342" height="10" fill="#162542"/>
+    <circle cx="18" cy="16" r="5" fill="#38BDF8"/>
+    <text x="31" y="20.5" class="sans" font-size="12" font-weight="700" fill="#E0F2FE">1. 零改写只读工程采集</text>
+
+    <text x="14" y="54" class="mono" font-size="10.3" fill="#7DD3FC">$ node src/index.ts scan \</text>
+    <text x="24" y="70" class="mono" font-size="10.3" fill="#CBD5E1">--project examples/case2-mcu-board</text>
+    <text x="14" y="93" class="mono" font-size="10" fill="#94A3B8">Mode:   eprj3-readonly-stage</text>
+    <text x="14" y="109" class="mono" font-size="10" fill="#94A3B8">Source: jlceda_netlist_v2 (4 parts / 6 nets)</text>
+    <text x="14" y="125" class="mono" font-size="10" fill="#34D399">Format: FormatProblems=0 · SHA-256 unchanged</text>
+    <text x="14" y="146" class="mono" font-size="10" fill="#64748B">同时支持 .epro / .epro2 直扫 (&lt;=32 MiB)</text>
+  </g>
+
+  <line x1="368" y1="137" x2="386" y2="137" stroke="#38BDF8" stroke-width="2" marker-end="url(#arrCyan)"/>
+
+  <!-- Panel 2: Datasheet Constraint Engine -->
+  <g transform="translate(389, 56)">
+    <rect x="0" y="0" width="342" height="162" rx="10" fill="url(#cardBg)" stroke="#854D0E" stroke-opacity="0.7" stroke-width="1.2"/>
+    <rect x="0" y="0" width="342" height="32" rx="10" fill="#2A1D0D"/>
+    <rect x="0" y="22" width="342" height="10" fill="#2A1D0D"/>
+    <circle cx="18" cy="16" r="5" fill="#F59E0B"/>
+    <text x="31" y="20.5" class="sans" font-size="12" font-weight="700" fill="#FEF3C7">2. 跨芯片手册约束校验</text>
+
+    <text x="14" y="53" class="mono" font-size="10.2" font-weight="700" fill="#FBBF24">[HIGH] DS-STM32-BOOT0-FLOAT</text>
+    <text x="14" y="69" class="mono" font-size="9.8" fill="#CBD5E1">Pin: U1.BOOT0(#44) · ST AN2586 §4.1</text>
+    <text x="14" y="92" class="mono" font-size="10.2" font-weight="700" fill="#FBBF24">[HIGH] DS-CH340-V3-DECOUPLE</text>
+    <text x="14" y="108" class="mono" font-size="9.8" fill="#CBD5E1">Pin: U2.V3(#4) · WCH CH340 §5 (5V mode)</text>
+    <text x="14" y="131" class="mono" font-size="10.2" font-weight="700" fill="#38BDF8">[GAP] 发现未收录主动 IC 缺口</text>
+    <text x="14" y="147" class="mono" font-size="9.8" fill="#94A3B8">U3 (AT24C256C) → datasheet gaps / validate</text>
+  </g>
+
+  <line x1="733" y1="137" x2="751" y2="137" stroke="#38BDF8" stroke-width="2" marker-end="url(#arrCyan)"/>
+
+  <!-- Panel 3: Component / Pin / Net Evidence Trace -->
+  <g transform="translate(754, 56)">
+    <rect x="0" y="0" width="342" height="162" rx="10" fill="url(#cardBg)" stroke="#991B1B" stroke-opacity="0.85" stroke-width="1.2"/>
+    <rect x="0" y="0" width="342" height="32" rx="10" fill="#2B1014"/>
+    <rect x="0" y="22" width="342" height="10" fill="#2B1014"/>
+    <circle cx="18" cy="16" r="5" fill="#EF4444"/>
+    <text x="31" y="20.5" class="sans" font-size="12" font-weight="700" fill="#FEE2E2">3. 器件 / 引脚 / 网络证据追踪</text>
+
+    <text x="14" y="53" class="mono" font-size="10.2" font-weight="700" fill="#F87171">[CRITICAL] ELEC-POWER-VOLTAGE-RANGE</text>
+    <text x="14" y="69" class="mono" font-size="9.8" fill="#E2E8F0">U1.VDDA → Net 5V (AbsMax 4.0V §5.2)</text>
+    <text x="14" y="92" class="mono" font-size="10.2" font-weight="700" fill="#F87171">[CRITICAL] ELEC-CROSS-VOLTAGE-DOMAIN</text>
+    <text x="14" y="108" class="mono" font-size="9.8" fill="#E2E8F0">U1(3.3V) ↔ U2(5V) on UART_5V_TX (ΔV=1.7V)</text>
+    <text x="14" y="131" class="mono" font-size="10.2" font-weight="700" fill="#6EE7B7">原生原理图 ERC：PASS（2 项）</text>
+    <text x="14" y="147" class="mono" font-size="9.8" fill="#A7F3D0">OhmWatch 检出：7 项真缺陷（0 误报）</text>
+  </g>
+
+  <!-- ==================== BOTTOM ROW: CONTROLLED SAFE REPAIR LOOP ==================== -->
+  <g transform="translate(24, 238)">
+    <rect x="0" y="0" width="1072" height="168" rx="12" fill="#0B1628" stroke="#10B981" stroke-opacity="0.55" stroke-width="1.3"/>
+    <text x="18" y="27" class="sans" font-size="12.8" font-weight="700" fill="#6EE7B7">4. 一档受控原理图安全修复闭环（绝不改写源工程或既有 PCB 版图）</text>
+    <text x="1054" y="27" text-anchor="end" class="mono" font-size="10.2" fill="#94A3B8">仅 4 类安全操作：位号分配 · EP接地 · BOOT0/V3/CC · I2C上拉</text>
+
+    <!-- Step A: PLAN -->
+    <g transform="translate(18, 44)">
+      <rect x="0" y="0" width="234" height="106" rx="8" fill="#11203A" stroke="#38BDF8" stroke-opacity="0.6"/>
+      <text x="12" y="22" class="mono" font-size="11.5" font-weight="700" fill="#38BDF8">第 1 步 · 生成冻结方案</text>
+      <text x="12" y="42" class="mono" font-size="9.8" fill="#E2E8F0">ohmwatch plan --project &lt;dir&gt;</text>
+      <text x="12" y="59" class="sans" font-size="10.5" fill="#CBD5E1">• 生成确定性冻结 FixPlan</text>
+      <text x="12" y="75" class="sans" font-size="10.5" fill="#CBD5E1">• 自动嗅探 0402/0603/0805 封装</text>
+      <text x="12" y="91" class="sans" font-size="10.5" fill="#CBD5E1">• 明示立创基础库 C 号与耐压</text>
+    </g>
+
+    <line x1="255" y1="97" x2="279" y2="97" stroke="#10B981" stroke-width="2" marker-end="url(#arrEmerald)"/>
+
+    <!-- Step B: APPROVE -->
+    <g transform="translate(284, 44)">
+      <rect x="0" y="0" width="234" height="106" rx="8" fill="#241910" stroke="#F59E0B" stroke-opacity="0.7"/>
+      <text x="12" y="22" class="mono" font-size="11.5" font-weight="700" fill="#FBBF24">第 2 步 · 真实终端审批</text>
+      <text x="12" y="42" class="mono" font-size="9.8" fill="#E2E8F0">ohmwatch approve --plan &lt;ID&gt;</text>
+      <text x="12" y="59" class="sans" font-size="10.5" fill="#FDE68A">• 强制真实 TTY 人工逐项确认</text>
+      <text x="12" y="75" class="sans" font-size="10.5" fill="#CBD5E1">• 禁用 -y 跳过 · MCP 绝不暴露</text>
+      <text x="12" y="91" class="sans" font-size="10.5" fill="#CBD5E1">• 一次性原子 HMAC 审批锁</text>
+    </g>
+
+    <line x1="521" y1="97" x2="545" y2="97" stroke="#10B981" stroke-width="2" marker-end="url(#arrEmerald)"/>
+
+    <!-- Step C: APPLY -->
+    <g transform="translate(550, 44)">
+      <rect x="0" y="0" width="234" height="106" rx="8" fill="#0F2422" stroke="#10B981" stroke-opacity="0.7"/>
+      <text x="12" y="22" class="mono" font-size="11.5" font-weight="700" fill="#34D399">第 3 步 · 隔离副本执行</text>
+      <text x="12" y="42" class="mono" font-size="9.8" fill="#E2E8F0">ohmwatch apply --plan &lt;ID&gt;</text>
+      <text x="12" y="59" class="sans" font-size="10.5" fill="#D1FAE5">• 仅在隔离副本经 SCH_Source* 写入</text>
+      <text x="12" y="75" class="sans" font-size="10.5" fill="#CBD5E1">• 支持导出 _fixed.epro2 与高清 PNG</text>
+      <text x="12" y="91" class="sans" font-size="10.5" fill="#CBD5E1">• 源工程 SHA-256 校验 100% 不变</text>
+    </g>
+
+    <line x1="787" y1="97" x2="811" y2="97" stroke="#10B981" stroke-width="2" marker-end="url(#arrEmerald)"/>
+
+    <!-- Step D: VERIFY -->
+    <g transform="translate(816, 44)">
+      <rect x="0" y="0" width="238" height="106" rx="8" fill="#0A2B22" stroke="#34D399" stroke-width="1.3"/>
+      <text x="12" y="22" class="mono" font-size="11.5" font-weight="700" fill="#6EE7B7">第 4 步 · 拓扑差分复验</text>
+      <text x="12" y="42" class="mono" font-size="9.8" fill="#E2E8F0">ohmwatch verify --run &lt;ID&gt;</text>
+      <text x="12" y="59" class="sans" font-size="10.5" fill="#D1FAE5">• 隔离副本独立二次全量复扫</text>
+      <text x="12" y="75" class="sans" font-size="10.5" fill="#CBD5E1">• 非目标器件与引脚 100% 零改动</text>
+      <text x="12" y="91" class="sans" font-size="10.5" fill="#CBD5E1">• 确认 0 新增电气回归缺陷</text>
+    </g>
+  </g>
+</svg>
+
