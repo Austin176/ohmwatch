@@ -91,11 +91,12 @@ OhmWatch **内置一档高确定性原理图受控自动修复闭环**（基于�
 | **Layer 1 电气安全规则引擎** | 覆盖电源电压区间/离散档位越界、跨电压域信号直连（如 5V↔3.3V）、电容差分耐压降额与极性反接、降压续流/保护二极管反接、LED 缺限流电阻、I2C 缺上拉、Type-C CC 角色、单端悬空被动件、超低阻值电源死短路 |
 | **Layer 1.5 跨芯片规格书约束（内置 27 款 IC）** | 内置 `STM32F1/F4`、`ESP32-S3/C3`、`RP2040`、`TMS320F280039C`、`BQ25622`、`TPS5450`、`AMS1117`、`TLV75733`、`CH340`、`CP2102N`、`FT232R`、`SL2.1A`、`TP4056`、`MPU-6500` 等 **27 款**已核验芯片约束，查内部 LDO 外供（`REGN`/`V3`/`VCAP`）、模拟输出容性过载、内核 VREG 低 ESR 陶瓷要求、LDO 输入容值与热耗散、关键启动脚悬空与 EP 接地；支持工程内 `datasheets/*.json` 人工审批扩展 |
 | **原生 ERC / PCB DRC 聚合与制造降本（DFM）** | 自动聚合嘉立创原生原理图 ERC、`format validate` 与 PCB DRC 坐标级违规；检测未编号位号、未连线 BOM 器件，以及可替换为立创 SMT 基础库的扩展库阻容降本提示 |
-| **只读 Agent 流水线与标准 stdio MCP** | 内置 4 阶段有界只读 Agent（`scan → inspect → datasheet → report`）与标准 stdio MCP Server，可直接接入 Claude Code、Codex、Antigravity 等 AI 客户端，自带上下文预算硬限制与只读安全门禁 |
+| **AI 读原厂 PDF 自动编译确定性规则（`datasheet gaps` / `validate`）** | 扫描自动列出不在 27 款内置库中的未知主动 IC；外部 AI 客户端读原厂 PDF 生成带 `sectionRef` 与 `sourceQuote` 原文引用的 `datasheets/<chip>.json` 草案，经 `datasheet validate --strict-quotes` 做物理边界校验与当前板卡真实引脚干跑预览，再由人工 `datasheet approve` 绑定 PDF SHA-256 永久生效 |
+| **只读 Agent 流水线与标准 stdio MCP** | 内置 4 阶段有界只读 Agent（`scan → inspect → datasheet → report`）与标准 stdio MCP Server，可直接接入 Claude Code、Codex、Antigravity 等 AI 客户端，让外部 AI 在画板前后调用 OhmWatch 做确定性体检 |
 | **人工审批后的受控自动修复闭环（一档 4 类）** | 覆盖 `assign_designator`（未编号位号）、`ground_exposed_pad`（受控手册规定 `EP→GND`）、`attach_pin_passive`（`BOOT0`/`V3`/`Type-C CC` 外挂基础库阻容）与 `add_i2c_pullup`（已确认电源域 I2C 上拉）；经 `plan (--kinds/--exclude/--pkg) → 独立终端 approve → 隔离副本 SCH_Source* apply (--export-epro2/--export-png) → 白名单拓扑差分 verify` 全审计闭环，绝不动源工程与既有 PCB |
 | **盲区透明披露与可选受控 LLM 网关** | 对不含数值电压的电源网名（如 `VDD`/`VBAT`）或无网表回退态主动披露盲区而非假装安全；AI 审查默认关闭，显式开启时必须经过抗 SSRF 网关与独立 Evidence Validator 拦截幻觉 |
 
-已通过的 418 项离线安全/规则/契约测试与完整迭代记录见 [更新日志 (CHANGELOG.md)](CHANGELOG.md) 和 [项目方向指南](docs/PROJECT_COMPASS_PROMPT.md)。
+已通过的 421 项离线安全/规则/契约测试与完整迭代记录见 [更新日志 (CHANGELOG.md)](CHANGELOG.md) 和 [项目方向指南](docs/PROJECT_COMPASS_PROMPT.md)。
 
 ## 直接这样使用
 
@@ -179,7 +180,7 @@ cd ohmwatch
 # 检查本机 Node 与 lceda-pro CLI 状态
 npm run doctor
 
-# 运行全部 418 项离线测试（无需安装嘉立创 EDA）
+# 运行全部 421 项离线测试（无需安装嘉立创 EDA）
 npm test
 npm run typecheck
 ```
@@ -207,13 +208,24 @@ node src/index.ts scan --project ./path/to/your_board.epro2 --out-md report.md -
 # 启动标准 stdio MCP Server（仅暴露只读与计划工具，永不暴露 approve）
 npm run mcp
 
-# 运行 4 阶段有界只读 Agent（AI 审查默认关闭）
+# 检查板卡上未收录的未知芯片，并校验 AI 从原厂 PDF 提取的规格书规则草案（含真实引脚干跑预览）
+node src/index.ts datasheet gaps --project ./path/to/your_board.epro2
+node src/index.ts datasheet validate --file datasheets/<chip>.json --project ./path/to/your_board.epro2 --strict-quotes
+node src/index.ts datasheet approve --project ./path/to/your_board --profile <PROFILE_ID> --document ./official_datasheet.pdf
+
+# 运行 4 阶段有界只读 Agent（默认纯确定性，无需 API Key）
 node src/index.ts agent --project examples/case2-mcu-board --task "执行只读电路安全审查"
 
-# 如需显式启用受控 LLM 轻量语义复核（需配置环境变量密钥，默认关闭）
-node src/index.ts llm smoke --enable-ai-review
+# （实验性 / 不推荐：裸 LLM 外部实测精确率 0%，仅作研究对照）
 node src/index.ts llm review --project examples/case1-555-charger --enable-ai-review
 ```
+
+## AI 在 OhmWatch 里到底用来干什么？
+
+很多人看到“AI + EDA”会默认是用大模型直接看原理图找 Bug——但我们已经在 3 块第三方开源板上实测证伪了裸 LLM 直接审图（精确率仅 `0% (0/8)`，高频编造容值/耐压参数）。因此 OhmWatch 把 AI 明确收口在**真正擅长且零幻觉污染的两个位置**：
+
+1. **对外：被你的 AI 客户端调用（Skill / MCP）** — 让 Claude Code / Codex / Antigravity 在帮你画板、改板前后调用 OhmWatch，拿到 100% 确定性的硬件体检报告与受控修复计划，无需用户记 CLI 命令。
+2. **对内：芯片手册规则编译器（原厂 PDF → `datasheets/<chip>.json`）** — 规则引擎零误报但手写芯片库太慢；`scan` / `datasheet gaps` 会自动列出板上不在 27 款内置库里的未知芯片，由 AI 读**真实原厂 PDF 手册**生成带章节号 `sectionRef` 与原文摘录 `sourceQuote` 的 JSON 草案，经 `datasheet validate --strict-quotes` 在当前板卡真实引脚上干跑防编造，再由工程师一次 `datasheet approve` 绑定 PDF 哈希——**此后永久按确定性规则 100% 零误报复查**。
 
 ## 为什么它适合真实工程与 Agent
 

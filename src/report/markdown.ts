@@ -1,4 +1,5 @@
 import type { AuditCoverage, AuditFinding } from '../analyzer/rules.ts';
+import type { UncoveredIcGap } from '../datasheet/draftValidator.ts';
 import type { AutoFixClosedLoopReport } from '../fixer/autoFixer.ts';
 
 export interface ScanReportData {
@@ -39,6 +40,7 @@ export interface ScanReportData {
   } | null;
   semanticError?: string | null;
   coverage?: AuditCoverage;
+  uncoveredIcs?: UncoveredIcGap[];
   summary: {
     total: number;
     deterministicCount: number;
@@ -145,6 +147,23 @@ export function renderScanMarkdown(report: ScanReportData): string {
           `- **自定义规格书加载告警**：${cov.datasheetLoadWarnings.join('；')}`,
         );
       }
+    }
+  }
+
+  if (report.uncoveredIcs && report.uncoveredIcs.length > 0) {
+    lines.push(
+      ``,
+      `## 未收录芯片规格书缺口（可交给 AI 读原厂 PDF 编译为确定性规则）`,
+      ``,
+      `以下主动 IC 尚未被内置 27 款或已审批规格书覆盖。你可以把原厂 PDF 数据手册交给支持 \`SKILL.md\` 的 AI 客户端，提取带原文引用的 \`datasheets/*.json\` 草案并经 \`datasheet validate\` / \`approve\` 永久纳入确定性审查：`,
+      ``,
+      `| 位号 | 型号 | 封装 | 引脚数 | 建议草案路径 |`,
+      `| --- | --- | --- | :---: | --- |`,
+    );
+    for (const g of report.uncoveredIcs) {
+      lines.push(
+        `| \`${g.designator}\` | \`${g.partNumber}\` | ${g.footprint ?? '-'} | ${g.pinCount} | \`${g.suggestedFileName}\` |`,
+      );
     }
   }
 

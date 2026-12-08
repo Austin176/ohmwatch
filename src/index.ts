@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { userInfo } from 'node:os';
 import { listSessions, resolveLcedaBinary } from './cli/lceda.ts';
-import { collectProjectSnapshot } from './collector/lcedaCollector.ts';
+import { collectProjectSnapshot, type ProjectSnapshot } from './collector/lcedaCollector.ts';
 import { collectSnapshotFromProject, isEproArchivePath } from './collector/eproImporter.ts';
 import {
   runDeterministicAuditWithCoverage,
@@ -35,6 +35,11 @@ import {
   WorkflowStore,
 } from './security/approval.ts';
 import { validateProjectDatasheetProfile } from './datasheet/specs.ts';
+import {
+  findUncoveredActiveIcs,
+  renderDatasheetExtractionPrompt,
+  validateDatasheetDraft,
+} from './datasheet/draftValidator.ts';
 import { resolveTrustedProjectPath } from './security/pathGuard.ts';
 import { runPlannedAgent } from './agent/executor.ts';
 import {
@@ -197,6 +202,7 @@ async function cmdScan(args: string[]): Promise<void> {
   }
 
   const { findings: deterministicFindings, coverage } = runDeterministicAuditWithCoverage(snapshot, { projectRootDir });
+  const uncoveredIcs = findUncoveredActiveIcs(snapshot, { projectRootDir });
   let semanticResult: SemanticAuditResult | undefined;
   let semanticError: string | null = null;
 
@@ -256,6 +262,7 @@ async function cmdScan(args: string[]): Promise<void> {
       : null,
     semanticError,
     coverage,
+    uncoveredIcs,
     summary: {
       total: allFindings.length,
       deterministicCount: deterministicFindings.length,
@@ -302,6 +309,16 @@ async function cmdScan(args: string[]): Promise<void> {
     if (f.nets.length > 0) console.log(`    Nets/Pins: ${f.nets.join(', ')}`);
     console.log(`    Evidence: ${f.evidence}`);
     console.log(`    Suggestion: ${f.suggestion}`);
+  }
+
+  if (uncoveredIcs.length > 0) {
+    console.log(
+      `\n[OhmWatch] Uncovered Active ICs (${uncoveredIcs.length}, not in 27 builtin or approved datasheets):`,
+    );
+    for (const g of uncoveredIcs) {
+      console.log(`  - ${g.designator} (${g.partNumber}, ${g.pinCount} pins) -> ${g.suggestedFileName}`);
+    }
+    console.log('  Tip: 运行 `node src/index.ts datasheet gaps --project <path>` 生成 AI 读原厂 PDF 建库提示词。');
   }
 }
 
@@ -535,18 +552,109 @@ async function cmdDatasheet(args: string[]): Promise<void> {
   if (!subcmd || subcmd === '--help' || subcmd === '-h') {
     console.log(
       'Usage:\n' +
-        '  node src/index.ts datasheet approve --project <dir_or_eprj3> --profile <profileId> --document <pdf_path> [--source <docSource>] [--revision <docRevision>]\n' +
-        '  node src/index.ts datasheet revoke  --project <dir_or_eprj3> --profile <profileId> --document <pdf_path> [--source <docSource>] [--revision <docRevision>]\n' +
+        '  node src/index.ts datasheet gaps     --project <dir_or_epro2> [--json]\n' +
+        '  node src/index.ts datasheet validate --file <datasheets/chip.json> [--project <dir_or_epro2>] [--strict-quotes] [--json]\n' +
+        '  node src/index.ts datasheet approve  --project <dir_or_eprj3> --profile <profileId> --document <pdf_path> [--source <docSource>] [--revision <docRevision>]\n' +
+        '  node src/index.ts datasheet revoke   --project <dir_or_eprj3> --profile <profileId> --document <pdf_path> [--source <docSource>] [--revision <docRevision>]\n' +
         '\n' +
         'Security:\n' +
-        '  - Interactive TTY required; --yes / -y is strictly forbidden.\n' +
-        '  - Approval store resides strictly in user-level app data outside the target project.\n' +
+        '  - `gaps` and `validate` are 100% read-only and never modify the project.\n' +
+        '  - `approve` / `revoke` require interactive TTY; --yes / -y is strictly forbidden.\n' +
         '  - Real datasheet file SHA-256 is computed from disk and bound to HMAC-SHA256-protected approval records.',
     );
     return;
   }
+
+  if (subcmd === 'gaps') {
+    assertKnownFlags(rest, ['--project'], ['--json']);
+    const projectPath = getArgValue(rest, '--project');
+    const asJson = rest.includes('--json');
+    if (!projectPath) {
+      throw new Error('参数错误：请通过 --project <dir_or_epro2> 指定待检查的工程。');
+    }
+    const loaded = await collectSnapshotFromProject(projectPath);
+    const gaps = findUncoveredActiveIcs(loaded.snapshot, { projectRootDir: loaded.projectRootDir });
+    if (asJson) {
+      console.log(JSON.stringify({ project: loaded.snapshot.projectName, uncoveredCount: gaps.length, gaps }, null, 2));
+      return;
+    }
+    console.log(`[OhmWatch] Project: ${loaded.snapshot.projectName} | Uncovered Active ICs: ${gaps.length}`);
+    if (gaps.length === 0) {
+      console.log('  所有主动 IC 均已被内置 27 款或已审批规格书覆盖。');
+      return;
+    }
+    for (const g of gaps) {
+      console.log(`\n- ${g.designator} | ${g.partNumber} (${g.footprint ?? '-'}, ${g.pinCount} pins)`);
+      console.log(`  Suggested File: ${g.suggestedFileName}`);
+      console.log('  --- 复制给 AI 客户端（附带原厂 PDF 手册）---');
+      console.log(renderDatasheetExtractionPrompt(g));
+    }
+    return;
+  }
+
+  if (subcmd === 'validate') {
+    assertKnownFlags(rest, ['--file', '--project'], ['--strict-quotes', '--json']);
+    const filePath = getArgValue(rest, '--file');
+    const projectPath = getArgValue(rest, '--project');
+    const strictQuotes = rest.includes('--strict-quotes');
+    const asJson = rest.includes('--json');
+    if (!filePath) {
+      throw new Error('参数错误：请通过 --file <datasheets/chip.json> 指定待校验的规格书草案文件。');
+    }
+    const absFile = resolve(filePath);
+    if (!existsSync(absFile)) {
+      throw new Error(`未找到规格书草案文件：${absFile}`);
+    }
+    const parsed = JSON.parse(readFileSync(absFile, 'utf-8'));
+    const items = Array.isArray(parsed) ? parsed : [parsed];
+
+    let snapshot: ProjectSnapshot | undefined;
+    if (projectPath) {
+      const loaded = await collectSnapshotFromProject(projectPath);
+      snapshot = loaded.snapshot;
+    }
+
+    const results = items.map((item) =>
+      validateDatasheetDraft({ rawProfile: item, snapshot, strictQuotes }),
+    );
+    const allOk = results.every((r) => r.ok);
+
+    if (asJson) {
+      console.log(JSON.stringify({ ok: allOk, file: absFile, results }, null, 2));
+      if (!allOk) process.exitCode = 1;
+      return;
+    }
+
+    console.log(`[OhmWatch] Datasheet Draft Validation: ${allOk ? 'PASS' : 'FAIL'} (${absFile})`);
+    for (const r of results) {
+      console.log(`\n  Profile: ${r.profileId ?? '(invalid)'} | Status: ${r.ok ? 'PASS' : 'FAIL'}`);
+      for (const e of r.errors) console.log(`    [ERROR] ${e}`);
+      for (const w of r.warnings) console.log(`    [WARN]  ${w}`);
+      if (r.matchedComponents.length > 0) {
+        console.log(
+          `    Matched Board Components: ${r.matchedComponents.map((c) => `${c.designator}(${c.partNumber}, ${c.pinCount}p)`).join(', ')}`,
+        );
+      }
+      for (const pm of r.pinRuleMatches) {
+        const hitStr =
+          pm.matchedPins.length > 0
+            ? pm.matchedPins.map((p) => `${p.designator}.${p.pinName}(#${p.pinNumber})=${p.net}`).join(', ')
+            : '0 pins matched (CHECK REGEX!)';
+        console.log(`    PinRule ${pm.ruleCode} (/${pm.pinNameRegex}/): ${hitStr}`);
+      }
+      if (r.dryRunFindings.length > 0) {
+        console.log(`    Dry-Run Preview Findings (${r.dryRunFindings.length}):`);
+        for (const f of r.dryRunFindings) {
+          console.log(`      * [${f.severity.toUpperCase()}] ${f.ruleId}: ${f.title}`);
+        }
+      }
+    }
+    if (!allOk) process.exitCode = 1;
+    return;
+  }
+
   if (subcmd !== 'approve' && subcmd !== 'revoke') {
-    throw new Error(`参数错误：未知 datasheet 子命令 "${subcmd}"（仅支持 approve 或 revoke）。`);
+    throw new Error(`参数错误：未知 datasheet 子命令 "${subcmd}"（仅支持 gaps、validate、approve 或 revoke）。`);
   }
   if (rest.includes('--yes') || rest.includes('-y')) {
     throw new Error('安全限制 [NON_INTERACTIVE_APPROVAL_FORBIDDEN]：禁止使用 --yes/-y 跳过 Datasheet 人工审批确认。');
