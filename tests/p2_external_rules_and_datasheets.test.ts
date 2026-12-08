@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   isPositivePowerRailNet,
+  parseCapacitanceUf,
   parseResistanceOhms,
   parseVoltageFromNetName,
   runDeterministicAuditWithCoverage,
@@ -541,4 +542,331 @@ test('P2-DS-01: expanded BUILTIN_DATASHEET_PROFILES validate cleanly and catch B
   assert.ok(ruleIds.has('DS-SL21A-LDO-PIN-WRONG-NET'));
   assert.ok(ruleIds.has('DS-ESP32S3-EN-FLOAT'));
   assert.ok(ruleIds.has('DS-RP2040-RUN-TIED-GND'));
+});
+
+test('P2.2-FP-01 ~ P2.2-FP-03: screws excluded from isolated components, RJ45 "不带LED" excluded from LED rule, and subsystem power rails parsed', () => {
+  // Subsystem & V-prefixed power rails
+  assert.equal(parseVoltageFromNetName('+3V3_MCU'), 3.3);
+  assert.equal(parseVoltageFromNetName('+3V3_IMU'), 3.3);
+  assert.equal(parseVoltageFromNetName('+3V3_BARO/OSD'), 3.3);
+  assert.equal(parseVoltageFromNetName('FT_3V3'), 3.3);
+  assert.equal(parseVoltageFromNetName('V3V3'), 3.3);
+  assert.equal(parseVoltageFromNetName('V3V3_OUT'), 3.3);
+  assert.equal(parseVoltageFromNetName('V12_OUT'), 12.0);
+  assert.equal(parseVoltageFromNetName('VUSB'), 5.0);
+
+  // Non-rail labels must remain null
+  assert.equal(parseVoltageFromNetName('UART_5V_TX'), null);
+  assert.equal(parseVoltageFromNetName('ADC_5V_SENSE'), null);
+  assert.equal(parseVoltageFromNetName('V3'), null);
+  assert.equal(parseVoltageFromNetName('LED_5V'), null);
+
+  const snap = makeBaseSnapshot({
+    components: [
+      // Mechanical mounting screws (like ext-04/ext-05 SCREW1..4) -> MUST NOT trigger ELEC-ISOLATED-COMPONENT
+      {
+        uniqueId: 'screw_1',
+        designator: 'SCREW1',
+        partNumber: 'M4螺丝',
+        displayName: 'M4螺丝',
+        footprint: '插件',
+        pins: [{ number: '1', name: '1', net: '' }],
+      },
+      {
+        uniqueId: 'mh_1',
+        designator: 'MH1',
+        partNumber: 'MountingHole_3.2mm',
+        displayName: 'Mounting Hole M3',
+        pins: [{ number: '1', name: '1', net: '' }],
+      },
+      // Real unwired speaker -> MUST still trigger ELEC-ISOLATED-COMPONENT
+      {
+        uniqueId: 'spk_1',
+        designator: 'SPK1',
+        partNumber: 'GSPK2307P-8R1W',
+        displayName: 'Speaker 8R',
+        pins: [
+          { number: '1', name: '+', net: '' },
+          { number: '2', name: '-', net: '' },
+        ],
+      },
+      // 12-pin RJ45 connector with "不带LED" in displayName (like ext-06 RJ1) -> MUST NOT trigger ELEC-LED-CURRENT-LIMIT
+      {
+        uniqueId: 'rj1',
+        designator: 'RJ1',
+        partNumber: 'RJ-064-1',
+        displayName: 'RJ-064-1 (卧贴 不带LED)',
+        pins: [
+          { number: '1', name: '1', net: 'GND' },
+          { number: '3', name: '3', net: 'RS232_TX' },
+          { number: '6', name: '6', net: 'V3V3_OUT' },
+          { number: '7', name: '7', net: 'V12_OUT' },
+          { number: '9', name: 'EH', net: 'GND' },
+        ],
+      },
+      {
+        uniqueId: 'u_rs',
+        designator: 'U2',
+        partNumber: 'MAX3232CSE+T',
+        displayName: 'MAX3232',
+        pins: [
+          { number: '14', name: 'T1OUT', net: 'RS232_TX' },
+          { number: '15', name: 'GND', net: 'GND' },
+          { number: '16', name: 'VCC', net: 'V3V3' },
+        ],
+      },
+    ],
+    nets: [
+      {
+        name: 'RS232_TX',
+        pins: [
+          { uniqueId: 'rj1', designator: 'RJ1', pinNumber: '3', pinName: '3' },
+          { uniqueId: 'u_rs', designator: 'U2', pinNumber: '14', pinName: 'T1OUT' },
+        ],
+      },
+    ],
+  });
+
+  const { findings, coverage } = runDeterministicAuditWithCoverage(snap);
+  const iso = findings.find((f) => f.ruleId === 'ELEC-ISOLATED-COMPONENT');
+  assert.ok(iso);
+  assert.deepEqual(iso.designators, ['SPK1']);
+  assert.ok(!findings.some((f) => f.ruleId === 'ELEC-LED-CURRENT-LIMIT'), 'RJ1 ("不带LED") must not trigger LED rule');
+  assert.ok(!coverage.unknownRailNets.includes('V3V3'));
+});
+
+test('P2.2-RULE-01: ELEC-DIODE-POLARITY-REVERSED catches reversed buck catch diode and power shunt diode without false-positiving on valid boost/buck/bidirectional TVS diodes', () => {
+  const snap = makeBaseSnapshot({
+    components: [
+      // Buck IC TPS5450 with reversed catch diode D2 (A->PH, K->GND, like ext-05) -> MUST flag CRITICAL
+      {
+        uniqueId: 'u_buck',
+        designator: 'U1',
+        partNumber: 'TPS5450DDAR',
+        displayName: 'TPS5450',
+        pins: [
+          { number: '1', name: 'BOOT', net: 'BOOT_NET' },
+          { number: '6', name: 'GND', net: 'GND' },
+          { number: '7', name: 'VIN', net: '12V' },
+          { number: '8', name: 'PH', net: 'SW_BUCK' },
+          { number: '9', name: 'EP', net: 'GND' },
+        ],
+      },
+      {
+        uniqueId: 'd_rev_buck',
+        designator: 'D2',
+        partNumber: 'SS56 SMA',
+        displayName: 'SS56 60V 5A Schottky',
+        pins: [
+          { number: '1', name: 'A', net: 'SW_BUCK' },
+          { number: '2', name: 'K', net: 'GND' },
+        ],
+      },
+      // Reversed shunt diode directly A->+5V, K->GND -> MUST flag CRITICAL
+      {
+        uniqueId: 'd_rev_rail',
+        designator: 'D3',
+        partNumber: 'SMAJ5.0A',
+        displayName: 'Unidirectional TVS 5V',
+        pins: [
+          { number: '1', name: 'A', net: '+5V' },
+          { number: '2', name: 'K', net: 'GND' },
+        ],
+      },
+      // Correct buck diode A->GND, K->SW_BUCK -> MUST NOT flag
+      {
+        uniqueId: 'd_ok_buck',
+        designator: 'D4',
+        partNumber: 'SS56 SMA',
+        displayName: 'SS56',
+        pins: [
+          { number: '1', name: 'A', net: 'GND' },
+          { number: '2', name: 'K', net: 'SW_BUCK' },
+        ],
+      },
+      // Correct boost rectifier A->SW_BOOST, K->V12_OUT (like ext-06 D1) -> MUST NOT flag
+      {
+        uniqueId: 'd_ok_boost',
+        designator: 'D1',
+        partNumber: 'B5819W',
+        displayName: 'Schottky',
+        pins: [
+          { number: '1', name: '-', net: 'V12_OUT' },
+          { number: '2', name: '+', net: 'SW_BUCK' },
+        ],
+      },
+      // Bidirectional TVS across +5V <-> GND -> MUST NOT flag
+      {
+        uniqueId: 'd_bidir',
+        designator: 'D5',
+        partNumber: 'SMBJ5.0CA',
+        displayName: 'Bidirectional TVS 5V',
+        pins: [
+          { number: '1', name: 'A', net: '+5V' },
+          { number: '2', name: 'K', net: 'GND' },
+        ],
+      },
+    ],
+  });
+
+  const { findings } = runDeterministicAuditWithCoverage(snap);
+  const revDiodes = findings.filter((f) => f.ruleId === 'ELEC-DIODE-POLARITY-REVERSED');
+  assert.equal(revDiodes.length, 2);
+  assert.deepEqual(
+    revDiodes.map((f) => f.designators[0]).sort(),
+    ['D2', 'D3'],
+  );
+  assert.ok(revDiodes.every((f) => f.severity === 'critical' && f.autoFixable === false));
+
+  // Skipped under canvas_fallback
+  const fb = runDeterministicAuditWithCoverage({ ...snap, netlistSource: 'canvas_fallback' });
+  assert.ok(!fb.findings.some((f) => f.ruleId === 'ELEC-DIODE-POLARITY-REVERSED'));
+  assert.ok(fb.coverage.skippedRules?.includes('ELEC-DIODE-POLARITY-REVERSED'));
+});
+
+test('P2.2-RULE-02 & P2.2-DS-02: DS-LDO-INPUT-CAP-INSUFFICIENT catches undersized TLV75733 input cap (200nF < 1uF) and all 27 builtin profiles validate cleanly', () => {
+  assert.ok(BUILTIN_DATASHEET_PROFILES.length >= 27);
+  for (const profile of BUILTIN_DATASHEET_PROFILES) {
+    assert.equal(validateProjectDatasheetProfile(profile).ok, true, `invalid builtin profile ${profile.profileId}`);
+  }
+
+  // Capacitance parser unit verification (including EIA 104 -> 0.1uF)
+  const capEia: ProjectComponent = {
+    uniqueId: 'c_eia',
+    designator: 'C7',
+    partNumber: '104',
+    displayName: '104',
+    pins: [
+      { number: '1', name: '1', net: '+5V' },
+      { number: '2', name: '2', net: 'GND' },
+    ],
+  };
+  const capNf: ProjectComponent = {
+    uniqueId: 'c_nf',
+    designator: 'C6',
+    partNumber: 'CAP_0603',
+    displayName: 'CAP_0603',
+    value: '100nF',
+    pins: [
+      { number: '1', name: '1', net: '+5V' },
+      { number: '2', name: '2', net: 'AGND' },
+    ],
+  };
+  assert.equal(parseCapacitanceUf(capEia), 0.1);
+  assert.equal(parseCapacitanceUf(capNf), 0.1);
+
+  // Under-decoupled TLV75733 (200nF < 1uF, reproducing ext-03 EXT03-ERR-01) -> MUST flag
+  const underSnap = makeBaseSnapshot({
+    components: [
+      {
+        uniqueId: 'u_tlv',
+        designator: 'U6',
+        partNumber: 'TLV75733PDBVR',
+        displayName: 'TLV75733PDBVR',
+        lcscId: 'C485517',
+        pins: [
+          { number: '1', name: 'IN', net: '+5V' },
+          { number: '2', name: 'GND', net: 'GND' },
+          { number: '3', name: 'EN', net: '+5V' },
+          { number: '5', name: 'OUT', net: 'D3V3' },
+        ],
+      },
+      capEia,
+      capNf,
+    ],
+  });
+  const underFindings = runDeterministicAuditWithCoverage(underSnap).findings;
+  const capIssue = underFindings.find((f) => f.ruleId === 'DS-LDO-INPUT-CAP-INSUFFICIENT');
+  assert.ok(capIssue, '200nF total input capacitance on TLV75733 must trigger DS-LDO-INPUT-CAP-INSUFFICIENT');
+  assert.equal(capIssue.severity, 'high');
+  assert.ok(capIssue.designators.includes('U6'));
+
+  // Adding a 1uF ceramic cap on +5V <-> GND clears the issue
+  const okSnap = makeBaseSnapshot({
+    components: [
+      ...underSnap.components,
+      {
+        uniqueId: 'c_1u',
+        designator: 'C10',
+        partNumber: 'CL05A105KA5NQNC',
+        displayName: '1uF 16V',
+        value: '1uF',
+        ratedVoltage: '16V',
+        pins: [
+          { number: '1', name: '1', net: '+5V' },
+          { number: '2', name: '2', net: 'GND' },
+        ],
+      },
+    ],
+  });
+  assert.ok(
+    !runDeterministicAuditWithCoverage(okSnap).findings.some((f) => f.ruleId === 'DS-LDO-INPUT-CAP-INSUFFICIENT'),
+    '1.2uF total input capacitance must satisfy TLV75733 >=1uF requirement',
+  );
+
+  // Unknown-value capacitor on rail must fail-safe (no false positive)
+  const unkCapSnap = makeBaseSnapshot({
+    components: [
+      ...underSnap.components,
+      {
+        uniqueId: 'c_unk',
+        designator: 'C11',
+        partNumber: 'CAP_0805',
+        displayName: 'CAP_0805',
+        pins: [
+          { number: '1', name: '1', net: '+5V' },
+          { number: '2', name: '2', net: 'GND' },
+        ],
+      },
+    ],
+  });
+  assert.ok(
+    !runDeterministicAuditWithCoverage(unkCapSnap).findings.some((f) => f.ruleId === 'DS-LDO-INPUT-CAP-INSUFFICIENT'),
+    'unparsed capacitor value on input rail must suppress insufficient-cap finding to avoid false positives',
+  );
+
+  // New builtin IC pin checks: STM32F4 BOOT0, MPU-6500 REGOUT, MT3608 EN
+  const icSnap = makeBaseSnapshot({
+    components: [
+      {
+        uniqueId: 'u_f4',
+        designator: 'U1',
+        partNumber: 'STM32F405RGT6',
+        displayName: 'STM32F405RGT6',
+        pins: [
+          { number: '19', name: 'VDD', net: '+3V3_MCU' },
+          { number: '18', name: 'VSS', net: 'GND' },
+          { number: '60', name: 'BOOT0', net: '' },
+        ],
+      },
+      {
+        uniqueId: 'u_imu',
+        designator: 'U2',
+        partNumber: 'MPU-6500',
+        displayName: 'MPU-6500',
+        pins: [
+          { number: '8', name: 'VDDIO', net: '+3V3_IMU' },
+          { number: '13', name: 'VDD', net: '+3V3_IMU' },
+          { number: '10', name: 'REGOUT', net: '' },
+          { number: '18', name: 'GND', net: 'GND' },
+          { number: '25', name: 'EP', net: 'GND' },
+        ],
+      },
+      {
+        uniqueId: 'u_bst',
+        designator: 'U3',
+        partNumber: 'MT3608',
+        displayName: 'MT3608',
+        pins: [
+          { number: '2', name: 'GND', net: 'GND' },
+          { number: '4', name: 'EN', net: '' },
+          { number: '5', name: 'IN', net: 'VUSB' },
+        ],
+      },
+    ],
+  });
+  const icRuleIds = new Set(runDeterministicAuditWithCoverage(icSnap).findings.map((f) => f.ruleId));
+  assert.ok(icRuleIds.has('DS-STM32F4-BOOT0-FLOAT'));
+  assert.ok(icRuleIds.has('DS-MPU6500-REGOUT-OPEN'));
+  assert.ok(icRuleIds.has('DS-MT3608-EN-FLOAT'));
 });

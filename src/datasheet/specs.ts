@@ -3,6 +3,8 @@ import { join } from 'node:path';
 import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import {
   extractCapacitorRatedVoltage,
+  isCapacitor,
+  parseCapacitanceUf,
   parseVoltageFromNetName,
   type AuditCoverage,
   type AuditFinding,
@@ -69,6 +71,8 @@ export interface LinearRegulatorThermalRule {
   maxSafeDropV: number;
   rThetaJaCPerW: number;
   assumedLoadCurrentA: number;
+  /** Optional minimum recommended input decoupling capacitance in µF from official datasheet. */
+  minInputCapUf?: number;
   sectionRef: string;
 }
 
@@ -290,6 +294,8 @@ export function hasValidLinearRegulator(profile?: DatasheetConstraintProfile): b
     Number.isFinite(lr.rThetaJaCPerW) &&
     typeof lr.assumedLoadCurrentA === 'number' &&
     Number.isFinite(lr.assumedLoadCurrentA) &&
+    (lr.minInputCapUf === undefined ||
+      (typeof lr.minInputCapUf === 'number' && Number.isFinite(lr.minInputCapUf) && lr.minInputCapUf > 0)) &&
     typeof lr.sectionRef === 'string' &&
     lr.sectionRef.trim().length > 0
   );
@@ -1227,6 +1233,58 @@ export function runCrossDatasheetChecks(
             datasheetUrl: comp.datasheetUrl,
             autoFixable: false,
             reviewStatus: 'REVIEW_REQUIRED',
+          });
+        }
+      }
+
+      // Datasheet-backed minimum input decoupling capacitance check (skip on IC-only synthetic snapshots with zero capacitors or unparsed caps on the rail)
+      if (
+        snapshot.netlistSource !== 'canvas_fallback' &&
+        lr.minInputCapUf !== undefined &&
+        lr.minInputCapUf > 0 &&
+        vinPin?.net &&
+        snapshot.components.some((c) => isCapacitor(c))
+      ) {
+        const gndNetRe = /^(gnd|vss|agnd|dgnd|pgnd|gnda|gndd|0v)$/i;
+        const railCaps = snapshot.components.filter((cap) => {
+          if (!isCapacitor(cap) || cap.addIntoBom === false || cap.pins.length !== 2) return false;
+          const n0 = cap.pins[0].net?.trim();
+          const n1 = cap.pins[1].net?.trim();
+          if (!n0 || !n1) return false;
+          return (
+            (n0 === vinPin.net && gndNetRe.test(n1)) ||
+            (n1 === vinPin.net && gndNetRe.test(n0))
+          );
+        });
+        let hasUnknownCapValue = false;
+        let totalUf = 0;
+        const capDetails: string[] = [];
+        for (const cap of railCaps) {
+          const uf = parseCapacitanceUf(cap);
+          if (uf === null) {
+            hasUnknownCapValue = true;
+            break;
+          }
+          totalUf += uf;
+          const capLabel = /\?$/.test(cap.designator) ? `${cap.designator}[${cap.partNumber}]` : cap.designator;
+          capDetails.push(`${capLabel}(${uf >= 1 ? `${Number(uf.toFixed(2))}µF` : `${Math.round(uf * 1000)}nF`})`);
+        }
+        if (!hasUnknownCapValue && totalUf < lr.minInputCapUf * 0.95) {
+          const totalDisplay =
+            totalUf >= 1 ? `${Number(totalUf.toFixed(2))}µF` : `${Math.round(totalUf * 1000)}nF`;
+          findings.push({
+            ruleId: 'DS-LDO-INPUT-CAP-INSUFFICIENT',
+            category: 'electrical',
+            severity: 'high',
+            title: `规格书约束违规：LDO 输入端退耦总容值不足（${totalDisplay} < ${lr.minInputCapUf}µF）`,
+            designators: [label, ...railCaps.map((cap) => (/\?$/.test(cap.designator) ? `${cap.designator}[${cap.partNumber}]` : cap.designator))],
+            componentIds: [comp.uniqueId, ...railCaps.map((cap) => cap.uniqueId)].filter(Boolean),
+            nets: [vinPin.net],
+            evidence: `[${lr.sectionRef}] ${label}(${comp.partNumber}) 输入电源轨 ${vinPin.net} 对地总电容仅 ${totalDisplay}${capDetails.length > 0 ? `（${capDetails.join(' + ')}）` : '（未检测到对地输入电容）'}，低于芯片规格书推荐最小输入电容 ≥${lr.minInputCapUf}µF，负载阶跃或长走线供电时易引发输入跌落或稳压振荡。`,
+            suggestion: `请在 ${label} 的 ${vinPin.name} 与 GND 之间就近放置至少一颗 ≥${lr.minInputCapUf}µF 低 ESR 陶瓷电容（X5R/X7R，耐压满足 ≥1.5x 降额）。`,
+            datasheetUrl: comp.datasheetUrl,
+            autoFixable: false,
+            reviewStatus: 'CONFIRMED',
           });
         }
       }
