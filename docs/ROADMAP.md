@@ -20,7 +20,7 @@
 
 ## Next: `v0.7.x` — Unseen-Domain Generalization & Community Adoption
 
-- [ ] **Datasheet Module Refactor**: Split `src/datasheet/specs.ts` (~1,473 lines) into clean validation and rule-execution modules before expanding past 30+ built-in ICs.
+- [x] **Datasheet Module Refactor**: Split `src/datasheet/specs.ts` (~1,473 lines) into clean validation, loader, coverage-policy, and rule-execution modules (`types.ts`, `profileValidation.ts`, `profileLoader.ts`, `coveragePolicy.ts`, `ruleExecutor.ts`, plus backwards-compatible `specs.ts` facade) before expanding past 30+ built-in ICs.
 - [ ] **Unseen External Blind Benchmark Set (Batch 2)**: Add 4–6 new third-party open-source boards from uncovered hardware domains — **CAN bus transceivers, H-bridge / BLDC motor drivers, multi-rail switching power supplies, and isolated RS-485/industrial I/O** — to test true out-of-sample generalization.
 - [ ] **Community Datasheet Packs**: Expand verified built-in profiles toward 40–50 common LCSC/JLCPCB ICs (`TJA1050`/`SN65HVD230`, `DRV8833`/`DRV8301`, `MP1584`/`SY8089`, `INA219`/`INA226`, `CH343`, `STM32G0`/`G4`, `ESP32-WROOM`) with official PDF quotes.
 - [ ] **Early-Adopter Hardware Engineer Trials (P3)**: Collect real-world bug reports, false-positive edge cases, and ergonomics feedback from practicing EasyEDA Pro designers.

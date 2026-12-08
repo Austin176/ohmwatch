@@ -1,8 +1,8 @@
-import type { DatasheetConstraintProfile } from './specs.ts';
+import type { DatasheetConstraintProfile } from './types.ts';
 
 /**
  * Built-in verified datasheet constraint profiles (BUILTIN_VERIFIED).
- * Kept in a dedicated module to keep `src/datasheet/specs.ts` concise and modular.
+ * Kept in a dedicated module alongside the modular `src/datasheet/` engine.
  *
  * All electrical ratings and pin rules are anchored to official manufacturer datasheets.
  */

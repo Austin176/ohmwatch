@@ -4,10 +4,10 @@ import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollec
 import {
   loadProjectDatasheetProfilesWithTrust,
   matchDatasheetProfile,
-  runCrossDatasheetChecks,
-  validateProjectDatasheetProfile,
-  type DatasheetConstraintProfile,
-} from './specs.ts';
+} from './profileLoader.ts';
+import { validateProjectDatasheetProfile } from './profileValidation.ts';
+import { runCrossDatasheetChecks } from './ruleExecutor.ts';
+import type { DatasheetConstraintProfile } from './types.ts';
 
 export interface UncoveredIcGap {
   designator: string;

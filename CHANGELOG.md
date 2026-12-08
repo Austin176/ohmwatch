@@ -15,6 +15,7 @@
   - 新增 [src/fixer/schematicPlacement.ts](./src/fixer/schematicPlacement.ts) 与 [src/fixer/lcedaSchematicExecutor.ts](./src/fixer/lcedaSchematicExecutor.ts)：遵循官方 `easyeda-cli-skill` 规范采用快速异步 `SCH_Source*` 源数据通道 + `waitForPersistReady` 落盘屏障 + 混合避让策略，并支持 `apply --export-epro2`（直接吐出 `*_fixed.epro2`）与 `--export-png` 高清原理图导出。
 - **白名单拓扑差分复验与既有 PCB 同步提示**（`src/application/verify.ts`）：在隔离副本独立复扫中校验既有器件与非目标引脚 100% 不变、仅允许已审批目标引脚与新增阻容变化、自动适配 EasyEDA Pro 瞬态 `ggeN` 编号漂移，并在不改动既有 PCB 时输出 `pcbSyncRequired` 提示。
 - **P2-3 规则模块化拆分与外部 6 板 100% 精确率/召回率**：`src/analyzer/rules.ts` 拆分为 6 个模块，新增 3 类跨芯片家族通用规格书规则，6 块第三方开源板达成 `19/19 (100%)` 精确率与 `8/8 (100%)` 缺陷召回。
+- **跨规格书引擎模块化拆分（`v0.7.x` 前置重构）**：将 1,474 行的 [src/datasheet/specs.ts](./src/datasheet/specs.ts) 按严格无环 DAG 拆分为 `types.ts`、`profileValidation.ts`、`profileLoader.ts`、`coveragePolicy.ts`、`ruleExecutor.ts` 5 个职责单一子模块，保留 `specs.ts` 向后兼容汇总入口，并新增 [tests/datasheet_modular_architecture.test.ts](./tests/datasheet_modular_architecture.test.ts) 锁定兼容导出、无环依赖与 27 款内置芯片规格自检。
 
 ### 变更与授权升级 (Changed & Licensing)
 - **双重授权体系升级（`v0.7.0+`）**：自 `v0.7.0` 起，OhmWatch 社区版由 `MIT` 迁移为 **`AGPL-3.0-only`**（[LICENSE](./LICENSE)），并为闭源集成与专有部署提供独立商业授权说明（[COMMERCIAL-LICENSING.md](./COMMERCIAL-LICENSING.md)）；`v0.6.1` 及此前版本仍保持原 **MIT License** 授权，不会被追溯撤销。同步新增版权审计 [docs/legal/LICENSE_AUDIT.md](./docs/legal/LICENSE_AUDIT.md)、第三方声明 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) 与贡献者协议草案 [CLA-DRAFT.md](./CLA-DRAFT.md)。
