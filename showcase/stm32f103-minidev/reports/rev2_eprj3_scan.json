@@ -1,0 +1,46 @@
+{
+  "tool": "OhmWatch",
+  "version": "0.6.1",
+  "mode": "eprj3-readonly-stage",
+  "project": {
+    "name": "STM32F103_MiniDev_Rev2",
+    "uuid": "fd16b359c044b13e4763d7747a56e7c4e0056911f65c42f9d0d0ecf62bdab1a4",
+    "boardName": "Board1",
+    "capturedAt": "2026-12-08T04:22:00.957Z",
+    "netlistSource": "jlceda_netlist_v2",
+    "formatValidationProblems": 0,
+    "formatValidationWarnings": 403,
+    "componentCount": 33,
+    "netCount": 25,
+    "schDrcPassed": true,
+    "schDrcStrictPassed": false,
+    "schDrcDegraded": false,
+    "schDrcItemCount": 7,
+    "pcbDrcState": "passed",
+    "pcbDrcCount": 0,
+    "coverage": {
+      "boardsTotal": 1,
+      "boardsScanned": 1,
+      "pagesTotal": 1,
+      "pagesScanned": 1
+    }
+  },
+  "semanticModel": null,
+  "semanticError": null,
+  "coverage": {
+    "unknownRailNets": [],
+    "unknownSupplySpecs": [],
+    "unknownCapRated": []
+  },
+  "summary": {
+    "total": 0,
+    "deterministicCount": 0,
+    "semanticCount": 0,
+    "critical": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "autoFixable": 0
+  },
+  "findings": []
+}

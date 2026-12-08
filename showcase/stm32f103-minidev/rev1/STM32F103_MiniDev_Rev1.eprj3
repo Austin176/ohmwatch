@@ -1,0 +1,90 @@
+{
+  "name": "STM32F103_MiniDev_Rev1",
+  "owner_uuid": "0819f05c4eef4c71ace90d822a990e87",
+  "creator_uuid": "0819f05c4eef4c71ace90d822a990e87",
+  "created_at": "2026-12-08 11:55:00",
+  "updated_at": "2026-12-08 11:55:00",
+  "modifier_uuid": "0819f05c4eef4c71ace90d822a990e87",
+  "content": "OhmWatch Showcase: STM32F103C8T6 MiniDev Rev 1.0 (Initial Draft before OhmWatch review)",
+  "archive": false,
+  "cbb_project": 0,
+  "thumb": "",
+  "ticket": 1,
+  "g_ticket": 1,
+  "boards": [],
+  "block_symbol_attrs_groups": {},
+  "default_sheet": "8ef4add5ee2e958f",
+  "branch_uuid": "",
+  "pcb_count": 1,
+  "format": "folder",
+  "profile": {
+    "boards": {
+      "867a02ec2f97f80e": {
+        "uuid": "867a02ec2f97f80e",
+        "title": "Board1",
+        "zIndex": 1
+      }
+    },
+    "schematics": {
+      "872e48182b656013": {
+        "uuid": "872e48182b656013",
+        "name": "Schematic1",
+        "board": "867a02ec2f97f80e",
+        "source": "",
+        "version": "1796702265097",
+        "updateTime": 1796702265097
+      }
+    },
+    "sheets": {
+      "464ea5641c6d50e7": {
+        "uuid": "464ea5641c6d50e7",
+        "title": "P1",
+        "schematic_uuid": "872e48182b656013",
+        "zIndex": 1,
+        "source": "",
+        "version": "1796702265097",
+        "updateTime": 1796702265097
+      }
+    },
+    "pcbs": {
+      "694d827a852f74f0": {
+        "uuid": "694d827a852f74f0",
+        "title": "PCB1",
+        "board": "867a02ec2f97f80e",
+        "parent_uuid": "",
+        "source": "",
+        "version": "1796702561815",
+        "updateTime": 1796702561815
+      }
+    },
+    "panels": {},
+    "blockSymbols": {},
+    "owner": {
+      "uuid": "0819f05c4eef4c71ace90d822a990e87"
+    },
+    "simSchematics": {},
+    "simulations": {}
+  },
+  "config": {
+    "defaultSheet": "8ef4add5ee2e958f",
+    "settings": {
+      "UNIVERSAL": {
+        "dataType": "UNIVERSAL",
+        "data": {
+          "allowLibRename": true,
+          "defaultNetName": true,
+          "wireMultipleNet": true,
+          "netFlagCrossLayerConnection": true,
+          "netLabelCrossPageConnection": true,
+          "busGenerateNetClass": true,
+          "relevanceDisplayRow": "SINGLE",
+          "relevanceBelongSchPage": "NAME",
+          "relevanceLocation": "ZONE",
+          "multipartCrossLayer": true,
+          "nonElectronicAddIntoBom": false,
+          "nonElectronicUpdatePcb": false
+        }
+      }
+    }
+  }
+}
