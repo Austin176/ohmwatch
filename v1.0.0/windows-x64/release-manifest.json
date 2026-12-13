@@ -1,0 +1,31 @@
+{
+  "name": "ohmwatch",
+  "version": "1.0.0",
+  "license": "AGPL-3.0-only",
+  "platform": "windows",
+  "arch": "x64",
+  "gitHead": "2a672a6",
+  "builtAt": "2026-12-13T15:47:46.695Z",
+  "nodeVersion": "v26.14.0",
+  "signed": false,
+  "artifacts": [
+    {
+      "file": "OhmWatch-Setup.exe",
+      "type": "nsis-installer",
+      "bytes": 30072594,
+      "sha256": "AA0FFC780727AC4DAFE9F94A865137FECC6D7006AC0EDB46C274F94CD380525E"
+    },
+    {
+      "file": "OhmWatch_1.0.0_x64_en-US.msi",
+      "type": "msi-installer",
+      "bytes": 43724800,
+      "sha256": "C997C81578BA4E666150D42D1E34401B6DFBA1575F8EDC19C7433E50818016B9"
+    },
+    {
+      "file": "OhmWatch-Portable.zip",
+      "type": "portable-zip",
+      "bytes": 43609948,
+      "sha256": "C282DC7089D9F1D0D59CD95C3DC84AD58B32BB7580508C2C644BBEC8A81BAC0F"
+    }
+  ]
+}
