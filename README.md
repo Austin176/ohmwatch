@@ -43,7 +43,7 @@
 
 **OhmWatch** is an independent, deterministic-first electrical safety, cross-datasheet, PCB physical, and Gerber/CAM auditor for human-designed and AI-generated EasyEDA Pro boards. It catches fatal defects that native ERC marks `PASS` and bare LLMs miss or hallucinate — tracing every confirmed finding to exact designators, pins, nets, and official manufacturer datasheet sections.
 
-> **Contest Entry (`#嘉立创EDA AI生态热身赛` · AI Agent Track):** Full Chinese documentation is in [README.zh-CN.md](README.zh-CN.md). Reproducible 3-case CLI commands &amp; expected outputs are listed in [Built-In Runnable Test Cases](#built-in-runnable-test-cases--expected-results), verified multi-vendor LLM evidence (`Alibaba-Qwen / qwen-plus` on `v1.0.0`) is recorded in [docs/MODEL_COMPATIBILITY.md](docs/MODEL_COMPATIBILITY.md), and release validation records live in [docs/RELEASE_ACCEPTANCE.md](docs/RELEASE_ACCEPTANCE.md).
+> **Contest Entry (`#嘉立创EDA AI生态热身赛` · AI Agent Track):** Full Chinese documentation is in [README.zh-CN.md](README.zh-CN.md). Verbatim goal acceptance table (`G1–G5`): **[docs/ACCEPTANCE_CHECKLIST.md](docs/ACCEPTANCE_CHECKLIST.md)** · 3 runnable test cases &amp; expected outputs: [Built-In Runnable Test Cases](#built-in-runnable-test-cases--expected-results) · Verified LLM evidence (`Alibaba-Qwen / qwen-plus` on `v1.0.0`): [docs/MODEL_COMPATIBILITY.md](docs/MODEL_COMPATIBILITY.md).
 
 > **Engineering Honesty (`guaranteesFabricationSuccess: false`):** OhmWatch is a pre-tapeout verification aid, **not** a manufacturing sign-off authority. Every stage (`SCH`, `PCB`, `GBR`, `SYNC`) separates `PASS`, `FAIL`, `RISK`, `UNKNOWN`, and `NOT_APPLICABLE` so incomplete inputs, missing datasheets, or unsupported Gerber syntax are never disguised as green checkmarks. Zero findings does not certify hardware safety.
 
@@ -161,7 +161,17 @@ All 3 built-in EasyEDA Pro `.eprj3` fixtures run in read-only isolated copies (`
 | **Case 2: STM32 + CH340 + EEPROM MCU Board** (`examples/case2-mcu-board`, 4 parts / 6 nets) | `npm run scan:case2` | **7 findings (`2C / 2H / 3M`)**: `ELEC-POWER-VOLTAGE-RANGE` (`U1 VDDA=5V`), `ELEC-CROSS-VOLTAGE-DOMAIN` (`UART_5V_TX`), `DS-STM32-BOOT0-FLOAT`, `DS-CH340-V3-DECOUPLE`, `PROTO-I2C-MISSING-PULLUP` (×2), `DFM-UNANNOTATED-DESIGNATOR` (`?`); **Tier-1 controlled fix loop** resolves 3 ops (`?→C2`, `U2.V3`, `U1.BOOT0`) with `verify=PASS` &amp; `2ndPlanOps=0` | `llm review --enable-ai-review`: `raw=3 → accepted=1` (`droppedHallucination=1`, `droppedDuplicate=1`; kept `STM32 VDDA` missing `100nF` decoupling) |
 | **Case 3: AMS1117 Buck/LDO Power + PCB DRC** (`examples/case3-buck-power`, 4 parts / 3 nets) | `npm run scan:case3` | **5 findings (`2C / 1H / 1M / 1L`)**: `DERATE-CAP-VOLTAGE` (`C1 10V<12V`), `ELEC-POWER-RAIL-SHORT-RESISTOR` (`R1 1.5mΩ` across `3V3-GND`), `DFM-PCB-DRC-VIOLATION` (6 native PCB DRC items), `DS-LDO-THERMAL-DISSIPATION` (`ΔV=8.7V`), `DFM-JLCPCB-SMT-EXTENDED` | `llm review --enable-ai-review`: `raw=2 → accepted=1` (`droppedDuplicate=1`; kept `AMS1117` output ceramic decoupling) |
 
-Full reproducible multi-vendor verification commands, token/latency logs, and sanitized JSON evidence: **[`docs/MODEL_COMPATIBILITY.md`](docs/MODEL_COMPATIBILITY.md)**.
+Full reproducible multi-vendor verification commands, token/latency logs, and sanitized JSON evidence: **[`docs/MODEL_COMPATIBILITY.md`](docs/MODEL_COMPATIBILITY.md)** · Full `G1–G5` goal acceptance checklist: **[`docs/ACCEPTANCE_CHECKLIST.md`](docs/ACCEPTANCE_CHECKLIST.md)**.
+
+### Goal Acceptance Summary (`G1–G5`)
+
+| ID | Proposal Goal | `v1.0.0` Status | Verification Entry |
+|:---:|---|:---:|---|
+| **G1** | Auto-detect `lceda-pro` (V4.1.70+) &amp; extract `.eprj3` netlist/BOM/DRC | **PASS (100%)** | `npm run doctor`, `npm run test:integration` |
+| **G2** | Deterministic engine (`>=10` high-risk rules) + cross-datasheet AI semantic review | **PASS (100% — 4 stages, 78 ICs, 638 tests)** | `npm run build --prefix ui && npm test` |
+| **G3** | CLI auto-fix &amp; re-verify loop (`>=3` defect classes) | **PASS (100% — 4 Tier-1 ops via `plan→approve→apply→verify`)** | [`evidence/stage-f/case2-approved-fix-verify.json`](evidence/stage-f/case2-approved-fix-verify.json) |
+| **G4** | `>=3` runnable `.eprj3` fixtures with `>=90%` high-risk recall | **PASS (100% — 18/18 expected hits on Cases 1–3)** | `npm run scan:case1`, `scan:case2`, `scan:case3` |
+| **G5** | Same-version multi-vendor LLM verification (`>=3` vendors) | **IN PROGRESS (1/3 verified: Alibaba-Qwen `qwen-plus`)** | [`docs/MODEL_COMPATIBILITY.md`](docs/MODEL_COMPATIBILITY.md) |
 
 ---
 
