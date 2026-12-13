@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <strong>简体中文</strong>
+  <a href="README.md">English</a> · <strong>简体中文</strong> · <strong>#嘉立创EDA AI生态热身赛</strong>
 </p>
 
 <p align="center">
@@ -42,6 +42,8 @@
 ---
 
 **OhmWatch** 是面向硬件工程师与 AI 生成 PCB 的独立电气安全、跨规格书、PCB 物理实现与 Gerber/CAM 联合审查工具。它补充原生 ERC/DRC 的盲区，在打样前拦截「画线合法但通电烧片/不起振/制程违例」的致命缺陷，并将每条确认告警追溯到精确的器件位号、引脚、网络与原厂 Datasheet 章节。
+
+> **参赛说明（`#嘉立创EDA AI生态热身赛` · AI Agent 赛道）：** 本仓库为赛事期间新建并持续提交的公开源码仓库。3 个内置可运行测试案例的命令与预期结果见[内置可运行测试案例与预期结果](#内置可运行测试案例与预期结果)，`v1.0.0` 同集多厂商模型实测记录（已实测通过阿里云百炼 `qwen-plus`）见 [docs/MODEL_COMPATIBILITY.md](docs/MODEL_COMPATIBILITY.md)，验收与实测证据见 [docs/RELEASE_ACCEPTANCE.md](docs/RELEASE_ACCEPTANCE.md)。
 
 > **工程诚实边界（`guaranteesFabricationSuccess: false`）：** OhmWatch 是打样前辅助验证工具，**不是**打样许可或安全认证机构。每个阶段（`SCH`、`PCB`、`GBR`、`SYNC`）严格区分 `PASS`、`FAIL`、`RISK`、`UNKNOWN`、`NOT_APPLICABLE` 五态，输入缺失、缺少规格书或遇到不支持的 Gerber 语法时诚实标记 `UNKNOWN`，绝不伪造绿灯。零告警也不等于板卡无故障。
 
@@ -148,6 +150,18 @@ node src/index.ts design-brief --chips STM32F103C8T6,CH340C,AMS1117-3.3 --preset
 node src/index.ts policy init --project ./my_board.epro2 --out ./ohmwatch.policy.json
 node src/index.ts datasheet gaps --project ./my_board.epro2
 ```
+
+### 内置可运行测试案例与预期结果
+
+仓库内置 3 套可直接运行的嘉立创 `.eprj3` 工程，全部在隔离副本中只读执行（源工程前后 SHA-256 100% 零改动，真机集成记录见 [`evidence/stage-f/manifest.json`](evidence/stage-f/manifest.json)）：
+
+| 测试案例 | 运行命令 | 预期确定性检出结果 | 预期 AI 语义复核结果（阿里云百炼 `qwen-plus`, `v1.0.0` 实测） |
+|---|---|---|---|
+| **案例 1：555 + TP4056 充电板**（`examples/case1-555-charger`，5 器件 / 3 网络） | `npm run scan:case1` | **7 项缺陷（`1C / 5H / 1M`）**：`ELEC-IC-UNCONNECTED-POWER`（`U2.EP` 悬空）、`ELEC-POWER-VOLTAGE-RANGE`（`U1 3V3<4.5V`）、`PROTO-USBC-CC-PULLDOWN`、`ELEC-LED-CURRENT-LIMIT`、`ELEC-ISOLATED-COMPONENT`（`R1`）、`DS-TP4056-PROG-OPEN`、`DS-NE555-RESET-FLOAT` | `llm review --enable-ai-review`：`raw=3 → accepted=3`（`L3/REVIEW_REQUIRED`：`NE555` 定时脚悬空、`TP4056 BAT` 未接、`VBUS` 缺 TVS 过压防护） |
+| **案例 2：STM32 + CH340 + EEPROM 核心板**（`examples/case2-mcu-board`，4 器件 / 6 网络） | `npm run scan:case2` | **7 项缺陷（`2C / 2H / 3M`）**：`ELEC-POWER-VOLTAGE-RANGE`（`U1 VDDA=5V`）、`ELEC-CROSS-VOLTAGE-DOMAIN`（`UART_5V_TX`）、`DS-STM32-BOOT0-FLOAT`、`DS-CH340-V3-DECOUPLE`、`PROTO-I2C-MISSING-PULLUP`（×2）、`DFM-UNANNOTATED-DESIGNATOR`（`?`）；**一档受控修复闭环**安全修复 3 项（`?→C2`、`U2.V3`、`U1.BOOT0`），复扫 `verify=PASS` 且二次规划 `2ndPlanOps=0` | `llm review --enable-ai-review`：`raw=3 → accepted=1`（`Evidence Validator` 自动拦截 `droppedHallucination=1` 与 `droppedDuplicate=1`，保留 `STM32 VDDA` 缺 `100nF` 就近退耦） |
+| **案例 3：AMS1117 电源板 + 真实 PCB DRC**（`examples/case3-buck-power`，4 器件 / 3 网络） | `npm run scan:case3` | **5 项缺陷（`2C / 1H / 1M / 1L`）**：`DERATE-CAP-VOLTAGE`（`C1 10V<12V`）、`ELEC-POWER-RAIL-SHORT-RESISTOR`（`R1 1.5mΩ` 跨接 `3V3-GND`）、`DFM-PCB-DRC-VIOLATION`（6 项原生 PCB DRC 违规）、`DS-LDO-THERMAL-DISSIPATION`（`ΔV=8.7V`）、`DFM-JLCPCB-SMT-EXTENDED` | `llm review --enable-ai-review`：`raw=2 → accepted=1`（自动去重 `droppedDuplicate=1`，保留 `AMS1117` 输出端高频陶瓷退耦补充） |
+
+完整多厂商模型实测命令、耗时/Token 统计、异常降级说明与原始脱敏 JSON 证据见：**[`docs/MODEL_COMPATIBILITY.md`](docs/MODEL_COMPATIBILITY.md)**。
 
 ---
 

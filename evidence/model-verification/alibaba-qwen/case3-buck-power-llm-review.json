@@ -1,0 +1,216 @@
+{
+  "executed": true,
+  "project": {
+    "name": "case3-buck-power",
+    "componentCount": 4,
+    "netCount": 3,
+    "netlistSource": "jlceda_netlist_v2"
+  },
+  "projection": {
+    "payloadBytes": 2338,
+    "truncated": false,
+    "includedComponents": 4,
+    "totalComponents": 4,
+    "includedNets": 3,
+    "totalNets": 3
+  },
+  "deterministic": {
+    "count": 5,
+    "findings": [
+      {
+        "ruleId": "DERATE-CAP-VOLTAGE",
+        "category": "derating",
+        "severity": "critical",
+        "authority": "L0",
+        "conclusion": "FAIL",
+        "title": "电容额定耐压低于工作电压（过压击穿风险）",
+        "designators": [
+          "C1"
+        ],
+        "componentIds": [
+          "gge2"
+        ],
+        "nets": [
+          "12V",
+          "GND"
+        ],
+        "evidence": "电容 C1 标称耐压 10V 低于两端实际电势差 12V（12V ↔ GND），存在明确过压击穿风险。",
+        "suggestion": "建议结合纹波与瞬态尖峰更换为耐压 >= 24V 的 X5R/X7R 电容。",
+        "autoFixable": false,
+        "reviewStatus": "CONFIRMED",
+        "ruleVersion": "1.1.0",
+        "stage": "SCH",
+        "lifecycle": "ACTIVE",
+        "factSources": [
+          "eda_direct"
+        ]
+      },
+      {
+        "ruleId": "ELEC-POWER-RAIL-SHORT-RESISTOR",
+        "category": "electrical",
+        "severity": "critical",
+        "title": "超低阻值电阻直跨正电源与地（电源死短路/烧毁风险）",
+        "designators": [
+          "R1"
+        ],
+        "componentIds": [
+          "gge4"
+        ],
+        "nets": [
+          "3V3",
+          "GND"
+        ],
+        "evidence": "检测到电阻 R1(RLT10FTIR0015，阻值 1.5mΩ) 直接跨接在 3V3 与 GND 之间，在 3.30V 压差下理论短路电流约 2200.0A、功耗约 7260.0W。",
+        "suggestion": "请立即核查原理图连线与阻值选型：电流采样电阻应串联在负载/电源支路中（切勿并联在电源与地之间），0Ω 跳线不得跨接不同电势电源轨与地。",
+        "autoFixable": false,
+        "reviewStatus": "CONFIRMED",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L0",
+        "conclusion": "FAIL",
+        "lifecycle": "ACTIVE",
+        "factSources": [
+          "eda_direct"
+        ]
+      },
+      {
+        "ruleId": "DFM-JLCPCB-SMT-EXTENDED",
+        "category": "dfm",
+        "severity": "low",
+        "title": "被动阻容器件使用了立创 SMT 扩展库（可替换基础库降本）",
+        "designators": [
+          "R1"
+        ],
+        "componentIds": [
+          "gge4"
+        ],
+        "relatedParts": [
+          "C7463372"
+        ],
+        "nets": [],
+        "evidence": "检测到 1 颗常规阻容属于 JLCPCB Extended Part（R1=C7463372），SMT 贴片将产生额外换料费（每款约 ¥15~20）。",
+        "suggestion": "建议替换为同参数同封装的立创基础库（Basic Part）料号以显著降低打样贴片成本。",
+        "autoFixable": false,
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L4",
+        "conclusion": "RISK",
+        "lifecycle": "ACTIVE",
+        "factSources": [
+          "eda_direct"
+        ]
+      },
+      {
+        "category": "derating",
+        "designators": [
+          "U1"
+        ],
+        "componentIds": [
+          "gge1"
+        ],
+        "datasheetUrl": "https://item.szlcsc.com/datasheet/AMS1117-3.3/6652.html",
+        "autoFixable": false,
+        "ruleId": "DS-LDO-THERMAL-DISSIPATION",
+        "severity": "medium",
+        "authority": "L2",
+        "conclusion": "RISK",
+        "factSources": [
+          "eda_direct",
+          "manufacturer_verified",
+          "conditional_inference"
+        ],
+        "nets": [
+          "12V"
+        ],
+        "reviewStatus": "REVIEW_REQUIRED",
+        "title": "规格书热降额预警：线性稳压器压差较高（ΔV=8.7V）存在热耗散风险",
+        "evidence": "[AMS1117 Datasheet §Thermal Considerations (SOT-223 RθJA≈90°C/W)] U1(AMS1117-3.3) 输入 12V、输出 3.3V，压差 8.7V；按简化线性稳压模型 P≈(Vin-Vout)*Iout，假设负载电流 Iout=150mA 且典型热阻 RθJA≈90°C/W 时，估算功耗约 1.30W、估算温升约 +117°C（基于工况假设的理论估算，实际温升取决于真实负载电流与 PCB 敷铜面积）。",
+        "suggestion": "请结合真实负载电流与铜皮散热面积复核温升；若持续电流较大，建议改用同步降压 DC-DC 或增加散热过孔阵。",
+        "ruleVersion": "1.1.0",
+        "stage": "SCH",
+        "lifecycle": "ACTIVE"
+      },
+      {
+        "ruleId": "DFM-PCB-DRC-VIOLATION",
+        "category": "dfm",
+        "severity": "high",
+        "title": "PCB DRC 检测到 6 项物理/工艺违规",
+        "designators": [],
+        "objectTypes": [
+          "Track↔Track",
+          "Board Outline↔Track",
+          "Track",
+          "Schematic Netlist↔PCB Netlist"
+        ],
+        "nets": [],
+        "evidence": "Safe Spacing[copperThickness1oz] Track↔Track@(1200,1304)mil | Safe Spacing[copperThickness1oz] Board Outline↔Track@(1100,1001)mil | No Connection[Common] Track@(1450,1300)mil | No Connection[Common] Track@(1450,1308)mil | No Connection[Common] Track@(1450,1002)mil（仅显示前 5 项，共 6 项）",
+        "suggestion": "V0.6.1 仅提供 PCB 规则审查建议（不自动推挤高速/阻抗/铜皮/走线），请在嘉立创EDA PCB 编辑器中人工调整线距、线宽或板框间距并重新运行完整 DRC。",
+        "autoFixable": false,
+        "truncated": {
+          "shown": 5,
+          "total": 6
+        },
+        "aggregate": {
+          "total": 6
+        },
+        "ruleVersion": "1.0.0",
+        "stage": "PCB",
+        "authority": "L1",
+        "conclusion": "FAIL",
+        "lifecycle": "ACTIVE",
+        "factSources": [
+          "eda_direct"
+        ]
+      }
+    ]
+  },
+  "gateway": {
+    "runId": "llmrev_mxm1lpoy",
+    "requestId": "llmreq_mxm1lpoz_28f4ff0b",
+    "providerId": "openai-compatible:qwen",
+    "model": "qwen-plus",
+    "summary": "Identified two critical electrical defects beyond Layer-1 findings: missing input bulk capacitance for AMS1117 and missing output ceramic decoupling capacitor required by datasheet.",
+    "finishReason": "stop",
+    "latencyMs": 12170,
+    "usage": {
+      "inputTokens": 1907,
+      "outputTokens": 444
+    },
+    "requestHash": "ba1cebdf3e2bf726b5ada6fc3324fbfb83d85be6419ff0360d1bb498a3a94610",
+    "responseHash": "c4fa90c07afb5880382f7f39db835b5d81689f699ce1715e550a8fd32e6098bb",
+    "untrustedInputInjectionDetected": false
+  },
+  "semantic": {
+    "rawCandidateCount": 2,
+    "acceptedCount": 1,
+    "hallucinationDroppedCount": 0,
+    "unrelatedNetDroppedCount": 0,
+    "duplicateDroppedCount": 1,
+    "verifiedFindings": [
+      {
+        "ruleId": "AI-SEMANTIC-LDO-OUTPUT-DECAP-MISSING",
+        "category": "electrical",
+        "severity": "medium",
+        "title": "AMS1117 output lacks mandatory ceramic decoupling capacitor",
+        "designators": [
+          "U1"
+        ],
+        "nets": [
+          "3V3",
+          "GND"
+        ],
+        "evidence": "Datasheet specifies ≥10μF tantalum + 1μF ceramic at VOUT for stability; only C2 (10μF X5R) is present — no dedicated 1μF ceramic bypass, increasing risk of oscillation and poor transient response",
+        "suggestion": "Add 1μF/6.3V X7R 0402 ceramic capacitor directly between U1.VOUT(#2) and U1.GND(#1), placed within 2mm of the IC pins.",
+        "autoFixable": false,
+        "evidenceStatus": "REVIEW_REQUIRED",
+        "validationLevel": "L3",
+        "anchors": [
+          {
+            "componentId": "gge1",
+            "designator": "U1"
+          }
+        ]
+      }
+    ]
+  }
+}
