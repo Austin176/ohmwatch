@@ -8,7 +8,7 @@ OhmWatch is designed with a **Safety-First** hardware engineering posture: it in
 
 | Version / Branch | Supported | Notes |
 |---|:---:|---|
-| `v0.7.0-dev` (`feat/v0.7.0-agent-core`) | Yes | Active development branch with latest security guardrails |
+| `v1.0.x` (`main`) | Yes | Current stable release with SCH/PCB/Gerber/SYNC audit & desktop workbench |
 | `v0.6.1` | Yes | Hardened read-only + controlled `plan → approve → apply → verify` architecture |
 | `<= v0.6.0` | No | Legacy unapproved `fix` path removed in `v0.6.1`; please upgrade |
 
@@ -44,3 +44,11 @@ When reporting, please include:
 - Which threat-model invariant is violated (e.g., `PathGuard` escape, approval replay, SSRF, secret leak).
 
 We aim to acknowledge reports within **72 hours** and coordinate disclosure once a fix and regression test are verified.
+
+---
+
+## Code Signing Policy
+
+Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+For team roles, GitHub-hosted build provenance, artifact scope, and privacy guarantees, see [CODE_SIGNING_POLICY.md](./CODE_SIGNING_POLICY.md).

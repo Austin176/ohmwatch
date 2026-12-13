@@ -60,7 +60,7 @@
 | **旧版 NSIS 安装程序** | NSIS `.exe` | 28.68 MiB | [下载 `OhmWatch-Setup.exe`](https://github.com/Austin176/ohmwatch/raw/releases/v1.0.0/windows-x64/OhmWatch-Setup.exe) |
 
 - 校验和与发布说明：[`SHA256SUMS.txt`](https://github.com/Austin176/ohmwatch/blob/releases/v1.0.0/windows-x64/SHA256SUMS.txt) · [`RELEASE_NOTES.md`](https://github.com/Austin176/ohmwatch/blob/releases/v1.0.0/RELEASE_NOTES.md) · [浏览 `releases/v1.0.0`](https://github.com/Austin176/ohmwatch/tree/releases/v1.0.0)
-- **说明**：推荐优先下载 **MSI 安装包**或绿色便携版（默认构建已移除易误报的未签名 NSIS 引导器，并接入 SignPath / Azure / PFX 自动签名流程，详见 [Windows 代码签名与杀毒误报治理指南](docs/WINDOWS_CODE_SIGNING_AND_AV.md)）。内置教学样板（`STM32F103 MiniDev Rev1 → Rev2`）已包含 SCH + PCB + 真实 Gerber 包，可直接走通全流程。实时采集 `.eprj3`/`.epro2` 工程需本机安装嘉立创 EDA 专业版（`lceda-pro` V4.1.70+）；纯 Gerber ZIP 审查无需安装 EDA。
+- **说明**：推荐优先下载 **MSI 安装包**或绿色便携版（默认构建已移除易误报的未签名 NSIS 引导器，并接入 SignPath / Azure / PFX 自动签名流程，详见 [Windows 代码签名与杀毒误报治理指南](docs/WINDOWS_CODE_SIGNING_AND_AV.md) 与 [代码签名策略](CODE_SIGNING_POLICY.md)）。内置教学样板（`STM32F103 MiniDev Rev1 → Rev2`）已包含 SCH + PCB + 真实 Gerber 包，可直接走通全流程。实时采集 `.eprj3`/`.epro2` 工程需本机安装嘉立创 EDA 专业版（`lceda-pro` V4.1.70+）；纯 Gerber ZIP 审查无需安装 EDA。
 
 ---
 

@@ -7,6 +7,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -40,6 +41,18 @@ function findSignTool() {
     const out = execFileSync('where.exe', ['signtool.exe'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
     if (out) return out.split(/\r?\n/)[0].trim();
   } catch {}
+  const kitsBin = 'C:\\Program Files (x86)\\Windows Kits\\10\\bin';
+  if (existsSync(kitsBin)) {
+    const versions = readdirSync(kitsBin)
+      .filter((name) => /^\d+\.\d+\.\d+\.\d+$/.test(name))
+      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+    for (const arch of ['x64', 'x86']) {
+      for (const ver of versions) {
+        const candidate = join(kitsBin, ver, arch, 'signtool.exe');
+        if (existsSync(candidate)) return candidate;
+      }
+    }
+  }
   return null;
 }
 
