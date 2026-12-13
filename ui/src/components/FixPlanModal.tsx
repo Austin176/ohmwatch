@@ -2,7 +2,9 @@ import { useState } from 'react';
 import {
   AlertOctagon,
   CheckCircle2,
+  ClipboardList,
   Download,
+  Eye,
   FolderOpen,
   Loader2,
   ShieldAlert,
@@ -12,15 +14,15 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiUrl } from '../lib/api.ts';
+import {
+  describeFixOperation,
+  summarizeVerifyResult,
+  type FixPlanOperation,
+} from '../lib/fixPlanDisplay.ts';
 import { useI18n } from '../lib/i18n.tsx';
+import type { ExampleItem } from '../types/workbench.ts';
 
-export interface FixPlanOperation {
-  kind: string;
-  targetDesignator?: string;
-  netName?: string;
-  summary?: string;
-  [key: string]: unknown;
-}
+export type { FixPlanOperation };
 
 export interface FixPlanData {
   planId: string;
@@ -33,25 +35,25 @@ export interface FixPlanData {
   manualSuggestions?: string[];
 }
 
-const OP_KIND_LABELS: Record<string, { zh: string; en: string }> = {
-  assign_designator: { zh: '补齐未编号位号', en: 'Assign Unannotated Designator' },
-  ground_exposed_pad: { zh: '散热焊盘接地 (EP→GND)', en: 'Ground Exposed Pad (EP→GND)' },
-  attach_pin_passive: { zh: '补齐引脚退耦/上拉/下拉阻容', en: 'Attach Pin Decoupling / Pull Resistor' },
-  add_i2c_pullup: { zh: '补齐 I2C 总线上拉电阻', en: 'Add I2C Bus Pull-Up Resistor' },
-};
-
 export function FixPlanModal({
   plan,
+  pairedFixedExample = null,
   onClose,
   onApplied,
   onOpenPath,
+  onInspectRepairedBoard,
 }: {
   plan: FixPlanData | null;
+  pairedFixedExample?: ExampleItem | null;
   onClose: () => void;
   onApplied: () => void;
   onOpenPath?: (path: string) => void;
+  onInspectRepairedBoard?: (
+    repairedPath: string,
+    meta: { kind: 'autofix' | 'reference'; label: string },
+  ) => void;
 }) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [status, setStatus] = useState<'idle' | 'submitting' | 'approved' | 'rejected' | 'error'>('idle');
   const [message, setMessage] = useState('');
   const [runInfo, setRunInfo] = useState<{
@@ -60,12 +62,17 @@ export function FixPlanModal({
     publishedOutputDir?: string;
     exportedEpro2Path?: string;
     passed?: boolean;
+    resolvedCount?: number;
+    newCount?: number;
+    regressionCount?: number;
     beforeCount?: number;
     afterCount?: number;
+    pcbSyncNote?: string;
   } | null>(null);
 
   if (!plan) return null;
 
+  const manualSuggestions = Array.isArray(plan.manualSuggestions) ? plan.manualSuggestions : [];
   const handleDecision = async (decision: 'APPROVED' | 'REJECTED') => {
     setStatus('submitting');
     setMessage('');
@@ -87,21 +94,18 @@ export function FixPlanModal({
         return;
       }
       setStatus('approved');
-      const vr = data.run?.verifyResult;
-      const passed = vr?.status === 'PASS' || vr?.passed === true;
+      const vrSummary = summarizeVerifyResult(data.run?.verifyResult);
       setRunInfo({
         runId: data.run?.runId,
         isolatedContainerDir: data.run?.isolatedContainerDir,
         publishedOutputDir: data.run?.publishedOutputDir,
         exportedEpro2Path: data.run?.exportedEpro2Path,
-        passed,
-        beforeCount: vr?.beforeFindingCount,
-        afterCount: vr?.afterFindingCount,
+        ...vrSummary,
       });
       setMessage(
-        passed
+        vrSummary.passed
           ? '已在隔离副本完成修复并通过复扫验证！原工程 100% 零改动。'
-          : '已在隔离副本应用修改，请下载产物或查看复扫细节。',
+          : '已在隔离副本应用修改，请查看复扫细节或直接打开产物对比。',
       );
       onApplied();
     } catch (err) {
@@ -109,6 +113,8 @@ export function FixPlanModal({
       setMessage(err instanceof Error ? err.message : String(err));
     }
   };
+
+  const inspectableAutofixPath = runInfo?.publishedOutputDir || runInfo?.exportedEpro2Path;
 
   return (
     <div className="animate-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 backdrop-blur-md">
@@ -124,7 +130,7 @@ export function FixPlanModal({
             </div>
             <div>
               <div className="text-sm font-semibold text-[var(--text-primary)]">
-                {t('原理图安全自动修复（仅改隔离副本）', 'Controlled Schematic Auto-Fix (Isolated Copy Only)')}
+                {t('修复方案与怎么改清单（仅改隔离副本）', 'Fix Plan & Manual Guide (Isolated Copy Only)')}
               </div>
               <div className="font-mono text-[10px] text-[var(--text-tertiary)]">
                 {t(`计划编号 ${plan.planId.slice(0, 14)} · 绝不直接修改原工程`, `Plan ${plan.planId.slice(0, 14)} · Source project untouched`)}
@@ -158,6 +164,7 @@ export function FixPlanModal({
             </div>
           </div>
 
+          {/* Tier-1 Auto-Fix Operations */}
           <div>
             <div className="mb-2 flex items-center justify-between">
               <span className="font-semibold text-[var(--text-primary)]">
@@ -169,42 +176,101 @@ export function FixPlanModal({
             </div>
 
             {plan.operations.length === 0 ? (
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-5 text-center text-[var(--text-secondary)]">
-                当前扫描出的问题多涉及核心拓扑或选型变更，为避免误改电路，请按体检报告在嘉立创中手动修改。
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-4 text-center text-[var(--text-secondary)]">
+                当前未命中白名单内的 Tier-1 自动补阻容/位号/EP 接地项；其余问题已整理在下方「具体改法清单」中。
               </div>
             ) : (
               <div className="space-y-1.5">
-                {plan.operations.map((op, i) => (
-                  <div
-                    key={i}
-                    className="flex items-start gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3.5 py-2.5"
-                  >
-                    <Wrench className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-semibold text-[var(--accent)]">
-                          {OP_KIND_LABELS[op.kind] ? t(OP_KIND_LABELS[op.kind].zh, OP_KIND_LABELS[op.kind].en) : op.kind}
-                        </span>
-                        {op.targetDesignator && (
-                          <span className="rounded bg-[var(--surface-card-solid)] px-1.5 py-0.5 font-mono text-[10px]">
-                            {op.targetDesignator}
+                {plan.operations.map((op, i) => {
+                  const desc = describeFixOperation(op);
+                  return (
+                    <div
+                      key={op.id ?? i}
+                      className="flex items-start gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3.5 py-2.5"
+                    >
+                      <Wrench className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-[var(--accent)]">
+                            {locale === 'en' ? desc.kindLabelEn : desc.kindLabelZh}
                           </span>
-                        )}
-                        {op.netName && (
-                          <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--accent)]">
-                            {op.netName}
-                          </span>
-                        )}
+                          {desc.targetBadge && (
+                            <span className="rounded bg-[var(--surface-card-solid)] px-1.5 py-0.5 font-mono text-[10px]">
+                              {desc.targetBadge}
+                            </span>
+                          )}
+                          {desc.netBadge && (
+                            <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--accent)]">
+                              {desc.netBadge}
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-1 leading-relaxed text-[11px] text-[var(--text-secondary)]">
+                          {desc.summary}
+                        </p>
                       </div>
-                      {op.summary && (
-                        <p className="mt-1 text-[11px] text-[var(--text-secondary)]">{op.summary}</p>
-                      )}
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
+
+          {/* Manual / Topology / PCB Fix Instructions */}
+          {manualSuggestions.length > 0 && (
+            <div>
+              <div className="mb-2 flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+                <ClipboardList className="h-3.5 w-3.5 text-[var(--warn)]" />
+                <span>
+                  {t(
+                    `其余需手动/改板修复项（具体改法清单，${manualSuggestions.length} 项）`,
+                    `Manual / Topology / PCB Fix Steps (${manualSuggestions.length})`,
+                  )}
+                </span>
+              </div>
+              <div className="space-y-1.5">
+                {manualSuggestions.map((item, idx) => (
+                  <div
+                    key={idx}
+                    className="rounded-xl border border-[var(--warn-border)]/50 bg-[var(--warn-soft)]/40 px-3.5 py-2 text-[11px] leading-relaxed text-[var(--text-primary)]"
+                  >
+                    <span className="mr-1.5 font-mono text-[10px] font-semibold text-[var(--warn)]">
+                      #{idx + 1}
+                    </span>
+                    {item}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Reference Rev2 Comparison Callout (works even without local EasyEDA Pro) */}
+          {pairedFixedExample && onInspectRepairedBoard && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)]/60 p-3">
+              <div className="min-w-0 flex-1 text-[11px] text-[var(--text-primary)]">
+                <div className="font-semibold text-[var(--accent)]">
+                  对照查看完整改好版（Rev2 人工修订成品）
+                </div>
+                <div className="mt-0.5 text-[var(--text-secondary)]">
+                  即使本机未安装嘉立创 EDA 或存在需要改 PCB/拓扑的问题，也可直接切换查看 Rev2 图纸与四阶段前后复扫对比。
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  onInspectRepairedBoard(pairedFixedExample.path, {
+                    kind: 'reference',
+                    label: 'Rev2 完整人工修订对照版',
+                  });
+                  onClose();
+                }}
+                className="fluent-press inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[var(--accent-hover)]"
+              >
+                <Eye className="h-3.5 w-3.5" />
+                看改好版 Rev2 对比
+              </button>
+            </div>
+          )}
 
           {status === 'approved' && (
             <div className="space-y-2.5 rounded-xl border border-[var(--ok-border)] bg-[var(--ok-soft)] p-3.5 text-[var(--ok)]">
@@ -215,13 +281,35 @@ export function FixPlanModal({
               {runInfo?.runId && (
                 <div className="font-mono text-[11px]">
                   记录编号: {runInfo.runId.slice(0, 14)}
-                  {typeof runInfo.beforeCount === 'number' && typeof runInfo.afterCount === 'number'
-                    ? ` · 告警变化: ${runInfo.beforeCount} → ${runInfo.afterCount}`
-                    : ''}
+                  {typeof runInfo.resolvedCount === 'number'
+                    ? ` · 已消除 ${runInfo.resolvedCount} 项告警 · 新增回归 ${runInfo.regressionCount ?? 0} 项`
+                    : typeof runInfo.beforeCount === 'number' && typeof runInfo.afterCount === 'number'
+                      ? ` · 告警变化: ${runInfo.beforeCount} → ${runInfo.afterCount}`
+                      : ''}
                 </div>
+              )}
+              {runInfo?.pcbSyncNote && (
+                <div className="text-[11px] opacity-90">{runInfo.pcbSyncNote}</div>
               )}
 
               <div className="flex flex-wrap items-center gap-2 pt-1">
+                {inspectableAutofixPath && onInspectRepairedBoard && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onInspectRepairedBoard(inspectableAutofixPath, {
+                        kind: 'autofix',
+                        label: '隔离自动修复产物',
+                      });
+                      onClose();
+                    }}
+                    className="fluent-press inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs hover:brightness-110"
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    立即在工作台查看修好后的图纸与对比
+                  </button>
+                )}
+
                 {runInfo?.exportedEpro2Path && (
                   <a
                     href={apiUrl(

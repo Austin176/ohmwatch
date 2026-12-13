@@ -55,12 +55,12 @@ Pre-built **Windows x64** desktop packages bundle the standalone UI, audit engin
 
 | Package | Format | Size | Direct Download (`releases` branch) |
 |---|---|---:|---|
-| **Windows Installer (Recommended)** | NSIS `.exe` | 28.68 MiB | [Download `OhmWatch-Setup.exe`](https://github.com/Austin176/ohmwatch/raw/releases/v1.0.0/windows-x64/OhmWatch-Setup.exe) |
-| **Windows MSI Installer** | `.msi` | 41.70 MiB | [Download `OhmWatch_1.0.0_x64_en-US.msi`](https://github.com/Austin176/ohmwatch/raw/releases/v1.0.0/windows-x64/OhmWatch_1.0.0_x64_en-US.msi) |
+| **Windows MSI Installer (Recommended)** | `.msi` | 41.70 MiB | [Download `OhmWatch_1.0.0_x64_en-US.msi`](https://github.com/Austin176/ohmwatch/raw/releases/v1.0.0/windows-x64/OhmWatch_1.0.0_x64_en-US.msi) |
 | **Portable Archive** | `.zip` | 41.59 MiB | [Download `OhmWatch-Portable.zip`](https://github.com/Austin176/ohmwatch/raw/releases/v1.0.0/windows-x64/OhmWatch-Portable.zip) |
+| **Legacy NSIS Installer** | NSIS `.exe` | 28.68 MiB | [Download `OhmWatch-Setup.exe`](https://github.com/Austin176/ohmwatch/raw/releases/v1.0.0/windows-x64/OhmWatch-Setup.exe) |
 
 - Checksums & Release Notes: [`SHA256SUMS.txt`](https://github.com/Austin176/ohmwatch/blob/releases/v1.0.0/windows-x64/SHA256SUMS.txt) · [`RELEASE_NOTES.md`](https://github.com/Austin176/ohmwatch/blob/releases/v1.0.0/RELEASE_NOTES.md) · [Browse `releases/v1.0.0`](https://github.com/Austin176/ohmwatch/tree/releases/v1.0.0)
-- **Notes**: Installers are unsigned local builds (Windows SmartScreen may prompt on first launch). Live `.eprj3`/`.epro2` project scans require local EasyEDA Pro (`lceda-pro` V4.1.70+); standalone Gerber ZIP scans run with zero EDA dependency.
+- **Notes**: Windows MSI + Portable are recommended (default builds drop unsigned NSIS stubs to reduce AV heuristic alerts; see [Windows Code Signing & AV Guide](docs/WINDOWS_CODE_SIGNING_AND_AV.md)). Built-in tutorial sample (`STM32F103 MiniDev Rev1 -> Rev2`) includes SCH + PCB + real Gerber ZIPs for walking the full flow. Live `.eprj3`/`.epro2` project scans require local EasyEDA Pro (`lceda-pro` V4.1.70+); standalone Gerber ZIP scans run with zero EDA dependency.
 
 ---
 

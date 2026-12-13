@@ -126,14 +126,35 @@ describe('Stage 08: Real Workbench Server & Three-Stage UI Workflow', () => {
     const exResp = await fetch(`${BASE_URL}/api/examples`);
     assert.equal(exResp.status, 200);
     const data = (await exResp.json()) as {
-      examples: Array<{ label: string; path: string }>;
+      examples: Array<{
+        label: string;
+        path: string;
+        group?: string;
+        role?: string;
+        pairedFixedPath?: string;
+        gerberPath?: string;
+        recommended?: boolean;
+      }>;
       fabProfiles: Array<{ id: string; version: string }>;
     };
     assert.ok(Array.isArray(data.examples) && data.examples.length > 0, 'should return real demo examples');
+    const tutorialRev1 = data.examples.find((ex) => ex.role === 'tutorial-buggy');
+    const tutorialRev2 = data.examples.find((ex) => ex.role === 'tutorial-fixed');
+    assert.ok(tutorialRev1 && tutorialRev1.recommended, 'should return recommended tutorial Rev1 sample');
+    assert.ok(tutorialRev2, 'should return paired tutorial Rev2 reference board');
+    assert.ok(tutorialRev1.pairedFixedPath, 'tutorial Rev1 should link to Rev2');
+    assert.ok(tutorialRev1.gerberPath, 'tutorial Rev1 should attach a real Gerber ZIP');
+    assert.ok(
+      data.examples.some((ex) => ex.label === 'examples/case2-mcu-board'),
+      'should preserve benchmark examples/case2-mcu-board',
+    );
     assert.ok(
       Array.isArray(data.fabProfiles) && data.fabProfiles.some((fp) => fp.id === 'jlcpcb-fr4'),
       'should return built-in fabProfiles including jlcpcb-fr4',
     );
+
+    const bundleResp = await fetch(`${BASE_URL}/api/project-bundle?path=${encodeURIComponent(tutorialRev1.path)}`);
+    assert.equal(bundleResp.status, 200, 'should allow vector viewer to load tutorial showcase Rev1');
   });
 
   it('runs standalone Gerber-only review without requiring EasyEDA schematic/PCB', async () => {

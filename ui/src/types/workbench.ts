@@ -23,6 +23,14 @@ export interface ExampleItem {
   label: string;
   path: string;
   group: string;
+  title?: string;
+  description?: string;
+  role?: 'tutorial-buggy' | 'tutorial-fixed' | 'benchmark';
+  pairId?: string;
+  pairedFixedPath?: string;
+  pairedBuggyPath?: string;
+  gerberPath?: string;
+  recommended?: boolean;
 }
 
 export interface PresetItem {

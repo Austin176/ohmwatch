@@ -1,4 +1,5 @@
 import { AlertTriangle, ArrowRight, CheckCircle2, Cpu, FileCode2, GitBranch, Layers, Play, ShieldCheck } from 'lucide-react';
+import { useI18n } from '../../lib/i18n.tsx';
 import type { NavTab, ScanRecord } from '../../types/workbench.ts';
 import { ConclusionBadge, StageStatePill } from './StatusBadge.tsx';
 
@@ -11,6 +12,7 @@ interface Props {
 }
 
 export function FullFlowAuditView({ scan, scanning, projectPath, onNavigate, onStartFullScan }: Props) {
+  const { locale, t } = useI18n();
   const sch = scan?.stageSummaries?.SCH;
   const pcb = scan?.stageSummaries?.PCB;
   const gbr = scan?.stageSummaries?.GBR;
@@ -90,17 +92,18 @@ export function FullFlowAuditView({ scan, scanning, projectPath, onNavigate, onS
   ];
 
   return (
+    <div className="h-full overflow-y-auto bg-[var(--bg-main)]">
     <div className="mx-auto max-w-[1160px] space-y-5 p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="flex items-center gap-2">
             <GitBranch className="h-4 w-4 text-[var(--accent)]" />
-            <h1 className="text-[18px] font-semibold text-[var(--text-primary)]">Full Flow Audit 全流程工程链路</h1>
+            <h1 className="text-[18px] font-semibold text-[var(--text-primary)]">{t('全流程工程链路审查', 'Full-Flow Engineering Audit')}</h1>
           </div>
           <p className="mt-1 font-mono text-[11px] text-[var(--text-secondary)]">
             {scan
-              ? `工程: ${projectPath} · Hash: ${scan.sourceHash.slice(0, 14)} · 解析器 ${scan.provenance?.parserVersion ?? '1.0.0'}`
-              : '未加载工程。请先在 Dashboard 或 Projects 中导入工程或 Gerber 文件。'}
+              ? `${t('工程', 'Project')}: ${projectPath} · Hash: ${scan.sourceHash.slice(0, 14)} · ${t('解析器', 'Parser')} ${scan.provenance?.parserVersion ?? '1.0.0'}`
+              : t('未加载工程。请先打开工程或导入 Gerber 文件。', 'No project loaded. Open a project or import Gerber files first.')}
           </p>
         </div>
         <button
@@ -139,7 +142,7 @@ export function FullFlowAuditView({ scan, scanning, projectPath, onNavigate, onS
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <span className="text-[13px] font-semibold text-[var(--text-primary)]">{step.title}</span>
-                  <StageStatePill runState={step.summary?.runState} conclusion={step.summary?.conclusion} isRunning={scanning} />
+                  <StageStatePill runState={step.summary?.runState} conclusion={step.summary?.conclusion} isRunning={scanning} locale={locale} compact />
                 </div>
                 <div className="mt-0.5 truncate text-[12px] text-[var(--text-secondary)]">{step.meta}</div>
                 {step.summary?.staleReason && (
@@ -175,6 +178,7 @@ export function FullFlowAuditView({ scan, scanning, projectPath, onNavigate, onS
           )}
         </div>
       )}
+    </div>
     </div>
   );
 }

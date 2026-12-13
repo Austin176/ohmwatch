@@ -78,14 +78,14 @@ export function CommandPalette({
 
   const commands = useMemo<CommandItem[]>(() => {
     const base: CommandItem[] = [
-      { id: 'nav-dashboard', group: '工作区导航', label: 'Dashboard 概览', shortcut: 'G D', icon: <LayoutDashboard className="h-4 w-4" />, onSelect: () => onNavigate('dashboard') },
-      { id: 'nav-projects', group: '工作区导航', label: 'Projects 工程列表', shortcut: 'G P', icon: <FolderOpen className="h-4 w-4" />, onSelect: () => onNavigate('projects') },
-      { id: 'nav-sch', group: '三阶段审查', label: '01 Schematic Audit 原理图工作台', shortcut: '1', icon: <Cpu className="h-4 w-4" />, onSelect: () => onNavigate('schematic') },
-      { id: 'nav-pcb', group: '三阶段审查', label: '02 PCB Audit 布局与物理审查', shortcut: '2', icon: <Layers className="h-4 w-4" />, onSelect: () => onNavigate('pcb') },
-      { id: 'nav-gbr', group: '三阶段审查', label: '03 Gerber Audit 制造文件查看器', shortcut: '3', icon: <FileCode2 className="h-4 w-4" />, onSelect: () => onNavigate('gerber') },
-      { id: 'nav-fullflow', group: '三阶段审查', label: 'Full Flow Audit 全流程链路审查', shortcut: '4', icon: <GitBranch className="h-4 w-4" />, onSelect: () => onNavigate('fullflow') },
-      { id: 'nav-findings', group: '三阶段审查', label: '问题清单与证据列表', shortcut: '5', icon: <Activity className="h-4 w-4" />, onSelect: () => onNavigate('findings') },
-      { id: 'nav-history', group: '工作区导航', label: 'History 历史审查与版本比较', icon: <History className="h-4 w-4" />, onSelect: () => onNavigate('history') },
+      { id: 'nav-dashboard', group: '工作区导航', label: '工程总览', shortcut: 'G D', icon: <LayoutDashboard className="h-4 w-4" />, onSelect: () => onNavigate('dashboard') },
+      { id: 'nav-projects', group: '工作区导航', label: '工程库与最近打开', shortcut: 'G P', icon: <FolderOpen className="h-4 w-4" />, onSelect: () => onNavigate('projects') },
+      { id: 'nav-sch', group: '审查工作台', label: '原理图工作台', shortcut: '1', icon: <Cpu className="h-4 w-4" />, onSelect: () => onNavigate('schematic') },
+      { id: 'nav-pcb', group: '审查工作台', label: 'PCB 物理审查', shortcut: '2', icon: <Layers className="h-4 w-4" />, onSelect: () => onNavigate('pcb') },
+      { id: 'nav-gbr', group: '审查工作台', label: 'Gerber 制造查看器', shortcut: '3', icon: <FileCode2 className="h-4 w-4" />, onSelect: () => onNavigate('gerber') },
+      { id: 'nav-fullflow', group: '审查工作台', label: '全流程链路审查', shortcut: '4', icon: <GitBranch className="h-4 w-4" />, onSelect: () => onNavigate('fullflow') },
+      { id: 'nav-findings', group: '审查工作台', label: '全部问题报告', shortcut: '5', icon: <Activity className="h-4 w-4" />, onSelect: () => onNavigate('findings') },
+      { id: 'nav-history', group: '工作区导航', label: '历史修复记录', icon: <History className="h-4 w-4" />, onSelect: () => onNavigate('history') },
       { id: 'nav-policy', group: '工作区导航', label: '板级策略与规则配置', icon: <SlidersHorizontal className="h-4 w-4" />, onSelect: () => onNavigate('policy') },
       scanning
         ? { id: 'act-stop', group: '快捷操作', label: '停止当前审查', shortcut: 'Esc', icon: <Square className="h-4 w-4 text-[var(--danger)]" />, onSelect: onStopScan }

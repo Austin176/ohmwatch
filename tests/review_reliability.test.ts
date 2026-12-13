@@ -85,7 +85,7 @@ test('local asset reads require exact registration and real containment', () => 
 });
 test('external URL opening uses structured arguments, not a shell', () => {
   const command = githubOpenCommand('https://github.com/Austin176/ohmwatch/issues/new?title=a&body=b', 'win32');
-  assert.deepEqual(command, {executable:'rundll32.exe',args:['url.dll,FileProtocolHandler','https://github.com/Austin176/ohmwatch/issues/new?title=a&body=b']});
+  assert.deepEqual(command, {executable:'explorer.exe',args:['https://github.com/Austin176/ohmwatch/issues/new?title=a&body=b']});
   for (const raw of ['http://github.com/a','https://github.com.evil.test','https://user@github.com/a','https://github.com:444/a','file:///tmp/a']) assert.equal(githubOpenCommand(raw), null);
 });
 

@@ -55,12 +55,12 @@
 
 | 安装包类型 | 格式 | 大小 | 直链下载（`releases` 分支） |
 |---|---|---:|---|
-| **Windows 安装程序（推荐）** | NSIS `.exe` | 28.68 MiB | [下载 `OhmWatch-Setup.exe`](https://github.com/Austin176/ohmwatch/raw/releases/v1.0.0/windows-x64/OhmWatch-Setup.exe) |
-| **Windows MSI 安装包** | `.msi` | 41.70 MiB | [下载 `OhmWatch_1.0.0_x64_en-US.msi`](https://github.com/Austin176/ohmwatch/raw/releases/v1.0.0/windows-x64/OhmWatch_1.0.0_x64_en-US.msi) |
+| **Windows MSI 安装包（推荐）** | `.msi` | 41.70 MiB | [下载 `OhmWatch_1.0.0_x64_en-US.msi`](https://github.com/Austin176/ohmwatch/raw/releases/v1.0.0/windows-x64/OhmWatch_1.0.0_x64_en-US.msi) |
 | **绿色免安装便携版** | `.zip` | 41.59 MiB | [下载 `OhmWatch-Portable.zip`](https://github.com/Austin176/ohmwatch/raw/releases/v1.0.0/windows-x64/OhmWatch-Portable.zip) |
+| **旧版 NSIS 安装程序** | NSIS `.exe` | 28.68 MiB | [下载 `OhmWatch-Setup.exe`](https://github.com/Austin176/ohmwatch/raw/releases/v1.0.0/windows-x64/OhmWatch-Setup.exe) |
 
 - 校验和与发布说明：[`SHA256SUMS.txt`](https://github.com/Austin176/ohmwatch/blob/releases/v1.0.0/windows-x64/SHA256SUMS.txt) · [`RELEASE_NOTES.md`](https://github.com/Austin176/ohmwatch/blob/releases/v1.0.0/RELEASE_NOTES.md) · [浏览 `releases/v1.0.0`](https://github.com/Austin176/ohmwatch/tree/releases/v1.0.0)
-- **说明**：当前为本地未签名发行构建，首次启动时 Windows SmartScreen 可能提示确认。实时采集 `.eprj3`/`.epro2` 工程需本机安装嘉立创 EDA 专业版（`lceda-pro` V4.1.70+）；纯 Gerber ZIP 审查无需安装 EDA。
+- **说明**：推荐优先下载 **MSI 安装包**或绿色便携版（默认构建已移除易误报的未签名 NSIS 引导器，并接入 SignPath / Azure / PFX 自动签名流程，详见 [Windows 代码签名与杀毒误报治理指南](docs/WINDOWS_CODE_SIGNING_AND_AV.md)）。内置教学样板（`STM32F103 MiniDev Rev1 → Rev2`）已包含 SCH + PCB + 真实 Gerber 包，可直接走通全流程。实时采集 `.eprj3`/`.epro2` 工程需本机安装嘉立创 EDA 专业版（`lceda-pro` V4.1.70+）；纯 Gerber ZIP 审查无需安装 EDA。
 
 ---
 

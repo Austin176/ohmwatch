@@ -13,7 +13,7 @@ export function ConclusionBadge({ conclusion }: { conclusion?: UnifiedConclusion
   const label = norm === 'NOT_APPLICABLE' ? 'N/A' : norm;
   return (
     <span
-      className={`inline-flex items-center rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-semibold tracking-wide ${
+      className={`inline-flex shrink-0 items-center rounded border px-1.5 py-[1px] font-mono text-[10px] font-semibold leading-tight tracking-wide ${
         styles[norm] ?? styles.UNKNOWN
       }`}
     >
@@ -26,29 +26,38 @@ export function deriveStageDisplayStatus(
   runState?: StageRunState,
   conclusion?: UnifiedConclusion,
   isRunning?: boolean,
+  locale: 'zh' | 'en' = 'zh',
+  compact = false,
 ): { label: string; tone: 'ok' | 'danger' | 'warn' | 'unknown' | 'accent' } {
-  if (isRunning || runState === 'RUNNING') return { label: 'Running', tone: 'accent' };
-  if (!runState || runState === 'NOT_RUN' || runState === 'UNSUPPORTED') {
-    return { label: 'Not Imported', tone: 'unknown' };
+  const en = locale === 'en';
+  if (isRunning || runState === 'RUNNING') {
+    return { label: en ? 'Running' : '审查中', tone: 'accent' };
   }
-  if (runState === 'STALE') return { label: 'Stale', tone: 'warn' };
-  if (runState === 'CANCELLED') return { label: 'Incomplete', tone: 'warn' };
-  if (conclusion === 'FAIL') return { label: 'Failed', tone: 'danger' };
-  if (conclusion === 'RISK') return { label: 'Risk', tone: 'warn' };
-  if (conclusion === 'PASS') return { label: 'Passed', tone: 'ok' };
-  return { label: 'Incomplete', tone: 'unknown' };
+  if (!runState || runState === 'NOT_RUN' || runState === 'UNSUPPORTED') {
+    return { label: compact ? (en ? 'None' : '未导入') : (en ? 'Not Imported' : '未导入'), tone: 'unknown' };
+  }
+  if (runState === 'STALE') return { label: en ? 'Stale' : '已失效', tone: 'warn' };
+  if (runState === 'CANCELLED') return { label: en ? 'Incomplete' : '未完成', tone: 'warn' };
+  if (conclusion === 'FAIL') return { label: 'FAIL', tone: 'danger' };
+  if (conclusion === 'RISK') return { label: 'RISK', tone: 'warn' };
+  if (conclusion === 'PASS') return { label: 'PASS', tone: 'ok' };
+  return { label: 'UNKNOWN', tone: 'unknown' };
 }
 
 export function StageStatePill({
   runState,
   conclusion,
   isRunning,
+  locale = 'zh',
+  compact = false,
 }: {
   runState?: StageRunState;
   conclusion?: UnifiedConclusion;
   isRunning?: boolean;
+  locale?: 'zh' | 'en';
+  compact?: boolean;
 }) {
-  const { label, tone } = deriveStageDisplayStatus(runState, conclusion, isRunning);
+  const { label, tone } = deriveStageDisplayStatus(runState, conclusion, isRunning, locale, compact);
   const cls: Record<string, string> = {
     ok: 'border-[var(--ok-border)] bg-[var(--ok-soft)] text-[var(--ok)]',
     danger: 'border-[var(--danger-border)] bg-[var(--danger-soft)] text-[var(--danger)]',
@@ -57,7 +66,11 @@ export function StageStatePill({
     accent: 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]',
   };
   return (
-    <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${cls[tone]}`}>
+    <span
+      className={`inline-flex shrink-0 items-center gap-1 rounded border font-mono font-semibold ${
+        compact ? 'px-1 py-[1px] text-[9px] leading-tight' : 'px-1.5 py-0.5 text-[10px]'
+      } ${cls[tone]}`}
+    >
       <span
         className={`h-1.5 w-1.5 rounded-full ${
           tone === 'accent' ? 'animate-pulse bg-[var(--accent)]' : 'bg-current'

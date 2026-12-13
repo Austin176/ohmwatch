@@ -28,7 +28,12 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["msi"],
+    "publisher": "OhmWatch Contributors",
+    "copyright": "Copyright (c) 2025-2026 OhmWatch Contributors (AGPL-3.0-only)",
+    "category": "DeveloperTool",
+    "shortDescription": "Evidence-grounded hardware design review workbench for EasyEDA Pro",
+    "longDescription": "OhmWatch is an offline-first electrical safety, cross-datasheet, PCB physical, and Gerber/CAM review workbench for EasyEDA Pro projects.",
     "resources": [
       "resources/**/*"
     ],
@@ -38,6 +43,13 @@
       "icons/128x128@2x.png",
       "icons/icon.ico",
       "icons/icon.png"
-    ]
+    ],
+    "windows": {
+      "digestAlgorithm": "sha256",
+      "timestampUrl": "http://timestamp.digicert.com",
+      "wix": {
+        "language": "en-US"
+      }
+    }
   }
 }

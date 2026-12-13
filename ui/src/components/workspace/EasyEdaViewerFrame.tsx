@@ -1,6 +1,30 @@
-import { useEffect, useRef, useState } from 'react';
-import { AlertCircle, Loader2, Maximize2 } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertCircle, Loader2 } from 'lucide-react';
 import { apiUrl } from '../../lib/api.ts';
+
+export interface ViewerDocumentItem {
+  nodeId: string;
+  title: string;
+  docType: string;
+}
+
+export interface ViewerLayerItem {
+  id: string;
+  name: string;
+  count: number;
+  visible: boolean;
+  group: string;
+}
+
+export interface ViewerMarkerItem {
+  designator: string;
+  severity: 'fail' | 'risk' | 'unknown';
+  count: number;
+  title: string;
+  ruleId: string;
+}
+
+export type SchematicPaperTone = 'paper' | 'soft' | 'invert';
 
 interface BundleResponse {
   projectId: string;
@@ -14,11 +38,33 @@ interface Props {
   locale?: 'zh' | 'en';
   highlightDesignators: string[];
   locateNonce?: number;
+  markers?: ViewerMarkerItem[];
+  showMarkers?: boolean;
+  activeMarkerDesignator?: string | null;
+  paperTone?: SchematicPaperTone;
+  activeDocNodeId?: string | null;
+  zoomCommand?: { kind: 'in' | 'out' | 'fit'; nonce: number } | null;
+  layerToggleCmd?: { id: string; visible: boolean; nonce: number } | null;
+  onDocumentsChange?: (docs: ViewerDocumentItem[], activeNodeId: string | null) => void;
+  onLayersChange?: (layers: ViewerLayerItem[]) => void;
+  onViewChange?: (info: { zoomPct: number; docNodeId: string | null; docKind: string | null }) => void;
+  onCanvasSelectDesignator?: (designator: string | null, label?: string) => void;
+  onMarkerClick?: (designator: string) => void;
   onFallbackToCanvas?: () => void;
 }
 
-// Lightweight in-memory cache so switching between Schematic and PCB tabs doesn't re-fetch project bytes
 const bundleCache = new Map<string, BundleResponse>();
+
+function isDocForStage(doc: ViewerDocumentItem, stage: 'schematic' | 'pcb'): boolean {
+  const dt = String(doc.docType || '').toUpperCase();
+  if (stage === 'pcb') return dt === 'PCB' || dt === 'PANEL';
+  return (
+    dt === 'SCH_PAGE' ||
+    dt === 'SCH' ||
+    dt === 'SIMULATION_SCH' ||
+    (!dt && /^(p\d+|sch|schematic)/i.test(String(doc.title || '').trim()))
+  );
+}
 
 export function EasyEdaViewerFrame({
   projectPath,
@@ -27,15 +73,57 @@ export function EasyEdaViewerFrame({
   locale = 'zh',
   highlightDesignators,
   locateNonce = 0,
+  markers = [],
+  showMarkers = true,
+  activeMarkerDesignator = null,
+  paperTone = 'paper',
+  activeDocNodeId = null,
+  zoomCommand = null,
+  layerToggleCmd = null,
+  onDocumentsChange,
+  onLayersChange,
+  onViewChange,
+  onCanvasSelectDesignator,
+  onMarkerClick,
   onFallbackToCanvas,
 }: Props) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [viewerReady, setViewerReady] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [docCount, setDocCount] = useState<number | null>(null);
-  const loadedKeyRef = useRef<string>('');
+  const [stageEmpty, setStageEmpty] = useState(false);
+
+  const loadedProjectRef = useRef<string>('');
+  const allDocsRef = useRef<ViewerDocumentItem[]>([]);
+  const currentDocIdRef = useRef<string | null>(null);
+  const stageModeRef = useRef<'schematic' | 'pcb'>(stageMode);
   const loadTimerRef = useRef<number | null>(null);
+  const layerRetryTimerRef = useRef<number | null>(null);
+  const docRetryTimersRef = useRef<number[]>([]);
+
+  // Keep latest callbacks in refs to avoid re-subscribing message listeners
+  const cbRef = useRef({
+    onDocumentsChange,
+    onLayersChange,
+    onViewChange,
+    onCanvasSelectDesignator,
+    onMarkerClick,
+  });
+  cbRef.current = {
+    onDocumentsChange,
+    onLayersChange,
+    onViewChange,
+    onCanvasSelectDesignator,
+    onMarkerClick,
+  };
+  stageModeRef.current = stageMode;
+
+  const postCmd = useCallback((cmd: string, payload: Record<string, unknown> = {}) => {
+    iframeRef.current?.contentWindow?.postMessage(
+      { source: 'easyeda-viewer', cmd, ...payload },
+      '*',
+    );
+  }, []);
 
   const clearLoadTimer = () => {
     if (loadTimerRef.current !== null) {
@@ -44,15 +132,78 @@ export function EasyEdaViewerFrame({
     }
   };
 
+  const clearDocRetries = useCallback(() => {
+    for (const id of docRetryTimersRef.current) window.clearTimeout(id);
+    docRetryTimersRef.current = [];
+  }, []);
+
+  const scheduleDocQuery = useCallback(() => {
+    clearDocRetries();
+    postCmd('documents');
+    for (const delay of [260, 650, 1200, 2200]) {
+      const id = window.setTimeout(() => {
+        if (allDocsRef.current.length === 0) postCmd('documents');
+      }, delay);
+      docRetryTimersRef.current.push(id);
+    }
+  }, [clearDocRetries, postCmd]);
+
+  const scheduleLayerQuery = useCallback(() => {
+    if (layerRetryTimerRef.current !== null) {
+      window.clearTimeout(layerRetryTimerRef.current);
+    }
+    postCmd('layers');
+    layerRetryTimerRef.current = window.setTimeout(() => {
+      postCmd('layers');
+      layerRetryTimerRef.current = null;
+    }, 240);
+  }, [postCmd]);
+
+  const syncStageDocs = useCallback(
+    (docs: ViewerDocumentItem[], stage: 'schematic' | 'pcb') => {
+      const stageDocs = docs.filter((d) => isDocForStage(d, stage));
+      if (stageDocs.length === 0) {
+        setStageEmpty(true);
+        cbRef.current.onDocumentsChange?.([], null);
+        if (stage === 'pcb') cbRef.current.onLayersChange?.([]);
+        return;
+      }
+      setStageEmpty(false);
+      const current = stageDocs.find((d) => d.nodeId === currentDocIdRef.current);
+      const target = current ?? stageDocs[0];
+      cbRef.current.onDocumentsChange?.(stageDocs, target.nodeId);
+      if (!current) {
+        currentDocIdRef.current = target.nodeId;
+        postCmd('open', { nodeId: target.nodeId });
+      }
+      if (stage === 'pcb') {
+        scheduleLayerQuery();
+      }
+    },
+    [postCmd, scheduleLayerQuery],
+  );
+
   const initialSrcRef = useRef(
-    apiUrl(`/viewer/easyeda-viewer.html?theme=${theme}&lang=${locale}&logo=0&open=0`),
+    apiUrl(`/viewer/easyeda-viewer.html?chrome=canvas&theme=${theme}&lang=${locale}&logo=0&open=0`),
   );
 
   // Listen for viewer postMessage events
   useEffect(() => {
     const onMessage = (ev: MessageEvent) => {
       if (ev.source !== iframeRef.current?.contentWindow) return;
-      const data = ev.data as { source?: string; event?: string; type?: string; count?: number; message?: string } | null;
+      const data = ev.data as {
+        source?: string;
+        event?: string;
+        type?: string;
+        message?: string;
+        documents?: ViewerDocumentItem[];
+        layers?: ViewerLayerItem[];
+        zoomPct?: number;
+        docNodeId?: string | null;
+        docKind?: string | null;
+        designator?: string | null;
+        label?: string;
+      } | null;
       if (!data || data.source !== 'easyeda-viewer') return;
       const kind = data.event ?? data.type;
       if (kind === 'ready') {
@@ -61,53 +212,80 @@ export function EasyEdaViewerFrame({
         clearLoadTimer();
         setLoading(false);
         setErrorMsg(null);
-        setDocCount(typeof data.count === 'number' ? data.count : 1);
+        setStageEmpty(false);
+        scheduleDocQuery();
+      } else if (kind === 'documents-result') {
+        const docs = Array.isArray(data.documents) ? data.documents : [];
+        if (docs.length > 0) {
+          clearDocRetries();
+          allDocsRef.current = docs;
+          syncStageDocs(docs, stageModeRef.current);
+        }
+      } else if (kind === 'open-result') {
+        if (data.docNodeId) currentDocIdRef.current = data.docNodeId;
+        if (stageModeRef.current === 'pcb') {
+          window.setTimeout(() => postCmd('layers'), 180);
+        }
+      } else if (kind === 'layers-result' || kind === 'set-layer-result') {
+        cbRef.current.onLayersChange?.(Array.isArray(data.layers) ? data.layers : []);
+      } else if (kind === 'view-change') {
+        if (data.docNodeId) currentDocIdRef.current = data.docNodeId;
+        cbRef.current.onViewChange?.({
+          zoomPct: typeof data.zoomPct === 'number' ? data.zoomPct : 100,
+          docNodeId: data.docNodeId ?? null,
+          docKind: data.docKind ?? null,
+        });
+      } else if (kind === 'canvas-select') {
+        cbRef.current.onCanvasSelectDesignator?.(data.designator ?? null, data.label);
+      } else if (kind === 'marker-click') {
+        if (typeof data.designator === 'string' && data.designator) {
+          cbRef.current.onMarkerClick?.(data.designator);
+        }
       } else if (kind === 'error') {
         clearLoadTimer();
         setLoading(false);
-        setErrorMsg(data.message || '官方预览器加载失败');
+        setErrorMsg(data.message || (locale === 'en' ? 'Viewer failed to load' : '矢量预览器加载失败'));
       }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, []);
+  }, [locale, postCmd, syncStageDocs, scheduleDocQuery, clearDocRetries]);
 
   // Sync theme live
   useEffect(() => {
     if (!viewerReady) return;
-    iframeRef.current?.contentWindow?.postMessage(
-      { source: 'easyeda-viewer', cmd: 'theme', theme },
-      '*',
-    );
-  }, [theme, viewerReady]);
+    postCmd('theme', { theme });
+  }, [theme, viewerReady, postCmd]);
 
   // Sync language live
   useEffect(() => {
     if (!viewerReady) return;
-    iframeRef.current?.contentWindow?.postMessage(
-      { source: 'easyeda-viewer', cmd: 'lang', lang: locale },
-      '*',
-    );
-  }, [locale, viewerReady]);
+    postCmd('lang', { lang: locale });
+  }, [locale, viewerReady, postCmd]);
 
-  // Load project bundle into viewer when projectPath or stageMode changes
+  // Load project bundle ONCE per projectPath (keep-alive across SCH <-> PCB switches)
   useEffect(() => {
     if (!viewerReady || !projectPath.trim()) return;
-    const loadKey = `${projectPath}::${stageMode}`;
-    if (loadedKeyRef.current === loadKey) return;
+    if (loadedProjectRef.current === projectPath) return;
 
     let cancelled = false;
     setLoading(true);
     setErrorMsg(null);
-    setDocCount(null);
+    setStageEmpty(false);
+    allDocsRef.current = [];
+    currentDocIdRef.current = null;
 
     clearLoadTimer();
     loadTimerRef.current = window.setTimeout(() => {
       if (!cancelled) {
         setLoading(false);
-        setErrorMsg('官方预览器响应超时，可点击右侧切换至本地拓扑画布查看');
+        setErrorMsg(
+          locale === 'en'
+            ? 'Viewer timed out. You can switch to the fallback topology view.'
+            : '预览器响应超时，可临时切换至备用拓扑画布查看',
+        );
       }
-    }, 8000);
+    }, 10000);
 
     void (async () => {
       try {
@@ -127,27 +305,19 @@ export function EasyEdaViewerFrame({
         }
         if (cancelled) return;
         if (!bundle.files || bundle.files.length === 0) {
+          clearLoadTimer();
           setLoading(false);
-          setDocCount(0);
+          setStageEmpty(true);
           return;
         }
-        loadedKeyRef.current = loadKey;
-        const docTypes =
-          stageMode === 'pcb'
-            ? ['PCB']
-            : ['SCH_PAGE', 'SCH', 'SIMULATION_SCH'];
-
-        iframeRef.current?.contentWindow?.postMessage(
-          {
-            source: 'easyeda-viewer',
-            cmd: 'load',
-            files: bundle.files,
-            docTypes,
-          },
-          '*',
-        );
+        loadedProjectRef.current = projectPath;
+        postCmd('load', {
+          files: bundle.files,
+          docTypes: ['SCH_PAGE', 'SCH', 'SIMULATION_SCH', 'PCB'],
+        });
       } catch (err) {
         if (!cancelled) {
+          clearLoadTimer();
           setLoading(false);
           setErrorMsg(err instanceof Error ? err.message : String(err));
         }
@@ -158,20 +328,73 @@ export function EasyEdaViewerFrame({
       cancelled = true;
       clearLoadTimer();
     };
-  }, [projectPath, stageMode, viewerReady]);
+  }, [projectPath, viewerReady, locale, postCmd]);
 
-  // Highlight selected finding / located component designators inside viewer
+  // Instant zero-reload switch between SCH and PCB once project bundle is loaded
   useEffect(() => {
-    if (!viewerReady || loading) return;
-    iframeRef.current?.contentWindow?.postMessage(
-      {
-        source: 'easyeda-viewer',
-        cmd: 'select',
-        designators: highlightDesignators,
-      },
-      '*',
-    );
-  }, [highlightDesignators, locateNonce, viewerReady, loading]);
+    if (!viewerReady || loading || loadedProjectRef.current !== projectPath) return;
+    if (allDocsRef.current.length === 0) return;
+    syncStageDocs(allDocsRef.current, stageMode);
+  }, [stageMode, viewerReady, loading, projectPath, syncStageDocs]);
+
+  // Open specific sheet tab when requested by parent
+  useEffect(() => {
+    if (!viewerReady || loading || !activeDocNodeId) return;
+    if (activeDocNodeId === currentDocIdRef.current) return;
+    currentDocIdRef.current = activeDocNodeId;
+    postCmd('open', { nodeId: activeDocNodeId });
+  }, [activeDocNodeId, viewerReady, loading, postCmd]);
+
+  // Smart Zoom-to-Focus selected finding / designator
+  useEffect(() => {
+    if (!viewerReady || loading || stageEmpty) return;
+    if (highlightDesignators.length > 0) {
+      postCmd('focus', { designators: highlightDesignators });
+    } else {
+      postCmd('select', { designators: [] });
+    }
+  }, [highlightDesignators, locateNonce, viewerReady, loading, stageEmpty, postCmd]);
+
+  // Push fault markers overlay to viewer bridge
+  useEffect(() => {
+    if (!viewerReady || loading || stageEmpty) return;
+    postCmd('markers', {
+      markers,
+      visible: showMarkers,
+      activeDesignator: activeMarkerDesignator ?? '',
+    });
+  }, [markers, showMarkers, activeMarkerDesignator, stageMode, viewerReady, loading, stageEmpty, postCmd]);
+
+  // External Zoom / Fit commands from 28px bottom CAD status bar
+  useEffect(() => {
+    if (!viewerReady || !zoomCommand) return;
+    if (zoomCommand.kind === 'in') postCmd('zoomIn');
+    else if (zoomCommand.kind === 'out') postCmd('zoomOut');
+    else postCmd('fit');
+  }, [zoomCommand, viewerReady, postCmd]);
+
+  // External PCB layer visibility toggles
+  useEffect(() => {
+    if (!viewerReady || !layerToggleCmd) return;
+    postCmd('setLayer', { id: layerToggleCmd.id, visible: layerToggleCmd.visible });
+  }, [layerToggleCmd, viewerReady, postCmd]);
+
+  useEffect(() => {
+    return () => {
+      clearLoadTimer();
+      clearDocRetries();
+      if (layerRetryTimerRef.current !== null) window.clearTimeout(layerRetryTimerRef.current);
+    };
+  }, [clearDocRetries]);
+
+  const iframeFilter =
+    stageMode === 'schematic' && theme === 'dark'
+      ? paperTone === 'soft'
+        ? 'brightness(0.88) contrast(0.95) sepia(0.06)'
+        : paperTone === 'invert'
+          ? 'invert(0.91) hue-rotate(180deg) brightness(0.96) contrast(0.96)'
+          : undefined
+      : undefined;
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-[var(--canvas-bg)]">
@@ -180,57 +403,42 @@ export function EasyEdaViewerFrame({
         src={initialSrcRef.current}
         title={stageMode === 'pcb' ? 'EasyEDA Pro PCB Viewer' : 'EasyEDA Pro Schematic Viewer'}
         onLoad={() => {
-          // Fallback in case ready postMessage fired before listener attached
           setTimeout(() => setViewerReady(true), 120);
         }}
+        style={iframeFilter ? { filter: iframeFilter, transition: 'filter 180ms ease' } : { transition: 'filter 180ms ease' }}
         className="h-full w-full border-0"
       />
 
-      {/* Quick Fit button floating bottom-left */}
-      {viewerReady && !loading && !errorMsg && (
-        <button
-          type="button"
-          onClick={() =>
-            iframeRef.current?.contentWindow?.postMessage({ source: 'easyeda-viewer', cmd: 'fit' }, '*')
-          }
-          title="适应窗口"
-          className="liquid-glass-pill absolute bottom-3 left-3 z-20 inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)]"
-        >
-          <Maximize2 className="h-3.5 w-3.5 text-[var(--accent)]" />
-          <span>适应窗口</span>
-        </button>
-      )}
-
-      {/* Loading overlay */}
       {loading && (
-        <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-[var(--bg-main)]/55 backdrop-blur-xs">
-          <div className="liquid-glass-floating flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-medium text-[var(--text-primary)]">
-            <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
-            <span>正在加载官方离线预览器...</span>
+        <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-[var(--bg-main)]/65">
+          <div className="flex items-center gap-2 rounded-md border border-[var(--border-strong)] bg-[var(--bg-panel)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] shadow-md">
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
+            <span>{locale === 'en' ? 'Loading vector canvas...' : '正在加载工程矢量画布...'}</span>
           </div>
         </div>
       )}
 
-      {/* Empty PCB / Error fallback banner */}
-      {!loading && (errorMsg || docCount === 0) && (
-        <div className="absolute inset-x-4 bottom-4 z-20 flex items-center justify-between gap-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-panel)]/95 px-4 py-2.5 text-xs shadow-lg">
-          <div className="flex items-center gap-2 text-[var(--text-secondary)]">
-            <AlertCircle className="h-4 w-4 shrink-0 text-[var(--warn)]" />
-            <span>
-              {errorMsg
-                ? `官方预览器提示：${errorMsg}`
-                : stageMode === 'pcb'
-                  ? '当前工程未包含可预览的 PCB 图纸。'
-                  : '当前工程未包含可预览的原理图图纸。'}
-            </span>
+      {!loading && (errorMsg || stageEmpty) && (
+        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-[var(--bg-main)]/95 p-6 text-center">
+          <AlertCircle className="mb-2.5 h-7 w-7 text-[var(--warn)]" />
+          <div className="text-[13px] font-medium text-[var(--text-primary)]">
+            {errorMsg
+              ? errorMsg
+              : stageMode === 'pcb'
+                ? locale === 'en'
+                  ? 'No previewable PCB document found in this project.'
+                  : '当前工程未包含可预览的 PCB 图纸'
+                : locale === 'en'
+                  ? 'No previewable schematic sheet found in this project.'
+                  : '当前工程未包含可预览的原理图图纸'}
           </div>
           {onFallbackToCanvas && (
             <button
               type="button"
               onClick={onFallbackToCanvas}
-              className="shrink-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+              className="mt-3 rounded-md border border-[var(--border-strong)] bg-[var(--bg-panel)] px-3 py-1.5 text-[12px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
             >
-              切换至拓扑画布
+              {locale === 'en' ? 'Switch to fallback topology view' : '切换至备用拓扑画布'}
             </button>
           )}
         </div>

@@ -26,7 +26,7 @@ await build({
   format: 'esm',
   target: 'node22',
   sourcemap: false,
-  minify: true,
+  minify: false,
   treeShaking: true,
   banner: {
     js: [
@@ -60,6 +60,30 @@ for (const name of demoCases) {
   }
 }
 console.log(`[OhmWatch Bundle] Copied demo examples -> ${EXAMPLES_OUT_DIR}`);
+
+// 3b. Copy full-flow tutorial showcase (STM32F103 MiniDev Rev1 buggy -> Rev2 0-finding reference)
+const SHOWCASE_SRC_DIR = join(REPO_ROOT, 'showcase', 'stm32f103-minidev');
+const SHOWCASE_OUT_DIR = join(RESOURCES_ROOT, 'showcase', 'stm32f103-minidev');
+if (existsSync(SHOWCASE_OUT_DIR)) {
+  rmSync(SHOWCASE_OUT_DIR, { recursive: true, force: true });
+}
+if (existsSync(SHOWCASE_SRC_DIR)) {
+  mkdirSync(SHOWCASE_OUT_DIR, { recursive: true });
+  for (const sub of ['rev1', 'rev2', 'gerber']) {
+    const src = join(SHOWCASE_SRC_DIR, sub);
+    if (existsSync(src)) {
+      cpSync(src, join(SHOWCASE_OUT_DIR, sub), {
+        recursive: true,
+        filter: (p) => !p.includes('.ohmwatch') && !p.includes('node_modules'),
+      });
+    }
+  }
+  const walkthrough = join(SHOWCASE_SRC_DIR, 'DESIGN_AND_AUDIT_WALKTHROUGH.md');
+  if (existsSync(walkthrough)) {
+    copyFileSync(walkthrough, join(SHOWCASE_OUT_DIR, 'DESIGN_AND_AUDIT_WALKTHROUGH.md'));
+  }
+  console.log(`[OhmWatch Bundle] Copied tutorial showcase -> ${SHOWCASE_OUT_DIR}`);
+}
 
 // 4. Copy embedded Apache-2.0 EasyEDA Pro official offline viewer HTML
 const viewerSrc = join(UI_ROOT, 'viewer', 'easyeda-viewer.html');

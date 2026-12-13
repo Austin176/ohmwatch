@@ -5,22 +5,22 @@
   --ease-apple: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-spring: cubic-bezier(0.22, 1.08, 0.36, 1);
   --ease-fluent: cubic-bezier(0.16, 1, 0.3, 1);
-  /* OhmWatch Design System — Light Mode (Apple × Linear Precision) */
-  --bg-main: #F5F7FA;
-  --bg-secondary: #FFFFFF;
+  /* OhmWatch Design System — Light Mode (Matte Docked Engineering) */
+  --bg-main: #F3F5F8;
+  --bg-secondary: #FAFBFD;
   --bg-panel: #FFFFFF;
-  --bg-panel-subtle: #F0F3F7;
-  --bg-floating: rgba(255, 255, 255, 0.86);
-  --bg-mica: #F5F7FA;
-  --surface-acrylic: rgba(255, 255, 255, 0.86);
-  --surface-titlebar: rgba(255, 255, 255, 0.84);
-  --surface-floating: rgba(255, 255, 255, 0.88);
+  --bg-panel-subtle: #F1F4F8;
+  --bg-floating: rgba(255, 255, 255, 0.94);
+  --bg-mica: #F3F5F8;
+  --surface-acrylic: #FAFBFD;
+  --surface-titlebar: #FAFBFD;
+  --surface-floating: rgba(255, 255, 255, 0.95);
   --surface-card: #FFFFFF;
   --surface-card-solid: #FFFFFF;
-  --surface-subtle: #F0F3F7;
+  --surface-subtle: #F1F4F8;
   --surface-hover: rgba(28, 36, 48, 0.055);
-  --border-subtle: #E3E8EF;
-  --border-strong: #CDD5E0;
+  --border-subtle: #DFE5EE;
+  --border-strong: #C8D1DE;
   --glass-rim-top: rgba(255, 255, 255, 0.96);
   --glass-rim-bottom: rgba(28, 36, 48, 0.07);
   --glass-fresnel: rgba(255, 255, 255, 0.72);
@@ -65,29 +65,29 @@
   --na: #7B8798;
   --na-soft: rgba(123, 135, 152, 0.10);
   --na-border: rgba(123, 135, 152, 0.24);
-  --canvas-bg: #F8FAFC;
+  --canvas-bg: #F6F8FB;
   --canvas-grid: rgba(28, 36, 48, 0.08);
   --scroll-thumb: rgba(28, 36, 48, 0.16);
   --scroll-thumb-hover: rgba(28, 36, 48, 0.30);
 }
 
 .dark {
-  /* OhmWatch Design System — Dark Mode (Apple × Linear Precision) */
-  --bg-main: #0D1117;
-  --bg-secondary: #151B23;
-  --bg-panel: #171E27;
-  --bg-panel-subtle: #131922;
-  --bg-floating: rgba(32, 41, 54, 0.86);
-  --bg-mica: #0D1117;
-  --surface-acrylic: rgba(21, 27, 35, 0.86);
-  --surface-titlebar: rgba(21, 27, 35, 0.84);
-  --surface-floating: rgba(32, 41, 54, 0.88);
-  --surface-card: #171E27;
-  --surface-card-solid: #171E27;
-  --surface-subtle: #131922;
+  /* OhmWatch Design System — Dark Mode (Matte Docked Engineering) */
+  --bg-main: #0E1116;
+  --bg-secondary: #13171F;
+  --bg-panel: #161B24;
+  --bg-panel-subtle: #11151D;
+  --bg-floating: rgba(22, 27, 36, 0.96);
+  --bg-mica: #0E1116;
+  --surface-acrylic: #13171F;
+  --surface-titlebar: #13171F;
+  --surface-floating: rgba(22, 27, 36, 0.96);
+  --surface-card: #161B24;
+  --surface-card-solid: #161B24;
+  --surface-subtle: #11151D;
   --surface-hover: rgba(232, 237, 245, 0.06);
-  --border-subtle: #283341;
-  --border-strong: #374558;
+  --border-subtle: #242B37;
+  --border-strong: #323C4D;
   --glass-rim-top: rgba(232, 237, 245, 0.12);
   --glass-rim-bottom: rgba(0, 0, 0, 0.28);
   --glass-fresnel: rgba(91, 140, 255, 0.14);
@@ -132,7 +132,7 @@
   --na: #758296;
   --na-soft: rgba(117, 130, 150, 0.12);
   --na-border: rgba(117, 130, 150, 0.26);
-  --canvas-bg: #0B0F15;
+  --canvas-bg: #0A0D12;
   --canvas-grid: rgba(150, 162, 178, 0.08);
   --scroll-thumb: rgba(232, 237, 245, 0.16);
   --scroll-thumb-hover: rgba(232, 237, 245, 0.30);
@@ -600,6 +600,51 @@
     animation: none !important;
     transition: none !important;
   }
+}
+
+/* Hairline interactive docked splitters */
+.dock-splitter-x {
+  position: relative;
+  width: 1px;
+  background: var(--border-subtle);
+  cursor: col-resize;
+  flex-shrink: 0;
+  transition: background-color 120ms ease;
+}
+.dock-splitter-x::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  right: -3px;
+  z-index: 15;
+}
+.dock-splitter-x:hover,
+.dock-splitter-x[data-dragging="true"] {
+  background: var(--accent);
+}
+
+.dock-splitter-y {
+  position: relative;
+  height: 1px;
+  background: var(--border-subtle);
+  cursor: row-resize;
+  flex-shrink: 0;
+  transition: background-color 120ms ease;
+}
+.dock-splitter-y::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -3px;
+  bottom: -3px;
+  z-index: 15;
+}
+.dock-splitter-y:hover,
+.dock-splitter-y[data-dragging="true"] {
+  background: var(--accent);
 }
 
 ::-webkit-scrollbar {

@@ -63,7 +63,7 @@ export function githubOpenCommand(raw: string, platform = process.platform): { e
   try {
     const url = new URL(raw);
     if (url.protocol !== 'https:' || url.hostname !== 'github.com' || url.username || url.password || url.port) return null;
-    if (platform === 'win32') return { executable: 'rundll32.exe', args: ['url.dll,FileProtocolHandler', url.href] };
+    if (platform === 'win32') return { executable: 'explorer.exe', args: [url.href] };
     return { executable: platform === 'darwin' ? 'open' : 'xdg-open', args: [url.href] };
   } catch { return null; }
 }

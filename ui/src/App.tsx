@@ -15,27 +15,24 @@ import {
   Minus,
   Monitor,
   Moon,
-  PanelLeftClose,
-  PanelLeftOpen,
   PanelRightClose,
   PanelRightOpen,
   Play,
   Search,
   Settings,
+  ShieldCheck,
   SlidersHorizontal,
   Square,
   Sun,
   Upload,
   X,
 } from 'lucide-react';
-import { AmbientShaderBackdrop } from './components/AmbientShaderBackdrop.tsx';
-import { LiquidGlass } from './components/LiquidGlass.tsx';
-import { LiquidGlassFilters } from './components/LiquidGlassFilters.tsx';
 import { CommandPalette } from './components/workspace/CommandPalette.tsx';
 import { DashboardView } from './components/workspace/DashboardView.tsx';
-import { FindingEvidenceDrawer } from './components/workspace/FindingEvidenceDrawer.tsx';
 import { FullFlowAuditView } from './components/workspace/FullFlowAuditView.tsx';
-import { StageWorkbenchView } from './components/workspace/StageWorkbenchView.tsx';
+import { StageWorkbenchView, type RightRailTab } from './components/workspace/StageWorkbenchView.tsx';
+import { StageStatePill } from './components/workspace/StatusBadge.tsx';
+import { TutorialFlowBanner, type TutorialComparisonState } from './components/workspace/TutorialFlowBanner.tsx';
 import type { FeedbackPrefill } from './components/ContributionFeedbackModal.tsx';
 import type { CompilerTarget } from './components/DatasheetCompilerModal.tsx';
 import { FindingsView } from './components/FindingsView.tsx';
@@ -115,7 +112,9 @@ export function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => resolveEffectiveTheme(loadSavedTheme()));
   const [commandOpen, setCommandOpen] = useState(false);
   const [selectedFinding, setSelectedFinding] = useState<Finding | null>(null);
-  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [rightRailOpen, setRightRailOpen] = useState(true);
+  const [rightRailTab, setRightRailTab] = useState<RightRailTab>('issues');
+  const [lastWorkbenchStage, setLastWorkbenchStage] = useState<'schematic' | 'pcb' | 'gerber' | 'fullflow'>('schematic');
   const [locateRequest, setLocateRequest] = useState<{
     designator?: string;
     net?: string;
@@ -134,13 +133,17 @@ export function App() {
   const [recentProjects, setRecentProjects] = useState<string[]>(loadRecentProjects);
   const [openMenu, setOpenMenu] = useState(false);
   const [manualPathInput, setManualPathInput] = useState(false);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [copilotEverOpened, setCopilotEverOpened] = useState(false);
   useEffect(() => {
-    if (copilotOpen && !copilotEverOpened) setCopilotEverOpened(true);
-  }, [copilotOpen, copilotEverOpened]);
+    if ((copilotOpen || rightRailTab === 'ai') && !copilotEverOpened) setCopilotEverOpened(true);
+  }, [copilotOpen, rightRailTab, copilotEverOpened]);
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
+  useEffect(() => {
+    if (activeTab === 'schematic' || activeTab === 'pcb' || activeTab === 'gerber' || activeTab === 'fullflow') {
+      setLastWorkbenchStage(activeTab);
+    }
+  }, [activeTab]);
   const [examples, setExamples] = useState<ExampleItem[]>([]);
   const [presets, setPresets] = useState<PresetItem[]>([]);
   const [fabProfiles, setFabProfiles] = useState<FabProfileItem[]>([]);
@@ -165,6 +168,7 @@ export function App() {
   const [checkedFingerprints, setCheckedFingerprints] = useState<string[]>([]);
   const [hideChecked, setHideChecked] = useState(false);
   const [activePlan, setActivePlan] = useState<FixPlanData | null>(null);
+  const [tutorialComparison, setTutorialComparison] = useState<TutorialComparisonState | null>(null);
   const [images, setImages] = useState<string[]>([]);
   const [coverage, setCoverage] = useState<DatasheetCoverageSummary | null>(null);
   const [gapsSubTab, setGapsSubTab] = useState<'gaps' | 'covered' | 'library'>('gaps');
@@ -195,6 +199,7 @@ export function App() {
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
   const [focusedIndex, setFocusedIndex] = useState<number>(-1);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [toastAction, setToastAction] = useState<{ label: string; onClick: () => void } | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [lightboxImg, setLightboxImg] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -206,10 +211,14 @@ export function App() {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  const showToast = useCallback((msg: string) => {
+  const showToast = useCallback((msg: string, action?: { label: string; onClick: () => void }) => {
     setToastMsg(msg);
+    setToastAction(action ?? null);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToastMsg(null), 2600);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMsg(null);
+      setToastAction(null);
+    }, action ? 5500 : 2600);
   }, []);
 
   const hasApiKey = Boolean(
@@ -225,7 +234,7 @@ export function App() {
       setTheme(effective);
       const isDark = effective === 'dark';
       document.documentElement.classList.toggle('dark', isDark);
-      document.documentElement.style.backgroundColor = isDark ? '#0D1117' : '#F5F7FA';
+      document.documentElement.style.backgroundColor = isDark ? '#0E1116' : '#F3F5F8';
       document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
     };
     apply();
@@ -729,10 +738,6 @@ export function App() {
         setShortcutsOpen(false);
         setOpenMenu(false);
         setLightboxImg(null);
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setActiveTab('findings');
-        setTimeout(() => searchInputRef.current?.focus(), 30);
       } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !scanning && projectPath.trim()) {
         e.preventDefault();
         void runScan(projectPath);
@@ -808,7 +813,7 @@ export function App() {
             const dropped = event.payload.paths?.[0];
             if (dropped) {
               setProjectPath(dropped);
-              setActiveTab('findings');
+              setActiveTab('schematic');
               void runScan(dropped);
             }
           }
@@ -835,7 +840,7 @@ export function App() {
       });
       if (typeof selected === 'string' && selected) {
         setProjectPath(selected);
-        setActiveTab('findings');
+        setActiveTab(pickDirectory ? 'schematic' : /\.(zip|rar|7z)$/i.test(selected) && /gerber|cam/i.test(selected) ? 'gerber' : 'schematic');
         void runScan(selected);
       }
     } catch {
@@ -862,8 +867,13 @@ export function App() {
   };
 
   const askAi = (text: string) => {
-    setCopilotOpen(true);
-    if (window.innerWidth < 1180) setSidebarOpen(false);
+    setCopilotEverOpened(true);
+    if (activeTab === 'schematic' || activeTab === 'pcb' || activeTab === 'gerber') {
+      setRightRailOpen(true);
+      setRightRailTab('ai');
+    } else {
+      setCopilotOpen(true);
+    }
     if (!hasApiKey) {
       setSettingsOpen(true);
       return;
@@ -906,34 +916,6 @@ export function App() {
     return c;
   }, [scan]);
 
-  const navItems: Array<{
-    id: NavTab;
-    label: string;
-    icon: typeof AlertOctagon;
-    badge?: number;
-  }> = [
-    { id: 'dashboard', label: t('总览 Dashboard', 'Dashboard'), icon: LayoutDashboard },
-    { id: 'projects', label: t('工程库 Projects', 'Projects'), icon: FolderOpen },
-    { id: 'schematic', label: t('01 原理图审查', '01 Schematic'), icon: Cpu, badge: scan?.findings.filter((f) => (f.stage ?? 'SCH') === 'SCH').length },
-    { id: 'pcb', label: t('02 PCB 审查', '02 PCB Audit'), icon: Layers, badge: scan?.findings.filter((f) => f.stage === 'PCB').length },
-    { id: 'gerber', label: t('03 Gerber 审查', '03 Gerber'), icon: FileCode2, badge: scan?.findings.filter((f) => f.stage === 'GBR').length },
-    { id: 'fullflow', label: t('全流程链路', 'Full Flow'), icon: GitBranch },
-    { id: 'findings', label: t('全部问题清单', 'All Findings'), icon: AlertOctagon, badge: scan?.findings.length },
-    {
-      id: 'gaps',
-      label: t('芯片手册库', 'Datasheets'),
-      icon: FileCode2,
-      badge: coverage?.gaps.filter(
-        (g) =>
-          g.status !== 'CAPACITOR_MISSING_RATED_VOLTAGE_EVIDENCE' &&
-          g.status !== 'RULE_REQUIRES_CAPACITOR_RATED_VOLTAGE' &&
-          !(/^c(?:\d+|\?|_[a-z0-9_]+)$/i.test(g.designator) && g.pinCount === 2),
-      ).length,
-    },
-    { id: 'history', label: t('历史与修复', 'History'), icon: History },
-    { id: 'policy', label: t('策略与设置', 'Settings'), icon: SlidersHorizontal },
-  ];
-
   const currentBoardName = useMemo(() => {
     if (scan?.projectId) return scan.projectId;
     if (!projectPath.trim()) return '';
@@ -941,13 +923,72 @@ export function App() {
   }, [scan, projectPath]);
 
   const handleTryDemo = () => {
-    const preferred = examples.find((e) => e.label.includes('case2-mcu-board')) ?? examples[0];
+    const preferred =
+      examples.find((e) => e.recommended) ??
+      examples.find((e) => e.label.includes('STM32F103-MiniDev-Rev1')) ??
+      examples.find((e) => e.label.includes('case2-mcu-board')) ??
+      examples[0];
     if (!preferred) return;
+    setTutorialComparison(null);
     setProjectPath(preferred.path);
     setOpenMenu(false);
     setActiveTab('schematic');
     void runScan(preferred.path);
   };
+
+  const activeExample = useMemo(() => {
+    const clean = projectPath.trim().replace(/[\\/]+$/, '').toLowerCase();
+    if (!clean) return null;
+    return examples.find((e) => e.path.replace(/[\\/]+$/, '').toLowerCase() === clean) ?? null;
+  }, [examples, projectPath]);
+
+  const pairedFixedExample = useMemo(() => {
+    if (activeExample?.pairedFixedPath) {
+      return examples.find((e) => e.path === activeExample.pairedFixedPath) ?? null;
+    }
+    if (tutorialComparison) {
+      const baseEx = examples.find((e) => e.path === tutorialComparison.baselineProjectPath);
+      if (baseEx?.pairedFixedPath) {
+        return examples.find((e) => e.path === baseEx.pairedFixedPath) ?? null;
+      }
+    }
+    return null;
+  }, [activeExample, examples, tutorialComparison]);
+
+  const pairedBuggyExample = useMemo(() => {
+    if (activeExample?.pairedBuggyPath) {
+      return examples.find((e) => e.path === activeExample.pairedBuggyPath) ?? null;
+    }
+    if (tutorialComparison) {
+      return (
+        examples.find((e) => e.path === tutorialComparison.baselineProjectPath) ??
+        examples.find((e) => e.role === 'tutorial-buggy') ??
+        null
+      );
+    }
+    return null;
+  }, [activeExample, examples, tutorialComparison]);
+
+  const handleInspectRepairedBoard = useCallback(
+    (repairedPath: string, meta: { kind: 'autofix' | 'reference'; label: string }) => {
+      if (scan) {
+        setTutorialComparison({
+          baselineProjectPath: projectPath || scan.projectPath,
+          baselineLabel: activeExample?.role === 'tutorial-buggy' ? '故障版 Rev1' : currentBoardName || '修改前',
+          baselineFindings: scan.findings ?? [],
+          mode: meta.kind,
+          targetLabel: meta.label,
+        });
+      }
+      setSelectedFinding(null);
+      setProjectPath(repairedPath);
+      if (activeTab !== 'schematic' && activeTab !== 'pcb' && activeTab !== 'gerber' && activeTab !== 'findings') {
+        setActiveTab('schematic');
+      }
+      void runScan(repairedPath);
+    },
+    [activeExample, activeTab, currentBoardName, projectPath, runScan, scan],
+  );
 
   const handleImportProject = () => {
     if (isTauriEnv()) {
@@ -967,11 +1008,162 @@ export function App() {
     }
   };
 
-  const handleSelectFinding = (f: Finding) => {
+  const handleSelectFinding = (f: Finding | null) => {
     setSelectedFinding(f);
-    setInspectorOpen(true);
-    setCopilotOpen(false);
+    if (!f) return;
+    setRightRailOpen(true);
+    setRightRailTab('issues');
+    if (activeTab !== 'schematic' && activeTab !== 'pcb' && activeTab !== 'gerber') {
+      setActiveTab(f.stage === 'PCB' ? 'pcb' : f.stage === 'GBR' ? 'gerber' : 'schematic');
+    }
+    if (f.designators[0] || f.nets[0]) {
+      setLocateRequest({
+        designator: f.designators[0],
+        net: f.nets[0],
+        nonce: Date.now(),
+      });
+    }
   };
+
+  const handleLocateInEda = useCallback(async (designator: string) => {
+    const clean = designator.trim();
+    if (!clean) return;
+    try {
+      await navigator.clipboard?.writeText(clean);
+    } catch {
+      // ignore clipboard errors
+    }
+    if (projectPath.trim()) {
+      try {
+        const resp = await fetch(apiUrl('/api/locate'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ projectPath, designator: clean }),
+        });
+        if (resp.ok) {
+          const data = (await resp.json()) as { located?: boolean; pageName?: string };
+          if (data.located) {
+            showToast(`已在嘉立创 EDA 中选中并定位 ${clean}${data.pageName ? ` · ${data.pageName}` : ''}`);
+            return;
+          }
+        }
+      } catch {
+        // fall through to copy hint
+      }
+    }
+    showToast(`已复制位号 ${clean}，切回嘉立创按 Ctrl+F 即可定位改图`);
+  }, [projectPath, showToast]);
+
+  const applyPolicyWaivers = useCallback((nextPolicy: BoardPolicyModel, persist = true) => {
+    setCustomPolicy(nextPolicy);
+    setPolicyMode('custom');
+    if (persist && projectPath.trim()) {
+      void fetch(apiUrl('/api/policy/save'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectPath, policy: nextPolicy }),
+      }).catch(() => {});
+    }
+    void runScan(projectPath, 'custom', nextPolicy, { reuseSnapshot: true });
+  }, [projectPath, runScan]);
+
+  const handleWaiveSingleFinding = useCallback((f: Finding, reason: string, alsoRecordFeedback = false) => {
+    const base = activePolicy ?? customPolicy;
+    const prevWaivers = Array.isArray(base.waivers) ? [...base.waivers] : [];
+    const targetToken = (f.designators[0] || f.nets[0] || f.ruleId).trim();
+    const dedupeKey = `${f.ruleId.toUpperCase()}|${targetToken.toUpperCase()}`;
+    const alreadyExists = prevWaivers.some(
+      (w) => `${w.ruleId.toUpperCase()}|${w.target.toUpperCase()}` === dedupeKey,
+    );
+    const rawReason = reason.trim() || '手动忽略，经人工复核确认';
+    const normalizedReason = rawReason.length >= 6 ? rawReason : `${rawReason}（人工复核）`;
+    const nextWaivers = alreadyExists
+      ? prevWaivers
+      : [...prevWaivers, { ruleId: f.ruleId, target: targetToken, reason: normalizedReason }];
+    const nextPolicy: BoardPolicyModel = {
+      ...DEFAULT_CUSTOM_POLICY,
+      ...base,
+      waivers: nextWaivers,
+    };
+    const prevPolicy: BoardPolicyModel = {
+      ...DEFAULT_CUSTOM_POLICY,
+      ...base,
+      waivers: prevWaivers,
+    };
+    setSelectedFinding(null);
+    applyPolicyWaivers(nextPolicy, true);
+
+    if (alsoRecordFeedback) {
+      const comps = (scan?.snapshot?.components ?? []) as Array<{ designator: string; partNumber?: string }>;
+      const pns = Array.from(
+        new Set(
+          f.designators
+            .map((d) => comps.find((c) => c.designator === d)?.partNumber?.trim())
+            .filter((x): x is string => Boolean(x)),
+        ),
+      );
+      void fetch(apiUrl('/api/learned/feedback'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'false_positive',
+          boardHint: currentBoardName,
+          ruleId: f.ruleId,
+          partNumbers: pns,
+          toolClaimed: `[${f.severity}] ${f.title}`,
+          actualIssue: reason.trim() || '规则误判',
+        }),
+      }).catch(() => {});
+    }
+
+    showToast(`已忽略 ${targetToken}（${normalizedReason}）`, {
+      label: '撤销',
+      onClick: () => {
+        applyPolicyWaivers(prevPolicy, true);
+        showToast(`已恢复 ${targetToken}`);
+      },
+    });
+  }, [activePolicy, customPolicy, scan, currentBoardName, applyPolicyWaivers, showToast]);
+
+  const handleRestoreWaiver = useCallback((indexToRemove: number) => {
+    const base = activePolicy ?? customPolicy;
+    const currentWaivers = Array.isArray(base.waivers) ? base.waivers : [];
+    const removed = currentWaivers[indexToRemove];
+    const nextPolicy: BoardPolicyModel = {
+      ...DEFAULT_CUSTOM_POLICY,
+      ...base,
+      waivers: currentWaivers.filter((_, idx) => idx !== indexToRemove),
+    };
+    applyPolicyWaivers(nextPolicy, true);
+    if (removed) showToast(`已恢复 ${removed.target}（${removed.ruleId}）`);
+  }, [activePolicy, customPolicy, applyPolicyWaivers, showToast]);
+
+  const handleRestoreAllWaivers = useCallback(() => {
+    const base = activePolicy ?? customPolicy;
+    const nextPolicy: BoardPolicyModel = {
+      ...DEFAULT_CUSTOM_POLICY,
+      ...base,
+      waivers: [],
+    };
+    applyPolicyWaivers(nextPolicy, true);
+    showToast('已恢复全部忽略项并重新扫描');
+  }, [activePolicy, customPolicy, applyPolicyWaivers, showToast]);
+
+  const activeWaivers = Array.isArray((activePolicy ?? customPolicy)?.waivers)
+    ? (activePolicy ?? customPolicy)!.waivers
+    : [];
+  const isWorkbenchTab = activeTab === 'schematic' || activeTab === 'pcb' || activeTab === 'gerber';
+  const isStageOrFlowTab = isWorkbenchTab || activeTab === 'fullflow';
+  const cycleTheme = () => {
+    setThemePref((prev) => (prev === 'light' ? 'dark' : prev === 'dark' ? 'system' : 'light'));
+  };
+  const ThemeIcon = themePref === 'light' ? Sun : themePref === 'dark' ? Moon : Monitor;
+  const themeTooltip =
+    themePref === 'light'
+      ? t('当前浅色（点击切深色）', 'Light theme (click for Dark)')
+      : themePref === 'dark'
+        ? t('当前深色（点击跟随系统）', 'Dark theme (click for System)')
+        : t('跟随系统（点击切浅色）', 'System theme (click for Light)');
 
   const handleLocateTarget = (target: { designator?: string; net?: string; coord?: { x: number; y: number } }) => {
     setLocateRequest({ ...target, nonce: Date.now() });
@@ -982,102 +1174,45 @@ export function App() {
   };
 
   return (
-    <div className="mica-canvas relative flex h-screen w-screen flex-col overflow-hidden text-[var(--text-primary)] transition-colors duration-200">
-      {/* Single-context GPU Paper Shader (welcome/dashboard only; unmounted on EDA canvases) */}
-      <AmbientShaderBackdrop
-        theme={theme}
-        scanning={scanning}
-        active={!scan || activeTab === 'dashboard' || activeTab === 'projects'}
-      />
-      <LiquidGlassFilters />
-
+    <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-main)] text-[var(--text-primary)]">
       {/* Drag-Drop Overlay */}
       {dragging && (
-        <div className="animate-backdrop-enter pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-[var(--accent)]/12 backdrop-blur-md">
-          <LiquidGlass
-            radius={28}
-            bezel={26}
-            refraction={28}
-            chromatic={4.5}
-            variant="floating"
-            className="animate-modal-enter flex flex-col items-center border-2 border-dashed border-[var(--accent)] px-12 py-9"
-          >
-            <Upload className="mb-3 h-10 w-10 text-[var(--accent)]" />
-            <p className="text-base font-semibold text-[var(--text-primary)]">
+        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-[var(--accent)]/12 backdrop-blur-xs">
+          <div className="flex flex-col items-center rounded-xl border-2 border-dashed border-[var(--accent)] bg-[var(--bg-panel)] px-10 py-8 shadow-xl">
+            <Upload className="mb-3 h-9 w-9 text-[var(--accent)]" />
+            <p className="text-sm font-semibold text-[var(--text-primary)]">
               {t('松开鼠标立即只读体检', 'Drop to start read-only audit')}
             </p>
             <p className="mt-1 text-xs text-[var(--text-secondary)]">
               {t('支持 .epro2 / .epro 归档或 .eprj3 工程目录', 'Supports .epro2 / .epro archives or .eprj3 project folders')}
             </p>
-          </LiquidGlass>
+          </div>
         </div>
       )}
 
-      {/* Floating Liquid Glass Command Island Titlebar */}
-      <div className="relative z-30 shrink-0 px-3 pt-2.5 pb-1.5">
-        <LiquidGlass
-          radius={18}
-          bezel={18}
-          refraction={20}
-          chromatic={3}
-          blur={20}
-          variant="bar"
-          className="px-3"
-        >
-          <header
-            data-tauri-drag-region
-            onDoubleClick={() => void handleWindowAction('maximize')}
-            className="flex h-11 items-center justify-between gap-3 select-none"
-          >
-        <div className="flex min-w-0 items-center gap-2" data-tauri-drag-region>
+      {/* SINGLE 44px DOCKED TOP BAR */}
+      <header
+        data-tauri-drag-region
+        onDoubleClick={() => void handleWindowAction('maximize')}
+        className="relative z-30 flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-2.5 select-none"
+      >
+        {/* Left: Logo + Board Switcher Dropdown */}
+        <div className="relative flex min-w-0 items-center gap-2" data-tauri-drag-region>
+          <img src="/logo.svg" alt="OhmWatch" className="h-5 w-5 shrink-0 rounded" draggable={false} />
+          <span className="hidden text-[12.5px] font-semibold tracking-tight text-[var(--text-primary)] sm:inline">
+            OhmWatch
+          </span>
+          <span className="hidden text-[var(--border-strong)] sm:inline">/</span>
           <button
-            onClick={() => setSidebarOpen((v) => !v)}
-            title={sidebarOpen ? t('收起侧边栏', 'Collapse sidebar') : t('展开侧边栏', 'Expand sidebar')}
-            className="fluent-press flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+            type="button"
+            onClick={() => setOpenMenu((v) => !v)}
+            className="inline-flex max-w-[160px] shrink items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] xl:max-w-[200px]"
+            title={projectPath || t('打开或切换工程', 'Open or switch project')}
           >
-            {sidebarOpen ? <PanelLeftClose className="h-4 w-4" /> : <PanelLeftOpen className="h-4 w-4" />}
+            <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+            <span className="truncate">{currentBoardName || t('打开工程', 'Open Board')}</span>
+            <ChevronRight className={`h-3 w-3 shrink-0 text-[var(--text-tertiary)] transition-transform ${openMenu ? 'rotate-90' : ''}`} />
           </button>
-
-          <div className="flex min-w-0 items-center gap-2" data-tauri-drag-region>
-            <img src="/logo.svg" alt="OhmWatch" className="h-7 w-7 shrink-0 rounded-lg shadow-xs" draggable={false} />
-            <span className="text-[13px] font-semibold tracking-tight text-[var(--text-primary)]">OhmWatch</span>
-            {currentBoardName && (
-              <>
-                <span className="hidden text-[var(--text-tertiary)] sm:inline">/</span>
-                <span
-                  title={projectPath}
-                  className="hidden max-w-[140px] truncate rounded-lg bg-[var(--surface-subtle)] px-2 py-0.5 text-xs font-medium text-[var(--text-secondary)] sm:inline-block md:max-w-[220px]"
-                >
-                  {currentBoardName}
-                </span>
-              </>
-            )}
-          </div>
-        </div>
-
-        {/* Center Board Switcher */}
-        <div className="relative flex shrink-0 items-center gap-2">
-          {(currentBoardName || openMenu) && (
-            <button
-              onClick={() => setOpenMenu((v) => !v)}
-              className="liquid-glass-pill fluent-press inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:text-[var(--accent)]"
-            >
-              <FolderOpen className="h-3.5 w-3.5 text-[var(--accent)]" />
-              <span>{currentBoardName ? t('切换电路板', 'Switch Board') : t('打开电路板', 'Open Board')}</span>
-            </button>
-          )}
-
-          {projectPath.trim() && (
-            <button
-              onClick={() => void runScan(projectPath)}
-              disabled={scanning}
-              title={t('重新执行硬件体检 (Ctrl+Enter)', 'Re-run hardware audit (Ctrl+Enter)')}
-              className="liquid-cta-primary fluent-press inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-1.5 text-xs font-semibold text-white disabled:opacity-45"
-            >
-              {scanning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-              <span>{scanning ? t('体检中...', 'Scanning...') : t('重新体检', 'Rescan')}</span>
-            </button>
-          )}
 
           {openMenu && (
             <>
@@ -1088,50 +1223,51 @@ export function App() {
                   setManualPathInput(false);
                 }}
               />
-              <div
-                className="liquid-glass-floating animate-modal-enter absolute top-10 left-1/2 z-40 w-80 -translate-x-1/2 rounded-2xl p-2 text-xs"
-              >
+              <div className="absolute top-9 left-0 z-40 w-80 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-panel)] p-1.5 text-xs shadow-xl">
                 {isTauriEnv() && (
-                  <div className="space-y-1 border-b border-[var(--border-subtle)] pb-2">
+                  <div className="space-y-0.5 border-b border-[var(--border-subtle)] pb-1.5">
                     <button
+                      type="button"
                       onClick={() => {
                         setOpenMenu(false);
                         void handleNativeBrowse(false);
                       }}
-                      className="fluent-press flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-[var(--surface-hover)]"
+                      className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left hover:bg-[var(--surface-hover)]"
                     >
-                      <Upload className="h-4 w-4 text-[var(--accent)]" />
+                      <Upload className="h-3.5 w-3.5 text-[var(--accent)]" />
                       <div>
-                        <div className="font-medium text-[var(--text-primary)]">{t('选择电路板文件（推荐）', 'Select Board File (Recommended)')}</div>
-                        <div className="text-[10px] text-[var(--text-tertiary)]">{t('支持嘉立创导出的 .epro2 / .epro / .eprj3', 'Supports EasyEDA Pro .epro2 / .epro / .eprj3')}</div>
+                        <div className="font-medium text-[var(--text-primary)]">{t('选择电路板文件（推荐）', 'Select Board File')}</div>
+                        <div className="text-[10px] text-[var(--text-tertiary)]">.epro2 / .epro / .eprj3</div>
                       </div>
                     </button>
                     <button
+                      type="button"
                       onClick={() => {
                         setOpenMenu(false);
                         void handleNativeBrowse(true);
                       }}
-                      className="fluent-press flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-[var(--surface-hover)]"
+                      className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left hover:bg-[var(--surface-hover)]"
                     >
-                      <FolderOpen className="h-4 w-4 text-[var(--text-secondary)]" />
+                      <FolderOpen className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
                       <div>
-                        <div className="font-medium text-[var(--text-primary)]">{t('选择本地工程文件夹', 'Select Project Folder')}</div>
-                        <div className="text-[10px] text-[var(--text-tertiary)]">{t('包含 .eprj3 / .esch2 的工程目录', 'Folder containing .eprj3 / .esch2 files')}</div>
+                        <div className="font-medium text-[var(--text-primary)]">{t('选择工程文件夹', 'Select Project Folder')}</div>
+                        <div className="text-[10px] text-[var(--text-tertiary)]">{t('含 .eprj3 / .esch2 的目录', 'Folder with .eprj3 / .esch2')}</div>
                       </div>
                     </button>
                   </div>
                 )}
 
-                <div className="py-1.5">
+                <div className="py-1">
                   <button
+                    type="button"
                     onClick={() => setManualPathInput((v) => !v)}
-                    className="fluent-press flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+                    className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
                   >
-                    <span>{t('手动粘贴工程路径...', 'Paste project path manually...')}</span>
+                    <span>{t('手动粘贴工程路径...', 'Paste project path...')}</span>
                     <ChevronRight className={`h-3.5 w-3.5 transition-transform ${manualPathInput ? 'rotate-90' : ''}`} />
                   </button>
                   {manualPathInput && (
-                    <div className="mt-1.5 flex gap-1.5 px-2">
+                    <div className="mt-1 flex gap-1.5 px-1.5">
                       <input
                         type="text"
                         value={projectPath}
@@ -1140,42 +1276,69 @@ export function App() {
                           if (e.key === 'Enter' && projectPath.trim()) {
                             setOpenMenu(false);
                             setManualPathInput(false);
+                            setActiveTab('schematic');
                             void runScan(projectPath);
                           }
                         }}
-                        placeholder={t('粘贴 .epro2 或工程目录路径', 'Paste .epro2 or project folder path')}
-                        className="flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                        placeholder={t('粘贴 .epro2 或工程目录路径', 'Paste .epro2 or folder path')}
+                        className="flex-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel-subtle)] px-2 py-1 font-mono text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                       />
                       <button
+                        type="button"
                         onClick={() => {
                           if (!projectPath.trim()) return;
                           setOpenMenu(false);
                           setManualPathInput(false);
+                          setActiveTab('schematic');
                           void runScan(projectPath);
                         }}
-                        className="rounded-lg bg-[var(--accent)] px-2.5 py-1.5 text-[11px] font-semibold text-white"
+                        className="rounded bg-[var(--accent)] px-2.5 py-1 text-[11px] font-medium text-white"
                       >
-                        {t('体检', 'Scan')}
+                        {t('打开', 'Open')}
                       </button>
                     </div>
                   )}
                 </div>
 
+                {recentProjects.length > 0 && (
+                  <div className="border-t border-[var(--border-subtle)] pt-1">
+                    <div className="px-2.5 py-1 text-[10px] font-medium text-[var(--text-tertiary)]">
+                      {t('最近工程', 'Recent')}
+                    </div>
+                    {recentProjects.slice(0, 4).map((rp) => (
+                      <button
+                        key={rp}
+                        type="button"
+                        onClick={() => {
+                          setProjectPath(rp);
+                          setOpenMenu(false);
+                          setActiveTab('schematic');
+                          void runScan(rp);
+                        }}
+                        className="flex w-full items-center justify-between rounded px-2.5 py-1 text-left text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+                      >
+                        <span className="truncate">{rp.split(/[/\\]/).filter(Boolean).pop()}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 {examples.length > 0 && (
-                  <div className="border-t border-[var(--border-subtle)] pt-1.5">
-                    <div className="px-3 py-1 text-[10px] font-medium text-[var(--text-tertiary)]">
-                      {t('体验演示示例板', 'Built-in Demo Boards')}
+                  <div className="border-t border-[var(--border-subtle)] pt-1">
+                    <div className="px-2.5 py-1 text-[10px] font-medium text-[var(--text-tertiary)]">
+                      {t('内置验证示例板', 'Built-in Demo Boards')}
                     </div>
                     {examples.map((ex) => (
                       <button
                         key={ex.path}
+                        type="button"
                         onClick={() => {
                           setProjectPath(ex.path);
                           setOpenMenu(false);
-                          setActiveTab('findings');
+                          setActiveTab('schematic');
                           void runScan(ex.path);
                         }}
-                        className="fluent-press flex w-full items-center justify-between rounded-xl px-3 py-1.5 text-left text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+                        className="flex w-full items-center justify-between rounded px-2.5 py-1 text-left text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
                       >
                         <span className="truncate font-mono">{ex.label}</span>
                         <Play className="h-3 w-3 shrink-0 opacity-60" />
@@ -1188,251 +1351,398 @@ export function App() {
           )}
         </div>
 
-        {/* Right Controls */}
-        <div className="relative flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => setCommandOpen(true)}
-            title="打开全局命令面板 (Ctrl+K)"
-            className="liquid-glass-pill fluent-press hidden h-8 items-center gap-2 rounded-xl px-2.5 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] md:inline-flex"
-          >
-            <Search className="h-3.5 w-3.5 text-[var(--text-tertiary)]" />
-            <span>搜索 / 命令</span>
-            <kbd className="rounded border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-1 font-mono text-[10px]">
-              Ctrl+K
-            </kbd>
-          </button>
+        {/* Center: Stage Segmented Bar (when on Workbench/FullFlow) or Section Title */}
+        <div className="flex shrink-0 items-center gap-1">
+          {isStageOrFlowTab ? (
+            <div className="flex items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-main)] p-0.5">
+              {([
+                { id: 'schematic' as NavTab, label: t('原理图', 'Schematic'), sum: scan?.stageSummaries?.SCH, icon: Cpu },
+                { id: 'pcb' as NavTab, label: 'PCB', sum: scan?.stageSummaries?.PCB, icon: Layers },
+                { id: 'gerber' as NavTab, label: 'Gerber', sum: scan?.stageSummaries?.GBR, icon: FileCode2 },
+                { id: 'fullflow' as NavTab, label: t('全流程', 'Full Flow'), sum: scan?.stageSummaries?.SYNC, icon: GitBranch },
+              ]).map((s) => {
+                const Icon = s.icon;
+                const active = activeTab === s.id;
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => setActiveTab(s.id)}
+                    className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-1 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
+                      active
+                        ? 'bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xs'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <Icon className={`h-3 w-3 ${active ? 'text-[var(--accent)]' : 'text-[var(--text-tertiary)]'}`} />
+                    <span>{s.label}</span>
+                    {scan && (
+                      <StageStatePill
+                        runState={s.sum?.runState}
+                        conclusion={s.sum?.conclusion}
+                        isRunning={scanning}
+                        locale={locale}
+                        compact
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 text-[12px]">
+              <span className="font-medium text-[var(--text-secondary)]">
+                {activeTab === 'dashboard' || activeTab === 'projects'
+                  ? t('工程总览', 'Overview')
+                  : activeTab === 'findings'
+                    ? t('全部问题报告', 'All Findings Report')
+                    : activeTab === 'gaps'
+                      ? t('芯片手册库', 'Datasheet Library')
+                      : activeTab === 'history'
+                        ? t('历史与修复记录', 'History & Repairs')
+                        : t('策略与规则设置', 'Policy & Settings')}
+              </span>
+              {projectPath.trim() && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab(lastWorkbenchStage)}
+                  className="rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)] hover:border-[var(--accent-border)]"
+                >
+                  {t('返回工作台', 'Back to Workbench')}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
 
-          <button
-            type="button"
-            data-testid="locale-toggle"
-            onClick={toggleLocale}
-            title={t('Switch UI to English', '切换界面为简体中文')}
-            className="liquid-glass-pill fluent-press flex h-8 items-center justify-center rounded-xl px-2.5 font-mono text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--accent)]"
-          >
-            {locale === 'zh' ? 'EN' : '中文'}
-          </button>
+        {/* Right: Primary Scan Action + Compact Utility Controls */}
+        <div className="relative flex shrink-0 items-center gap-1">
+          {projectPath.trim() && (activeTab === 'schematic' || activeTab === 'pcb') && (
+            <button
+              type="button"
+              onClick={() => void runScan(projectPath, undefined, undefined, { forceFullRescan: true, engine: 'lceda' })}
+              disabled={scanning}
+              title={t('调用本机嘉立创 EDA 专业版执行官方 DRC 复核', 'Run native EasyEDA Pro DRC')}
+              className="hidden items-center gap-1 whitespace-nowrap rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-border)] hover:text-[var(--text-primary)] disabled:opacity-50 xl:inline-flex"
+            >
+              <ShieldCheck className="h-3.5 w-3.5 text-[var(--accent)]" />
+              <span>{t('官方 DRC', 'DRC')}</span>
+            </button>
+          )}
 
-          <button
-            onClick={() => setShortcutsOpen((v) => !v)}
-            title={t('键盘快捷键速查', 'Keyboard Shortcuts')}
-            className={`fluent-press flex h-8 w-8 items-center justify-center rounded-xl ${
-              shortcutsOpen
-                ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            <Keyboard className="h-4 w-4" />
-          </button>
+          {projectPath.trim() && (
+            scanning ? (
+              <button
+                type="button"
+                onClick={cancelScan}
+                className="inline-flex items-center gap-1 rounded border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--danger)]"
+              >
+                <Square className="h-3 w-3" />
+                <span>{t('停止', 'Stop')}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  const stageOverride: ReviewStage | 'ALL' =
+                    activeTab === 'schematic'
+                      ? 'SCH'
+                      : activeTab === 'pcb'
+                        ? 'PCB'
+                        : activeTab === 'gerber'
+                          ? 'GBR'
+                          : 'ALL';
+                  setSelectedStage(stageOverride);
+                  void runScan(projectPath, undefined, undefined, { stageOverride });
+                }}
+                title={t('重新执行审查 (Ctrl+Enter)', 'Run audit (Ctrl+Enter)')}
+                className="inline-flex items-center gap-1 rounded bg-[var(--accent)] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[var(--accent-hover)]"
+              >
+                <Play className="h-3 w-3" />
+                <span>
+                  {activeTab === 'schematic'
+                    ? t('审查 SCH', 'Audit SCH')
+                    : activeTab === 'pcb'
+                      ? t('审查 PCB', 'Audit PCB')
+                      : activeTab === 'gerber'
+                        ? t('审查 GBR', 'Audit GBR')
+                        : t('全流程审查', 'Full Audit')}
+                </span>
+              </button>
+            )
+          )}
+
+          <div className="ml-0.5 flex items-center gap-0.5 border-l border-[var(--border-subtle)] pl-1.5">
+            <button
+              type="button"
+              onClick={() => setCommandOpen(true)}
+              title={t('命令面板 (Ctrl+K)', 'Command Palette (Ctrl+K)')}
+              className="flex h-7 items-center gap-1 rounded px-1.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+            >
+              <Search className="h-3.5 w-3.5" />
+              <kbd className="hidden rounded border border-[var(--border-subtle)] bg-[var(--bg-main)] px-1 font-mono text-[9.5px] 2xl:inline">
+                Ctrl+K
+              </kbd>
+            </button>
+
+            <button
+              type="button"
+              data-testid="locale-toggle"
+              onClick={toggleLocale}
+              title={t('Switch UI to English', '切换界面为简体中文')}
+              className="flex h-7 items-center justify-center rounded px-1.5 font-mono text-[10.5px] font-semibold text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--accent)]"
+            >
+              {locale === 'zh' ? 'EN' : '中'}
+            </button>
+
+            <button
+              type="button"
+              onClick={cycleTheme}
+              title={themeTooltip}
+              aria-label={themeTooltip}
+              className="flex h-7 w-7 items-center justify-center rounded text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+            >
+              <ThemeIcon className="h-3.5 w-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShortcutsOpen((v) => !v)}
+              title={t('键盘快捷键速查', 'Keyboard Shortcuts')}
+              className={`flex h-7 w-7 items-center justify-center rounded ${
+                shortcutsOpen
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Keyboard className="h-3.5 w-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (isWorkbenchTab) setRightRailOpen((v) => !v);
+                else setCopilotOpen((v) => !v);
+              }}
+              title={
+                isWorkbenchTab
+                  ? (rightRailOpen ? t('收起右侧工作栏', 'Collapse right panel') : t('展开右侧工作栏', 'Expand right panel'))
+                  : (copilotOpen ? t('收起 AI 助手', 'Collapse AI Copilot') : t('展开 AI 助手', 'Expand AI Copilot'))
+              }
+              className={`flex h-7 w-7 items-center justify-center rounded ${
+                (isWorkbenchTab ? rightRailOpen : copilotOpen)
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              {(isWorkbenchTab ? rightRailOpen : copilotOpen) ? (
+                <PanelRightClose className="h-3.5 w-3.5" />
+              ) : (
+                <PanelRightOpen className="h-3.5 w-3.5" />
+              )}
+            </button>
+          </div>
 
           {shortcutsOpen && (
             <>
               <div className="fixed inset-0 z-30" onClick={() => setShortcutsOpen(false)} />
-              <div
-                className="liquid-glass-floating animate-modal-enter absolute top-10 right-0 z-40 w-64 rounded-2xl p-3 text-[11px]"
-              >
+              <div className="absolute top-9 right-0 z-40 w-64 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-panel)] p-3 text-[11px] shadow-xl">
                 <div className="mb-2 font-semibold text-[var(--text-primary)]">
                   {t('快捷键速查', 'Keyboard Shortcuts')}
                 </div>
                 <div className="space-y-1.5 text-[var(--text-secondary)]">
                   <div className="flex justify-between">
-                    <span>{t('搜索位号 / 网络', 'Search designator / net')}</span>
-                    <kbd className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px]">Ctrl + K</kbd>
+                    <span>{t('命令面板 / 搜索器件', 'Command Palette')}</span>
+                    <kbd className="rounded bg-[var(--bg-panel-subtle)] px-1.5 py-0.5 font-mono text-[10px]">Ctrl+K</kbd>
                   </div>
                   <div className="flex justify-between">
-                    <span>{t('重新执行体检', 'Re-run audit')}</span>
-                    <kbd className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px]">Ctrl + Enter</kbd>
+                    <span>{t('重新执行审查', 'Re-run audit')}</span>
+                    <kbd className="rounded bg-[var(--bg-panel-subtle)] px-1.5 py-0.5 font-mono text-[10px]">Ctrl+Enter</kbd>
                   </div>
                   <div className="flex justify-between">
-                    <span>{t('上下切换告警', 'Navigate findings')}</span>
-                    <kbd className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px]">J / K / ↑ / ↓</kbd>
+                    <span>{t('上下切题并自动放大', 'Step & zoom finding')}</span>
+                    <kbd className="rounded bg-[var(--bg-panel-subtle)] px-1.5 py-0.5 font-mono text-[10px]">J / K</kbd>
                   </div>
                   <div className="flex justify-between">
-                    <span>{t('展开当前告警', 'Expand focused finding')}</span>
-                    <kbd className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px]">Enter</kbd>
+                    <span>{t('当前问题一键忽略', 'Quick ignore finding')}</span>
+                    <kbd className="rounded bg-[var(--bg-panel-subtle)] px-1.5 py-0.5 font-mono text-[10px]">I</kbd>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>{t('双击空白画布', 'Double-click canvas')}</span>
+                    <kbd className="rounded bg-[var(--bg-panel-subtle)] px-1.5 py-0.5 font-mono text-[10px]">{t('适应窗口', 'Fit')}</kbd>
                   </div>
                 </div>
               </div>
             </>
           )}
 
-          {/* 3-Mode Theme Switcher: Light / Dark / System */}
-          <div className="flex items-center rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-0.5">
-            {([
-              ['light', Sun, '浅色 Light'],
-              ['dark', Moon, '深色 Dark'],
-              ['system', Monitor, '跟随系统 System'],
-            ] as const).map(([mode, Icon, label]) => (
-              <button
-                key={mode}
-                type="button"
-                onClick={() => setThemePref(mode)}
-                title={label}
-                aria-label={label}
-                className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
-                  themePref === mode
-                    ? 'bg-[var(--bg-panel)] text-[var(--accent)] shadow-xs'
-                    : 'text-[var(--text-tertiary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-              </button>
-            ))}
-          </div>
-
-          <button
-            onClick={() => {
-              setCopilotOpen((v) => {
-                const next = !v;
-                if (next && window.innerWidth < 1180) setSidebarOpen(false);
-                return next;
-              });
-            }}
-            title={copilotOpen ? t('收起 AI 副驾驶', 'Collapse AI Copilot') : t('展开 AI 副驾驶（可选进阶）', 'Expand AI Copilot (Optional)')}
-            className={`fluent-press flex h-8 w-8 items-center justify-center rounded-xl ${
-              copilotOpen
-                ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            {copilotOpen ? <PanelRightClose className="h-4 w-4" /> : <PanelRightOpen className="h-4 w-4" />}
-          </button>
-
           {isTauriEnv() && (
-            <div className="ml-1 flex items-center gap-0.5 border-l border-[var(--border-subtle)] pl-1.5">
+            <div className="ml-1 flex items-center gap-0.5 border-l border-[var(--border-subtle)] pl-1">
               <button
+                type="button"
                 onClick={() => void handleWindowAction('minimize')}
-                className="fluent-press flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
+                className="flex h-7 w-7 items-center justify-center rounded text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
               >
                 <Minus className="h-3.5 w-3.5" />
               </button>
               <button
+                type="button"
                 onClick={() => void handleWindowAction('maximize')}
-                className="fluent-press flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
+                className="flex h-7 w-7 items-center justify-center rounded text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
               >
                 <Square className="h-3 w-3" />
               </button>
               <button
+                type="button"
                 onClick={() => void handleWindowAction('close')}
-                className="fluent-press flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[#E81123] hover:text-white"
+                className="flex h-7 w-7 items-center justify-center rounded text-[var(--text-secondary)] hover:bg-[#E81123] hover:text-white"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>
           )}
         </div>
-          </header>
-        </LiquidGlass>
-      </div>
+      </header>
 
-      {/* Main 3-Zone Floating Studio Layout */}
-      <div className="relative z-10 flex min-h-0 flex-1 gap-2.5 px-3 pb-3 pt-1">
-        <aside
-          className={`acrylic-panel flex shrink-0 flex-col justify-between rounded-2xl border border-[var(--border-strong)] p-2 shadow-sm transition-[width] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-            sidebarOpen ? 'w-52' : 'w-[58px]'
-          }`}
-        >
-          <nav className="space-y-1">
-            {navItems.map((item) => {
+      {/* EDGE-TO-EDGE DOCKED BODY: 44px Left Activity Rail + Main Content */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <aside className="flex w-11 shrink-0 flex-col items-center justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-secondary)] py-2">
+          <nav className="flex w-full flex-col items-center gap-1">
+            {([
+              { id: 'workbench', active: isStageOrFlowTab, label: t('审图工作台', 'Workbench'), icon: Cpu, onClick: () => setActiveTab(lastWorkbenchStage) },
+              { id: 'overview', active: activeTab === 'dashboard' || activeTab === 'projects', label: t('工程总览', 'Overview'), icon: LayoutDashboard, onClick: () => setActiveTab('dashboard') },
+              { id: 'findings', active: activeTab === 'findings', label: t('全部问题报告', 'All Findings'), icon: AlertOctagon, badge: scan?.findings.length, onClick: () => setActiveTab('findings') },
+              {
+                id: 'gaps',
+                active: activeTab === 'gaps',
+                label: t('芯片手册库', 'Datasheets'),
+                icon: FileCode2,
+                badge: coverage?.gaps.filter(
+                  (g) =>
+                    g.status !== 'CAPACITOR_MISSING_RATED_VOLTAGE_EVIDENCE' &&
+                    g.status !== 'RULE_REQUIRES_CAPACITOR_RATED_VOLTAGE' &&
+                    !(/^c(?:\d+|\?|_[a-z0-9_]+)$/i.test(g.designator) && g.pinCount === 2),
+                ).length,
+                onClick: () => setActiveTab('gaps'),
+              },
+            ]).map((item) => {
               const Icon = item.icon;
-              const active = activeTab === item.id;
               return (
                 <button
                   key={item.id}
-                  onClick={() => setActiveTab(item.id)}
-                  title={!sidebarOpen ? item.label : undefined}
-                  className={`fluent-press relative flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-xs ${
-                    active
-                      ? 'liquid-glass-pill font-semibold text-[var(--text-primary)]'
-                      : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]'
+                  type="button"
+                  onClick={item.onClick}
+                  title={item.label}
+                  className={`relative flex h-9 w-9 items-center justify-center rounded-md transition-colors ${
+                    item.active
+                      ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                      : 'text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  <span
-                    className={`absolute top-2 bottom-2 left-0.5 w-[3px] rounded-full bg-[var(--accent)] transition-all duration-200 ${
-                      active ? 'scale-y-100 opacity-100' : 'scale-y-0 opacity-0'
-                    }`}
-                  />
-                  <Icon
-                    className={`h-4 w-4 shrink-0 transition-colors ${
-                      active ? 'text-[var(--accent)]' : 'text-[var(--text-tertiary)]'
-                    }`}
-                  />
-                  {sidebarOpen && (
-                    <>
-                      <span className="flex-1 truncate text-left">{item.label}</span>
-                      {typeof item.badge === 'number' && item.badge > 0 && (
-                        <span
-                          className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
-                            item.id === 'findings'
-                              ? 'bg-[var(--danger-soft)] text-[var(--danger)]'
-                              : 'bg-[var(--warn-soft)] text-[var(--warn)]'
-                          }`}
-                        >
-                          {item.badge}
-                        </span>
-                      )}
-                    </>
+                  {item.active && (
+                    <span className="absolute top-1.5 bottom-1.5 -left-1 w-[2px] rounded-r bg-[var(--accent)]" />
+                  )}
+                  <Icon className="h-[18px] w-[18px]" />
+                  {typeof item.badge === 'number' && item.badge > 0 && (
+                    <span
+                      className={`absolute -top-0.5 -right-0.5 min-w-[15px] rounded-full px-1 text-center font-mono text-[9px] font-bold leading-[15px] ${
+                        item.id === 'findings'
+                          ? 'bg-[var(--danger)] text-white'
+                          : 'bg-[var(--warn)] text-white'
+                      }`}
+                    >
+                      {item.badge > 99 ? '99+' : item.badge}
+                    </span>
                   )}
                 </button>
               );
             })}
           </nav>
 
-          {/* Bottom Engine Readiness + Optional AI Model Entry */}
-          <div className="space-y-2">
-            <div
-              className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2.5 py-1.5 text-[11px]"
-              title={engineStatus === 'online' ? t('本地离线体检引擎在线', 'Local offline audit engine online') : t('正在连接本地引擎', 'Connecting to local engine')}
-            >
-              <span className="relative flex h-2 w-2 shrink-0">
-                {engineStatus === 'online' && (
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[var(--ok)] opacity-50" />
-                )}
-                <span
-                  className={`relative inline-flex h-2 w-2 rounded-full ${
-                    engineStatus === 'online'
-                      ? 'bg-[var(--ok)]'
-                      : engineStatus === 'connecting'
-                        ? 'bg-[var(--warn)]'
-                        : 'bg-[var(--danger)]'
-                  }`}
-                />
-              </span>
-              {sidebarOpen && (
-                <span className="truncate text-[var(--text-secondary)]">
-                  {engineStatus === 'online'
-                    ? t('离线引擎就绪 · v1.0.0', 'Offline Engine · v1.0.0')
-                    : engineStatus === 'connecting'
-                      ? t('正在启动引擎...', 'Starting engine...')
-                      : t('引擎未连接', 'Engine offline')}
-                </span>
-              )}
-            </div>
-
+          <div className="flex w-full flex-col items-center gap-1">
             <button
-              onClick={() => setSettingsOpen(true)}
-              title={t('配置可选 AI 副驾驶模型（支持云端 Key 或本地 Ollama）', 'Configure optional AI Copilot model (Cloud Key or local Ollama)')}
-              className="fluent-card fluent-card-lift fluent-press flex w-full items-center gap-2.5 rounded-2xl p-2.5 text-left"
+              type="button"
+              onClick={() => setActiveTab('history')}
+              title={t('历史与修复记录', 'History & Repairs')}
+              className={`relative flex h-9 w-9 items-center justify-center rounded-md transition-colors ${
+                activeTab === 'history'
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]'
+              }`}
             >
-              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
-                <Settings className="h-3.5 w-3.5" />
-              </div>
-              {sidebarOpen && (
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-[11px] font-semibold text-[var(--text-primary)]">
-                    {hasApiKey ? modelConfig.provider : t('AI 副驾驶（可选）', 'AI Copilot (Optional)')}
-                  </div>
-                  <div className="truncate font-mono text-[10px] text-[var(--text-tertiary)]">
-                    {hasApiKey ? modelConfig.model : t('离线体检免配置', 'No key needed offline')}
-                  </div>
-                </div>
-              )}
+              <History className="h-[18px] w-[18px]" />
             </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('policy')}
+              title={t('策略与规则设置', 'Policy & Settings')}
+              className={`relative flex h-9 w-9 items-center justify-center rounded-md transition-colors ${
+                activeTab === 'policy'
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <SlidersHorizontal className="h-[18px] w-[18px]" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              title={t('AI 模型设置（可选）', 'AI Model Settings (Optional)')}
+              className="flex h-9 w-9 items-center justify-center rounded-md text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+            >
+              <Settings className="h-[18px] w-[18px]" />
+            </button>
+            <span
+              className={`mt-1 h-2 w-2 rounded-full ${
+                engineStatus === 'online'
+                  ? 'bg-[var(--ok)]'
+                  : engineStatus === 'connecting'
+                    ? 'bg-[var(--warn)]'
+                    : 'bg-[var(--danger)]'
+              }`}
+              title={
+                engineStatus === 'online'
+                  ? t('离线引擎就绪', 'Offline engine online')
+                  : engineStatus === 'connecting'
+                    ? t('正在连接引擎...', 'Connecting engine...')
+                    : t('引擎未连接', 'Engine offline')
+              }
+            />
           </div>
         </aside>
 
-        {/* Center Main Canvas */}
-        <section key={activeTab} className="animate-view-enter flex min-w-0 flex-1 flex-col overflow-hidden">
+        {/* Main Content Viewport */}
+        <section className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-main)]">
+          {(isWorkbenchTab || activeTab === 'findings' || activeTab === 'fullflow') && (
+            <TutorialFlowBanner
+              activeExample={activeExample}
+              pairedFixedExample={pairedFixedExample}
+              pairedBuggyExample={pairedBuggyExample}
+              currentFindings={scan?.findings ?? []}
+              scanning={scanning}
+              planning={planning}
+              comparison={tutorialComparison}
+              onOpenFixPlan={() => void handleCreatePlan()}
+              onSwitchToFixed={() => {
+                if (pairedFixedExample) {
+                  handleInspectRepairedBoard(pairedFixedExample.path, {
+                    kind: 'reference',
+                    label: 'Rev2 完整人工修订对照版',
+                  });
+                }
+              }}
+              onSwitchToBuggy={() => {
+                if (pairedBuggyExample) {
+                  setTutorialComparison(null);
+                  setSelectedFinding(null);
+                  setProjectPath(pairedBuggyExample.path);
+                  void runScan(pairedBuggyExample.path);
+                }
+              }}
+              onOpenFindings={() => setActiveTab('findings')}
+              onDismissComparison={() => setTutorialComparison(null)}
+            />
+          )}
           {(activeTab === 'dashboard' || activeTab === 'projects') && (
             <DashboardView
               mode={activeTab}
@@ -1451,11 +1761,8 @@ export function App() {
               onImportProject={handleImportProject}
               onImportGerber={handleImportGerber}
               onStartScan={() => {
-                if (projectPath.trim()) {
-                  void runScan(projectPath);
-                } else {
-                  handleImportProject();
-                }
+                if (projectPath.trim()) void runScan(projectPath);
+                else handleImportProject();
               }}
               onSelectFinding={handleSelectFinding}
             />
@@ -1478,7 +1785,7 @@ export function App() {
             />
           )}
 
-          {(activeTab === 'schematic' || activeTab === 'pcb' || activeTab === 'gerber') && (
+          {isWorkbenchTab && (
             <StageWorkbenchView
               stageMode={activeTab}
               theme={theme}
@@ -1486,25 +1793,75 @@ export function App() {
               projectPath={projectPath}
               scan={scan}
               scanning={scanning}
+              planning={planning}
               selectedFinding={selectedFinding}
               locateRequest={locateRequest}
-              onNavigate={setActiveTab}
-              onSelectFinding={handleSelectFinding}
+              checkedFingerprints={checkedFingerprints}
+              hideChecked={hideChecked}
+              activeWaivers={activeWaivers}
+              rightRailOpen={rightRailOpen}
+              rightRailTab={rightRailTab}
+              onRightRailTabChange={setRightRailTab}
+              onToggleRightRail={() => setRightRailOpen((v) => !v)}
+              onSelectFinding={setSelectedFinding}
+              onToggleChecked={handleToggleChecked}
+              onToggleHideChecked={() => setHideChecked((v) => !v)}
+              onLocateTarget={handleLocateTarget}
+              onLocateInEda={(des) => void handleLocateInEda(des)}
+              onAskAi={(f) =>
+                askAi(
+                  `请结合以下确定性审查证据解释问题并给出可执行修改步骤：\n规则：${f.ruleId}（${f.title}）\n位号：${f.designators.join(', ') || '无'}\n网络：${f.nets.join(', ') || '无'}\n证据：${f.evidence}`,
+                )
+              }
+              onWaiveFinding={handleWaiveSingleFinding}
+              onRestoreWaiver={handleRestoreWaiver}
+              onRestoreAllWaivers={handleRestoreAllWaivers}
+              onCreatePlan={() => void handleCreatePlan()}
+              onCopyEvidence={(text) => {
+                void navigator.clipboard?.writeText(text);
+                showToast('已复制结构化证据到剪贴板');
+              }}
+              onFeedback={(f) => {
+                setFeedbackInitialTab('feedback');
+                const comps = (scan?.snapshot?.components ?? []) as Array<{ designator: string; partNumber?: string }>;
+                const pns = Array.from(
+                  new Set(
+                    f.designators
+                      .map((d) => comps.find((c) => c.designator === d)?.partNumber?.trim())
+                      .filter((x): x is string => Boolean(x)),
+                  ),
+                );
+                setFeedbackPrefill({
+                  kind: 'wrong_diagnosis',
+                  ruleId: f.ruleId,
+                  toolClaimed: `[${f.severity}] ${f.title}`,
+                  partNumbers: pns,
+                });
+                setFeedbackModalOpen(true);
+              }}
               onImportProject={handleImportProject}
               onImportGerber={handleImportGerber}
-              onRunStageScan={(stage) => {
-                if (projectPath.trim()) {
-                  setSelectedStage(stage);
-                  void runScan(projectPath, undefined, undefined, { stageOverride: stage });
-                } else {
-                  handleImportProject();
-                }
-              }}
-              onRunOfficialDrc={() => {
-                if (projectPath.trim()) {
-                  void runScan(projectPath, undefined, undefined, { forceFullRescan: true, engine: 'lceda' });
-                }
-              }}
+              aiSlot={
+                copilotEverOpened ? (
+                  <Suspense
+                    fallback={
+                      <div className="flex h-full items-center justify-center text-xs text-[var(--text-tertiary)]">
+                        <Loader2 className="mr-2 h-4 w-4 animate-spin text-[var(--accent)]" />
+                        Loading AI...
+                      </div>
+                    }
+                  >
+                    <AssistantPanel
+                      embedded
+                      projectPath={projectPath}
+                      presetName={policyMode === 'auto' ? (boardProfile?.recommendedPreset ?? 'mcu-mainboard') : 'custom'}
+                      modelConfig={modelConfig}
+                      pendingPrompt={pendingPrompt}
+                      onOpenModelSettings={() => setSettingsOpen(true)}
+                    />
+                  </Suspense>
+                ) : null
+              }
             />
           )}
 
@@ -1725,56 +2082,9 @@ export function App() {
           )}
         </section>
 
-        {/* Collapsible Right Unified Evidence Inspector Drawer */}
-        {inspectorOpen && selectedFinding && !copilotOpen && (
-          <aside className="w-[360px] max-w-[44vw] shrink-0 overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-panel)] shadow-lg">
-            <FindingEvidenceDrawer
-              finding={selectedFinding}
-              onClose={() => setInspectorOpen(false)}
-              onLocateTarget={handleLocateTarget}
-              onAskAi={(f) =>
-                askAi(
-                  `请结合以下确定性审查证据解释问题并给出可执行修改步骤：\n规则：${f.ruleId}（${f.title}）\n位号：${f.designators.join(', ') || '无'}\n网络：${f.nets.join(', ') || '无'}\n证据：${f.evidence}`,
-                )
-              }
-              onCopyEvidence={(text) => {
-                void navigator.clipboard?.writeText(text);
-                showToast('已复制结构化证据到剪贴板');
-              }}
-              onFeedback={(f) => {
-                setFeedbackInitialTab('feedback');
-                const comps = (scan?.snapshot?.components ?? []) as Array<{
-                  designator: string;
-                  partNumber?: string;
-                }>;
-                const pns = Array.from(
-                  new Set(
-                    f.designators
-                      .map((d) => comps.find((c) => c.designator === d)?.partNumber?.trim())
-                      .filter((x): x is string => Boolean(x)),
-                  ),
-                );
-                setFeedbackPrefill({
-                  kind: 'wrong_diagnosis',
-                  ruleId: f.ruleId,
-                  toolClaimed: `[${f.severity}] ${f.title}`,
-                  partNumbers: pns,
-                });
-                setFeedbackModalOpen(true);
-              }}
-            />
-          </aside>
-        )}
-
-        {/* Collapsible Right Floating Glass Assistant-UI Dock (Default Collapsed, Lazy Loaded) */}
-        <aside
-          className={`overflow-hidden rounded-2xl transition-[width,opacity] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-            copilotOpen
-              ? 'w-[360px] max-w-[44vw] shrink-0 border border-[var(--border-strong)] opacity-100 shadow-lg'
-              : 'w-0 min-w-0 border-0 opacity-0'
-          }`}
-        >
-          <div className="h-full w-full min-w-[300px]">
+        {/* Standalone Docked AI Drawer (non-workbench views only) */}
+        {!isWorkbenchTab && copilotOpen && (
+          <aside className="w-[360px] max-w-[44vw] shrink-0 overflow-hidden border-l border-[var(--border-subtle)] bg-[var(--bg-panel)]">
             {copilotEverOpened && (
               <Suspense
                 fallback={
@@ -1785,6 +2095,7 @@ export function App() {
                 }
               >
                 <AssistantPanel
+                  embedded
                   projectPath={projectPath}
                   presetName={policyMode === 'auto' ? (boardProfile?.recommendedPreset ?? 'mcu-mainboard') : 'custom'}
                   modelConfig={modelConfig}
@@ -1793,8 +2104,8 @@ export function App() {
                 />
               </Suspense>
             )}
-          </div>
-        </aside>
+          </aside>
+        )}
       </div>
 
       {/* Schematic Lightbox */}
@@ -1822,8 +2133,10 @@ export function App() {
         <Suspense fallback={null}>
           <FixPlanModal
             plan={activePlan}
+            pairedFixedExample={pairedFixedExample}
             onClose={() => setActivePlan(null)}
             onOpenPath={(p) => void handleOpenPath(p)}
+            onInspectRepairedBoard={handleInspectRepairedBoard}
             onApplied={() => {
               if (activeTab === 'history') {
                 fetch(apiUrl('/api/runs'))
@@ -1924,11 +2237,25 @@ export function App() {
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
-      {/* Global Raycast/Linear-style Liquid Glass Floating Toast */}
+      {/* Global Floating Toast with optional Undo action */}
       {toastMsg && (
-        <div className="liquid-glass-floating animate-toast-enter pointer-events-none fixed right-5 bottom-5 z-50 flex items-center gap-2.5 rounded-2xl px-4 py-2.5 text-xs font-medium text-[var(--text-primary)]">
-          <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--ok)]" />
+        <div className="fixed right-4 bottom-10 z-50 flex items-center gap-2.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-panel)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] shadow-lg">
+          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]" />
           <span>{toastMsg}</span>
+          {toastAction && (
+            <button
+              type="button"
+              onClick={() => {
+                const fn = toastAction.onClick;
+                setToastMsg(null);
+                setToastAction(null);
+                fn();
+              }}
+              className="ml-1 rounded border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent)] hover:brightness-110"
+            >
+              {toastAction.label}
+            </button>
+          )}
         </div>
       )}
     </div>

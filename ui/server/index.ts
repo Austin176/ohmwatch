@@ -469,15 +469,69 @@ function sendJson(res: ServerResponse, status: number, payload: unknown) {
   res.end(body);
 }
 
-function listProjectExamples() {
-  const items: Array<{ label: string; path: string; group: string }> = [];
-  for (const group of ['examples', 'showcase']) {
-    const dir = join(REPO_ROOT, group);
-    if (!existsSync(dir)) continue;
-    for (const entry of readdirSync(dir)) {
-      const full = join(dir, entry);
+interface ExampleItemMeta {
+  label: string;
+  path: string;
+  group: string;
+  title?: string;
+  description?: string;
+  role?: 'tutorial-buggy' | 'tutorial-fixed' | 'benchmark';
+  pairId?: string;
+  pairedFixedPath?: string;
+  pairedBuggyPath?: string;
+  gerberPath?: string;
+  recommended?: boolean;
+}
+
+function listProjectExamples(): ExampleItemMeta[] {
+  const items: ExampleItemMeta[] = [];
+
+  // 1. Full-flow tutorial pair (SCH + PCB + Gerber) comes first so new users walk the entire flow
+  const tutorialBase = join(REPO_ROOT, 'showcase', 'stm32f103-minidev');
+  const rev1Dir = join(tutorialBase, 'rev1');
+  const rev2Dir = join(tutorialBase, 'rev2');
+  const rev1Gerber = join(tutorialBase, 'gerber', 'STM32F103_MiniDev_Rev1_Gerber.zip');
+  const rev2Gerber = join(tutorialBase, 'gerber', 'STM32F103_MiniDev_Rev2_Gerber.zip');
+  if (existsSync(rev1Dir) && statSync(rev1Dir).isDirectory()) {
+    items.push({
+      label: 'tutorial/STM32F103-MiniDev-Rev1',
+      path: rev1Dir,
+      group: 'tutorial',
+      title: 'STM32F103 MiniDev · 教学样板（故障版 Rev1）',
+      description: '含 SCH + PCB + Gerber 全流程，预置真实电气/规格书/PCB 缺陷，支持定位、查看改法、隔离自动修复与切换 Rev2 对照',
+      role: 'tutorial-buggy',
+      pairId: 'stm32f103-minidev',
+      ...(existsSync(rev2Dir) ? { pairedFixedPath: rev2Dir } : {}),
+      ...(existsSync(rev1Gerber) ? { gerberPath: rev1Gerber } : {}),
+      recommended: true,
+    });
+  }
+  if (existsSync(rev2Dir) && statSync(rev2Dir).isDirectory()) {
+    items.push({
+      label: 'tutorial/STM32F103-MiniDev-Rev2',
+      path: rev2Dir,
+      group: 'tutorial',
+      title: 'STM32F103 MiniDev · 教学样板（修复成品 Rev2）',
+      description: '按 OhmWatch 报告逐条完成修复后的完整 2 层板，含 SCH + PCB + Gerber，用于前后对照验收',
+      role: 'tutorial-fixed',
+      pairId: 'stm32f103-minidev',
+      ...(existsSync(rev1Dir) ? { pairedBuggyPath: rev1Dir } : {}),
+      ...(existsSync(rev2Gerber) ? { gerberPath: rev2Gerber } : {}),
+    });
+  }
+
+  // 2. Compact deterministic benchmark fixtures (kept untouched for automated regression tests)
+  const examplesDir = join(REPO_ROOT, 'examples');
+  if (existsSync(examplesDir)) {
+    for (const entry of readdirSync(examplesDir)) {
+      const full = join(examplesDir, entry);
       if (statSync(full).isDirectory()) {
-        items.push({ label: `${group}/${entry}`, path: full, group });
+        items.push({
+          label: `examples/${entry}`,
+          path: full,
+          group: 'examples',
+          role: 'benchmark',
+        });
       }
     }
   }
@@ -623,6 +677,255 @@ const server = createServer(async (req, res) => {
       if (!viewerFile) {
         res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
         return res.end('easyeda-viewer.html not found');
+      }
+      if (url.searchParams.get('chrome') === 'canvas') {
+        let html = readFileSync(viewerFile, 'utf8');
+        html = html.replace('const n=new Rb(e,', 'const n=window.__owRb=new Rb(e,');
+        const bridgeStyle = `<style>
+.ev-float-toggles{display:none!important;}
+.ow-pin-layer{position:absolute;inset:0;pointer-events:none;z-index:12;overflow:hidden;}
+.ow-pin{position:absolute;pointer-events:auto;height:18px;padding:0 5px;border-radius:999px;font:700 10px/18px ui-monospace,Consolas,monospace;color:#fff;cursor:pointer;transform:translate(-50%,-100%);box-shadow:0 2px 6px rgba(0,0,0,.38);border:1.5px solid rgba(255,255,255,.92);white-space:nowrap;transition:transform .12s ease;display:inline-flex;align-items:center;gap:3px;}
+.ow-pin:hover{transform:translate(-50%,-100%) scale(1.12);z-index:20;}
+.ow-pin-compact{height:14px;min-width:14px;padding:0 3px;font-size:9px;line-height:14px;justify-content:center;}
+.ow-pin-fail{background:#dc2626;}
+.ow-pin-risk{background:#d97706;}
+.ow-pin-unknown{background:#64748b;}
+.ow-pin-active{outline:2px solid #3b82f6;outline-offset:1px;z-index:25;}
+@keyframes owFocusPulse{0%{box-shadow:0 0 0 0 rgba(59,130,246,.55);}70%{box-shadow:0 0 0 10px rgba(59,130,246,0);}100%{box-shadow:0 0 0 0 rgba(59,130,246,0);}}
+.ow-focus-ring{position:absolute;pointer-events:none;border:2px solid #3b82f6;border-radius:4px;background:rgba(59,130,246,.08);animation:owFocusPulse 1.1s ease-out 2;z-index:11;}
+</style>`;
+        const bridgeScript = `<script type="module">
+(function(){
+  try {
+    const rb = window.__owRb;
+    if (!rb) return;
+    const post = (event, extra) => window.parent?.postMessage({ source: 'easyeda-viewer', event, ...extra }, '*');
+    let activeMarkers = [];
+    let activeDesignator = '';
+    let markersVisible = true;
+    let focusBox = null;
+    let focusClearTimer = null;
+    let rafPending = false;
+    let layerEl = null;
+
+    const ensureLayer = () => {
+      if (!rb.canvasHost) return null;
+      if (!layerEl || !layerEl.isConnected) {
+        layerEl = document.createElement('div');
+        layerEl.className = 'ow-pin-layer';
+        rb.canvasHost.appendChild(layerEl);
+      }
+      return layerEl;
+    };
+
+    const buildCompIndex = () => {
+      const byDes = new Map();
+      const byId = new Map();
+      const rows = Array.isArray(rb.lastObjRows) ? rb.lastObjRows : [];
+      const curId = rb.curNode?.id || '';
+      const rawLabelById = new Map();
+      for (const row of rows) {
+        if (!row) continue;
+        if (row.pageNodeId && curId && row.pageNodeId !== curId) continue;
+        const rawId = String(row.id || '');
+        const idx = rawId.indexOf('::');
+        const objId = idx >= 0 ? rawId.slice(idx + 2) : rawId;
+        const label = String(row.label || '').trim();
+        const designator = label.split(/\\s*\\(/)[0].trim().toUpperCase();
+        if (objId && designator) rawLabelById.set(objId, { designator, label });
+      }
+      const objs = Array.isArray(rb.objects) ? rb.objects : [];
+      for (const obj of objs) {
+        const info = rawLabelById.get(String(obj.id || ''));
+        if (!info) continue;
+        byId.set(String(obj.id), info);
+        if (obj.bbox && isFinite(obj.bbox.minX) && isFinite(obj.bbox.maxX)) {
+          if (!byDes.has(info.designator)) {
+            byDes.set(info.designator, { obj, bbox: obj.bbox, label: info.label });
+          }
+        }
+      }
+      return { byDes, byId };
+    };
+
+    const emitView = () => {
+      const scale = rb.camera?.scale ?? 1;
+      post('view-change', {
+        zoomPct: Math.max(1, Math.round(scale * 100)),
+        docNodeId: rb.curNode?.id ?? null,
+        docKind: rb.docKind ?? null,
+      });
+    };
+
+    const renderOverlay = () => {
+      const host = rb.canvasHost;
+      const layer = ensureLayer();
+      if (!host || !layer) return;
+      layer.textContent = '';
+      if (!rb.curNode || !rb.camera) return;
+      const scale = rb.camera.scale ?? 1;
+      const tx = rb.camera.tx ?? 0;
+      const ty = rb.camera.ty ?? 0;
+      const cw = host.clientWidth || 800;
+      const ch = host.clientHeight || 600;
+
+      if (focusBox && Date.now() < focusBox.until) {
+        const x1 = focusBox.minX * scale + tx - 6;
+        const y1 = focusBox.minY * scale + ty - 6;
+        const x2 = focusBox.maxX * scale + tx + 6;
+        const y2 = focusBox.maxY * scale + ty + 6;
+        const ring = document.createElement('div');
+        ring.className = 'ow-focus-ring';
+        ring.style.left = x1 + 'px';
+        ring.style.top = y1 + 'px';
+        ring.style.width = Math.max(16, x2 - x1) + 'px';
+        ring.style.height = Math.max(16, y2 - y1) + 'px';
+        layer.appendChild(ring);
+      }
+
+      if (!markersVisible || !activeMarkers.length) return;
+      const { byDes } = buildCompIndex();
+      const compact = scale < 0.35;
+      const frag = document.createDocumentFragment();
+      for (const m of activeMarkers) {
+        const des = String(m.designator || '').toUpperCase();
+        const entry = byDes.get(des);
+        if (!entry) continue;
+        const sx = entry.bbox.maxX * scale + tx;
+        const sy = entry.bbox.minY * scale + ty;
+        if (sx < -60 || sx > cw + 60 || sy < -60 || sy > ch + 60) continue;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        const sev = m.severity === 'fail' ? 'ow-pin-fail' : m.severity === 'risk' ? 'ow-pin-risk' : 'ow-pin-unknown';
+        btn.className = 'ow-pin ' + sev + (compact ? ' ow-pin-compact' : '') + (des === activeDesignator ? ' ow-pin-active' : '');
+        btn.style.left = sx + 'px';
+        btn.style.top = sy + 'px';
+        btn.textContent = compact ? (m.count > 1 ? String(m.count) : '!') : (m.count > 1 ? des + '·' + m.count : des);
+        btn.title = des + ' [' + String(m.ruleId || '') + '] ' + String(m.title || '');
+        btn.addEventListener('pointerdown', (e) => e.stopPropagation());
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          post('marker-click', { designator: des });
+        });
+        frag.appendChild(btn);
+      }
+      layer.appendChild(frag);
+    };
+
+    const scheduleOverlay = () => {
+      if (rafPending) return;
+      rafPending = true;
+      requestAnimationFrame(() => {
+        rafPending = false;
+        renderOverlay();
+        emitView();
+      });
+    };
+
+    if (rb.camera) {
+      const prevOnView = rb.camera.onView;
+      rb.camera.onView = () => {
+        if (typeof prevOnView === 'function') prevOnView();
+        scheduleOverlay();
+      };
+    }
+
+    if (rb.events) {
+      const prevOnSelect = rb.events.onSelect;
+      rb.events.onSelect = (obj) => {
+        if (typeof prevOnSelect === 'function') prevOnSelect(obj);
+        if (!obj) {
+          post('canvas-select', { designator: null });
+          return;
+        }
+        const { byId } = buildCompIndex();
+        const info = byId.get(String(obj.id || ''));
+        post('canvas-select', { designator: info?.designator ?? null, label: info?.label ?? undefined });
+      };
+    }
+
+    if (typeof rb.openNode === 'function') {
+      const origOpen = rb.openNode.bind(rb);
+      rb.openNode = async (...args) => {
+        const res = await origOpen(...args);
+        focusBox = null;
+        scheduleOverlay();
+        return res;
+      };
+    }
+
+    if (rb.canvasHost) {
+      rb.canvasHost.addEventListener('dblclick', (e) => {
+        if (e.target?.closest?.('.ow-pin')) return;
+        rb.fitCurrent?.();
+        scheduleOverlay();
+      });
+    }
+
+    window.addEventListener('message', async (ev) => {
+      const d = ev.data;
+      if (!d || d.source !== 'easyeda-viewer') return;
+      try {
+        if (d.cmd === 'markers') {
+          activeMarkers = Array.isArray(d.markers) ? d.markers : [];
+          activeDesignator = String(d.activeDesignator || '').toUpperCase();
+          markersVisible = d.visible !== false;
+          scheduleOverlay();
+        } else if (d.cmd === 'zoomIn' && rb.camera && rb.canvasHost) {
+          rb.camera.zoomAt((rb.canvasHost.clientWidth || 800) / 2, (rb.canvasHost.clientHeight || 600) / 2, 1.28);
+          scheduleOverlay();
+        } else if (d.cmd === 'zoomOut' && rb.camera && rb.canvasHost) {
+          rb.camera.zoomAt((rb.canvasHost.clientWidth || 800) / 2, (rb.canvasHost.clientHeight || 600) / 2, 1 / 1.28);
+          scheduleOverlay();
+        } else if (d.cmd === 'focus') {
+          const list = (Array.isArray(d.designators) ? d.designators : [])
+            .map((x) => String(x || '').trim().toUpperCase())
+            .filter(Boolean);
+          if (!list.length) return;
+          activeDesignator = list[0];
+          await rb.selectByDesignators(list);
+          const { byDes } = buildCompIndex();
+          let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, matched = 0;
+          for (const des of list) {
+            const entry = byDes.get(des);
+            if (!entry?.bbox) continue;
+            minX = Math.min(minX, entry.bbox.minX);
+            minY = Math.min(minY, entry.bbox.minY);
+            maxX = Math.max(maxX, entry.bbox.maxX);
+            maxY = Math.max(maxY, entry.bbox.maxY);
+            matched++;
+          }
+          if (!matched && rb.selected?.bbox) {
+            const b = rb.selected.bbox;
+            minX = b.minX; minY = b.minY; maxX = b.maxX; maxY = b.maxY;
+            matched = 1;
+          }
+          if (isFinite(minX) && rb.camera) {
+            const bw = Math.max(20, maxX - minX);
+            const bh = Math.max(20, maxY - minY);
+            const pad = Math.max(bw * 1.8, bh * 1.8, rb.docKind === 'pcb' ? 220 : 160);
+            rb.camera.fit({ minX: minX - pad, minY: minY - pad, maxX: maxX + pad, maxY: maxY + pad }, 48);
+            focusBox = { minX, minY, maxX, maxY, until: Date.now() + 2400 };
+            if (focusClearTimer) clearTimeout(focusClearTimer);
+            focusClearTimer = setTimeout(() => { focusBox = null; scheduleOverlay(); }, 2450);
+          }
+          scheduleOverlay();
+          post('focus-result', { designators: list, matched });
+        }
+      } catch (err) {
+        post('error', { message: err instanceof Error ? err.message : String(err) });
+      }
+    });
+  } catch {}
+})();
+</script>`;
+        if (html.includes('</head>')) html = html.replace('</head>', `${bridgeStyle}\n</head>`);
+        if (html.includes('</body>')) html = html.replace('</body>', `${bridgeScript}\n</body>`);
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-cache',
+        });
+        return res.end(html);
       }
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
@@ -1022,7 +1325,12 @@ const server = createServer(async (req, res) => {
       if (!target || !existsSync(target)) {
         return sendJson(res, 404, { error: 'Project path not found' });
       }
-      const allowedRoots = [...scannedProjectRoots, resolve(REPO_ROOT, 'examples')];
+      const allowedRoots = [
+        ...scannedProjectRoots,
+        resolve(REPO_ROOT, 'examples'),
+        resolve(REPO_ROOT, 'showcase'),
+        ...allowedOpenPaths,
+      ];
       const isAllowed = allowedRoots.some((root) => existingPathWithin(target, root));
       if (!isAllowed) {
         return sendJson(res, 403, { error: 'Project path not authorized for viewer' });
@@ -1332,10 +1640,17 @@ const server = createServer(async (req, res) => {
       if (!projectPath || !existsSync(projectPath)) {
         return sendJson(res, 400, { error: `工程路径不存在: ${body.projectPath}` });
       }
-      const gerberPath = body.gerberPath?.trim() ? resolve(stripWinLocalVerbatimPrefix(body.gerberPath.trim())) : undefined;
-      if (gerberPath && !existsSync(gerberPath)) {
+      const explicitGerberPath = body.gerberPath?.trim()
+        ? resolve(stripWinLocalVerbatimPrefix(body.gerberPath.trim()))
+        : undefined;
+      if (explicitGerberPath && !existsSync(explicitGerberPath)) {
         return sendJson(res, 400, { error: `Gerber 路径不存在: ${body.gerberPath}` });
       }
+      // Auto-attach bundled Gerber ZIP when scanning a built-in tutorial example so all 4 stages execute
+      const matchedExample = listProjectExamples().find(
+        (ex) => canonicalPathKey(ex.path) === canonicalPathKey(projectPath),
+      );
+      const gerberPath = explicitGerberPath ?? (matchedExample?.gerberPath && existsSync(matchedExample.gerberPath) ? matchedExample.gerberPath : undefined);
       const fabProfileId = body.fabProfileId?.trim() || undefined;
       const standaloneGerber = isStandaloneGerberTarget(projectPath);
       const projectCacheKey = canonicalPathKey(projectPath);
@@ -1646,11 +1961,21 @@ const server = createServer(async (req, res) => {
         allowedRoots: [REPO_ROOT, dirname(plan.projectPath)],
         exportEpro2: true,
       });
-      if (run.isolatedContainerDir) allowedOpenPaths.add(resolve(run.isolatedContainerDir));
-      if (run.publishedOutputDir) allowedOpenPaths.add(resolve(run.publishedOutputDir));
+      if (run.isolatedContainerDir) {
+        const isoResolved = resolve(run.isolatedContainerDir);
+        allowedOpenPaths.add(isoResolved);
+        scannedProjectRoots.add(isoResolved);
+      }
+      if (run.publishedOutputDir) {
+        const pubResolved = resolve(run.publishedOutputDir);
+        allowedOpenPaths.add(pubResolved);
+        scannedProjectRoots.add(pubResolved);
+      }
       if (run.exportedEpro2Path) {
-        allowedExportFiles.add(resolve(run.exportedEpro2Path));
-        allowedOpenPaths.add(resolve(run.exportedEpro2Path));
+        const expResolved = resolve(run.exportedEpro2Path);
+        allowedExportFiles.add(expResolved);
+        allowedOpenPaths.add(expResolved);
+        scannedProjectRoots.add(dirname(expResolved));
       }
       return sendJson(res, 200, { status: 'APPLIED', approval, run });
     }

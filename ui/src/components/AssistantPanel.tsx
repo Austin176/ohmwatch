@@ -240,12 +240,14 @@ export function AssistantPanel({
   modelConfig,
   pendingPrompt,
   onOpenModelSettings,
+  embedded = false,
 }: {
   projectPath: string;
   presetName: string;
   modelConfig: ModelConfig;
   pendingPrompt: { id: number; text: string } | null;
   onOpenModelSettings: () => void;
+  embedded?: boolean;
 }) {
   const transport = useMemo(
     () =>
@@ -280,19 +282,19 @@ export function AssistantPanel({
       <PlanFixApprovalToolUI />
       <ScanProjectToolUI />
 
-      <div className="acrylic-panel flex h-full flex-col">
-        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
+      <div className={embedded ? 'flex h-full flex-col bg-[var(--bg-panel)]' : 'acrylic-panel flex h-full flex-col'}>
+        <div className={`flex items-center justify-between border-b border-[var(--border-subtle)] ${embedded ? 'px-3 py-2' : 'px-4 py-3'}`}>
           <div className="flex items-center gap-2">
-            <div className="flex h-6 w-6 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent)]">
-              <Sparkles className="h-3.5 w-3.5" />
+            <div className="flex h-5 w-5 items-center justify-center rounded bg-[var(--accent-soft)] text-[var(--accent)]">
+              <Sparkles className="h-3 w-3" />
             </div>
-            <span className="text-xs font-semibold text-[var(--text-primary)]">
-              AI 硬件审查副驾驶
+            <span className="text-[11.5px] font-semibold text-[var(--text-primary)]">
+              {embedded ? 'AI 研判助手' : 'AI 硬件审查副驾驶'}
             </span>
           </div>
           <button
             onClick={onOpenModelSettings}
-            className="liquid-glass-pill fluent-press rounded-full px-2.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] hover:text-[var(--accent)]"
+            className="rounded border border-[var(--border-subtle)] bg-[var(--bg-panel-subtle)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
           >
             {modelConfig.provider} / {modelConfig.model}
           </button>
