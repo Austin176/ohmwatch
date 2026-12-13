@@ -173,6 +173,23 @@ test('A-02: pathGuard rejects .. traversal, absolute out-of-root paths, and UNC 
       /UNC|outside|exist/i,
     );
 
+    // Extended UNC path and Windows device namespace path are still rejected
+    assert.throws(
+      () => resolveTrustedProjectPath('\\\\?\\UNC\\evil-server\\share\\proj', { allowedRoots: [allowedRoot] }),
+      /UNC_PATH_REJECTED/i,
+    );
+    assert.throws(
+      () => resolveTrustedProjectPath('\\\\.\\PhysicalDrive0', { allowedRoots: [allowedRoot] }),
+      /UNC_PATH_REJECTED/i,
+    );
+
+    // Windows local-drive verbatim prefix (\\?\C:\...) emitted by Tauri/Rust canonicalize is normalized safely
+    if (process.platform === 'win32') {
+      const verbatimInside = `\\\\?\\${resolve(insideProj)}`;
+      const verbatimResolved = resolveTrustedProjectPath(verbatimInside, { allowedRoots: [allowedRoot] });
+      assert.equal(verbatimResolved.realPath.toLowerCase(), resolve(insideProj).toLowerCase());
+    }
+
     assert.equal(readFileSync(sentinelFile, 'utf-8'), 'OUTSIDE_SENTINEL');
   } finally {
     rmSync(root, { recursive: true, force: true });

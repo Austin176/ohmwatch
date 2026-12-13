@@ -1,6 +1,21 @@
 # OhmWatch Workspace Rules
 
-在 `E:\antigravity\ohmwatch` 工作区开展开发或画板任务前，请先阅读并遵守 [README.md](./README.md)、[ROADMAP.md](./docs/ROADMAP.md) 与 [BENCHMARK.md](./docs/BENCHMARK.md)。
+在 `E:\antigravity\ohmwatch-clean` 工作区开展开发或画板任务前，请先阅读并遵守 [README.md](./README.md)、[ROADMAP.md](./docs/ROADMAP.md) 与 [BENCHMARK.md](./docs/BENCHMARK.md)。
+
+## 工程开发与审查硬约束（长期生效）
+
+1. **保护现有成果与 Git 工作区**
+   - 保留所有已有功能、UI 风格、CLI/API/MCP 兼容性、离线检测能力与未提交的本地 Git 修改；严禁执行 `git reset --hard`、`git clean -fd` 或覆盖用户未提交改动。
+   - 严禁自动执行 `git commit`、`git push`、`git tag` 或发布操作，除非用户明确下达指令。
+2. **严禁冗余与假代码**
+   - 不得引入无用代码、重复实现、空壳规则或未使用的依赖；不要批量删除不确定的文件。
+3. **结论真实性与统一状态模型**
+   - 所有规则与检查结论必须真实反映执行结果，统一使用 `PASS`、`FAIL`、`RISK`、`UNKNOWN`、`N/A`（`NOT_APPLICABLE`）。
+   - 严禁把未执行、缺证据或采集失败的检查伪装成 `PASS` 或 `N/A`；零告警不等于 `PASS`。
+4. **仓库整洁度与外部证据归档**
+   - 提示词目录、大体积运行日志与临时验证产物保存在仓库目录之外；保持主仓库干净，仅保留正式代码、测试与文档变更。
+5. **诚实回归与可复现验证**
+   - 任何改动均须执行真实可复现的检查（`npm test`、`npm run typecheck`、UI 构建/类型检查等），如实报告通过/失败与遗留风险，不得为通过测试而放松规则或删减校验。
 
 ## 嘉立创 EDA 画板与赛事合规硬约束（每次画图必守）
 

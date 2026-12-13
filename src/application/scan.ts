@@ -1,152 +1,165 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createHash } from 'node:crypto';
-import { basename } from 'node:path';
-import { runDeterministicAudit, type AuditFinding } from '../analyzer/rules.ts';
+import { existsSync, readdirSync, statSync } from 'node:fs';
+import { basename, dirname, extname, resolve } from 'node:path';
+import { assessReviewStatus } from '../analyzer/reviewStatus.ts';
+import type { ReviewStage } from '../analyzer/ruleContract.ts';
+import { runDeterministicAuditWithCoverage, type AuditFinding } from '../analyzer/rules.ts';
+import { resolveLcedaBinary } from '../cli/lceda.ts';
 import { resolveEprj3Target } from '../collector/eprj3Loader.ts';
-import {
-  collectSnapshotFromProject,
-  isEproArchivePath,
-  resolveEproArchiveTarget,
-} from '../collector/eproImporter.ts';
+import { collectSnapshotFromProject, isSupportedArchivePath, resolveEproArchiveTarget } from '../collector/eproImporter.ts';
 import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
-import {
-  loadEffectiveBoardPolicy,
-  type BoardPolicy,
-  type BoardPresetName,
-} from '../policy/boardPolicy.ts';
-import { computeDirectoryHash, computeFileHash } from '../security/integrity.ts';
+import { runAdaptiveAudit, type ScanMode } from '../datasheet/dynamicPipeline.ts';
+import type { DatasheetConstraintProfile } from '../datasheet/types.ts';
+import { createStandaloneGerberSnapshot, importGerberPackage, toGerberDataSummary } from '../gerber/gerberImporter.ts';
+import { loadEffectiveBoardPolicy, type BoardPolicy, type BoardPresetName } from '../policy/boardPolicy.ts';
 import { generateId, WorkflowStore, type ScanRecord } from '../security/approval.ts';
+import { computeDirectoryHash, computeFileHash } from '../security/integrity.ts';
 
 export function findingFingerprint(f: AuditFinding): string {
-  // P2-82 (10.3): Prefer stable componentIds (uniqueId) over mutable designators when available
   const ids = [...(f.componentIds ?? [])].map((d) => d.trim()).filter(Boolean).sort().join(',');
   const des = [...f.designators].map((d) => d.trim().toUpperCase()).sort().join(',');
   const nets = [...f.nets].map((n) => n.trim().toUpperCase()).sort().join(',');
-  const identity = ids || des;
-  // P1-83 (10.2): Keep aggregate DRC fingerprint stable; direction of count change is evaluated via aggregate.total in verify.ts
-  return `${f.ruleId}|${f.category}|${identity}|${nets}`;
+  return `${f.ruleId}|${f.category}|${ids || des}|${nets}`;
 }
 
-export function findingIdFromFingerprint(fingerprint: string, index: number): string {
-  const hash = createHash('sha256').update(`${fingerprint}#${index}`, 'utf-8').digest('hex').slice(0, 10);
-  return `fnd_${hash}`;
-}
+export const findingIdFromFingerprint = (fingerprint: string, index: number): string =>
+  `fnd_${createHash('sha256').update(`${fingerprint}#${index}`, 'utf-8').digest('hex').slice(0, 10)}`;
 
 export interface ExecuteScanOptions {
-  projectPath: string;
-  store?: WorkflowStore;
-  allowedRoots?: string[];
-  enforceAllowedRoots?: boolean;
-  stagingBaseDir?: string;
-  policy?: BoardPolicy;
-  policyPath?: string;
-  presetName?: BoardPresetName;
+  projectPath: string; store?: WorkflowStore; allowedRoots?: string[]; enforceAllowedRoots?: boolean; stagingBaseDir?: string;
+  policy?: BoardPolicy; policyPath?: string; presetName?: BoardPresetName; extraTrustedProfiles?: DatasheetConstraintProfile[];
+  scanMode?: ScanMode; externalLookupBudgetMs?: number; externalRequestTimeoutMs?: number; maxConcurrentExternalRequests?: number;
+  dynamicCacheDir?: string; localDatasheets?: Record<string, string>;
   snapshotProvider?: (rootDir: string) => Promise<ProjectSnapshot>;
+  cachedScan?: ScanRecord; forceRescan?: boolean; onSnapshotReuse?: (reused: boolean) => void;
+  stages?: ReviewStage[]; gerberPath?: string; fabProfileId?: string; signal?: AbortSignal; disabledRuleIds?: string[];
 }
 
-export async function executeScan(options: ExecuteScanOptions): Promise<ScanRecord> {
-  const isArchive = isEproArchivePath(options.projectPath);
-  const targetInfo = isArchive
-    ? (() => {
-        const arc = resolveEproArchiveTarget(options.projectPath, {
-          allowedRoots: options.allowedRoots,
-          enforceAllowedRoots: options.enforceAllowedRoots ?? true,
-        });
-        return {
-          recordPath: arc.archiveFile,
-          projectId: basename(arc.archiveFile),
-          datasheetRootDir: arc.parentDir,
-          isolationCheckPath: arc.parentDir,
-          sourceHash: computeFileHash(arc.archiveFile),
-        };
-      })()
-    : (() => {
-        const resolved = resolveEprj3Target(options.projectPath, {
-          allowedRoots: options.allowedRoots,
-          enforceAllowedRoots: options.enforceAllowedRoots ?? true,
-        });
-        return {
-          recordPath: resolved.rootDir,
-          projectId: basename(resolved.rootDir),
-          datasheetRootDir: resolved.rootDir,
-          isolationCheckPath: resolved.rootDir,
-          sourceHash: computeDirectoryHash(resolved.rootDir),
-        };
-      })();
+const GERBER_FILE_EXT_RE = /\.(gtl|gbl|gto|gbo|gts|gbs|gtp|gbp|gko|gm\d+|g\d+|gbr|drl|xln|exc|gbrjob)$/i;
+export const SNAPSHOT_CACHE_SCHEMA_VERSION = 2;
 
-  const store =
-    options.store ??
-    new WorkflowStore(undefined, {
-      projectPath: targetInfo.isolationCheckPath,
-      allowedRoots: options.allowedRoots,
-      enforceAllowedRoots: options.enforceAllowedRoots ?? true,
-    });
-  store.assertIsolatedFromProject(
-    targetInfo.isolationCheckPath,
-    options.allowedRoots,
-    options.enforceAllowedRoots ?? true,
-  );
-  const sourceHash = targetInfo.sourceHash;
+export function getEdaBinaryFingerprint(): string | undefined {
+  try {
+    const p = resolveLcedaBinary(), st = statSync(p);
+    return st.isFile() ? createHash('sha256').update(`${resolve(p)}\\0${st.size}\\0${st.mtimeMs}\\0${st.ctimeMs}`, 'utf-8').digest('hex') : undefined;
+  } catch { return undefined; }
+}
 
-  let snapshot: ProjectSnapshot;
-  let edaExecuted = true;
+export function isStandaloneGerberTarget(rawPath: string): boolean {
+  const abs = resolve(rawPath);
+  if (!existsSync(abs)) return false;
+  if (statSync(abs).isDirectory()) {
+    const entries = readdirSync(abs);
+    if (entries.some((n) => n === 'project.json' || /\.(eprj3|esch2|epcb2|epro|epro2)$/i.test(n))) return false;
+    return entries.some((n) => GERBER_FILE_EXT_RE.test(n));
+  }
+  return extname(abs).toLowerCase() === '.gbrjob' || GERBER_FILE_EXT_RE.test(abs);
+}
 
-  if (options.snapshotProvider) {
-    snapshot = await options.snapshotProvider(targetInfo.recordPath);
-    edaExecuted = snapshot.pcbDrcState !== 'error' && snapshot.pcbDrcState !== 'apiFailed';
+export function canReuseScanSnapshot(cached: ScanRecord, projectPath: string, sourceHash: string, edaFp?: string): boolean {
+  const { snapshot: s } = cached, cov = s.coverage, schNA = s.schDocumentState === 'not_available';
+  return cached.projectPath === projectPath && cached.sourceHash === sourceHash &&
+    cached.snapshotCacheSchemaVersion === SNAPSHOT_CACHE_SCHEMA_VERSION && Boolean(edaFp) && cached.edaBinaryFingerprint === edaFp &&
+    cached.edaExecuted && (schNA || s.netlistSource === 'jlceda_netlist_v2' || s.netlistSource === 'epro2_schema') &&
+    (schNA || (!s.schDrcDegraded && typeof s.schDrcStrictPassed === 'boolean')) &&
+    !s.pcbDrcApiFailures?.length && ['pass', 'passed', 'clean', 'fail', 'failed'].includes(s.pcbDrcState) &&
+    Boolean(cov) && cov!.boardsTotal > 0 && cov!.boardsScanned === cov!.boardsTotal &&
+    (schNA || (cov!.pagesTotal > 0 && cov!.pagesScanned === cov!.pagesTotal));
+}
+
+export type ExecuteScanResult = ScanRecord & { coverage: ReturnType<typeof runDeterministicAuditWithCoverage>['coverage'] };
+
+function resolveTarget(options: ExecuteScanOptions, absPath: string, standaloneGerber: boolean, isArchive: boolean) {
+  const rootOpts = { allowedRoots: options.allowedRoots, enforceAllowedRoots: options.enforceAllowedRoots ?? true };
+  if (standaloneGerber) {
+    const isDir = existsSync(absPath) && statSync(absPath).isDirectory(), dir = isDir ? absPath : dirname(absPath);
+    return { recordPath: absPath, projectId: basename(absPath), datasheetRootDir: dir, isolationCheckPath: dir, sourceHash: isDir ? computeDirectoryHash(absPath) : computeFileHash(absPath) };
+  }
+  if (isArchive) {
+    const arc = resolveEproArchiveTarget(options.projectPath, rootOpts);
+    return { recordPath: arc.archiveFile, projectId: basename(arc.archiveFile), datasheetRootDir: arc.parentDir, isolationCheckPath: arc.parentDir, sourceHash: computeFileHash(arc.archiveFile) };
+  }
+  const r = resolveEprj3Target(options.projectPath, rootOpts);
+  return { recordPath: r.rootDir, projectId: basename(r.rootDir), datasheetRootDir: r.rootDir, isolationCheckPath: r.rootDir, sourceHash: computeDirectoryHash(r.rootDir) };
+}
+
+export async function executeScan(options: ExecuteScanOptions): Promise<ExecuteScanResult> {
+  if (options.signal?.aborted) throw new Error('SCAN_CANCELLED: scan aborted before start.');
+  const absProjectPath = resolve(options.projectPath);
+  const standaloneGerber = isStandaloneGerberTarget(absProjectPath);
+  const isArchive = !standaloneGerber && isSupportedArchivePath(options.projectPath);
+  const target = resolveTarget(options, absProjectPath, standaloneGerber, isArchive);
+  const enforceRoots = options.enforceAllowedRoots ?? true;
+
+  const store = options.store ?? new WorkflowStore(undefined, { projectPath: target.isolationCheckPath, allowedRoots: options.allowedRoots, enforceAllowedRoots: enforceRoots });
+  store.assertIsolatedFromProject(target.isolationCheckPath, options.allowedRoots, enforceRoots);
+  const edaBinaryFingerprint = standaloneGerber ? undefined : getEdaBinaryFingerprint();
+  const effectiveStages: ReviewStage[] | undefined = options.stages?.length ? options.stages : standaloneGerber ? ['GBR'] : undefined;
+
+  let snapshot: ProjectSnapshot, edaExecuted = true, formatValidationProblems: number | undefined, formatValidationWarnings: number | undefined;
+  if (standaloneGerber) {
+    options.onSnapshotReuse?.(false);
+    snapshot = createStandaloneGerberSnapshot(target.recordPath, { fabProfileId: options.fabProfileId }).snapshot;
+    edaExecuted = false;
   } else {
-    const loaded = await collectSnapshotFromProject(targetInfo.recordPath, {
-      stagingBaseDir: options.stagingBaseDir,
-      allowedRoots: options.allowedRoots,
-      enforceAllowedRoots: options.enforceAllowedRoots ?? true,
-    });
-    snapshot = loaded.snapshot;
-    edaExecuted = snapshot.pcbDrcState !== 'error' && snapshot.pcbDrcState !== 'apiFailed';
+    const cached = options.cachedScan ?? (!options.forceRescan && !options.snapshotProvider ? store.findLatestScanByHash(target.recordPath, target.sourceHash) ?? undefined : undefined);
+    const reused = Boolean(cached && canReuseScanSnapshot(cached, target.recordPath, target.sourceHash, edaBinaryFingerprint));
+    options.onSnapshotReuse?.(reused);
+    if (reused && cached) {
+      ({ snapshot, edaExecuted, formatValidationProblems, formatValidationWarnings } = cached);
+    } else if (options.snapshotProvider) {
+      snapshot = await options.snapshotProvider(target.recordPath);
+      edaExecuted = snapshot.pcbDrcState !== 'error' && snapshot.pcbDrcState !== 'apiFailed';
+    } else {
+      const loaded = await collectSnapshotFromProject(target.recordPath, {
+        stagingBaseDir: options.stagingBaseDir, allowedRoots: options.allowedRoots, enforceAllowedRoots: enforceRoots,
+        ...(!isArchive ? { expectedSourceHash: target.sourceHash } : {}),
+      });
+      snapshot = loaded.snapshot;
+      formatValidationProblems = loaded.manifest.formatChecks.reduce((s, c) => s + c.problemCount, 0);
+      formatValidationWarnings = loaded.manifest.formatChecks.reduce((s, c) => s + (c.warningCount ?? 0), 0);
+      edaExecuted = snapshot.pcbDrcState !== 'error' && snapshot.pcbDrcState !== 'apiFailed';
+    }
+    if (options.gerberPath?.trim()) {
+      snapshot = { ...snapshot, gerberData: toGerberDataSummary(importGerberPackage(options.gerberPath.trim()), options.fabProfileId) };
+    }
   }
 
-  const effectivePolicy =
-    options.policy ??
-    loadEffectiveBoardPolicy({
-      projectPath: targetInfo.recordPath,
-      explicitPolicyPath: options.policyPath,
-      presetName: options.presetName,
-    }).policy;
-
-  const rawFindings = runDeterministicAudit(snapshot, {
-    projectRootDir: targetInfo.datasheetRootDir,
-    store,
-    allowedRoots: options.allowedRoots,
-    policy: effectivePolicy,
-  });
-  const findings = rawFindings.map((f, idx) => {
-    const fingerprint = findingFingerprint(f);
-    return {
-      ...f,
-      fingerprint,
-      findingId: findingIdFromFingerprint(fingerprint, idx),
-    };
-  });
-
-  const scanRecord: ScanRecord = {
-    scanId: generateId('scan'),
-    projectId: targetInfo.projectId,
-    projectPath: targetInfo.recordPath,
-    sourceHash,
-    createdAt: new Date().toISOString(),
-    edaExecuted,
-    snapshot,
-    findings,
+  if (options.signal?.aborted) throw new Error('SCAN_CANCELLED: scan aborted after snapshot collection.');
+  const effectivePolicy = options.policy ?? loadEffectiveBoardPolicy({ projectPath: target.recordPath, explicitPolicyPath: options.policyPath, presetName: options.presetName }).policy;
+  const baseOpts = {
+    projectRootDir: target.datasheetRootDir, store, allowedRoots: options.allowedRoots, policy: effectivePolicy,
+    extraTrustedProfiles: options.extraTrustedProfiles, stages: effectiveStages, fabProfileId: options.fabProfileId,
+    signal: options.signal, disabledRuleIds: options.disabledRuleIds,
   };
+  const audit = options.scanMode && options.scanMode !== 'quick'
+    ? await runAdaptiveAudit(snapshot, {
+        ...baseOpts, scanMode: options.scanMode, externalLookupBudgetMs: options.externalLookupBudgetMs,
+        externalRequestTimeoutMs: options.externalRequestTimeoutMs, maxConcurrentExternalRequests: options.maxConcurrentExternalRequests,
+        dynamicCacheDir: options.dynamicCacheDir, localDatasheets: options.localDatasheets,
+      })
+    : runDeterministicAuditWithCoverage(snapshot, baseOpts);
 
+  const findings = audit.findings.map((f, idx) => { const fp = findingFingerprint(f); return { ...f, fingerprint: fp, findingId: findingIdFromFingerprint(fp, idx) }; });
+  const isTargetFile = isArchive || (standaloneGerber && existsSync(target.recordPath) && !statSync(target.recordPath).isDirectory());
+  if ((isTargetFile ? computeFileHash(target.recordPath) : computeDirectoryHash(target.recordPath)) !== target.sourceHash) {
+    throw new Error('SOURCE_CHANGED_DURING_SCAN: project changed during collection or audit; rescan required.');
+  }
+
+  const cov = audit.coverage;
+  const scanRecord: ScanRecord = {
+    scanId: generateId('scan'), projectId: target.projectId, projectPath: target.recordPath,
+    sourceHash: target.sourceHash, createdAt: new Date().toISOString(), edaExecuted, snapshot, findings,
+    formatValidationProblems, formatValidationWarnings,
+    ...(effectiveStages ? { stages: effectiveStages } : {}), ...(options.fabProfileId ? { fabProfileId: options.fabProfileId } : {}),
+    ...(cov.stageHashes ? { stageHashes: cov.stageHashes } : {}), ...(cov.stageSummaries ? { stageSummaries: cov.stageSummaries } : {}),
+    ...(cov.provenance ? { provenance: cov.provenance } : {}), ...(cov.overallReleaseVerdict ? { overallReleaseVerdict: cov.overallReleaseVerdict } : {}),
+    ...(cov.missingOperatingConditions?.length ? { missingOperatingConditions: cov.missingOperatingConditions } : {}),
+    reviewStatus: assessReviewStatus({ ...snapshot, formatValidationProblems }, findings, cov),
+    ...(!standaloneGerber ? { snapshotCacheSchemaVersion: SNAPSHOT_CACHE_SCHEMA_VERSION, edaBinaryFingerprint } : {}),
+  };
   store.saveScan(scanRecord);
-  store.appendAudit({
-    event: 'SCAN_COMPLETED',
-    scanId: scanRecord.scanId,
-    projectId: scanRecord.projectId,
-    sourceHash: scanRecord.sourceHash,
-    findingCount: findings.length,
-    edaExecuted,
-  });
-
-  return scanRecord;
+  store.appendAudit({ event: 'SCAN_COMPLETED', scanId: scanRecord.scanId, projectId: scanRecord.projectId, sourceHash: scanRecord.sourceHash, findingCount: findings.length, edaExecuted });
+  return { ...scanRecord, coverage: cov };
 }

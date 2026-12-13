@@ -1,5 +1,7 @@
 # OhmWatch Hardware Audit Benchmark
 
+> **Historical evidence / 历史证据:** Legacy `P1 → P2-3` metrics below refer to earlier versions (`<= v0.7.0`) and are kept as historical reference alongside the `v1.0.0` evaluation records. Unmatched alerts on incomplete truth sets remain unconfirmed, not false positives.
+
 > **Methodology Principle:** Never validate an auditor solely on self-authored toy boards. OhmWatch separates **independent third-party open-source boards** (primary objective benchmark), **built-in `.eprj3` regression fixtures** (reproducible CLI/CI regression), and **self-authored dogfooding boards** (end-to-end UX verification, excluded from external precision/recall scores).
 >
 > **Honesty Rule:** Every number below comes from real `lceda-pro` or real LLM API runs recorded in this repository. Metrics not yet measured are explicitly marked **`Pending`**.
@@ -48,6 +50,31 @@ All 6 boards are authored by independent GitHub hardware developers (not the Ohm
 | **P2-3 (Current)** | **6** | **`100.0%` (`19 / 19`)** | **`100.0%` (`8 / 8`)** | **27** | **9 classes** (+ `@100kHz` ESR cap misclassified as crystal; +3 cross-family datasheet rules) |
 
 Full per-finding audit trail: [`benchmarks/external/P2_EXTERNAL_BENCHMARK_SUMMARY.md`](../benchmarks/external/P2_EXTERNAL_BENCHMARK_SUMMARY.md).
+
+---
+
+### 2.3 v1.0.0 Live CLI A/B Evaluation (11 Native EasyEDA Pro Boards, `lceda-pro` 4.1.128)
+
+Executed on Windows (`lceda-pro` V4.1.128.eafc08c8, Node v26.14.0) comparing **Mode A (`--mode quick`, offline deterministic)** vs **Mode B (`--mode dynamic`, deterministic + LCSC/datasheet dynamic pipeline)**:
+
+| Board | Source | Comps / Nets / Pages | Mode A Findings (`C/H/M/L`) | Mode B Findings (`C/H/M/L`) | Unmatched ICs (`A → B`) | PCB DRC State |
+|---|---|:---:|:---:|:---:|:---:|:---:|
+| `esp32-h2-zigbee` | `corpus-p3` (`.epro2`) | `61 / 47 / 1` | `4 (1C/1H/0M/2L)` | `4 (1C/1H/0M/2L)` | `3 → 2` | `failed` |
+| `esp32s3-usb-devboard` | `corpus-p3` (`.epro2`) | `45 / 33 / 8` | `5 (1C/2H/0M/2L)` | `5 (1C/2H/0M/2L)` | `1 → 0` | `failed` |
+| `single-channel-bldc-esc` | `corpus-p3` (`.epro2`) | `138 / 56 / 1` | `3 (0C/1H/1M/1L)` | `3 (0C/1H/1M/1L)` | `5 → 1` | `failed` |
+| `HydroNodeStation` | `corpus-p3` (`.epro2`) | `117 / 85 / 1` | `3 (0C/1H/0M/2L)` | `3 (0C/1H/0M/2L)` | `5 → 4` | `passed` |
+| `Quad_01_FC-STM32` | `corpus-p3` (`.epro2`) | `96 / 100 / 1` | `5 (1C/3H/0M/1L)` | `5 (1C/3H/0M/1L)` | `5 → 3` | `failed` |
+| `Quad_08_GIMBAL` | `corpus-p3` (`.epro2`) | `93 / 79 / 1` | `4 (0C/3H/0M/1L)` | `4 (0C/3H/0M/1L)` | `4 → 1` | `failed` |
+| `uart-to-can-gps-adapter` | `corpus-p3` (`.epro2`) | `36 / 21 / 1` | `2 (0C/0H/0M/2L)` | `2 (0C/0H/0M/2L)` | `1 → 1` | `passed` |
+| `easyeda-ai-prompt-badge` | `easyeda/using-easyeda-cli-to-design-pcb-with-ai` (`84560a0`, `.eprj3`) | `294 / 74 / 1` | `5 (4C/1H/0M/0L)` | `5 (4C/1H/0M/0L)` | `4 → 3` | `failed` |
+| `case1-555-charger` | `examples/` (`.eprj3`) | `5 / 3 / 1` | `7 (1C/5H/1M/0L)` | `7 (1C/5H/1M/0L)` | `0 → 0` | `empty` |
+| `case2-mcu-board` | `examples/` (`.eprj3`) | `4 / 6 / 1` | `7 (2C/2H/3M/0L)` | `7 (2C/2H/3M/0L)` | `1 → 0` | `empty` |
+| `case3-buck-power` | `examples/` (`.eprj3`) | `4 / 3 / 1` | `5 (2C/1H/1M/1L)` | `5 (2C/1H/1M/1L)` | `0 → 0` | `failed` |
+
+- **Official EasyEDA AI Board (`prompt-badge-4layer.eprj3`, 294 components)**: Deterministically flagged 4 `CRITICAL` `ELEC-CROSS-VOLTAGE-DOMAIN` issues (`U1 ↔ U3` on `SCL2`/`SDA2`, `U1 ↔ U2` on `SCL1`/`SDA1`) and 1 `HIGH` `DFM-PCB-DRC-VIOLATION`.
+- **Dynamic Unknown-IC Pipeline (Mode B)**: Dynamically resolved and verified **14 previously unknown ICs** with datasheet SHA-256 provenance (`78L10`, `AT24C256C-SSHL-T`, `DRV8300DPWR`, `DRV8311HRRWR`, `ESP-PSRAM64H`, `HR1117V-3.3`, `LSM6DS3TR-C`, `MAX17048G+T10`, `MS561101BA03-50`, `RT9013-33GB`, `STM32G431C6T6`, `SY8303AAIC`, `TPS63021DSJR`, `WS2812B-2020`), while holding conflicted/unverified parts conservatively (`conflicted` / `pending_verification`).
+- **Mode C (Live DeepSeek `deepseek-flash`)**: `BLOCKED` (no `DEEPSEEK_API_KEY` configured).
+- **Candidate Exclusions & Gaps**: `Rufilla/LuckFox-Core3506-Carrier`, `Manawyrm/ATAPIMega`, `Manawyrm/Gigaset-Debug-Adapter`, `variegated-coffee/open-lcc-board`, and `uw-x/clearbuds-hw` are KiCad-native (`.kicad_sch`/`.kicad_pcb`), not EasyEDA Pro; OSHWHub/OSHWLab candidates require interactive login/export and are excluded. Independent blind ground-truth labeling across 15–20 boards / 5 bug-fix pairs remains incomplete (non-strict-blind / partial).
 
 ---
 
@@ -110,7 +137,25 @@ Full per-item manual datasheet verification is documented in [`benchmarks/extern
 
 ---
 
-## 6. How to Reproduce Locally
+## 6. Runtime and Cache Benchmark (2026-12-13, Windows)
+
+Measured on the real `showcase/stm32f103-minidev/rev2` `.eprj3` project with `--mode quick`; no DRC stage was skipped on a cold scan. Both paths produced the same result signature (`3` findings, `33` components, `25` nets).
+
+| Execution path | Forced cold collection | Warm cache hit | Speedup |
+|---|---:|---:|---:|
+| Separate CLI processes (`node src/index.ts scan`) | `12,867.49 ms` | `430.89 ms` | `29.9×` |
+| Long-lived process (`executeScan`, new `WorkflowStore` per call) | `11,396.87 ms` | `44.34 ms` | `257.0×` |
+| Same long-lived process, subsequent cache hit | — | `32.27 ms` | `353.2×` vs cold |
+
+**Interpretation:** the `100×` target is exceeded on the persistent-process scan path. A one-shot CLI still pays Node startup and module initialization, so its measured end-to-end speedup is approximately `30×`; do not present the in-process `257×` number as a one-shot CLI result.
+
+The cache is a snapshot cache, not a findings cache: deterministic rules execute again on each scan. A hit requires the exact project path and SHA-256, collector schema version (`2`), and LCEDA binary metadata fingerprint. The process-wide lookup index is bounded to 4,096 entries, scoped by state directory, and every index hit re-reads and validates the referenced scan record from disk. The LCEDA fingerprint uses canonical path, size, mtime, and ctime; it is a best-effort metadata identity, not a cryptographic content digest. Collector schema changes invalidate older snapshots.
+
+The cold-path probe also exposed native EDA wait costs: project UUID polling, the subsequent `waitForReady`, schematic/PCB document opening, and component extraction dominate wall time. The prelude no longer opens a schematic page that the collector immediately opens again. Independent PCB readers now run concurrently; their real-board result counts matched the sequential probe. A false readiness result, missing document tab, non-array critical read, or incomplete ratline page now fails closed rather than being treated as an empty successful read.
+
+Verification on this worktree: `npm test` **602/602**; root and UI TypeScript checks pass; UI production build passes; CLI `--help` smoke test exits successfully. The historical-regression property suite passes **43/43** cases, with generated trials across path, parser, cache, approval, verification, CLI, and EDA-collector invariants.
+
+## 7. How to Reproduce Locally
 
 ```bash
 # 1. Verify environment & offline test suite

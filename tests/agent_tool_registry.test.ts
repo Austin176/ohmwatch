@@ -13,7 +13,7 @@ import {
   UnifiedToolRegistry,
 } from '../src/agent/toolRegistry.ts';
 import { assertDescriptorSafe, defaultToolErrorMapper, validateArgsAgainstSchema } from '../src/agent/policy.ts';
-import { executeValidatedPlan, runPlannedAgent } from '../src/agent/executor.ts';
+import { executeValidatedPlan } from '../src/agent/executor.ts';
 import { buildTrustedPlanEnvelope, createExecutionPlan, type ExecutionPlan } from '../src/agent/planner.ts';
 import type { ToolDescriptor } from '../src/agent/types.ts';
 import { executeApplyFix } from '../src/application/applyFix.ts';
@@ -120,6 +120,7 @@ test('Phase 1 Exposure Boundary: Agent vs MCP expose independent tool sets and b
       'verify',
     ]);
     assert.deepEqual(mcpNames, [
+      'ohmwatch_design_brief',
       'ohmwatch_doctor',
       'ohmwatch_explain',
       'ohmwatch_get_plan',
@@ -332,7 +333,7 @@ test('Phase 1 MCP live-session regression: ohmwatch_scan without projectPath pre
     const valTool = tools.find((t) => t.name === 'ohmwatch_validate_findings');
     assert.ok(valTool);
     assert.equal(valTool.inputSchema.additionalProperties, false);
-    assert.equal(DEFAULT_TOOL_REGISTRY.listDescriptors().length, 10);
+    assert.equal(DEFAULT_TOOL_REGISTRY.listDescriptors().length, 11);
   } finally {
     rmSync(stateDir, { recursive: true, force: true });
   }

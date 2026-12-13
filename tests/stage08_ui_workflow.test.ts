@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import assert from 'node:assert/strict';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { createServer } from 'node:net';
+import { join, resolve } from 'node:path';
+import { after, before, describe, it } from 'node:test';
+
+const REPO_ROOT = resolve('.');
+const CASE1_DIR = join(REPO_ROOT, 'examples', 'case1-555-charger');
+const CASE2_DIR = join(REPO_ROOT, 'examples', 'case2-mcu-board');
+// Reserve a currently unused loopback port so parallel test workers / local dev servers cannot collide.
+let PORT = 0;
+let BASE_URL = '';
+let case1ScanId = '';
+
+async function reserveAvailablePort(): Promise<number> {
+  const probe = createServer();
+  await new Promise<void>((resolvePromise, rejectPromise) => {
+    probe.once('error', rejectPromise);
+    probe.listen(0, '127.0.0.1', () => resolvePromise());
+  });
+  const address = probe.address();
+  if (!address || typeof address === 'string') {
+    throw new Error('Unable to resolve the OS-assigned loopback test port');
+  }
+  const port = address.port;
+  await new Promise<void>((resolvePromise, rejectPromise) => {
+    probe.close((err) => (err ? rejectPromise(err) : resolvePromise()));
+  });
+  return port;
+}
+
+async function waitForHealth(timeoutMs = 15000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const resp = await fetch(`${BASE_URL}/api/health`);
+      if (resp.ok) return;
+    } catch {
+      // retry
+    }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  throw new Error(`UI server on ${BASE_URL} did not become healthy within ${timeoutMs}ms`);
+}
+
+function createSampleGerberDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'ohmwatch-stage08-gbr-'));
+  // Minimal valid RS-274X Top Copper + Board Outline + Excellon Drill (intentionally missing soldermask)
+  writeFileSync(
+    join(dir, 'Gerber_TopLayer.GTL'),
+    [
+      '%FSLAX36Y36*%',
+      '%MOMM*%',
+      '%ADD10C,0.250000*%',
+      'D10*',
+      'X001000000Y001000000D02*',
+      'X020000000Y001000000D01*',
+      'M02*',
+    ].join('\n'),
+    'utf8',
+  );
+  writeFileSync(
+    join(dir, 'Gerber_BoardOutlineLayer.GKO'),
+    [
+      '%FSLAX36Y36*%',
+      '%MOMM*%',
+      '%ADD10C,0.100000*%',
+      'D10*',
+      'X000000000Y000000000D02*',
+      'X030000000Y000000000D01*',
+      'X030000000Y020000000D01*',
+      'X000000000Y020000000D01*',
+      'X000000000Y000000000D01*',
+      'M02*',
+    ].join('\n'),
+    'utf8',
+  );
+  writeFileSync(
+    join(dir, 'Drill_PTH_Through.DRL'),
+    ['M48', 'METRIC,TZ', 'T1C0.800', '%', 'T1', 'X005000Y005000', 'M30'].join('\n'),
+    'utf8',
+  );
+  return dir;
+}
+
+describe('Stage 08: Real Workbench Server & Three-Stage UI Workflow', () => {
+  let serverProc: ChildProcess | null = null;
+  let gerberDir = '';
+
+  before(async () => {
+    gerberDir = createSampleGerberDir();
+    const serverEntry = join(REPO_ROOT, 'ui', 'server', 'index.ts');
+    PORT = await reserveAvailablePort();
+    BASE_URL = `http://127.0.0.1:${PORT}`;
+    serverProc = spawn(process.execPath, [serverEntry], {
+      cwd: REPO_ROOT,
+      env: {
+        ...process.env,
+        OHMWATCH_UI_PORT: String(PORT),
+        OHMWATCH_ALLOWED_ROOTS: `${REPO_ROOT};${tmpdir()}`,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    await waitForHealth();
+  });
+
+  after(() => {
+    if (serverProc && !serverProc.killed) {
+      serverProc.kill();
+    }
+    if (gerberDir) {
+      rmSync(gerberDir, { recursive: true, force: true });
+    }
+  });
+
+  it('serves built UI HTML, /api/health, and /api/examples with built-in fabProfiles', async () => {
+    const htmlResp = await fetch(`${BASE_URL}/`);
+    assert.equal(htmlResp.status, 200);
+    const html = await htmlResp.text();
+    assert.match(html, /<!doctype html>/i);
+
+    const exResp = await fetch(`${BASE_URL}/api/examples`);
+    assert.equal(exResp.status, 200);
+    const data = (await exResp.json()) as {
+      examples: Array<{ label: string; path: string }>;
+      fabProfiles: Array<{ id: string; version: string }>;
+    };
+    assert.ok(Array.isArray(data.examples) && data.examples.length > 0, 'should return real demo examples');
+    assert.ok(
+      Array.isArray(data.fabProfiles) && data.fabProfiles.some((fp) => fp.id === 'jlcpcb-fr4'),
+      'should return built-in fabProfiles including jlcpcb-fr4',
+    );
+  });
+
+  it('runs standalone Gerber-only review without requiring EasyEDA schematic/PCB', async () => {
+    const resp = await fetch(`${BASE_URL}/api/scan`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        projectPath: gerberDir,
+        fabProfileId: 'jlcpcb-fr4',
+      }),
+    });
+    assert.equal(resp.status, 200);
+    const payload = (await resp.json()) as {
+      scan: {
+        stageSummaries?: Record<string, { runState: string; conclusion: string; findingsCount: number }>;
+        provenance?: { parserVersion: string; fabProfileId?: string; gerberExportTrust: string };
+        overallReleaseVerdict?: { status: string; guaranteesFabricationSuccess: boolean };
+        findings: Array<{ ruleId: string; stage?: string }>;
+      };
+    };
+    assert.ok(payload.scan.stageSummaries, 'should include stageSummaries');
+    assert.equal(payload.scan.stageSummaries?.GBR?.runState, 'COMPLETED');
+    assert.equal(payload.scan.stageSummaries?.SCH?.runState, 'NOT_RUN');
+    assert.equal(payload.scan.stageSummaries?.PCB?.runState, 'NOT_RUN');
+    assert.equal(payload.scan.stageSummaries?.SYNC?.runState, 'NOT_RUN');
+    assert.ok(
+      payload.scan.findings.some((f) => f.stage === 'GBR'),
+      'standalone Gerber scan should emit real GBR findings',
+    );
+    assert.equal(payload.scan.provenance?.fabProfileId, 'jlcpcb-fr4');
+    assert.equal(payload.scan.overallReleaseVerdict?.guaranteesFabricationSuccess, false);
+  });
+
+  it('exports full-flow Markdown report via /api/report reusing core renderScanMarkdown', async () => {
+    const resp = await fetch(`${BASE_URL}/api/report`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ projectPath: gerberDir }),
+    });
+    assert.equal(resp.status, 200);
+    const data = (await resp.json()) as { markdown: string };
+    assert.ok(data.markdown.includes('## 分阶段审查结论与版本追溯'), 'report should include stage summary section');
+    assert.ok(data.markdown.includes('| `GBR` | `COMPLETED` |'), 'report should include GBR stage row');
+    assert.ok(data.markdown.includes('版本追溯'), 'report should include provenance');
+    assert.ok(data.markdown.includes('输入内容哈希'), 'report should include input content hashes');
+    assert.ok(data.markdown.includes('能力边界声明'), 'report should include capability boundary disclaimer');
+    assert.ok(!data.markdown.includes('放心打板'), 'report must never claim safe tapeout');
+  });
+
+  it('supports standalone SCH stage scan, full-flow ALL scan, error recovery, and project switching isolation', async () => {
+    // 1. Error recovery: invalid path -> 400
+    const badResp = await fetch(`${BASE_URL}/api/scan`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ projectPath: join(REPO_ROOT, 'nonexistent-board-xyz') }),
+    });
+    assert.ok(badResp.status >= 400 && badResp.status < 500, 'invalid path should return 4xx');
+
+    // 2. Valid standalone SCH scan on case1
+    const schResp = await fetch(`${BASE_URL}/api/scan`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        projectPath: CASE1_DIR,
+        stages: ['SCH'],
+        fabProfileId: 'jlcpcb-fr4',
+      }),
+    });
+    assert.equal(schResp.status, 200);
+    const schData = (await schResp.json()) as {
+      scan: {
+        projectPath: string;
+        stageSummaries?: Record<string, { runState: string; conclusion: string }>;
+        scanId?: string;
+        findings: Array<{ ruleId: string; stage?: string }>;
+      };
+    };
+    case1ScanId = schData.scan.scanId ?? '';
+    assert.ok(case1ScanId, 'successful scan should persist a scanId for plan creation');
+    assert.equal(schData.scan.stageSummaries?.SCH?.runState, 'COMPLETED');
+    assert.equal(schData.scan.stageSummaries?.PCB?.runState, 'NOT_RUN');
+    assert.equal(schData.scan.stageSummaries?.GBR?.runState, 'NOT_RUN');
+    assert.equal(schData.scan.stageSummaries?.SYNC?.runState, 'NOT_RUN');
+
+    // 3. Switch to case2 full-flow ALL scan and verify zero cross-contamination with gerberDir or case1
+    const allResp = await fetch(`${BASE_URL}/api/scan`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        projectPath: CASE2_DIR,
+        fabProfileId: 'jlcpcb-fr4',
+      }),
+    });
+    assert.equal(allResp.status, 200);
+    const allData = (await allResp.json()) as {
+      scan: {
+        projectPath: string;
+        stageSummaries?: Record<string, { runState: string; conclusion: string }>;
+        overallReleaseVerdict?: { guaranteesFabricationSuccess: boolean };
+      };
+    };
+    assert.ok(allData.scan.projectPath.includes('case2-mcu-board'));
+    assert.equal(allData.scan.stageSummaries?.SCH?.runState, 'COMPLETED');
+    assert.equal(allData.scan.overallReleaseVerdict?.guaranteesFabricationSuccess, false);
+
+    // 4. Verify report for case2 does not leak gerberDir data
+    const rpt2 = await fetch(`${BASE_URL}/api/report`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ projectPath: CASE2_DIR }),
+    });
+    assert.equal(rpt2.status, 200);
+    const rpt2Json = (await rpt2.json()) as { markdown: string };
+    assert.ok(!rpt2Json.markdown.includes('gerber-standalone-readonly'));
+    assert.ok(rpt2Json.markdown.includes('## 分阶段审查结论与版本追溯'));
+  });
+
+  it('never mutates original project files during scan or plan creation', async () => {
+    const projectFile = join(CASE1_DIR, 'case1-555-charger.eprj3');
+    const beforeHash = createHash('sha256').update(readFileSync(projectFile)).digest('hex');
+
+    const planResp = await fetch(`${BASE_URL}/api/plan`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ projectPath: CASE1_DIR, scanId: case1ScanId }),
+    });
+    assert.ok([200, 400, 404].includes(planResp.status), 'plan endpoint responds cleanly');
+
+    const afterHash = createHash('sha256').update(readFileSync(projectFile)).digest('hex');
+    assert.equal(afterHash, beforeHash, 'original case1-555-charger.eprj3 must remain byte-identical');
+  });
+
+  it('handles cooperative client cancellation cleanly without crashing the server', async () => {
+    const ac = new AbortController();
+    const fetchPromise = fetch(`${BASE_URL}/api/scan`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ projectPath: CASE1_DIR, forceRescan: true }),
+      signal: ac.signal,
+    }).catch((err: unknown) => err);
+    ac.abort();
+    const result = await fetchPromise;
+    assert.ok(result instanceof Error, 'client abort should reject fetch with AbortError');
+
+    // Server must remain healthy and serve subsequent requests
+    const health = await fetch(`${BASE_URL}/api/health`);
+    assert.equal(health.status, 200);
+  });
+});

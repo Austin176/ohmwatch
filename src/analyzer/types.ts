@@ -1,8 +1,34 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { BoardPolicy, WaivedFindingRecord } from '../policy/boardPolicy.ts';
+import type { DatasheetConstraintProfile } from '../datasheet/types.ts';
 import type { WorkflowStore } from '../security/approval.ts';
+import type {
+  CheckConclusion,
+  FactSource,
+  ReviewStage,
+  RuleAuthority,
+  RuleEvaluationRecord,
+  RuleLifecycle,
+  StageRunState,
+  StructuredEvidence,
+} from './ruleContract.ts';
+import type { StageDependencyHashes } from './stageInvalidation.ts';
 
 export type Severity = 'critical' | 'high' | 'medium' | 'low';
+
+export interface StageExecutionSummary {
+  stage: ReviewStage;
+  runState: StageRunState;
+  conclusion: CheckConclusion;
+  executedRules: number;
+  counts: Record<CheckConclusion, number>;
+  findingsCount: number;
+  coverageNote?: string;
+  releaseImpact: 'NONE' | 'BLOCKING' | 'UNVERIFIED_STAGE' | 'STALE_RESULTS';
+  staleReason?: string;
+  errorMessage?: string;
+  dependencyHash?: string;
+}
 
 export interface AuditFinding {
   ruleId: string;
@@ -27,6 +53,18 @@ export interface AuditFinding {
   aggregate?: { total: number };
   /** P2-82 (10.3): Stable component uniqueIds used for designator-rename-invariant fingerprinting. */
   componentIds?: string[];
+  /** Unified Rule Contract metadata (additive, backwards-compatible). */
+  ruleVersion?: string;
+  stage?: ReviewStage;
+  authority?: RuleAuthority;
+  conclusion?: CheckConclusion;
+  factSources?: FactSource[];
+  lifecycle?: RuleLifecycle;
+  structuredEvidence?: StructuredEvidence;
+  /** Engineering assumptions and applicability caveats for non-L0 heuristic or physical rules. */
+  assumptions?: string;
+  /** Concrete manual verification procedure in EasyEDA Pro. */
+  manualCheckStep?: string;
 }
 
 export interface DeterministicAuditOptions {
@@ -38,6 +76,55 @@ export interface DeterministicAuditOptions {
   allowedRoots?: string[];
   /** Optional board-type policy customizing contextual thresholds, rule modes, and explicit waivers. */
   policy?: BoardPolicy;
+  /** Optional user-approved local library profiles (strictly lower priority than BUILTIN_VERIFIED). */
+  extraTrustedProfiles?: DatasheetConstraintProfile[];
+  /** Optional rule IDs to run in SHADOW lifecycle mode (isolated from activeFindings and autofix). */
+  shadowRuleIds?: string[];
+  /** Optional subset of review stages to execute (default: all stages SCH/PCB/GBR/SYNC). */
+  stages?: ReviewStage[];
+  /** Optional AbortSignal for cooperative stage cancellation. */
+  signal?: AbortSignal;
+  /** Optional non-safety-floor rule IDs explicitly disabled by caller. */
+  disabledRuleIds?: string[];
+  /** Optional fab process capability profile ID or custom JSON path for Gerber/CAM review. */
+  fabProfileId?: string;
+  /** Optional verified export-chain PCB content hash proving Gerber was exported from that exact PCB. */
+  verifiedExportChainPcbHash?: string;
+}
+
+export interface OverallReleaseVerdict {
+  status: 'MEETS_CURRENT_REVIEW_CRITERIA' | 'BLOCKED' | 'INCOMPLETE';
+  message: string;
+  blockingStages: ReviewStage[];
+  unverifiedStages: ReviewStage[];
+  guaranteesFabricationSuccess: false;
+}
+
+export interface DeviceCoverageSummary {
+  totalActiveIcs: number;
+  matchedBuiltinVerified: number;
+  matchedProjectApproved: number;
+  matchedUserLibrary: number;
+  unmatched: number;
+  unknownParts: string[];
+}
+
+export interface DerivedRailTelemetry {
+  net: string;
+  voltageV: number;
+  minV?: number;
+  maxV?: number;
+  source: FactSource;
+  basis: string;
+}
+
+export interface AuditProvenance {
+  parserVersion: string;
+  fabProfileId?: string;
+  fabProfileVersion?: string;
+  gerberExportTrust: 'verified_export_chain' | 'external_unverified_import' | 'not_applicable';
+  verifiedGraphicsMatch: boolean | null;
+  provenanceNote: string;
 }
 
 export interface AuditCoverage {
@@ -50,4 +137,13 @@ export interface AuditCoverage {
   skippedRules?: string[];
   skippedByRule?: Record<string, number>;
   waivedFindings?: WaivedFindingRecord[];
+  ruleEvaluations?: RuleEvaluationRecord[];
+  shadowFindings?: AuditFinding[];
+  deviceCoverage?: DeviceCoverageSummary;
+  missingOperatingConditions?: string[];
+  derivedRails?: DerivedRailTelemetry[];
+  stageSummaries?: Record<ReviewStage, StageExecutionSummary>;
+  stageHashes?: StageDependencyHashes;
+  provenance?: AuditProvenance;
+  overallReleaseVerdict?: OverallReleaseVerdict;
 }

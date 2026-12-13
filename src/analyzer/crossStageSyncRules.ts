@@ -1,0 +1,532 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollector.ts';
+import type { GerberPackageSummary } from '../gerber/gerberImporter.ts';
+import { SpatialGrid2D } from './geometry2d.ts';
+import type { CheckConclusion } from './ruleContract.ts';
+import type { AuditFinding, Severity } from './types.ts';
+
+export const ALL_SYNC_RULE_IDS = [
+  'SYNC-SCH-PCB-COMPONENT',
+  'SYNC-SCH-PCB-NETLIST',
+  'SYNC-PCB-GBR-LAYERS',
+  'SYNC-PCB-GBR-DRILLS',
+  'SYNC-PCB-GBR-COPPER-MASK',
+] as const;
+
+export interface CrossStageProvenanceSummary {
+  parserVersion: string;
+  gerberExportTrust: 'verified_export_chain' | 'external_unverified_import' | 'not_applicable';
+  verifiedGraphicsMatch: boolean | null;
+  provenanceNote: string;
+}
+
+export interface SyncRuleExecutionResult {
+  findings: AuditFinding[];
+  unknownRules: Set<string>;
+  naRules: Set<string>;
+  provenance: CrossStageProvenanceSummary;
+}
+
+export const GERBER_PARSER_VERSION = 'gerber-parser-1.0.0';
+const MIL_TO_MM = 0.0254;
+const COORD_TOL_MM = 0.05;
+const PAD_TOL_MM = 0.08;
+const DIAM_TOL_MM = 0.05;
+
+const canonicalDesignator = (raw: string): string => {
+  const t = raw.trim().toUpperCase();
+  const m = /^([A-Z]+\d+)(?:[A-Z]|\.\d+)$/.exec(t);
+  return m ? m[1] : t;
+};
+const isDnpComponent = (c: ProjectComponent): boolean =>
+  c.addIntoBom === false || /\b(DNP|DNI|NC|DO\s*NOT\s*POPULATE)\b/.test(`${c.value ?? ''} ${c.displayName ?? ''}`.toUpperCase());
+const isMechanicalOrExemptDesignator = (des: string): boolean =>
+  /^(H|MH|FID|TP|HOLE|MOUNT|LOGO|NT|NET_?TIE|SHIELD|MECH)\d*/.test(des.trim().toUpperCase());
+const isNetTieComponent = (c: ProjectComponent): boolean =>
+  /^(NT|NET_?TIE)\d*/.test(c.designator.trim().toUpperCase()) ||
+  /NET[-_ ]?TIE|SHORT[-_ ]?JUMPER/.test(`${c.partNumber ?? ''} ${c.value ?? ''} ${c.displayName ?? ''} ${c.footprint ?? ''}`.toUpperCase());
+const normalizeFootprint = (fp?: string): string => (fp ?? '').trim().toUpperCase().replace(/[\s_-]+/g, '');
+const normalizePin = (pin: string): string => pin.trim().toUpperCase();
+
+interface Pt2D { x: number; y: number; diam?: number; layerSide?: 'top' | 'bottom'; netName?: string; }
+interface RigidTransform { name: string; apply: (x: number, y: number) => { x: number; y: number }; dx: number; dy: number; }
+
+// Full 8-element dihedral group D4 of 90-degree rotations and reflections
+const BASE_TRANSFORMS: Array<{ name: string; fn: (x: number, y: number) => { x: number; y: number } }> = [
+  { name: 'identity', fn: (x, y) => ({ x, y }) },
+  { name: 'rot90', fn: (x, y) => ({ x: -y, y: x }) },
+  { name: 'rot180', fn: (x, y) => ({ x: -x, y: -y }) },
+  { name: 'rot270', fn: (x, y) => ({ x: y, y: -x }) },
+  { name: 'mirrorX', fn: (x, y) => ({ x: -x, y }) },
+  { name: 'mirrorY', fn: (x, y) => ({ x, y: -y }) },
+  { name: 'transpose', fn: (x, y) => ({ x: y, y: x }) },
+  { name: 'antiTranspose', fn: (x, y) => ({ x: -y, y: -x }) },
+];
+
+function buildPtGrid(pts: Pt2D[], cellMm: number): SpatialGrid2D {
+  const g = new SpatialGrid2D(Math.max(0.25, cellMm), pts.length);
+  for (let i = 0; i < pts.length; i++) g.insert(i, pts[i].x, pts[i].y, pts[i].x, pts[i].y);
+  return g;
+}
+
+function matchPointsWithTransform(
+  pcbPts: Pt2D[],
+  gbrPts: Pt2D[],
+  gbrGrid: SpatialGrid2D,
+  apply: (x: number, y: number) => { x: number; y: number },
+  tolMm: number,
+) {
+  const usedGbr = new Uint8Array(gbrPts.length);
+  const unmatchedPcb: Pt2D[] = [];
+  const diamMismatches: Array<{ pcb: Pt2D; gbr: Pt2D }> = [];
+  let matchedCount = 0;
+  let totalErr = 0;
+  const tolSq = tolMm * tolMm;
+
+  for (const p of pcbPts) {
+    const { x: tx, y: ty } = apply(p.x, p.y);
+    let bestIdx = -1;
+    let bestSq = Infinity;
+    gbrGrid.query(tx - tolMm, ty - tolMm, tx + tolMm, ty + tolMm, (j) => {
+      if (usedGbr[j]) return;
+      const g = gbrPts[j];
+      if (p.layerSide && g.layerSide && p.layerSide !== g.layerSide) return;
+      const dx = tx - g.x;
+      const dy = ty - g.y;
+      const sq = dx * dx + dy * dy;
+      if (sq <= tolSq && sq < bestSq) {
+        bestSq = sq;
+        bestIdx = j;
+      }
+    });
+    if (bestIdx >= 0) {
+      usedGbr[bestIdx] = 1;
+      matchedCount += 1;
+      totalErr += Math.sqrt(bestSq);
+      const g = gbrPts[bestIdx];
+      if (p.diam !== undefined && g.diam !== undefined && Math.abs(p.diam - g.diam) > DIAM_TOL_MM) {
+        diamMismatches.push({ pcb: p, gbr: g });
+      }
+    } else {
+      unmatchedPcb.push(p);
+    }
+  }
+  const unmatchedGbr = gbrPts.filter((_, i) => !usedGbr[i]);
+  return { matchedCount, totalErr, unmatchedPcb, unmatchedGbr, diamMismatches };
+}
+
+function findBestRigidAlignment(pcbPts: Pt2D[], gbrPts: Pt2D[], tolMm: number) {
+  const idTransform: RigidTransform = { name: 'identity', apply: (x, y) => ({ x, y }), dx: 0, dy: 0 };
+  if (pcbPts.length === 0 || gbrPts.length === 0) {
+    return { transform: idTransform, matchedCount: 0, unmatchedPcb: pcbPts, unmatchedGbr: gbrPts, diamMismatches: [] as Array<{ pcb: Pt2D; gbr: Pt2D }> };
+  }
+
+  const gbrGrid = buildPtGrid(gbrPts, Math.max(0.5, tolMm * 4));
+  let best: {
+    transform: RigidTransform;
+    matchedCount: number;
+    totalErr: number;
+    unmatchedPcb: Pt2D[];
+    unmatchedGbr: Pt2D[];
+    diamMismatches: Array<{ pcb: Pt2D; gbr: Pt2D }>;
+  } | null = null;
+
+  const evalCandidate = (base: (typeof BASE_TRANSFORMS)[number], dx: number, dy: number): boolean => {
+    const apply = (x: number, y: number) => {
+      const r = base.fn(x, y);
+      return { x: r.x + dx, y: r.y + dy };
+    };
+    const res = matchPointsWithTransform(pcbPts, gbrPts, gbrGrid, apply, tolMm);
+    if (!best || res.matchedCount > best.matchedCount || (res.matchedCount === best.matchedCount && res.totalErr < best.totalErr)) {
+      best = { transform: { name: base.name, apply, dx, dy }, ...res };
+    }
+    return best.matchedCount === pcbPts.length && best.unmatchedGbr.length === 0 && best.totalErr < 1e-4 * pcbPts.length;
+  };
+
+  const gbrCx = gbrPts.reduce((s, p) => s + p.x, 0) / gbrPts.length;
+  const gbrCy = gbrPts.reduce((s, p) => s + p.y, 0) / gbrPts.length;
+  const anchorPcb = pcbPts.slice(0, Math.min(3, pcbPts.length));
+  const anchorGbr = gbrPts.slice(0, Math.min(6, gbrPts.length));
+
+  outer: for (const base of BASE_TRANSFORMS) {
+    let sumX = 0, sumY = 0;
+    for (const p of pcbPts) {
+      const tp = base.fn(p.x, p.y);
+      sumX += tp.x;
+      sumY += tp.y;
+    }
+    if (evalCandidate(base, gbrCx - sumX / pcbPts.length, gbrCy - sumY / pcbPts.length)) break;
+    for (const ap of anchorPcb) {
+      const tap = base.fn(ap.x, ap.y);
+      for (const ag of anchorGbr) {
+        if (evalCandidate(base, ag.x - tap.x, ag.y - tap.y)) break outer;
+      }
+    }
+  }
+  return best!;
+}
+
+/**
+ * Execute Stage 06 Cross-Stage Consistency Checks (SCH<->PCB and PCB<->GBR).
+ */
+export function runCrossStageSyncRules(
+  snapshot: ProjectSnapshot,
+  options?: { expectedPcbHash?: string; verifiedExportChainPcbHash?: string },
+): SyncRuleExecutionResult {
+  const findings: AuditFinding[] = [];
+  const unknownRules = new Set<string>();
+  const naRules = new Set<string>();
+
+  const pushFinding = (
+    ruleId: string,
+    conclusion: CheckConclusion,
+    severity: Severity,
+    title: string,
+    evidence: string,
+    suggestion: string,
+    designators: string[] = [],
+    nets: string[] = [],
+  ) => findings.push({ ruleId, stage: 'SYNC', conclusion, category: 'dfm', severity, title, designators, nets, evidence, suggestion, autoFixable: false });
+
+  const hasSch = snapshot.components.length > 0;
+  const hasPcb =
+    snapshot.pcbDrcState !== 'empty' ||
+    Boolean(snapshot.pcbRouting?.hasRouting) ||
+    Boolean(snapshot.pcbComponents?.length || snapshot.pcbPads?.length || snapshot.pcbVias?.length || snapshot.pcbTraceSegments?.length);
+  const gbrPkg = snapshot.gerberData?.packageData as GerberPackageSummary | undefined;
+  const hasGbr = Boolean(gbrPkg && gbrPkg.parsed && gbrPkg.securityIssues.length === 0);
+
+  // Part 1: SCH <-> PCB Consistency
+  if (!hasSch || !hasPcb) {
+    naRules.add('SYNC-SCH-PCB-COMPONENT');
+    naRules.add('SYNC-SCH-PCB-NETLIST');
+  } else {
+    const schByDes = new Map<string, { designator: string; dnp: boolean; netTie: boolean; footprint?: string; wiredPins: Map<string, string> }>();
+    for (const comp of snapshot.components) {
+      const des = canonicalDesignator(comp.designator);
+      if (!des) continue;
+      let rec = schByDes.get(des);
+      if (!rec) {
+        rec = { designator: des, dnp: isDnpComponent(comp), netTie: isNetTieComponent(comp), footprint: comp.footprint, wiredPins: new Map() };
+        schByDes.set(des, rec);
+      } else {
+        rec.dnp = rec.dnp && isDnpComponent(comp);
+        rec.netTie = rec.netTie || isNetTieComponent(comp);
+        if (!rec.footprint && comp.footprint) rec.footprint = comp.footprint;
+      }
+      for (const pin of comp.pins) {
+        const net = pin.net?.trim();
+        if (net) rec.wiredPins.set(normalizePin(pin.number), net);
+      }
+    }
+
+    const netTiePairs: Array<{ netA: string; netB: string }> = [];
+    for (const rec of schByDes.values()) {
+      if (!rec.netTie) continue;
+      const nets = Array.from(new Set(rec.wiredPins.values()));
+      for (let i = 0; i < nets.length; i++) {
+        for (let j = i + 1; j < nets.length; j++) netTiePairs.push({ netA: nets[i], netB: nets[j] });
+      }
+    }
+
+    // 1A. SYNC-SCH-PCB-COMPONENT
+    const pcbComps = snapshot.pcbComponents ?? [];
+    if (pcbComps.length === 0) {
+      unknownRules.add('SYNC-SCH-PCB-COMPONENT');
+    } else {
+      const pcbByDes = new Map(pcbComps.map((pc) => [canonicalDesignator(pc.designator), pc]));
+      const missingBom: string[] = [];
+      const missingDnpWired: string[] = [];
+      const footprintMismatches: string[] = [];
+
+      for (const [des, schRec] of schByDes.entries()) {
+        if (isMechanicalOrExemptDesignator(des)) continue;
+        const pc = pcbByDes.get(des);
+        if (!pc) {
+          if (schRec.dnp) { if (schRec.wiredPins.size > 0) missingDnpWired.push(des); }
+          else missingBom.push(des);
+          continue;
+        }
+        if (schRec.footprint && pc.footprint && normalizeFootprint(schRec.footprint) !== normalizeFootprint(pc.footprint)) {
+          footprintMismatches.push(`${des}(SCH:${schRec.footprint} ≠ PCB:${pc.footprint})`);
+        }
+      }
+
+      const pcbPadCountByDes = new Map<string, number>();
+      for (const pad of snapshot.pcbPads ?? []) {
+        const k = pad.designator.trim().toUpperCase();
+        if (k) pcbPadCountByDes.set(k, (pcbPadCountByDes.get(k) ?? 0) + 1);
+      }
+      const hasPcbPadData = pcbPadCountByDes.size > 0;
+      const unexpectedExtra: string[] = [];
+      for (const [des, pc] of pcbByDes.entries()) {
+        if (isMechanicalOrExemptDesignator(des)) continue;
+        if (!pc.footprint?.trim() && ((hasPcbPadData && (pcbPadCountByDes.get(des) ?? 0) === 0) || !/^[A-Z]{1,8}(\d+|\?)/i.test(des))) {
+          continue;
+        }
+        if (!schByDes.has(des)) unexpectedExtra.push(des);
+      }
+
+      if (missingBom.length > 0) {
+        pushFinding('SYNC-SCH-PCB-COMPONENT', 'FAIL', 'critical',
+          `SCH→PCB 器件遗漏：${missingBom.length} 个原理图器件未出现在 PCB`,
+          `原理图 BOM 器件 [${missingBom.join(', ')}] 在 PCB 布局中缺失（已合并多单元符号）。`,
+          '在 EDA 中执行“从原理图更新 PCB（Update PCB from Schematic）”，补齐遗漏器件并重新布局布线。', missingBom);
+      }
+      if (missingDnpWired.length > 0) {
+        pushFinding('SYNC-SCH-PCB-COMPONENT', 'RISK', 'medium',
+          `DNP 器件未在 PCB 保留裸板焊盘：${missingDnpWired.join(', ')}`,
+          `原理图标记为 DNP 的器件 [${missingDnpWired.join(', ')}] 存在有效电气连线但未放置在 PCB 上；DNP 不默认等同于移除裸板焊盘。`,
+          '确认是否刻意移除裸板占位焊盘；如需预留调试/选焊位，请在 PCB 中保留对应封装焊盘。', missingDnpWired);
+      }
+      if (unexpectedExtra.length > 0) {
+        pushFinding('SYNC-SCH-PCB-COMPONENT', 'FAIL', 'high',
+          `PCB 存在原理图未声明的意外器件：${unexpectedExtra.join(', ')}`,
+          `PCB 中包含 [${unexpectedExtra.join(', ')}]（已豁免定位孔/测试点/Mark点/NetTie），但原理图中不存在对应位号，疑似旧版 PCB 残留或未同步删件。`,
+          '核对原理图与 PCB 同步状态，删除残留器件或反向同步至原理图。', unexpectedExtra);
+      }
+      if (footprintMismatches.length > 0) {
+        pushFinding('SYNC-SCH-PCB-COMPONENT', 'FAIL', 'high',
+          `SCH↔PCB 封装不匹配（${footprintMismatches.length} 处）`,
+          `以下器件的原理图封装与 PCB 实体封装不一致：${footprintMismatches.join('；')}。`,
+          '统一原理图与 PCB 封装定义后重新更新 PCB 并校验焊盘引脚顺序。', footprintMismatches.map((s) => s.split('(')[0]));
+      }
+    }
+
+    // 1B. SYNC-SCH-PCB-NETLIST
+    const pcbPads = snapshot.pcbPads ?? [];
+    if (pcbPads.length === 0) {
+      unknownRules.add('SYNC-SCH-PCB-NETLIST');
+    } else {
+      const epToSchNet = new Map<string, string>();
+      const schNetToEps = new Map<string, string[]>();
+      for (const [des, rec] of schByDes.entries()) {
+        for (const [pin, net] of rec.wiredPins.entries()) {
+          const ep = `${des}.${pin}`;
+          epToSchNet.set(ep, net);
+          let list = schNetToEps.get(net);
+          if (!list) schNetToEps.set(net, (list = []));
+          list.push(ep);
+        }
+      }
+
+      const epToPcbNet = new Map<string, string>();
+      const pcbNetToEps = new Map<string, string[]>();
+      for (const pad of pcbPads) {
+        const pNet = (pad.net ?? '').trim();
+        if (!pNet) continue;
+        const ep = `${canonicalDesignator(pad.designator)}.${normalizePin(pad.pinNumber)}`;
+        epToPcbNet.set(ep, pNet);
+        let list = pcbNetToEps.get(pNet);
+        if (!list) pcbNetToEps.set(pNet, (list = []));
+        list.push(ep);
+      }
+
+      const isBridgedByNetTie = (a: string, b: string): boolean =>
+        netTiePairs.some((p) => (p.netA === a && p.netB === b) || (p.netA === b && p.netB === a));
+
+      const splitNetDetails: string[] = [];
+      for (const [schNet, eps] of schNetToEps.entries()) {
+        const mapped = new Map<string, string[]>();
+        for (const ep of eps) {
+          const pNet = epToPcbNet.get(ep);
+          if (!pNet) continue;
+          let arr = mapped.get(pNet);
+          if (!arr) mapped.set(pNet, (arr = []));
+          arr.push(ep);
+        }
+        if (mapped.size > 1) {
+          splitNetDetails.push(`SCH:${schNet} → ${Array.from(mapped.entries()).map(([pn, l]) => `${pn}[${l.join(',')}]`).join(' ≠ ')}`);
+        }
+      }
+
+      const shortNetDetails: string[] = [];
+      for (const [pcbNet, eps] of pcbNetToEps.entries()) {
+        const schGroups = new Map<string, string[]>();
+        for (const ep of eps) {
+          const sNet = epToSchNet.get(ep);
+          if (!sNet) continue;
+          let arr = schGroups.get(sNet);
+          if (!arr) schGroups.set(sNet, (arr = []));
+          arr.push(ep);
+        }
+        const distinct = Array.from(schGroups.keys());
+        if (distinct.length > 1) {
+          let illegal = false;
+          for (let i = 0; i < distinct.length && !illegal; i++) {
+            for (let j = i + 1; j < distinct.length; j++) {
+              if (!isBridgedByNetTie(distinct[i], distinct[j])) { illegal = true; break; }
+            }
+          }
+          if (illegal) {
+            shortNetDetails.push(`PCB:${pcbNet} 合并了 ${distinct.map((sn) => `${sn}[${schGroups.get(sn)!.join(',')}]`).join(' ⇄ ')}`);
+          }
+        }
+      }
+
+      if (splitNetDetails.length > 0) {
+        pushFinding('SYNC-SCH-PCB-NETLIST', 'FAIL', 'critical',
+          `SCH↔PCB 端点拓扑断裂（${splitNetDetails.length} 组同网端点在 PCB 分裂）`,
+          `按端点集合拓扑比对（与网络改名无关），以下原理图同网引脚在 PCB 中落入不同网络：${splitNetDetails.slice(0, 5).join('；')}。`,
+          '重新从原理图同步网表到 PCB 并检查断线/改名冲突，消除未连接分裂网络。');
+      }
+      if (shortNetDetails.length > 0) {
+        pushFinding('SYNC-SCH-PCB-NETLIST', 'FAIL', 'critical',
+          `SCH↔PCB 意外短路（${shortNetDetails.length} 组不同原理图网络在 PCB 被合并）`,
+          `按端点集合拓扑比对（已豁免合法 Net Tie），以下原理图独立网络在 PCB 中被短接到同一网络：${shortNetDetails.slice(0, 5).join('；')}。`,
+          '排查 PCB 误连网络或旧版网表残留，修正后重新运行 DRC 与跨阶段同步检查。');
+      }
+      if ((snapshot.pcbRouting?.unroutedRatlineCount ?? 0) > 0) {
+        pushFinding('SYNC-SCH-PCB-NETLIST', 'FAIL', 'high',
+          `PCB 存在 ${snapshot.pcbRouting!.unroutedRatlineCount} 条未布通飞线（Ratlines）`,
+          `PCB 仍残留 ${snapshot.pcbRouting!.unroutedRatlineCount} 条未完成布线连接。`,
+          '完成全部未布通飞线并复查覆铜连接。');
+      }
+    }
+  }
+
+  // Part 2: PCB <-> GBR Consistency
+  let verifiedGraphicsMatch: boolean | null = null;
+  if (!hasPcb || !hasGbr || !gbrPkg) {
+    naRules.add('SYNC-PCB-GBR-LAYERS');
+    naRules.add('SYNC-PCB-GBR-DRILLS');
+    naRules.add('SYNC-PCB-GBR-COPPER-MASK');
+  } else {
+    verifiedGraphicsMatch = true;
+    const pcbLayerSet = new Set((snapshot.pcbTraceSegments ?? []).map((s) => s.layer));
+    const pcbLayerCount = snapshot.pcbStackup?.layerCount ?? (pcbLayerSet.size > 0 ? Math.max(2, pcbLayerSet.size) : undefined);
+
+    if (!pcbLayerCount) {
+      unknownRules.add('SYNC-PCB-GBR-LAYERS');
+    } else if (pcbLayerCount !== gbrPkg.copperLayerCount) {
+      verifiedGraphicsMatch = false;
+      pushFinding('SYNC-PCB-GBR-LAYERS', 'FAIL', 'critical',
+        `PCB↔Gerber 铜层数不一致（PCB ${pcbLayerCount} 层 ≠ Gerber ${gbrPkg.copperLayerCount} 层）`,
+        `PCB 叠层声明 ${pcbLayerCount} 层铜箔，但 Gerber 制造包实际包含 ${gbrPkg.copperLayerCount} 层铜箔（疑似漏导内电层或版本混用）。`,
+        '核对 Gerber 导出层配置，确保全部信号层与内电层完整导出并与当前 PCB 版本匹配。');
+    }
+
+    const pcbDrills: Pt2D[] = [];
+    for (const v of snapshot.pcbVias ?? []) pcbDrills.push({ x: v.xMil * MIL_TO_MM, y: v.yMil * MIL_TO_MM, diam: v.holeDiameterMil * MIL_TO_MM });
+    for (const p of snapshot.pcbPads ?? []) if (p.drillMil && p.drillMil > 0) pcbDrills.push({ x: p.xMil * MIL_TO_MM, y: p.yMil * MIL_TO_MM, diam: p.drillMil * MIL_TO_MM });
+
+    const gbrDrills: Pt2D[] = [];
+    for (const f of gbrPkg.files) {
+      if (f.format === 'excellon' && f.excellon) {
+        for (const h of f.excellon.hits) gbrDrills.push({ x: h.xMm, y: h.yMm, diam: h.diameterMm });
+      }
+    }
+
+    let alignedTransform: RigidTransform | undefined;
+    if (pcbDrills.length === 0 && gbrDrills.length === 0) {
+      naRules.add('SYNC-PCB-GBR-DRILLS');
+    } else if (pcbDrills.length === 0 || gbrDrills.length === 0) {
+      verifiedGraphicsMatch = false;
+      pushFinding('SYNC-PCB-GBR-DRILLS', 'FAIL', 'critical',
+        `PCB↔Gerber 钻孔数据严重缺失（PCB ${pcbDrills.length} 孔 vs Gerber ${gbrDrills.length} 孔）`,
+        `PCB 含 ${pcbDrills.length} 个过孔/插件孔，而 Gerber Excellon 含 ${gbrDrills.length} 个钻孔，疑似漏导钻孔文件或版本错配。`,
+        '从当前 PCB 版本重新导出完整 PTH/NPTH Excellon 钻孔文件。');
+    } else {
+      const align = findBestRigidAlignment(pcbDrills, gbrDrills, COORD_TOL_MM);
+      alignedTransform = align.transform;
+      if (align.unmatchedPcb.length > 0 || align.unmatchedGbr.length > 0) {
+        verifiedGraphicsMatch = false;
+        pushFinding('SYNC-PCB-GBR-DRILLS', 'FAIL', 'critical',
+          `PCB↔Gerber 钻孔坐标/数量不一致（已容忍原点平移、旋转与 ±${COORD_TOL_MM}mm 精度）`,
+          `最佳刚体对齐（${align.transform.name}, Δx=${align.transform.dx.toFixed(2)}mm, Δy=${align.transform.dy.toFixed(2)}mm）后：匹配 ${align.matchedCount} 孔，PCB 未匹配 ${align.unmatchedPcb.length} 孔，Gerber 多余 ${align.unmatchedGbr.length} 孔（疑似 Gerber 与 PCB 版本混用或钻孔偏移）。`,
+          '基于最新 PCB 重新导出全部 Gerber 与钻孔文件，禁止混用旧版制造包。');
+      }
+      if (align.diamMismatches.length > 0) {
+        verifiedGraphicsMatch = false;
+        const first = align.diamMismatches[0];
+        pushFinding('SYNC-PCB-GBR-DRILLS', 'FAIL', 'high',
+          `PCB↔Gerber 钻孔孔径不一致（${align.diamMismatches.length} 处超 ±${DIAM_TOL_MM}mm 容差）`,
+          `首个孔径差异：PCB 孔径 ${first.pcb.diam?.toFixed(3)}mm vs Gerber 孔径 ${first.gbr.diam?.toFixed(3)}mm @ (${first.gbr.x.toFixed(2)}mm, ${first.gbr.y.toFixed(2)}mm)。`,
+          '核对钻孔刀具表（Tool Table）单位及缩放设置并重新导出。');
+      }
+    }
+
+    const pcbPadPts: Pt2D[] = (snapshot.pcbPads ?? []).map((p) => ({
+      x: p.xMil * MIL_TO_MM,
+      y: p.yMil * MIL_TO_MM,
+      layerSide: p.layer === 2 ? 'bottom' : 'top',
+      netName: p.net || undefined,
+    }));
+    const gbrCuPads: Pt2D[] = [];
+    const gbrMaskPads: Pt2D[] = [];
+    for (const f of gbrPkg.files) {
+      if (!f.gerber) continue;
+      if (f.role === 'copper_top' || f.role === 'copper_bottom') {
+        const side = f.role === 'copper_bottom' ? 'bottom' : 'top';
+        for (const fl of f.gerber.flashes) if (fl.polarity === 'dark') gbrCuPads.push({ x: fl.xMm, y: fl.yMm, layerSide: side, netName: fl.netName });
+      } else if (f.role === 'soldermask_top' || f.role === 'soldermask_bottom') {
+        const side = f.role === 'soldermask_bottom' ? 'bottom' : 'top';
+        for (const fl of f.gerber.flashes) if (fl.polarity === 'dark') gbrMaskPads.push({ x: fl.xMm, y: fl.yMm, layerSide: side });
+      }
+    }
+
+    if (pcbPadPts.length === 0 || gbrCuPads.length === 0) {
+      unknownRules.add('SYNC-PCB-GBR-COPPER-MASK');
+    } else {
+      const padAlign = alignedTransform
+        ? { ...matchPointsWithTransform(pcbPadPts, gbrCuPads, buildPtGrid(gbrCuPads, 0.5), alignedTransform.apply, PAD_TOL_MM), transform: alignedTransform }
+        : findBestRigidAlignment(pcbPadPts, gbrCuPads, PAD_TOL_MM);
+
+      if (padAlign.unmatchedPcb.length > 0) {
+        verifiedGraphicsMatch = false;
+        const first = padAlign.unmatchedPcb[0];
+        pushFinding('SYNC-PCB-GBR-COPPER-MASK', 'FAIL', 'critical',
+          `PCB↔Gerber 铜焊盘图形不一致（${padAlign.unmatchedPcb.length}/${pcbPadPts.length} 个 PCB 焊盘在 Gerber 铜层未匹配）`,
+          `按刚体对齐（${padAlign.transform.name}，容差 ±${PAD_TOL_MM}mm）比对，首个缺失焊盘位于 PCB (${first.x.toFixed(2)}mm, ${first.y.toFixed(2)}mm, ${first.layerSide})，疑似 Gerber 铜层过期或版本混用。`,
+          '重新从当前 PCB 导出全部铜箔与阻焊层，避免将旧版 Gerber 送厂打板。');
+      }
+
+      if (gbrMaskPads.length > 0) {
+        const maskTol = PAD_TOL_MM + 0.05;
+        const maskTolSq = maskTol * maskTol;
+        const maskGrid = buildPtGrid(gbrMaskPads, 0.5);
+        let missingMaskCount = 0;
+        for (const p of pcbPadPts) {
+          const tp = padAlign.transform.apply(p.x, p.y);
+          let hasOpening = false;
+          maskGrid.query(tp.x - maskTol, tp.y - maskTol, tp.x + maskTol, tp.y + maskTol, (idx) => {
+            const m = gbrMaskPads[idx];
+            if (p.layerSide && m.layerSide && p.layerSide !== m.layerSide) return;
+            const dx = tp.x - m.x, dy = tp.y - m.y;
+            if (dx * dx + dy * dy <= maskTolSq) { hasOpening = true; return true; }
+          });
+          if (!hasOpening) missingMaskCount += 1;
+        }
+        if (missingMaskCount > 0) {
+          verifiedGraphicsMatch = false;
+          pushFinding('SYNC-PCB-GBR-COPPER-MASK', 'FAIL', 'high',
+            `PCB↔Gerber 阻焊开窗缺失（${missingMaskCount}/${pcbPadPts.length} 个焊盘未在阻焊层开窗）`,
+            `有 ${missingMaskCount} 个 PCB 焊盘在对应阻焊层（Soldermask）中找不到开窗图形，可能导致绿油盖焊盘无法焊接。`,
+            '检查焊盘阻焊扩张属性并重新导出阻焊层 Gerber。');
+        }
+      }
+    }
+  }
+
+  let gerberExportTrust: CrossStageProvenanceSummary['gerberExportTrust'] = 'not_applicable';
+  let provenanceNote = '本次审查未包含 Gerber 外部导出包。';
+  if (hasGbr) {
+    if (options?.verifiedExportChainPcbHash && options?.expectedPcbHash && options.verifiedExportChainPcbHash === options.expectedPcbHash) {
+      gerberExportTrust = 'verified_export_chain';
+      provenanceNote = 'Gerber 来自可信导出链且输入 PCB 内容哈希一致（哈希仅证明文件内容一致，不单独替代工艺验证）。';
+    } else {
+      gerberExportTrust = 'external_unverified_import';
+      provenanceNote =
+        verifiedGraphicsMatch === true
+          ? '已核对 PCB↔Gerber 图形一致（容差内），但该 Gerber 为外部导入且缺少可信导出链记录，未核实导出来源（不以文件名或修改时间证明一致）。'
+          : '外部导入 Gerber 缺少可信导出链记录，且存在图形差异或待核实项（不以文件名或修改时间证明一致）。';
+    }
+  }
+
+  return {
+    findings,
+    unknownRules,
+    naRules,
+    provenance: { parserVersion: GERBER_PARSER_VERSION, gerberExportTrust, verifiedGraphicsMatch, provenanceNote },
+  };
+}

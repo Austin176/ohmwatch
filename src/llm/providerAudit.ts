@@ -36,25 +36,8 @@ export interface LlmAuditCompleteEvent {
   readonly errorSummary?: string;
 }
 
-/**
- * Records LLM request lifecycle events into WorkflowStore's SHA-256 hash-chained Audit Logger.
- * Never logs API keys, Authorization headers, raw prompts, or full model responses.
- */
 export function auditLlmRequestStarted(store: WorkflowStore, event: LlmAuditStartEvent): void {
-  store.appendAudit({
-    event: 'LLM_REQUEST_STARTED',
-    runId: event.runId,
-    requestId: event.requestId,
-    providerId: event.providerId,
-    model: event.model,
-    promptVersion: event.promptVersion,
-    schemaVersion: event.schemaVersion,
-    startTime: event.startTime,
-    requestHash: event.requestHash,
-    inputBytes: event.inputBytes,
-    maxOutputTokens: event.maxOutputTokens,
-    untrustedInputInjectionDetected: event.untrustedInputInjectionDetected,
-  });
+  store.appendAudit({ event: 'LLM_REQUEST_STARTED', ...event });
 }
 
 export function auditLlmRequestCompleted(
@@ -64,24 +47,13 @@ export function auditLlmRequestCompleted(
 ): void {
   store.appendAudit({
     event: event.resultStatus === 'OK' ? 'LLM_REQUEST_COMPLETED' : 'LLM_REQUEST_FAILED',
-    runId: event.runId,
-    requestId: event.requestId,
-    providerId: event.providerId,
-    model: event.model,
-    promptVersion: event.promptVersion,
-    schemaVersion: event.schemaVersion,
-    startTime: event.startTime,
-    endTime: event.endTime,
-    latencyMs: event.latencyMs,
-    inputTokenCount: event.inputTokenCount ?? null,
-    outputTokenCount: event.outputTokenCount ?? null,
-    requestHash: event.requestHash,
-    responseHash: event.responseHash ?? null,
-    resultStatus: event.resultStatus,
+    runId: event.runId, requestId: event.requestId, providerId: event.providerId, model: event.model,
+    promptVersion: event.promptVersion, schemaVersion: event.schemaVersion, startTime: event.startTime,
+    endTime: event.endTime, latencyMs: event.latencyMs,
+    inputTokenCount: event.inputTokenCount ?? null, outputTokenCount: event.outputTokenCount ?? null,
+    requestHash: event.requestHash, responseHash: event.responseHash ?? null, resultStatus: event.resultStatus,
     ...(event.errorCode ? { errorCode: event.errorCode } : {}),
-    ...(event.errorSummary
-      ? { errorSummary: redactLlmSecrets(event.errorSummary, knownSecrets).slice(0, 240) }
-      : {}),
+    ...(event.errorSummary ? { errorSummary: redactLlmSecrets(event.errorSummary, knownSecrets).slice(0, 240) } : {}),
   });
 }
 

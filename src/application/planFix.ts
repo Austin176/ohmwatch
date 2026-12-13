@@ -1,502 +1,228 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import {
-  EXPOSED_PAD_PIN_RE,
-  GROUND_NET_RE,
-  isPositivePowerRailNet,
-  parseVoltageFromNetName,
-} from '../analyzer/netParsers.ts';
+import { EXPOSED_PAD_PIN_RE, isGroundNet, isPositivePowerRailNet, parseVoltageFromNetName } from '../analyzer/netParsers.ts';
 import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollector.ts';
-import {
-  loadProjectDatasheetProfilesWithTrust,
-  matchDatasheetProfile,
-} from '../datasheet/specs.ts';
-import {
-  ALL_FIX_OPERATION_KINDS,
-  type FixOperation,
-  type FixOperationKind,
-} from '../fixer/operations.ts';
-import {
-  detectDominantSmdPackage,
-  resolvePassivePart,
-  type PassivePackage,
-} from '../fixer/passiveCatalog.ts';
-import {
-  loadEffectiveBoardPolicy,
-  type BoardPolicy,
-  type BoardPresetName,
-} from '../policy/boardPolicy.ts';
-import {
-  computePlanHash,
-  generateId,
-  WorkflowStore,
-  type FixPlan,
-  type Operation,
-  type ScanRecord,
-} from '../security/approval.ts';
+import { loadProjectDatasheetProfilesWithTrust, matchDatasheetProfile } from '../datasheet/specs.ts';
+import type { FixOperation, FixOperationKind } from '../fixer/operations.ts';
+import { detectDominantSmdPackage, resolvePassivePart, type PassivePackage, type PassiveRole } from '../fixer/passiveCatalog.ts';
+import { loadEffectiveBoardPolicy, type BoardPolicy, type BoardPresetName } from '../policy/boardPolicy.ts';
+import { computePlanHash, generateId, WorkflowStore, type FixPlan, type Operation, type ScanRecord } from '../security/approval.ts';
 import { executeScan, type ExecuteScanOptions } from './scan.ts';
 
 export const POLICY_VERSION = 'v0.7.0-tier1-schematic-safe';
 
-function isGroundNet(net: string): boolean {
-  return GROUND_NET_RE.test(net.trim());
-}
-
 function inferPrefix(designator: string, partNumber: string): string {
   const m = designator.trim().match(/^([A-Za-z]+)\??$/);
-  if (m && m[1]) return m[1].toUpperCase();
+  if (m?.[1]) return m[1].toUpperCase();
   if (/res|ohm|^rc\d/i.test(partNumber)) return 'R';
   if (/cap|uf|nf|pf|^cl\d|^cc\d|^c0\d/i.test(partNumber)) return 'C';
-  if (/led/i.test(partNumber)) return 'LED';
-  return 'U';
+  return /led/i.test(partNumber) ? 'LED' : 'U';
 }
 
-function sanitizeNetSegment(raw: string): string {
-  return raw.replace(/[^A-Za-z0-9_]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '').slice(0, 20) || 'PIN';
-}
+const sanitizeNetSegment = (raw: string): string =>
+  raw.replace(/[^A-Za-z0-9_]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '').slice(0, 20) || 'PIN';
 
-/**
- * Infers a single unambiguous positive I/O power rail (<= 5.5V) for an I2C net from
- * the active ICs connected to that net. Returns null if zero or multiple conflicting
- * rails exist so OhmWatch never blindly guesses 3.3V on unknown voltage domains.
- */
-function inferUnambiguousI2cPullupRail(
-  snapshot: ProjectSnapshot,
-  i2cNetName: string,
-): { railNet: string; voltage: number } | null {
+function inferUnambiguousI2cPullupRail(snapshot: ProjectSnapshot, i2cNetName: string): { railNet: string; voltage: number } | null {
   const net = snapshot.nets.find((n) => n.name === i2cNetName);
   if (!net) return null;
-
   const compById = new Map(snapshot.components.map((c) => [c.uniqueId, c]));
   const compByDes = new Map(snapshot.components.map((c) => [c.designator.trim().toUpperCase(), c]));
+  const rails = new Map<string, number>();
 
-  const candidateRails = new Map<string, number>();
   for (const pinRef of net.pins) {
-    const comp =
-      compById.get(pinRef.uniqueId) ?? compByDes.get(pinRef.designator.trim().toUpperCase());
-    if (!comp) continue;
-    // Only inspect ICs (multi-pin active devices, skipping bare headers/connectors)
-    if (!/^U\d+/i.test(comp.designator.trim()) && comp.pins.length < 6) continue;
-
+    const comp = compById.get(pinRef.uniqueId) ?? compByDes.get(pinRef.designator.trim().toUpperCase());
+    if (!comp || (!/^U\d+/i.test(comp.designator.trim()) && comp.pins.length < 6)) continue;
     for (const p of comp.pins) {
-      if (!p.net || isGroundNet(p.net)) continue;
-      if (!/^(vcc|vdd|vddio|vio|vdd_io|vdda|3v3|\+3v3|5v|\+5v|v_?io|dvdd)/i.test(p.name) && !isPositivePowerRailNet(p.net)) {
-        continue;
-      }
-      if (!isPositivePowerRailNet(p.net)) continue;
+      if (!p.net || isGroundNet(p.net) || !isPositivePowerRailNet(p.net)) continue;
       const v = parseVoltageFromNetName(p.net);
-      if (v === null || v <= 0 || v > 5.5) continue;
-      candidateRails.set(p.net, v);
+      if (v !== null && v > 0 && v <= 5.5) rails.set(p.net, v);
     }
   }
-
-  if (candidateRails.size === 0) return null;
-
-  // All discovered rails must agree on the same nominal voltage domain (within 0.15V)
-  const voltages = [...candidateRails.values()];
-  const minV = Math.min(...voltages);
-  const maxV = Math.max(...voltages);
-  if (maxV - minV > 0.15) return null;
-
-  // Prefer canonical shortest rail name (e.g. +3V3 or 3V3 over +3V3_SUB)
-  const sortedRails = [...candidateRails.entries()].sort((a, b) => a[0].length - b[0].length || a[0].localeCompare(b[0]));
-  return { railNet: sortedRails[0][0], voltage: sortedRails[0][1] };
+  if (!rails.size) return null;
+  const voltages = [...rails.values()];
+  if (Math.max(...voltages) - Math.min(...voltages) > 0.15) return null;
+  const [railNet, voltage] = [...rails.entries()].sort((a, b) => a[0].length - b[0].length || a[0].localeCompare(b[0]))[0]!;
+  return { railNet, voltage };
 }
 
-function findComponentForFinding(
-  snapshot: ProjectSnapshot,
-  finding: ScanRecord['findings'][number],
-): ProjectComponent | undefined {
-  if (finding.componentIds && finding.componentIds.length > 0) {
+function findComponentForFinding(snapshot: ProjectSnapshot, finding: ScanRecord['findings'][number]): ProjectComponent | undefined {
+  if (finding.componentIds?.length) {
     const byId = snapshot.components.find((c) => finding.componentIds!.includes(c.uniqueId));
     if (byId) return byId;
   }
-  if (finding.designators.length > 0) {
-    const raw = finding.designators[0].replace(/\[.*\]$/, '').trim().toUpperCase();
+  if (finding.designators.length) {
+    const raw = finding.designators[0]!.replace(/\[.*\]$/, '').trim().toUpperCase();
     return snapshot.components.find((c) => c.designator.trim().toUpperCase() === raw);
   }
   return undefined;
 }
 
 export interface ExecutePlanFixOptions {
-  scanId?: string;
-  projectPath?: string;
-  store?: WorkflowStore;
-  ttlMs?: number;
-  plannedBy?: string;
-  allowedKinds?: FixOperationKind[];
-  excludeOperationIds?: string[];
-  preferredPackage?: PassivePackage;
-  policy?: BoardPolicy;
-  policyPath?: string;
-  presetName?: BoardPresetName;
+  scanId?: string; projectPath?: string; store?: WorkflowStore; ttlMs?: number; plannedBy?: string;
+  allowedKinds?: FixOperationKind[]; excludeOperationIds?: string[]; preferredPackage?: PassivePackage;
+  policy?: BoardPolicy; policyPath?: string; presetName?: BoardPresetName;
   scanOptions?: Omit<ExecuteScanOptions, 'projectPath' | 'store'>;
 }
 
-/**
- * Deterministically builds a frozen FixPlan from a persisted ScanRecord.
- * V0.7.0 Tier-1 safe policy: allows only zero-break schematic additive operations
- * (`assign_designator`, `ground_exposed_pad`, `attach_pin_passive`, `add_i2c_pullup`)
- * filtered by `allowedKinds` / `excludeOperationIds`. All other electrical, protocol,
- * thermal, and PCB issues remain in `manualSuggestions`.
- */
 export async function executePlanFix(options: ExecutePlanFixOptions): Promise<FixPlan> {
   const store = options.store ?? new WorkflowStore();
+  const loadPolicy = (projectPath?: string) =>
+    options.policy ?? loadEffectiveBoardPolicy({ projectPath, explicitPolicyPath: options.policyPath, presetName: options.presetName }).policy;
+
   let scan: ScanRecord | null = null;
-
-  const resolvedPolicy = options.policy
-    ? { policy: options.policy }
-    : loadEffectiveBoardPolicy({
-        projectPath: options.projectPath,
-        explicitPolicyPath: options.policyPath,
-        presetName: options.presetName,
-      });
-
   if (options.scanId) {
     scan = store.getScan(options.scanId);
-    if (!scan) {
-      throw new Error(`Scan record not found: ${options.scanId}`);
-    }
+    if (!scan) throw new Error(`Scan record not found: ${options.scanId}`);
   } else if (options.projectPath) {
-    scan = await executeScan({
-      projectPath: options.projectPath,
-      store,
-      policy: resolvedPolicy.policy,
-      ...options.scanOptions,
-    });
-  } else {
-    throw new Error('Either scanId or projectPath must be provided to build a FixPlan.');
-  }
+    scan = await executeScan({ projectPath: options.projectPath, store, policy: loadPolicy(options.projectPath), ...options.scanOptions });
+  } else throw new Error('Either scanId or projectPath must be provided to build a FixPlan.');
 
-  const effectivePolicy = options.policy
-    ? options.policy
-    : loadEffectiveBoardPolicy({
-        projectPath: scan.projectPath,
-        explicitPolicyPath: options.policyPath,
-        presetName: options.presetName,
-      }).policy;
+  const effectivePolicy = loadPolicy(scan.projectPath);
+  const allowedKindSet = new Set<FixOperationKind>(options.allowedKinds?.length ? options.allowedKinds : effectivePolicy.autofix.allowedKinds);
+  const excludedOpIds = new Set((options.excludeOperationIds ?? []).map((id) => id.trim()).filter(Boolean));
+  const pkgOverride = options.preferredPackage ?? (effectivePolicy.autofix.preferredPackage !== 'auto' ? effectivePolicy.autofix.preferredPackage : undefined);
+  const packageInfo = detectDominantSmdPackage(scan.snapshot, pkgOverride);
+  const { placementMode } = effectivePolicy.autofix;
+  const i2cPullupRole: PassiveRole = effectivePolicy.autofix.i2cPullupValue === '2.2k' ? 'res_2k2' : 'res_4k7';
+  const { trustedProfiles } = loadProjectDatasheetProfilesWithTrust({ projectRootDir: scan.projectPath, store });
 
-  // Precedence: explicit CLI flags > BoardPolicy > builtin defaults
-  const effectiveAllowedKinds =
-    options.allowedKinds && options.allowedKinds.length > 0
-      ? options.allowedKinds
-      : effectivePolicy.autofix.allowedKinds;
-  const allowedKindSet = new Set<FixOperationKind>(effectiveAllowedKinds);
-  const excludedOpIds = new Set(
-    (options.excludeOperationIds ?? []).map((id) => id.trim()).filter(Boolean),
-  );
-  const effectivePkgOverride =
-    options.preferredPackage ??
-    (effectivePolicy.autofix.preferredPackage !== 'auto'
-      ? effectivePolicy.autofix.preferredPackage
-      : undefined);
-  const packageInfo = detectDominantSmdPackage(scan.snapshot, effectivePkgOverride);
-  const placementMode = effectivePolicy.autofix.placementMode;
-  const i2cPullupRole = effectivePolicy.autofix.i2cPullupValue === '2.2k' ? 'res_2k2' : 'res_4k7';
-  const { trustedProfiles } = loadProjectDatasheetProfilesWithTrust({
-    projectRootDir: scan.projectPath,
-    store,
-  });
-
-  const usedDesignators = new Set<string>();
-  for (const c of scan.snapshot.components) {
-    const d = c.designator.trim();
-    if (d && !d.includes('?')) {
-      usedDesignators.add(d.toUpperCase());
-    }
-  }
-
-  const allocDesignator = (prefix: string): string => {
-    let n = 1;
-    while (usedDesignators.has(`${prefix}${n}`.toUpperCase())) n++;
-    const next = `${prefix}${n}`;
-    usedDesignators.add(next.toUpperCase());
-    return next;
+  const usedDes = new Set(scan.snapshot.components.map((c) => c.designator.trim()).filter((d) => d && !d.includes('?')).map((d) => d.toUpperCase()));
+  const allocDes = (prefix: string): string => {
+    let n = 1; while (usedDes.has(`${prefix}${n}`.toUpperCase())) n++;
+    const next = `${prefix}${n}`; usedDes.add(next.toUpperCase()); return next;
   };
 
-  const candidates: FixOperation[] = [];
-  const coveredFindingIds = new Set<string>();
+  const candidates: FixOperation[] = [], coveredFindingIds = new Set<string>();
   let opSeq = 1;
   const nextOpId = () => `op_${opSeq++}`;
 
-  // 1) assign_designator (existing deterministic unannotated allocation)
+  // 1) assign_designator
   const unannotatedFinding = scan.findings.find((f) => f.ruleId === 'DFM-UNANNOTATED-DESIGNATOR');
-  const unannotatedFromSnap = scan.snapshot.components
-    .filter((c) => c.addIntoBom !== false && (!c.designator.trim() || c.designator.includes('?')))
-    .map((c) => ({
-      componentId: c.uniqueId,
-      partNumber: c.partNumber,
-      expectedBefore: c.designator.trim() || '?',
-    }));
-
-  const excluded = scan.snapshot.components
-    .filter((c) => c.addIntoBom === false && (!c.designator.trim() || c.designator.includes('?')))
+  const isUnann = (c: ProjectComponent) => !c.designator.trim() || c.designator.includes('?');
+  const unannFromSnap = scan.snapshot.components.filter((c) => c.addIntoBom !== false && isUnann(c))
+    .map((c) => ({ componentId: c.uniqueId, partNumber: c.partNumber, expectedBefore: c.designator.trim() || '?' }));
+  const excluded = scan.snapshot.components.filter((c) => c.addIntoBom === false && isUnann(c))
     .map((c) => ({ componentId: c.uniqueId, reason: 'Add into BOM = no' }));
-
-  const sourceUnann =
-    (
-      scan.snapshot as typeof scan.snapshot & {
-        unannotatedSourceComponents?: Array<{ componentId: string; partId: string; designator: string }>;
-      }
-    ).unannotatedSourceComponents ?? [];
-
-  const seenIds = new Set(unannotatedFromSnap.map((u) => u.componentId));
-  const combinedUnannotated = [...unannotatedFromSnap];
-  for (const s of sourceUnann) {
-    if (!seenIds.has(s.componentId)) {
-      seenIds.add(s.componentId);
-      combinedUnannotated.push({
-        componentId: s.componentId,
-        partNumber: s.partId,
-        expectedBefore: s.designator || '?',
-      });
-    }
-  }
-  combinedUnannotated.sort((a, b) => a.componentId.localeCompare(b.componentId));
+  const sourceUnann = (scan.snapshot as ProjectSnapshot & { unannotatedSourceComponents?: Array<{ componentId: string; partId: string; designator: string }> }).unannotatedSourceComponents ?? [];
+  const seenIds = new Set(unannFromSnap.map((u) => u.componentId));
+  const combinedUnann = [
+    ...unannFromSnap,
+    ...sourceUnann.filter((s) => !seenIds.has(s.componentId) && Boolean(seenIds.add(s.componentId)))
+      .map((s) => ({ componentId: s.componentId, partNumber: s.partId, expectedBefore: s.designator || '?' })),
+  ].sort((a, b) => a.componentId.localeCompare(b.componentId));
 
   if (allowedKindSet.has('assign_designator')) {
-    for (const comp of combinedUnannotated) {
-      const prefix = inferPrefix(comp.expectedBefore, comp.partNumber);
-      const after = allocDesignator(prefix);
-      const findingId = unannotatedFinding?.findingId ?? 'fnd_unannotated';
+    for (const comp of combinedUnann) {
       candidates.push({
-        id: nextOpId(),
-        kind: 'assign_designator',
-        componentId: comp.componentId,
-        expectedBefore: comp.expectedBefore,
-        after,
-        findingId,
+        id: nextOpId(), kind: 'assign_designator', componentId: comp.componentId, expectedBefore: comp.expectedBefore,
+        after: allocDes(inferPrefix(comp.expectedBefore, comp.partNumber)), findingId: unannotatedFinding?.findingId ?? 'fnd_unannotated',
       });
       if (unannotatedFinding) coveredFindingIds.add(unannotatedFinding.findingId);
     }
   }
 
-  // Deterministic ordering of non-unannotated findings
-  const sortedFindings = [...scan.findings].sort(
-    (a, b) => a.ruleId.localeCompare(b.ruleId) || a.fingerprint.localeCompare(b.fingerprint),
-  );
+  const sortedFindings = [...scan.findings].sort((a, b) => a.ruleId.localeCompare(b.ruleId) || a.fingerprint.localeCompare(b.fingerprint));
 
-  // 2) ground_exposed_pad (ONLY for trusted datasheet-mandated EP -> GND floating pins)
+  // 2) ground_exposed_pad
   if (allowedKindSet.has('ground_exposed_pad')) {
-    const seenEpKeys = new Set<string>();
+    const seenEp = new Set<string>();
     for (const f of sortedFindings) {
       if (f.ruleId !== 'ELEC-IC-UNCONNECTED-POWER') continue;
       const comp = findComponentForFinding(scan.snapshot, f);
-      if (!comp || !comp.uniqueId) continue;
-      const ds = matchDatasheetProfile(comp, trustedProfiles);
-      if (ds?.epConnection !== 'GND') continue;
-
-      const floatingEpPins = comp.pins.filter((p) => EXPOSED_PAD_PIN_RE.test(p.name) && !p.net);
-      for (const pin of floatingEpPins) {
+      if (!comp?.uniqueId || matchDatasheetProfile(comp, trustedProfiles)?.epConnection !== 'GND') continue;
+      const floatingEp = comp.pins.filter((p) => EXPOSED_PAD_PIN_RE.test(p.name) && !p.net);
+      for (const pin of floatingEp) {
         const key = `${comp.uniqueId}:${pin.number}`;
-        if (seenEpKeys.has(key)) continue;
-        seenEpKeys.add(key);
-        candidates.push({
-          id: nextOpId(),
-          kind: 'ground_exposed_pad',
-          componentId: comp.uniqueId,
-          designator: comp.designator.trim(),
-          pinNumber: pin.number,
-          pinName: pin.name || 'EP',
-          targetNet: 'GND',
-          findingId: f.findingId,
-        });
+        if (seenEp.has(key)) continue;
+        seenEp.add(key);
+        candidates.push({ id: nextOpId(), kind: 'ground_exposed_pad', componentId: comp.uniqueId, designator: comp.designator.trim(), pinNumber: pin.number, pinName: pin.name || 'EP', targetNet: 'GND', findingId: f.findingId });
       }
-      // Only mark finding covered if ALL floating pins in that finding were mandated EPs
-      const nonEpFloating = comp.pins.filter((p) => !EXPOSED_PAD_PIN_RE.test(p.name) && /^(vcc|vdd|vbat|vin|vbus|gnd|vss|avss|dgnd)$/i.test(p.name) && !p.net);
-      if (floatingEpPins.length > 0 && nonEpFloating.length === 0) {
+      if (floatingEp.length && !comp.pins.some((p) => !EXPOSED_PAD_PIN_RE.test(p.name) && /^(vcc|vdd|vbat|vin|vbus|gnd|vss|avss|dgnd)$/i.test(p.name) && !p.net)) {
         coveredFindingIds.add(f.findingId);
       }
     }
   }
 
-  // 3) attach_pin_passive (STM32 BOOT0 10k, CH340 V3 100nF, Type-C CC1/CC2 5.1k)
+  // 3) attach_pin_passive
   if (allowedKindSet.has('attach_pin_passive')) {
     const seenPinPassive = new Set<string>();
+    const addPinPassive = (comp: ProjectComponent, pin: ProjectComponent['pins'][number], role: PassiveRole, suffix: string, findingId: string, rationale: string, existingNet?: string): boolean => {
+      const key = `${comp.uniqueId}:${pin.number}`;
+      if (seenPinPassive.has(key)) return false;
+      seenPinPassive.add(key);
+      const part = resolvePassivePart(role, packageInfo.package), des = comp.designator.trim();
+      candidates.push({
+        id: nextOpId(), kind: 'attach_pin_passive', componentId: comp.uniqueId, designator: des, pinNumber: pin.number, pinName: pin.name,
+        ...(existingNet ? { existingNet } : {}), fallbackNetName: `FIX_${sanitizeNetSegment(des)}_${suffix}`, targetRailNet: 'GND',
+        passiveRole: role, newDesignator: allocDes(part.designatorPrefix), part, placementMode, findingId, rationale,
+      });
+      return true;
+    };
     for (const f of sortedFindings) {
+      const comp = findComponentForFinding(scan.snapshot, f);
+      if (!comp) continue;
       if (f.ruleId === 'DS-STM32-BOOT0-FLOAT' || f.ruleId === 'DS-STM32F4-BOOT0-FLOAT') {
-        const comp = findComponentForFinding(scan.snapshot, f);
-        const pin = comp?.pins.find((p) => /^BOOT0$/i.test(p.name) && !p.net);
-        if (!comp || !pin) continue;
-        const key = `${comp.uniqueId}:${pin.number}`;
-        if (seenPinPassive.has(key)) continue;
-        seenPinPassive.add(key);
-        const part = resolvePassivePart('res_10k', packageInfo.package);
-        const des = comp.designator.trim();
-        candidates.push({
-          id: nextOpId(),
-          kind: 'attach_pin_passive',
-          componentId: comp.uniqueId,
-          designator: des,
-          pinNumber: pin.number,
-          pinName: pin.name,
-          fallbackNetName: `FIX_${sanitizeNetSegment(des)}_BOOT0`,
-          targetRailNet: 'GND',
-          passiveRole: 'res_10k',
-          newDesignator: allocDesignator(part.designatorPrefix),
-          part,
-          placementMode,
-          findingId: f.findingId,
-          rationale: 'STM32 BOOT0 经 10kΩ 下拉至 GND，避免上电随机进入 Bootloader',
-        });
-        coveredFindingIds.add(f.findingId);
+        const pin = comp.pins.find((p) => /^BOOT0$/i.test(p.name) && !p.net);
+        if (pin && addPinPassive(comp, pin, 'res_10k', 'BOOT0', f.findingId, 'STM32 BOOT0 经 10kΩ 下拉至 GND，避免上电随机进入 Bootloader')) coveredFindingIds.add(f.findingId);
       } else if (f.ruleId === 'DS-CH340-V3-DECOUPLE') {
-        const comp = findComponentForFinding(scan.snapshot, f);
-        const pin = comp?.pins.find((p) => /^V3$/i.test(p.name) && !p.net);
-        if (!comp || !pin) continue;
-        const key = `${comp.uniqueId}:${pin.number}`;
-        if (seenPinPassive.has(key)) continue;
-        seenPinPassive.add(key);
-        const part = resolvePassivePart('cap_100n', packageInfo.package);
-        const des = comp.designator.trim();
-        candidates.push({
-          id: nextOpId(),
-          kind: 'attach_pin_passive',
-          componentId: comp.uniqueId,
-          designator: des,
-          pinNumber: pin.number,
-          pinName: pin.name,
-          fallbackNetName: `FIX_${sanitizeNetSegment(des)}_V3`,
-          targetRailNet: 'GND',
-          passiveRole: 'cap_100n',
-          newDesignator: allocDesignator(part.designatorPrefix),
-          part,
-          placementMode,
-          findingId: f.findingId,
-          rationale: 'CH340 5V 供电下 V3 内部 3.3V LDO 经 100nF 退耦至 GND',
-        });
-        coveredFindingIds.add(f.findingId);
+        const pin = comp.pins.find((p) => /^V3$/i.test(p.name) && !p.net);
+        if (pin && addPinPassive(comp, pin, 'cap_100n', 'V3', f.findingId, 'CH340 5V 供电下 V3 内部 3.3V LDO 经 100nF 退耦至 GND')) coveredFindingIds.add(f.findingId);
       } else if (f.ruleId === 'PROTO-USBC-CC-PULLDOWN') {
-        const comp = findComponentForFinding(scan.snapshot, f);
-        if (!comp) continue;
-        const ccPins = comp.pins.filter((p) => /^CC[12]$/i.test(p.name));
-        let addedCount = 0;
-        for (const pin of ccPins) {
+        let added = 0;
+        for (const pin of comp.pins.filter((p) => /^CC[12]$/i.test(p.name))) {
           const existingNet = pin.net?.trim() || undefined;
-          // Skip pins that already have a resistor connecting this net to GND
-          if (existingNet) {
-            const alreadyPulled = scan.snapshot.components.some(
-              (other) =>
-                /^R\d+/i.test(other.designator.trim()) &&
-                other.pins.some((op) => op.net === existingNet) &&
-                other.pins.some((op) => op.net && isGroundNet(op.net)),
-            );
-            if (alreadyPulled) continue;
-          }
-          const key = `${comp.uniqueId}:${pin.number}`;
-          if (seenPinPassive.has(key)) continue;
-          seenPinPassive.add(key);
-          const part = resolvePassivePart('res_5k1', packageInfo.package);
-          const des = comp.designator.trim();
-          candidates.push({
-            id: nextOpId(),
-            kind: 'attach_pin_passive',
-            componentId: comp.uniqueId,
-            designator: des,
-            pinNumber: pin.number,
-            pinName: pin.name,
-            ...(existingNet ? { existingNet } : {}),
-            fallbackNetName: `FIX_${sanitizeNetSegment(des)}_${sanitizeNetSegment(pin.name)}`,
-            targetRailNet: 'GND',
-            passiveRole: 'res_5k1',
-            newDesignator: allocDesignator(part.designatorPrefix),
-            part,
-            placementMode,
-            findingId: f.findingId,
-            rationale: `USB Type-C Sink ${pin.name} 独立经 5.1kΩ 下拉至 GND（USB-C Rd 规范）`,
-          });
-          addedCount++;
+          if (existingNet && scan.snapshot.components.some((o) => /^R\d+/i.test(o.designator.trim()) && o.pins.some((op) => op.net === existingNet) && o.pins.some((op) => op.net && isGroundNet(op.net)))) continue;
+          if (addPinPassive(comp, pin, 'res_5k1', sanitizeNetSegment(pin.name), f.findingId, `USB Type-C Sink ${pin.name} 独立经 5.1kΩ 下拉至 GND（USB-C Rd 规范）`, existingNet)) added++;
         }
-        if (addedCount > 0) coveredFindingIds.add(f.findingId);
+        if (added > 0) coveredFindingIds.add(f.findingId);
       }
     }
   }
 
-  // 4) add_i2c_pullup (ONLY when single unambiguous positive I/O rail <= 5.5V is verified and policy requires on-board pull-ups)
+  // 4) add_i2c_pullup
   if (allowedKindSet.has('add_i2c_pullup') && effectivePolicy.rules.i2cPullupPolicy === 'required') {
-    const seenI2cNets = new Set<string>();
+    const seenI2c = new Set<string>();
     for (const f of sortedFindings) {
       if (f.ruleId !== 'PROTO-I2C-MISSING-PULLUP') continue;
       const netName = f.nets[0]?.trim();
-      if (!netName || seenI2cNets.has(netName)) continue;
+      if (!netName || seenI2c.has(netName)) continue;
       const inferred = inferUnambiguousI2cPullupRail(scan.snapshot, netName);
-      if (!inferred) continue; // Unknown or ambiguous voltage domain -> keep in manualSuggestions!
-      seenI2cNets.add(netName);
+      if (!inferred) continue;
+      seenI2c.add(netName);
       const part = resolvePassivePart(i2cPullupRole, packageInfo.package);
       candidates.push({
-        id: nextOpId(),
-        kind: 'add_i2c_pullup',
-        targetNet: netName,
-        pullupRailNet: inferred.railNet,
-        passiveRole: i2cPullupRole,
-        newDesignator: allocDesignator(part.designatorPrefix),
-        part,
-        findingId: f.findingId,
+        id: nextOpId(), kind: 'add_i2c_pullup', targetNet: netName, pullupRailNet: inferred.railNet,
+        passiveRole: i2cPullupRole, newDesignator: allocDes(part.designatorPrefix), part, findingId: f.findingId,
         rationale: `I2C 总线 ${netName} 经 ${part.value} 上拉至已确认电源域 ${inferred.railNet} (${inferred.voltage}V)`,
       });
       coveredFindingIds.add(f.findingId);
     }
   }
 
-  // Apply explicit --exclude op IDs while re-verifying finding coverage
-  const operations: Operation[] = [];
-  const activeCoveredFindings = new Set<string>();
+  const operations: Operation[] = [], activeCovered = new Set<string>();
   for (const op of candidates) {
     if (excludedOpIds.has(op.id)) continue;
     operations.push(op);
-    if (coveredFindingIds.has(op.findingId)) {
-      activeCoveredFindings.add(op.findingId);
-    }
+    if (coveredFindingIds.has(op.findingId)) activeCovered.add(op.findingId);
   }
-
-  const manualSuggestions: string[] = [];
-  for (const f of scan.findings) {
-    if (activeCoveredFindings.has(f.findingId)) continue;
-    if (f.ruleId === 'DFM-UNANNOTATED-DESIGNATOR' && operations.some((op) => op.kind === 'assign_designator')) {
-      continue;
-    }
-    const subject =
-      f.designators.length > 0
-        ? f.designators.join(', ')
-        : f.objectTypes?.join(', ') || f.relatedParts?.join(', ') || 'board';
-    manualSuggestions.push(`[${f.severity.toUpperCase()}] ${f.ruleId} (${subject}): ${f.suggestion}`);
-  }
+  const hasAssign = operations.some((op) => op.kind === 'assign_designator');
+  const manualSuggestions = scan.findings
+    .filter((f) => !activeCovered.has(f.findingId) && !(f.ruleId === 'DFM-UNANNOTATED-DESIGNATOR' && hasAssign))
+    .map((f) => `[${f.severity.toUpperCase()}] ${f.ruleId} (${f.designators.length ? f.designators.join(', ') : f.objectTypes?.join(', ') || f.relatedParts?.join(', ') || 'board'}): ${f.suggestion}`);
 
   const now = new Date();
-  const ttlMs = options.ttlMs ?? 10 * 60 * 1000;
   const planWithoutHash: Omit<FixPlan, 'planHash'> = {
-    schemaVersion: 1,
-    planId: generateId('plan'),
-    projectId: scan.projectId,
-    projectPath: scan.projectPath,
-    sourceHash: scan.sourceHash,
-    baselineScanId: scan.scanId,
-    operations,
-    packageInfo,
-    ...(excluded.length > 0 ? { excluded } : {}),
-    manualSuggestions,
-    createdAt: now.toISOString(),
-    expiresAt: new Date(now.getTime() + ttlMs).toISOString(),
-    policyVersion: POLICY_VERSION,
-    ...(options.plannedBy ? { plannedBy: options.plannedBy } : {}),
+    schemaVersion: 1, planId: generateId('plan'), projectId: scan.projectId, projectPath: scan.projectPath,
+    sourceHash: scan.sourceHash, baselineScanId: scan.scanId, operations, packageInfo,
+    ...(excluded.length ? { excluded } : {}), manualSuggestions,
+    createdAt: now.toISOString(), expiresAt: new Date(now.getTime() + (options.ttlMs ?? 10 * 60 * 1000)).toISOString(),
+    policyVersion: POLICY_VERSION, ...(options.plannedBy ? { plannedBy: options.plannedBy } : {}),
   };
-
-  const plan: FixPlan = {
-    ...planWithoutHash,
-    planHash: computePlanHash(planWithoutHash),
-  };
-
+  const plan: FixPlan = { ...planWithoutHash, planHash: computePlanHash(planWithoutHash) };
   store.savePlan(plan);
   store.appendAudit({
-    event: 'PLAN_CREATED',
-    planId: plan.planId,
-    planHash: plan.planHash,
-    projectId: plan.projectId,
-    baselineScanId: plan.baselineScanId,
-    operationCount: plan.operations.length,
-    manualSuggestionCount: plan.manualSuggestions.length,
-    package: packageInfo.package,
-    state: 'AWAITING_APPROVAL',
+    event: 'PLAN_CREATED', planId: plan.planId, planHash: plan.planHash, projectId: plan.projectId,
+    baselineScanId: plan.baselineScanId, operationCount: plan.operations.length,
+    manualSuggestionCount: plan.manualSuggestions.length, package: packageInfo.package, state: 'AWAITING_APPROVAL',
   });
-
   return plan;
 }

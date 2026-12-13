@@ -1,364 +1,320 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollector.ts';
-import {
-  formatCompLabel,
-  isCapacitor,
-  isIcOrActive,
-  isTantalumOrElectrolyticCapacitor,
-} from '../analyzer/componentClassifiers.ts';
-import {
-  GROUND_NET_RE,
-  POSITIVE_POWER_PIN_RE,
-  parseCapacitanceUf,
-  parseVoltageFromNetName,
-} from '../analyzer/netParsers.ts';
+import { formatCompLabel, isCapacitor, isIcOrActive, isTantalumOrElectrolyticCapacitor } from '../analyzer/componentClassifiers.ts';
+import type { CircuitContext } from '../analyzer/circuitContext.ts';
+import { GROUND_NET_RE, POSITIVE_POWER_PIN_RE, parseCapacitanceUf, parsePotentialFromNetName, parseVoltageFromNetName } from '../analyzer/netParsers.ts';
 import type { AuditFinding } from '../analyzer/types.ts';
+import type { BoardPolicy } from '../policy/boardPolicy.ts';
 import { BUILTIN_DATASHEET_PROFILES } from './builtinProfiles.ts';
+import { evaluateDeclarativeConstraints } from './declarativeConstraints.ts';
 import { matchDatasheetProfile } from './profileLoader.ts';
-import type { DatasheetConstraintProfile, LinearRegulatorThermalRule, PinDatasheetRule } from './types.ts';
+import type { DatasheetConstraintProfile, LinearRegulatorThermalRule, MosfetDeviceModel, PinDatasheetRule } from './types.ts';
 
-const COMPONENT_SUPPLY_PIN_RE = /^(vcc|vdd|vin|vbus|vbat|vddio|vccio|vdd5)$/i;
-const EXPOSED_PAD_PIN_RE = /^(ep|pad|thermal_pad|exposed_pad|epd)$/i;
-const EP_VALID_GND_NET_RE = /^(gnd|vss|agnd|dgnd|pgnd|0v)$/i;
-const LDO_INPUT_CAP_GND_NET_RE = /^(gnd|vss|agnd|dgnd|pgnd|gnda|gndd|0v)$/i;
+const SUPPLY_PIN_RE = /^(vcc|vdd|vin|vbus|vbat|vddio|vccio|vdd5)$/i;
+const EP_PIN_RE = /^(ep|pad|thermal_pad|exposed_pad|epd)$/i;
+const EP_GND_RE = /^(gnd|vss|agnd|dgnd|pgnd|0v)$/i;
+const LDO_GND_RE = /^(gnd|vss|agnd|dgnd|pgnd|gnda|gndd|0v)$/i;
 
-function getComponentSupplyVoltage(comp: ProjectComponent): number | null {
-  // P1-29: Scan ALL positive power pins and take the highest rail so e.g. VDD(3V3) cannot mask VCC(5V)
+const regexCache = new Map<string, RegExp>();
+const cachedRegex = (p: string): RegExp => {
+  let re = regexCache.get(p);
+  if (!re) regexCache.set(p, (re = new RegExp(p, 'i')));
+  return re;
+};
+
+const compLabel = (c: ProjectComponent) => (/\?$/.test(c.designator) ? `${c.designator}[${c.partNumber}]` : c.designator);
+const fmtPf = (pf: number) => (pf >= 1e6 ? `${Number((pf / 1e6).toFixed(2))}µF` : pf >= 1e3 ? `${Number((pf / 1e3).toFixed(2))}nF` : `${Math.round(pf)}pF`);
+const fmtUf = (uf: number) => (uf >= 1 ? `${Number(uf.toFixed(2))}µF` : `${Math.round(uf * 1000)}nF`);
+
+function getComponentSupplyVoltage(comp: ProjectComponent, ctx?: CircuitContext): number | null {
   let maxV: number | null = null;
   for (const p of comp.pins) {
-    if (!p.net || !COMPONENT_SUPPLY_PIN_RE.test(p.name)) continue;
-    const v = parseVoltageFromNetName(p.net);
-    if (v !== null && (maxV === null || v > maxV)) {
-      maxV = v;
-    }
+    if (!p.net || !SUPPLY_PIN_RE.test(p.name)) continue;
+    const v = ctx ? ctx.resolveNetVoltage(p.net) : parseVoltageFromNetName(p.net);
+    if (v !== null && (maxV === null || v > maxV)) maxV = v;
   }
   return maxV;
 }
 
-function formatCapacitancePf(pf: number): string {
-  return pf >= 1e6
-    ? `${Number((pf / 1e6).toFixed(2))}µF`
-    : pf >= 1e3
-      ? `${Number((pf / 1e3).toFixed(2))}nF`
-      : `${Math.round(pf)}pF`;
+function findCapsToGnd(peers: ProjectComponent[], net: string, gndRe: RegExp, pred: (c: ProjectComponent) => boolean): ProjectComponent[] {
+  return peers.filter((c) => {
+    if (!pred(c) || c.addIntoBom === false || c.pins.length !== 2) return false;
+    const [n0, n1] = [c.pins[0].net?.trim(), c.pins[1].net?.trim()];
+    return Boolean(n0 && n1 && ((n0 === net && gndRe.test(n1)) || (n1 === net && gndRe.test(n0))));
+  });
+}
+
+function pushFinding(
+  findings: AuditFinding[],
+  comp: ProjectComponent,
+  label: string,
+  fields: Omit<AuditFinding, 'category' | 'designators' | 'componentIds' | 'datasheetUrl' | 'autoFixable'> &
+    Partial<Pick<AuditFinding, 'category' | 'designators' | 'componentIds'>>,
+): void {
+  findings.push({ category: 'electrical', designators: [label], componentIds: comp.uniqueId ? [comp.uniqueId] : undefined, datasheetUrl: comp.datasheetUrl, autoFixable: false, ...fields });
 }
 
 function checkPinDatasheetRules(
-  snapshot: ProjectSnapshot,
-  comp: ProjectComponent,
-  label: string,
-  compSupplyV: number | null,
-  pinRules: PinDatasheetRule[],
-  findings: AuditFinding[],
+  snapshot: ProjectSnapshot, comp: ProjectComponent, label: string, compSupplyV: number | null,
+  pinRules: PinDatasheetRule[], findings: AuditFinding[], netToComponents?: Map<string, ProjectComponent[]>,
 ): void {
-  const emittedExternalSupplyKeys = new Set<string>();
-  const emittedCapLoadKeys = new Set<string>();
-  const emittedCapDielectricKeys = new Set<string>();
+  const seen = new Set<string>();
+  const hasNetlist = snapshot.netlistSource !== 'canvas_fallback';
 
   for (const pr of pinRules) {
-    if (pr.whenSupplyAboveV !== undefined && (compSupplyV === null || compSupplyV <= pr.whenSupplyAboveV)) {
-      continue;
-    }
-    const pinRe = new RegExp(pr.pinNameRegex, 'i');
-    const matchedPins = comp.pins.filter((p) => pinRe.test(p.name));
-    for (const mp of matchedPins) {
+    if (pr.whenSupplyAboveV !== undefined && (compSupplyV === null || compSupplyV <= pr.whenSupplyAboveV)) continue;
+    for (const mp of comp.pins.filter((p) => cachedRegex(pr.pinNameRegex).test(p.name))) {
+      const pinTag = `${label}.${mp.name}(#${mp.number})`;
       if (pr.mustNotFloat && !mp.net) {
-        findings.push({
-          ruleId: pr.ruleCode,
-          category: 'electrical',
-          severity: pr.severity,
-          title: pr.title,
-          designators: [label],
-          componentIds: comp.uniqueId ? [comp.uniqueId] : undefined,
-          nets: [`${label}.${mp.name}(#${mp.number})`],
-          evidence: `[${pr.sectionRef}] ${label}(${comp.partNumber}) 的 ${mp.name}(#${mp.number}) 引脚悬空。${pr.requirement}`,
-          suggestion: pr.suggestion,
-          datasheetUrl: comp.datasheetUrl,
-          autoFixable: false,
+        pushFinding(findings, comp, label, {
+          ruleId: pr.ruleCode, severity: pr.severity, title: pr.title, nets: [pinTag],
+          evidence: `[${pr.sectionRef}] ${label}(${comp.partNumber}) 的 ${mp.name}(#${mp.number}) 引脚悬空。${pr.requirement}`, suggestion: pr.suggestion,
         });
-      } else if (pr.mustNotConnectToNetRegex && mp.net) {
-        const forbiddenRe = new RegExp(pr.mustNotConnectToNetRegex, 'i');
-        if (forbiddenRe.test(mp.net.trim())) {
-          findings.push({
-            ruleId: pr.wrongNetRuleCode || `${pr.ruleCode}-WRONG-NET`,
-            category: 'electrical',
-            severity: 'critical',
-            title: pr.wrongNetTitle || `${pr.title}（误接禁止网络 ${mp.net}）`,
-            designators: [label],
-            componentIds: comp.uniqueId ? [comp.uniqueId] : undefined,
-            nets: [mp.net, `${label}.${mp.name}(#${mp.number})`],
-            evidence: `[${pr.sectionRef}] ${label}(${comp.partNumber}) 的 ${mp.name}(#${mp.number}) 误接至 ${mp.net}。${pr.requirement}`,
-            suggestion: pr.suggestion,
-            datasheetUrl: comp.datasheetUrl,
-            autoFixable: false,
-          });
-        }
+      } else if (pr.mustNotConnectToNetRegex && mp.net && cachedRegex(pr.mustNotConnectToNetRegex).test(mp.net.trim())) {
+        pushFinding(findings, comp, label, {
+          ruleId: pr.wrongNetRuleCode || `${pr.ruleCode}-WRONG-NET`, severity: 'critical',
+          title: pr.wrongNetTitle || `${pr.title}（误接禁止网络 ${mp.net}）`, nets: [mp.net, pinTag],
+          evidence: `[${pr.sectionRef}] ${label}(${comp.partNumber}) 的 ${mp.name}(#${mp.number}) 误接至 ${mp.net}。${pr.requirement}`, suggestion: pr.suggestion,
+        });
       }
 
-      // P2-3a: Internal bias/gate-drive LDO pin must NOT power external IC supply input pins
-      if (
-        pr.forbidExternalIcSupply &&
-        mp.net &&
-        !GROUND_NET_RE.test(mp.net.trim()) &&
-        snapshot.netlistSource !== 'canvas_fallback'
-      ) {
-        const dedupeKey = `${pr.externalSupplyRuleCode || 'DS-INTERNAL-LDO-EXTERNAL-LOAD'}|${mp.net}`;
-        if (!emittedExternalSupplyKeys.has(dedupeKey)) {
-          const suppliedIcs: Array<{ ic: ProjectComponent; pinDesc: string }> = [];
-          for (const other of snapshot.components) {
-            if (other === comp || !isIcOrActive(other)) continue;
-            const pwrPin = other.pins.find(
-              (p) => p.net === mp.net && (POSITIVE_POWER_PIN_RE.test(p.name) || /^in$/i.test(p.name)),
-            );
-            if (pwrPin) {
-              suppliedIcs.push({
-                ic: other,
-                pinDesc: `${formatCompLabel(other)}.${pwrPin.name}(#${pwrPin.number})`,
-              });
-            }
-          }
-          if (suppliedIcs.length > 0) {
-            emittedExternalSupplyKeys.add(dedupeKey);
-            findings.push({
-              ruleId: pr.externalSupplyRuleCode || 'DS-INTERNAL-LDO-EXTERNAL-LOAD',
-              category: 'electrical',
-              severity: 'high',
-              title:
-                pr.externalSupplyTitle ||
-                `规格书约束违规：芯片内部自用稳压引脚 ${mp.name} 违规为外部 IC 供电`,
-              designators: [label, ...suppliedIcs.map((s) => formatCompLabel(s.ic))],
-              componentIds: [comp.uniqueId, ...suppliedIcs.map((s) => s.ic.uniqueId)].filter(Boolean),
-              nets: [mp.net],
-              evidence: `[${pr.sectionRef}] ${label}(${comp.partNumber}) 的内部稳压/偏置引脚 ${mp.name}(#${mp.number}) 通过网络 ${mp.net} 直接接入了外部器件电源输入脚 ${suppliedIcs.map((s) => s.pinDesc).join('、')}。${pr.requirement}`,
+      if (!mp.net || GROUND_NET_RE.test(mp.net.trim()) || !hasNetlist) continue;
+      const peers = netToComponents?.get(mp.net.trim()) ?? snapshot.components;
+
+      if (pr.forbidExternalIcSupply) {
+        const code = pr.externalSupplyRuleCode || 'DS-INTERNAL-LDO-EXTERNAL-LOAD';
+        if (!seen.has(`ext|${code}|${mp.net}`)) {
+          const supplied = peers.flatMap((o) => {
+            if (o === comp || !isIcOrActive(o)) return [];
+            const pwr = o.pins.find((p) => p.net === mp.net && (POSITIVE_POWER_PIN_RE.test(p.name) || /^in$/i.test(p.name)));
+            return pwr ? [{ ic: o, pinDesc: `${formatCompLabel(o)}.${pwr.name}(#${pwr.number})` }] : [];
+          });
+          if (supplied.length) {
+            seen.add(`ext|${code}|${mp.net}`);
+            pushFinding(findings, comp, label, {
+              ruleId: code, severity: 'high', reviewStatus: 'CONFIRMED', nets: [mp.net],
+              title: pr.externalSupplyTitle || `规格书约束违规：芯片内部自用稳压引脚 ${mp.name} 违规为外部 IC 供电`,
+              designators: [label, ...supplied.map((s) => formatCompLabel(s.ic))],
+              componentIds: [comp.uniqueId, ...supplied.map((s) => s.ic.uniqueId)].filter(Boolean),
+              evidence: `[${pr.sectionRef}] ${label}(${comp.partNumber}) 的内部稳压/偏置引脚 ${mp.name}(#${mp.number}) 通过网络 ${mp.net} 直接接入了外部器件电源输入脚 ${supplied.map((s) => s.pinDesc).join('、')}。${pr.requirement}`,
               suggestion: pr.suggestion,
-              datasheetUrl: comp.datasheetUrl,
-              autoFixable: false,
-              reviewStatus: 'CONFIRMED',
             });
           }
         }
       }
 
-      // P2-3b: Pin maximum direct capacitive load to GND (e.g., buffered DAC outputs)
-      if (
-        pr.maxCapacitiveLoadPf !== undefined &&
-        pr.maxCapacitiveLoadPf > 0 &&
-        mp.net &&
-        !GROUND_NET_RE.test(mp.net.trim()) &&
-        snapshot.netlistSource !== 'canvas_fallback'
-      ) {
-        const dedupeKey = `${pr.maxCapRuleCode || 'DS-PIN-CAP-LOAD-EXCEEDED'}|${mp.net}`;
-        if (!emittedCapLoadKeys.has(dedupeKey)) {
-          const loadCaps = snapshot.components.filter((cap) => {
-            if (!isCapacitor(cap) || cap.addIntoBom === false || cap.pins.length !== 2) return false;
-            const n0 = cap.pins[0].net?.trim();
-            const n1 = cap.pins[1].net?.trim();
-            if (!n0 || !n1) return false;
-            return (
-              (n0 === mp.net && GROUND_NET_RE.test(n1)) ||
-              (n1 === mp.net && GROUND_NET_RE.test(n0))
-            );
-          });
-          let totalPf = 0;
-          const parsedCaps: Array<{ cap: ProjectComponent; pf: number }> = [];
-          for (const cap of loadCaps) {
-            const uf = parseCapacitanceUf(cap);
-            if (uf !== null && uf > 0) {
-              const pf = uf * 1e6;
-              totalPf += pf;
-              parsedCaps.push({ cap, pf });
-            }
-          }
-          if (parsedCaps.length > 0 && totalPf > pr.maxCapacitiveLoadPf * 1.05) {
-            emittedCapLoadKeys.add(dedupeKey);
-            findings.push({
-              ruleId: pr.maxCapRuleCode || 'DS-PIN-CAP-LOAD-EXCEEDED',
-              category: 'electrical',
-              severity: pr.severity,
-              title:
-                pr.maxCapTitle ||
-                `规格书约束违规：${mp.name} 直接容性负载超标（${formatCapacitancePf(totalPf)} > ${pr.maxCapacitiveLoadPf}pF）`,
-              designators: [label, ...parsedCaps.map((p) => formatCompLabel(p.cap))],
-              componentIds: [comp.uniqueId, ...parsedCaps.map((p) => p.cap.uniqueId)].filter(Boolean),
-              nets: [mp.net],
-              evidence: `[${pr.sectionRef}] ${label}(${comp.partNumber}) 的 ${mp.name}(#${mp.number}) 输出网络 ${mp.net} 对地直挂电容 ${parsedCaps.map((p) => `${formatCompLabel(p.cap)}(${formatCapacitancePf(p.pf)})`).join(' + ')}（合计 ${formatCapacitancePf(totalPf)}），超过规格书最大容性负载上限 ${pr.maxCapacitiveLoadPf}pF。${pr.requirement}`,
+      if (pr.maxCapacitiveLoadPf && pr.maxCapacitiveLoadPf > 0) {
+        const code = pr.maxCapRuleCode || 'DS-PIN-CAP-LOAD-EXCEEDED';
+        if (!seen.has(`cap|${code}|${mp.net}`)) {
+          const parsed = findCapsToGnd(peers, mp.net, GROUND_NET_RE, isCapacitor)
+            .map((cap) => ({ cap, uf: parseCapacitanceUf(cap) })).filter((x): x is { cap: ProjectComponent; uf: number } => x.uf !== null && x.uf > 0)
+            .map((x) => ({ cap: x.cap, pf: x.uf * 1e6 }));
+          const totalPf = parsed.reduce((s, x) => s + x.pf, 0);
+          if (parsed.length && totalPf > pr.maxCapacitiveLoadPf * 1.05) {
+            seen.add(`cap|${code}|${mp.net}`);
+            pushFinding(findings, comp, label, {
+              ruleId: code, severity: pr.severity, reviewStatus: 'CONFIRMED', nets: [mp.net],
+              title: pr.maxCapTitle || `规格书约束违规：${mp.name} 直接容性负载超标（${fmtPf(totalPf)} > ${pr.maxCapacitiveLoadPf}pF）`,
+              designators: [label, ...parsed.map((p) => formatCompLabel(p.cap))],
+              componentIds: [comp.uniqueId, ...parsed.map((p) => p.cap.uniqueId)].filter(Boolean),
+              evidence: `[${pr.sectionRef}] ${label}(${comp.partNumber}) 的 ${mp.name}(#${mp.number}) 输出网络 ${mp.net} 对地直挂电容 ${parsed.map((p) => `${formatCompLabel(p.cap)}(${fmtPf(p.pf)})`).join(' + ')}（合计 ${fmtPf(totalPf)}），超过规格书最大容性负载上限 ${pr.maxCapacitiveLoadPf}pF。${pr.requirement}`,
               suggestion: pr.suggestion,
-              datasheetUrl: comp.datasheetUrl,
-              autoFixable: false,
-              reviewStatus: 'CONFIRMED',
             });
           }
         }
       }
 
-      // P2-3c: Low-ESR ceramic capacitor requirement on internal VREG / core rails (flag tantalum/electrolytic)
-      if (
-        pr.requireLowEsrCeramicCap &&
-        mp.net &&
-        !GROUND_NET_RE.test(mp.net.trim()) &&
-        snapshot.netlistSource !== 'canvas_fallback'
-      ) {
-        const dedupeKey = `${pr.capDielectricRuleCode || 'DS-VREG-CAP-DIELECTRIC-ESR'}|${mp.net}`;
-        if (!emittedCapDielectricKeys.has(dedupeKey)) {
-          const badCaps = snapshot.components.filter((cap) => {
-            if (!isTantalumOrElectrolyticCapacitor(cap) || cap.addIntoBom === false || cap.pins.length !== 2) {
-              return false;
-            }
-            const n0 = cap.pins[0].net?.trim();
-            const n1 = cap.pins[1].net?.trim();
-            if (!n0 || !n1) return false;
-            return (
-              (n0 === mp.net && GROUND_NET_RE.test(n1)) ||
-              (n1 === mp.net && GROUND_NET_RE.test(n0))
-            );
-          });
-          if (badCaps.length > 0) {
-            emittedCapDielectricKeys.add(dedupeKey);
-            findings.push({
-              ruleId: pr.capDielectricRuleCode || 'DS-VREG-CAP-DIELECTRIC-ESR',
-              category: 'electrical',
-              severity: pr.severity,
-              title:
-                pr.capDielectricTitle ||
-                `规格书约束违规：${mp.name} 内核稳压轨误用高 ESR 钽/电解电容（须用低 ESR 陶瓷电容）`,
-              designators: [label, ...badCaps.map((cap) => formatCompLabel(cap))],
-              componentIds: [comp.uniqueId, ...badCaps.map((cap) => cap.uniqueId)].filter(Boolean),
-              nets: [mp.net],
-              evidence: `[${pr.sectionRef}] ${label}(${comp.partNumber}) 的 ${mp.name} 稳压去耦网络 ${mp.net} 上挂载了高 ESR 钽/电解电容 ${badCaps.map((cap) => `${formatCompLabel(cap)}(${cap.partNumber})`).join('、')}，违反规格书低 ESR 陶瓷电容（MLCC X5R/X7R）稳定性要求。${pr.requirement}`,
+      if (pr.requireLowEsrCeramicCap) {
+        const code = pr.capDielectricRuleCode || 'DS-VREG-CAP-DIELECTRIC-ESR';
+        if (!seen.has(`esr|${code}|${mp.net}`)) {
+          const bad = findCapsToGnd(peers, mp.net, GROUND_NET_RE, isTantalumOrElectrolyticCapacitor);
+          if (bad.length) {
+            seen.add(`esr|${code}|${mp.net}`);
+            pushFinding(findings, comp, label, {
+              ruleId: code, severity: pr.severity, reviewStatus: 'CONFIRMED', nets: [mp.net],
+              title: pr.capDielectricTitle || `规格书约束违规：${mp.name} 内核稳压轨误用高 ESR 钽/电解电容（须用低 ESR 陶瓷电容）`,
+              designators: [label, ...bad.map(formatCompLabel)],
+              componentIds: [comp.uniqueId, ...bad.map((c) => c.uniqueId)].filter(Boolean),
+              evidence: `[${pr.sectionRef}] ${label}(${comp.partNumber}) 的 ${mp.name} 稳压去耦网络 ${mp.net} 上挂载了高 ESR 钽/电解电容 ${bad.map((c) => `${formatCompLabel(c)}(${c.partNumber})`).join('、')}，违反规格书低 ESR 陶瓷电容（MLCC X5R/X7R）稳定性要求。${pr.requirement}`,
               suggestion: pr.suggestion,
-              datasheetUrl: comp.datasheetUrl,
-              autoFixable: false,
-              reviewStatus: 'CONFIRMED',
             });
           }
         }
       }
-    }
-  }
-}
-
-function checkExposedPadRule(
-  comp: ProjectComponent,
-  label: string,
-  profile: DatasheetConstraintProfile,
-  findings: AuditFinding[],
-): void {
-  // P1-28: Verify explicit EP/thermal pad connection (e.g. TP4056 EP connected to 5V instead of GND)
-  if (profile.epConnection !== 'GND') return;
-  const epPins = comp.pins.filter((p) => EXPOSED_PAD_PIN_RE.test(p.name) && p.net);
-  for (const ep of epPins) {
-    if (!EP_VALID_GND_NET_RE.test(ep.net.trim())) {
-      findings.push({
-        ruleId: 'DS-EP-WRONG-NET',
-        category: 'electrical',
-        severity: 'critical',
-        title: `规格书约束违规：${label} 底部散热焊盘 EP 误接至非地网络 ${ep.net}`,
-        designators: [label],
-        componentIds: comp.uniqueId ? [comp.uniqueId] : undefined,
-        nets: [ep.net, `${label}.${ep.name}(#${ep.number})`],
-        evidence: `[${profile.epSectionRef || profile.profileId}] 规格书明确规定 ${comp.partNumber} 的散热焊盘 ${ep.name}(#${ep.number}) 必须接 GND，但当前误接至 ${ep.net}（短路/烧毁风险）。`,
-        suggestion: '立即将散热焊盘 EP 改接至 GND 铺铜网络。',
-        datasheetUrl: comp.datasheetUrl,
-        autoFixable: false,
-      });
     }
   }
 }
 
 function checkLinearRegulatorRules(
-  snapshot: ProjectSnapshot,
-  comp: ProjectComponent,
-  label: string,
-  lr: LinearRegulatorThermalRule,
-  findings: AuditFinding[],
+  snapshot: ProjectSnapshot, comp: ProjectComponent, label: string, lr: LinearRegulatorThermalRule,
+  findings: AuditFinding[], ctx?: CircuitContext, policy?: BoardPolicy, hasAnyCapacitor?: boolean,
 ): void {
-  const vinRe = new RegExp(lr.vinPinRegex, 'i');
-  const vinPin = comp.pins.find((p) => vinRe.test(p.name) && p.net);
-  const vinV = vinPin ? parseVoltageFromNetName(vinPin.net) : null;
+  const vinPin = comp.pins.find((p) => cachedRegex(lr.vinPinRegex).test(p.name) && p.net);
+  const vinV = vinPin ? (ctx ? ctx.resolveNetVoltage(vinPin.net) : parseVoltageFromNetName(vinPin.net)) : null;
   if (vinPin && vinV !== null) {
     const dropV = Number((vinV - lr.voutNominal).toFixed(2));
+    const userLoad = policy?.operatingConditions?.componentLoads?.[comp.designator];
+    const ambientC = policy?.operatingConditions?.ambientTempC ?? 25;
     if (dropV < lr.minDropoutV) {
-      findings.push({
-        ruleId: 'DS-LDO-DROPOUT-UNDERVOLT',
-        category: 'electrical',
-        severity: 'high',
+      pushFinding(findings, comp, label, {
+        ruleId: 'DS-LDO-DROPOUT-UNDERVOLT', severity: 'high', authority: 'L1', conclusion: 'FAIL', nets: [vinPin.net],
         title: `规格书约束违规：LDO 输入压差不足（${dropV}V < ${lr.minDropoutV}V）`,
-        designators: [label],
-        componentIds: comp.uniqueId ? [comp.uniqueId] : undefined,
-        nets: [vinPin.net],
         evidence: `[${lr.sectionRef}] ${label}(${comp.partNumber}) 输入接入 ${vinPin.net}(${vinV}V)，压差仅 ${dropV}V，低于规格书最小低压差 ${lr.minDropoutV}V，输出无法稳压在 ${lr.voutNominal}V。`,
         suggestion: `提高输入电源电压至 >= ${(lr.voutNominal + lr.minDropoutV).toFixed(1)}V，或更换超低压差 LDO。`,
-        datasheetUrl: comp.datasheetUrl,
-        autoFixable: false,
       });
+    } else if (userLoad && Number.isFinite(userLoad.currentA) && userLoad.currentA > 0) {
+      const pdW = dropV * userLoad.currentA * (userLoad.dutyCycle ?? 1);
+      const tjC = ambientC + pdW * lr.rThetaJaCPerW;
+      if (tjC > 100) {
+        const over = tjC > 125;
+        pushFinding(findings, comp, label, {
+          ruleId: 'DS-LDO-THERMAL-DISSIPATION', category: 'derating', severity: over ? 'high' : 'medium', authority: 'L2', conclusion: over ? 'FAIL' : 'RISK',
+          factSources: ['eda_direct', 'user_operating_condition', 'manufacturer_verified', 'deterministic_formula'],
+          nets: [vinPin.net], reviewStatus: over ? 'CONFIRMED' : 'REVIEW_REQUIRED',
+          title: `LDO 实测工况热耗散超限（估算结温 Tj≈${Math.round(tjC)}°C）`,
+          evidence: `[${lr.sectionRef}] 基于用户声明工况 Iout=${(userLoad.currentA * 1000).toFixed(0)}mA、Ta=${ambientC}°C 与 RθJA=${lr.rThetaJaCPerW}°C/W，压差 ${dropV}V 产生功耗 ${pdW.toFixed(2)}W，估算结温 Tj≈${Math.round(tjC)}°C（${over ? '>125°C 过热关断/损坏风险' : '>100°C 裕量偏紧'}）。`,
+          suggestion: '建议降低输入电压、改用同步降压 DC-DC，或扩大铜皮散热面积与过孔阵。',
+        });
+      }
     } else if (dropV > lr.maxSafeDropV) {
-      const iAssumedMa = Math.round(lr.assumedLoadCurrentA * 1000);
-      const pdAssumedW = (dropV * lr.assumedLoadCurrentA).toFixed(2);
-      const tempRiseAssumed = Math.round(dropV * lr.assumedLoadCurrentA * lr.rThetaJaCPerW);
-      findings.push({
-        ruleId: 'DS-LDO-THERMAL-DISSIPATION',
-        category: 'derating',
-        severity: 'medium',
+      const iMa = Math.round(lr.assumedLoadCurrentA * 1000), pdW = (dropV * lr.assumedLoadCurrentA).toFixed(2), rise = Math.round(dropV * lr.assumedLoadCurrentA * lr.rThetaJaCPerW);
+      pushFinding(findings, comp, label, {
+        ruleId: 'DS-LDO-THERMAL-DISSIPATION', category: 'derating', severity: 'medium', authority: 'L2', conclusion: 'RISK',
+        factSources: ['eda_direct', 'manufacturer_verified', 'conditional_inference'], nets: [vinPin.net], reviewStatus: 'REVIEW_REQUIRED',
         title: `规格书热降额预警：线性稳压器压差较高（ΔV=${dropV}V）存在热耗散风险`,
-        designators: [label],
-        componentIds: comp.uniqueId ? [comp.uniqueId] : undefined,
-        nets: [vinPin.net],
-        evidence: `[${lr.sectionRef}] ${label}(${comp.partNumber}) 输入 ${vinV}V、输出 ${lr.voutNominal}V，压差 ${dropV}V；按简化线性稳压模型 P≈(Vin-Vout)*Iout，假设负载电流 Iout=${iAssumedMa}mA 且典型热阻 RθJA≈${lr.rThetaJaCPerW}°C/W 时，估算功耗约 ${pdAssumedW}W、估算温升约 +${tempRiseAssumed}°C（基于工况假设的理论估算，实际温升取决于真实负载电流与 PCB 敷铜面积）。`,
+        evidence: `[${lr.sectionRef}] ${label}(${comp.partNumber}) 输入 ${vinV}V、输出 ${lr.voutNominal}V，压差 ${dropV}V；按简化线性稳压模型 P≈(Vin-Vout)*Iout，假设负载电流 Iout=${iMa}mA 且典型热阻 RθJA≈${lr.rThetaJaCPerW}°C/W 时，估算功耗约 ${pdW}W、估算温升约 +${rise}°C（基于工况假设的理论估算，实际温升取决于真实负载电流与 PCB 敷铜面积）。`,
         suggestion: '请结合真实负载电流与铜皮散热面积复核温升；若持续电流较大，建议改用同步降压 DC-DC 或增加散热过孔阵。',
-        datasheetUrl: comp.datasheetUrl,
-        autoFixable: false,
-        reviewStatus: 'REVIEW_REQUIRED',
       });
     }
   }
 
-  // Datasheet-backed minimum input decoupling capacitance check (skip on IC-only synthetic snapshots with zero capacitors or unparsed caps on the rail)
-  if (
-    snapshot.netlistSource !== 'canvas_fallback' &&
-    lr.minInputCapUf !== undefined &&
-    lr.minInputCapUf > 0 &&
-    vinPin?.net &&
-    snapshot.components.some((c) => isCapacitor(c))
-  ) {
-    const railCaps = snapshot.components.filter((cap) => {
-      if (!isCapacitor(cap) || cap.addIntoBom === false || cap.pins.length !== 2) return false;
-      const n0 = cap.pins[0].net?.trim();
-      const n1 = cap.pins[1].net?.trim();
-      if (!n0 || !n1) return false;
-      return (
-        (n0 === vinPin.net && LDO_INPUT_CAP_GND_NET_RE.test(n1)) ||
-        (n1 === vinPin.net && LDO_INPUT_CAP_GND_NET_RE.test(n0))
-      );
-    });
-    let hasUnknownCapValue = false;
-    let totalUf = 0;
-    const capDetails: string[] = [];
+  if (snapshot.netlistSource !== 'canvas_fallback' && lr.minInputCapUf && lr.minInputCapUf > 0 && vinPin?.net && (hasAnyCapacitor ?? snapshot.components.some(isCapacitor))) {
+    const railCaps = findCapsToGnd(ctx?.netToComponents.get(vinPin.net.trim()) ?? snapshot.components, vinPin.net, LDO_GND_RE, isCapacitor);
+    let unknown = false, totalUf = 0;
+    const details: string[] = [];
     for (const cap of railCaps) {
       const uf = parseCapacitanceUf(cap);
-      if (uf === null) {
-        hasUnknownCapValue = true;
-        break;
-      }
+      if (uf === null) { unknown = true; break; }
       totalUf += uf;
-      const capLabel = /\?$/.test(cap.designator) ? `${cap.designator}[${cap.partNumber}]` : cap.designator;
-      capDetails.push(`${capLabel}(${uf >= 1 ? `${Number(uf.toFixed(2))}µF` : `${Math.round(uf * 1000)}nF`})`);
+      details.push(`${compLabel(cap)}(${fmtUf(uf)})`);
     }
-    if (!hasUnknownCapValue && totalUf < lr.minInputCapUf * 0.95) {
-      const totalDisplay =
-        totalUf >= 1 ? `${Number(totalUf.toFixed(2))}µF` : `${Math.round(totalUf * 1000)}nF`;
-      findings.push({
-        ruleId: 'DS-LDO-INPUT-CAP-INSUFFICIENT',
-        category: 'electrical',
-        severity: 'high',
-        title: `规格书约束违规：LDO 输入端退耦总容值不足（${totalDisplay} < ${lr.minInputCapUf}µF）`,
-        designators: [label, ...railCaps.map((cap) => (/\?$/.test(cap.designator) ? `${cap.designator}[${cap.partNumber}]` : cap.designator))],
-        componentIds: [comp.uniqueId, ...railCaps.map((cap) => cap.uniqueId)].filter(Boolean),
-        nets: [vinPin.net],
-        evidence: `[${lr.sectionRef}] ${label}(${comp.partNumber}) 输入电源轨 ${vinPin.net} 对地总电容仅 ${totalDisplay}${capDetails.length > 0 ? `（${capDetails.join(' + ')}）` : '（未检测到对地输入电容）'}，低于芯片规格书推荐最小输入电容 ≥${lr.minInputCapUf}µF，负载阶跃或长走线供电时易引发输入跌落或稳压振荡。`,
+    if (!unknown && totalUf < lr.minInputCapUf * 0.95) {
+      const disp = fmtUf(totalUf);
+      pushFinding(findings, comp, label, {
+        ruleId: 'DS-LDO-INPUT-CAP-INSUFFICIENT', severity: 'high', reviewStatus: 'CONFIRMED', nets: [vinPin.net],
+        title: `规格书约束违规：LDO 输入端退耦总容值不足（${disp} < ${lr.minInputCapUf}µF）`,
+        designators: [label, ...railCaps.map(compLabel)],
+        componentIds: [comp.uniqueId, ...railCaps.map((c) => c.uniqueId)].filter(Boolean),
+        evidence: `[${lr.sectionRef}] ${label}(${comp.partNumber}) 输入电源轨 ${vinPin.net} 对地总电容仅 ${disp}${details.length ? `（${details.join(' + ')}）` : '（未检测到对地输入电容）'}，低于芯片规格书推荐最小输入电容 ≥${lr.minInputCapUf}µF，负载阶跃或长走线供电时易引发输入跌落或稳压振荡。`,
         suggestion: `请在 ${label} 的 ${vinPin.name} 与 GND 之间就近放置至少一颗 ≥${lr.minInputCapUf}µF 低 ESR 陶瓷电容（X5R/X7R，耐压满足 ≥1.5x 降额）。`,
-        datasheetUrl: comp.datasheetUrl,
-        autoFixable: false,
-        reviewStatus: 'CONFIRMED',
+      });
+    }
+  }
+}
+
+function checkMosfetModelRules(
+  snapshot: ProjectSnapshot, comp: ProjectComponent, label: string, m: MosfetDeviceModel,
+  findings: AuditFinding[], ctx?: CircuitContext, policy?: BoardPolicy,
+): void {
+  if (snapshot.netlistSource === 'canvas_fallback') return;
+  const gPin = comp.pins.find((p) => /^(g|gate)$/i.test(p.name.trim()));
+  const dPin = comp.pins.find((p) => /^(d|drain)$/i.test(p.name.trim()));
+  const sPin = comp.pins.find((p) => /^(s|source)$/i.test(p.name.trim()));
+  if (!gPin || !dPin || !sPin) return;
+
+  const pot = (net?: string) => (net ? (ctx ? ctx.resolveNetPotential(net) : parsePotentialFromNetName(net)) : null);
+  const [vg, vd, vs] = [pot(gPin.net), pot(dPin.net), pot(sPin.net)];
+  const [dsNets, gsNets] = [[dPin.net, sPin.net].filter(Boolean), [gPin.net, sPin.net].filter(Boolean)];
+
+  if (vd !== null && vs !== null && Math.abs(vd - vs) > m.vdsMaxV) {
+    const vds = Math.abs(vd - vs);
+    pushFinding(findings, comp, label, {
+      ruleId: 'DS-MOSFET-VDS-EXCEEDED', severity: 'critical', authority: 'L0', conclusion: 'FAIL',
+      factSources: ['eda_direct', 'manufacturer_verified'], nets: dsNets, reviewStatus: 'CONFIRMED',
+      title: `MOSFET 漏源电压 |Vds| 超出绝对最大额定值（${vds.toFixed(1)}V > ${m.vdsMaxV}V）`,
+      evidence: `[${m.sectionRef}] ${label}(${comp.partNumber}) VDS 绝对最大额定值为 ${m.vdsMaxV}V，当前 D(${dPin.net}=${vd}V) 与 S(${sPin.net}=${vs}V) 压差达 ${vds.toFixed(1)}V。`,
+      suggestion: `请更换 VDS 额定耐压更高（建议 ≥ ${(vds * 1.3).toFixed(0)}V）的 MOSFET。`,
+    });
+  }
+
+  let effVg = vg, gateDesc = gPin.net ?? '';
+  if (effVg === null && gPin.net && ctx) {
+    for (const { comp: peer } of ctx.findConnectedPeersThroughSeries(gPin.net, 1000)) {
+      if (peer === comp || !isIcOrActive(peer)) continue;
+      const pv = getComponentSupplyVoltage(peer, ctx);
+      if (pv !== null) { effVg = pv; gateDesc = `${gPin.net} (driven by ${formatCompLabel(peer)} @ ${pv}V)`; break; }
+    }
+  }
+
+  if (effVg !== null && vs !== null) {
+    const absVgs = Math.abs(effVg - vs);
+    const drive = m.channel === 'N' ? effVg - vs : vs - effVg;
+    if (absVgs > m.vgsMaxV) {
+      pushFinding(findings, comp, label, {
+        ruleId: 'DS-MOSFET-VGS-EXCEEDED', severity: 'critical', authority: 'L0', conclusion: 'FAIL',
+        factSources: ['eda_direct', 'manufacturer_verified'], nets: gsNets, reviewStatus: 'CONFIRMED',
+        title: `MOSFET 栅源电压 |Vgs| 超出绝对最大额定值（${absVgs.toFixed(1)}V > ${m.vgsMaxV}V）`,
+        evidence: `[${m.sectionRef}] ${label}(${comp.partNumber}) VGS 绝对最大额定值为 ±${m.vgsMaxV}V，当前驱动压差 |Vgs|=${absVgs.toFixed(1)}V（${gateDesc} ↔ ${sPin.net}=${vs}V），将击穿栅极氧化层。`,
+        suggestion: '请在栅极增加稳压二极管钳位或电阻分压驱动网络，将 |Vgs| 限制在安全范围内。',
+      });
+    } else if (m.vgsTestV !== undefined && drive > 0 && drive < m.vgsTestV - 0.05) {
+      const vgsDrive = Number(drive.toFixed(2)), isN = m.channel === 'N';
+      pushFinding(findings, comp, label, {
+        ruleId: 'DS-MOSFET-INSUFFICIENT-VGS', severity: 'high', authority: 'L2', conclusion: 'RISK',
+        factSources: ['eda_direct', 'manufacturer_verified', 'conditional_inference'], nets: gsNets, reviewStatus: 'REVIEW_REQUIRED',
+        title: `${m.channel}-MOSFET 栅极驱动${isN ? '电压' : '压差'}不足以保证完全导通（${isN ? 'Vgs' : '|Vgs|'}=${vgsDrive}V < 手册测试条件 ${m.vgsTestV}V）`,
+        evidence: isN
+          ? `[${m.sectionRef}] ${label}(${comp.partNumber}) 的 RDS(on) 导通电阻是在 VGS=${m.vgsTestV}V 条件下保证的（切勿仅以阈值电压 VGS(th) 判断导通），当前栅极驱动 ${gateDesc} 相对源极 ${sPin.net}(${vs}V) 仅提供 ${vgsDrive}V，大电流下可能处于半导通高发热状态。`
+          : `[${m.sectionRef}] ${label}(${comp.partNumber}) 的 RDS(on) 是在 |VGS|=${m.vgsTestV}V 条件下保证的，当前源极 ${sPin.net}(${vs}V) 相对栅极 ${gateDesc}(${effVg}V) 压差仅 ${vgsDrive}V，可能处于半导通高发热状态。`,
+        suggestion: isN
+          ? `请更换支持 ${vgsDrive}V 逻辑电平驱动的 MOSFET（RDS(on) 明确标定于 ≤${vgsDrive}V），或增加栅极升压/电平驱动电路。`
+          : `请更换支持 |VGS|≤${vgsDrive}V 导通标定的 P-MOSFET，或拉低栅极驱动电平以提供足够 |Vgs|。`,
+      });
+    }
+  }
+
+  if (vd !== null && vs !== null) {
+    const isN = m.channel === 'N';
+    const [hiV, loV, hiPin, loPin, dir, hiSym, loSym] = isN ? [vs, vd, sPin, dPin, 'S→D', 'Vs', 'Vd'] : [vd, vs, dPin, sPin, 'D→S', 'Vd', 'Vs'];
+    const isShort = hiV >= 1.5 && loV === 0, isBackfeed = !isShort && hiV > 0 && loV > 0 && hiV - loV > 0.7;
+    if (isShort || isBackfeed) {
+      const ch = `${m.channel}-MOSFET`;
+      pushFinding(findings, comp, label, {
+        ruleId: 'DS-MOSFET-BODY-DIODE-REVERSED', severity: isShort ? 'critical' : 'high', authority: isShort ? 'L0' : 'L1', conclusion: 'FAIL',
+        factSources: ['eda_direct', 'manufacturer_verified'], nets: dsNets, reviewStatus: 'CONFIRMED',
+        title: `${ch} 寄生体二极管${isShort ? '正偏短路至地' : '跨电源轨正向倒灌'}（${isN ? `S=${vs}V → D=${vd}V` : `D=${vd}V → S=${vs}V`}）`,
+        evidence: isShort
+          ? `[${m.sectionRef}] ${ch} ${label}(${comp.partNumber}) 体二极管方向为 ${dir}，当前${isN ? '源极' : '漏极'} ${hiPin.net}(${hiV}V) 高于接地${isN ? '漏极' : '源极'} ${loPin.net}(0V)，无论栅极如何控制均会经体二极管直接对地短路。`
+          : `[${m.sectionRef}] ${ch} ${label}(${comp.partNumber}) 体二极管方向为 ${dir}，当前 ${isN ? 'S' : '漏极 '}(${hiPin.net}=${hiV}V) 高于 ${isN ? 'D' : '源极 '}(${loPin.net}=${loV}V) 达 ${(hiV - loV).toFixed(2)}V，关断时体二极管仍将持续向 ${loPin.net} 倒灌电流。`,
+        suggestion: isShort
+          ? (isN ? '低边 N-MOSFET 必须源极 (S) 接 GND、漏极 (D) 接负载/高电位侧，请立即纠正 D/S 连接方向。' : '高边 P-MOSFET 负载开关必须源极 (S) 接高电位输入电源、漏极 (D) 接负载侧，请立即纠正 D/S 方向。')
+          : (isN ? '请调换 D/S 方向使体二极管在关断时反偏，或采用背靠背双 MOSFET 阻断双向电流。' : '高边开关应使源极 (S) 接较高电源轨、漏极 (D) 接负载侧；若需双向阻断请采用背靠背 P-MOSFET。'),
+        structuredEvidence: {
+          target: `${label} (${comp.partNumber}) ${ch} D/S`,
+          actualValue: `${hiSym}=${hiV}V (${hiPin.net})${isShort ? ', ' : ' > '}${loSym}=${loV}V (${loPin.net})`,
+          allowedValue: isShort ? `${loSym} >= ${hiSym} (body diode ${dir} reverse-biased in off state)` : `${loSym} >= ${hiSym} - 0.7V`,
+          basis: `${m.sectionRef} ${m.channel}-channel MOSFET intrinsic body diode ${dir}`,
+          applicability: isShort ? `${ch} with resolved D and S potentials` : `${ch} bridging two distinct positive rails`,
+          impact: isShort ? 'Direct forward conduction through body diode shorts positive rail to GND' : 'Uncontrolled current back-feed via body diode',
+          remediation: isShort ? (isN ? 'Connect Source (S) to GND and Drain (D) to load/higher potential' : 'Connect Source (S) to higher input supply and Drain (D) to load') : 'Swap D/S orientation or use back-to-back MOSFETs for bidirectional blocking',
+        },
+      });
+    }
+  }
+
+  const userLoad = policy?.operatingConditions?.componentLoads?.[comp.designator];
+  if (userLoad && Number.isFinite(userLoad.currentA) && userLoad.currentA > 0 && m.rdsOnMaxOhm !== undefined && m.rThetaJaCPerW !== undefined) {
+    const ambientC = policy?.operatingConditions?.ambientTempC ?? 25;
+    const pdW = userLoad.currentA * userLoad.currentA * m.rdsOnMaxOhm * (userLoad.dutyCycle ?? 1);
+    const tjC = ambientC + pdW * m.rThetaJaCPerW;
+    if (tjC > 125) {
+      pushFinding(findings, comp, label, {
+        ruleId: 'DS-MOSFET-THERMAL-RISK', category: 'derating', severity: 'high', authority: 'L2', conclusion: 'RISK',
+        factSources: ['eda_direct', 'user_operating_condition', 'manufacturer_verified', 'deterministic_formula'],
+        nets: dsNets, reviewStatus: 'REVIEW_REQUIRED',
+        title: `MOSFET 导通发热结温超限（估算 Tj≈${Math.round(tjC)}°C）`,
+        evidence: `[${m.sectionRef}] 按 I=${userLoad.currentA}A、RDS(on)=${m.rdsOnMaxOhm}Ω、RθJA=${m.rThetaJaCPerW}°C/W、Ta=${ambientC}°C 估算导通损耗 ${pdW.toFixed(2)}W，结温 Tj≈${Math.round(tjC)}°C > 125°C。`,
+        suggestion: '请选用更低 RDS(on) 的 MOSFET、并联分流或强化 PCB 铜皮散热。',
       });
     }
   }
@@ -367,26 +323,36 @@ function checkLinearRegulatorRules(
 export function runCrossDatasheetChecks(
   snapshot: ProjectSnapshot,
   profiles: DatasheetConstraintProfile[] = BUILTIN_DATASHEET_PROFILES,
+  options?: { circuitContext?: CircuitContext; policy?: BoardPolicy },
 ): AuditFinding[] {
   const findings: AuditFinding[] = [];
-
+  const hasAnyCapacitor = snapshot.components.some(isCapacitor);
   for (const comp of snapshot.components) {
     const profile = matchDatasheetProfile(comp, profiles);
     if (!profile) continue;
-
-    const compSupplyV = getComponentSupplyVoltage(comp);
-    const label = /\?$/.test(comp.designator) ? `${comp.designator}[${comp.partNumber}]` : comp.designator;
-
-    if (profile.pinRules && profile.pinRules.length > 0) {
-      checkPinDatasheetRules(snapshot, comp, label, compSupplyV, profile.pinRules, findings);
+    const compSupplyV = getComponentSupplyVoltage(comp, options?.circuitContext);
+    const label = compLabel(comp);
+    if (profile.pinRules?.length) checkPinDatasheetRules(snapshot, comp, label, compSupplyV, profile.pinRules, findings, options?.circuitContext?.netToComponents);
+    if (profile.epConnection === 'GND') {
+      for (const ep of comp.pins) {
+        if (!EP_PIN_RE.test(ep.name) || !ep.net || EP_GND_RE.test(ep.net.trim())) continue;
+        pushFinding(findings, comp, label, {
+          ruleId: 'DS-EP-WRONG-NET', severity: 'critical', title: `规格书约束违规：${label} 底部散热焊盘 EP 误接至非地网络 ${ep.net}`,
+          nets: [ep.net, `${label}.${ep.name}(#${ep.number})`],
+          evidence: `[${profile.epSectionRef || profile.profileId}] 规格书明确规定 ${comp.partNumber} 的散热焊盘 ${ep.name}(#${ep.number}) 必须接 GND，但当前误接至 ${ep.net}（短路/烧毁风险）。`,
+          suggestion: '立即将散热焊盘 EP 改接至 GND 铺铜网络。',
+        });
+      }
     }
-
-    checkExposedPadRule(comp, label, profile, findings);
-
-    if (profile.linearRegulator) {
-      checkLinearRegulatorRules(snapshot, comp, label, profile.linearRegulator, findings);
+    if (profile.linearRegulator) checkLinearRegulatorRules(snapshot, comp, label, profile.linearRegulator, findings, options?.circuitContext, options?.policy, hasAnyCapacitor);
+    if (profile.mosfetModel) checkMosfetModelRules(snapshot, comp, label, profile.mosfetModel, findings, options?.circuitContext, options?.policy);
+    if (profile.declarativeConstraints?.length) {
+      findings.push(...evaluateDeclarativeConstraints({
+        snapshot, comp, constraints: profile.declarativeConstraints,
+        availableFactKeys: profile.verifiedFactKeys ? new Set(profile.verifiedFactKeys) : undefined,
+        compSupplyV, circuitContext: options?.circuitContext,
+      }).findings);
     }
   }
-
   return findings;
 }

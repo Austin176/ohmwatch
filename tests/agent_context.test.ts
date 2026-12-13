@@ -40,7 +40,6 @@ import {
 } from '../src/agent/planner.ts';
 import { runBoundedAgent } from '../src/agent/runtime.ts';
 import type {
-  CommitCandidateFindingsParams,
   CommitValidatedFindingsParams,
   UnverifiedCandidateFinding,
 } from '../src/agent/semanticTypes.ts';

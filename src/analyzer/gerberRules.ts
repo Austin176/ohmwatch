@@ -1,0 +1,665 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
+import type { ClassifiedGerberFile, GerberPackageSummary } from '../gerber/gerberImporter.ts';
+import type { GerberBBoxMm, GerberFlash, GerberRegion, GerberSegment, ParsedGerberLayer } from '../gerber/gerberParser.ts';
+import { resolveEffectiveFabLimits, resolveFabProcessProfile, type EffectiveFabLimits, type FabProcessConditions, type FabProcessProfile } from '../gerber/processProfile.ts';
+import { SpatialGrid2D, pointToSegmentDist, segmentCoordsDist, segmentsIntersect } from './geometry2d.ts';
+import type { CheckConclusion } from './ruleContract.ts';
+import type { AuditFinding, Severity } from './types.ts';
+
+export const ALL_GERBER_RULE_IDS = [
+  'GBR-PARSE-INTEGRITY', 'GBR-LAYER-COMPLETENESS', 'GBR-BOARD-OUTLINE-INVALID',
+  'GBR-DRILL-ALIGNMENT', 'GBR-COPPER-TRACE-WIDTH', 'GBR-COPPER-CLEARANCE',
+  'GBR-DRILL-ANNULAR-RING', 'GBR-COPPER-TO-EDGE', 'GBR-SOLDERMASK-SILKSCREEN',
+] as const;
+
+export interface GerberRuleExecutionOptions {
+  fabProfileId?: string;
+  customFabProfile?: FabProcessProfile;
+  processConditions?: Partial<FabProcessConditions>;
+}
+
+export interface GerberRuleExecutionResult {
+  findings: AuditFinding[];
+  unknownRules: Set<string>;
+  naRules: Set<string>;
+  effectiveLimits?: EffectiveFabLimits;
+  blockedReason?: string;
+}
+
+const EPS = 1e-4;
+const MAX_CLEARANCE_PRIMITIVES = 50_000;
+interface Edge2D { x1: number; y1: number; x2: number; y2: number; }
+interface IndexedRegion { region: GerberRegion; edges: Edge2D[]; minX: number; minY: number; maxX: number; maxY: number; }
+type CopperPrim =
+  | { kind: 0; seg: GerberSegment; minX: number; minY: number; maxX: number; maxY: number; netName?: string }
+  | { kind: 1; fl: GerberFlash; r: number; minX: number; minY: number; maxX: number; maxY: number; netName?: string }
+  | { kind: 2; ir: IndexedRegion; minX: number; minY: number; maxX: number; maxY: number; netName?: string };
+
+const fmtCoord = (x: number, y: number): string => `(${x.toFixed(3)}mm, ${y.toFixed(3)}mm)`;
+const segmentToSegmentDist = (a: GerberSegment, b: GerberSegment): number => segmentCoordsDist(a.x1Mm, a.y1Mm, a.x2Mm, a.y2Mm, b.x1Mm, b.y1Mm, b.x2Mm, b.y2Mm);
+const flashEffectiveRadius = (f: GerberFlash): number => Math.max(f.widthMm, f.heightMm) / 2;
+const isRectLikeFlash = (f: GerberFlash): boolean => (f.shape === 'rect' || f.shape === 'obround') && Math.abs(f.widthMm - f.heightMm) > EPS;
+const pointToRectDist = (px: number, py: number, cx: number, cy: number, hw: number, hh: number): number =>
+  Math.hypot(Math.max(0, Math.abs(px - cx) - hw), Math.max(0, Math.abs(py - cy) - hh));
+
+function flashToFlashGap(a: GerberFlash, b: GerberFlash): number {
+  const aRect = isRectLikeFlash(a), bRect = isRectLikeFlash(b);
+  if (aRect && bRect) return Math.hypot(Math.max(0, Math.abs(a.xMm - b.xMm) - (a.widthMm + b.widthMm) / 2), Math.max(0, Math.abs(a.yMm - b.yMm) - (a.heightMm + b.heightMm) / 2));
+  if (aRect) return pointToRectDist(b.xMm, b.yMm, a.xMm, a.yMm, a.widthMm / 2, a.heightMm / 2) - flashEffectiveRadius(b);
+  if (bRect) return pointToRectDist(a.xMm, a.yMm, b.xMm, b.yMm, b.widthMm / 2, b.heightMm / 2) - flashEffectiveRadius(a);
+  return Math.hypot(a.xMm - b.xMm, a.yMm - b.yMm) - flashEffectiveRadius(a) - flashEffectiveRadius(b);
+}
+
+function segmentToRectDist(seg: GerberSegment, cx: number, cy: number, hw: number, hh: number): number {
+  const minX = cx - hw, maxX = cx + hw, minY = cy - hh, maxY = cy + hh;
+  if ((seg.x1Mm >= minX && seg.x1Mm <= maxX && seg.y1Mm >= minY && seg.y1Mm <= maxY) ||
+      (seg.x2Mm >= minX && seg.x2Mm <= maxX && seg.y2Mm >= minY && seg.y2Mm <= maxY)) return 0;
+  let best = Infinity;
+  for (const [x1, y1, x2, y2] of [[minX, minY, maxX, minY], [maxX, minY, maxX, maxY], [maxX, maxY, minX, maxY], [minX, maxY, minX, minY]] as const) {
+    if (segmentsIntersect(seg.x1Mm, seg.y1Mm, seg.x2Mm, seg.y2Mm, x1, y1, x2, y2)) return 0;
+    best = Math.min(best, pointToSegmentDist(seg.x1Mm, seg.y1Mm, x1, y1, x2, y2), pointToSegmentDist(seg.x2Mm, seg.y2Mm, x1, y1, x2, y2), pointToSegmentDist(x1, y1, seg.x1Mm, seg.y1Mm, seg.x2Mm, seg.y2Mm));
+  }
+  return best;
+}
+
+function pointInClosedOutline(x: number, y: number, segs: GerberSegment[], tolMm = 0.1): boolean {
+  let inside = false;
+  for (const s of segs) {
+    if (pointToSegmentDist(x, y, s.x1Mm, s.y1Mm, s.x2Mm, s.y2Mm) <= tolMm) return true;
+    if ((s.y1Mm > y) !== (s.y2Mm > y) && x < ((s.x2Mm - s.x1Mm) * (y - s.y1Mm)) / (s.y2Mm - s.y1Mm) + s.x1Mm) inside = !inside;
+  }
+  return inside;
+}
+
+const endpointsTouch = (a: GerberSegment, b: GerberSegment, tol = 0.005): boolean =>
+  Math.hypot(a.x1Mm - b.x1Mm, a.y1Mm - b.y1Mm) <= tol || Math.hypot(a.x1Mm - b.x2Mm, a.y1Mm - b.y2Mm) <= tol ||
+  Math.hypot(a.x2Mm - b.x1Mm, a.y2Mm - b.y1Mm) <= tol || Math.hypot(a.x2Mm - b.x2Mm, a.y2Mm - b.y2Mm) <= tol;
+
+const segmentEndpointInsideFlash = (s: GerberSegment, f: GerberFlash): boolean => {
+  const rx = f.widthMm / 2 + 0.01, ry = f.heightMm / 2 + 0.01;
+  return (Math.abs(s.x1Mm - f.xMm) <= rx && Math.abs(s.y1Mm - f.yMm) <= ry) || (Math.abs(s.x2Mm - f.xMm) <= rx && Math.abs(s.y2Mm - f.yMm) <= ry);
+};
+
+function indexRegion(region: GerberRegion): IndexedRegion {
+  const pts = region.points, edges: Edge2D[] = [];
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    if (a.xMm < minX) minX = a.xMm; if (a.yMm < minY) minY = a.yMm;
+    if (a.xMm > maxX) maxX = a.xMm; if (a.yMm > maxY) maxY = a.yMm;
+    if (Math.hypot(a.xMm - b.xMm, a.yMm - b.yMm) > EPS) edges.push({ x1: a.xMm, y1: a.yMm, x2: b.xMm, y2: b.yMm });
+  }
+  return { region, edges, minX, minY, maxX, maxY };
+}
+
+function pointInRegion(x: number, y: number, ir: IndexedRegion): boolean {
+  if (x < ir.minX - EPS || x > ir.maxX + EPS || y < ir.minY - EPS || y > ir.maxY + EPS) return false;
+  const pts = ir.region.points;
+  if (pts.length < 3) return false;
+  let inside = false;
+  for (let i = 0, prev = pts.length - 1; i < pts.length; prev = i++) {
+    const a = pts[prev], b = pts[i];
+    if (pointToSegmentDist(x, y, a.xMm, a.yMm, b.xMm, b.yMm) <= EPS) return true;
+    if ((a.yMm > y) !== (b.yMm > y) && x < ((b.xMm - a.xMm) * (y - a.yMm)) / (b.yMm - a.yMm) + a.xMm) inside = !inside;
+  }
+  return inside;
+}
+
+function segmentToRegionGap(seg: GerberSegment, ir: IndexedRegion): number {
+  if (ir.region.points.length < 3) return Infinity;
+  if (pointInRegion(seg.x1Mm, seg.y1Mm, ir) || pointInRegion(seg.x2Mm, seg.y2Mm, ir)) return 0;
+  let minD = Infinity;
+  for (const e of ir.edges) {
+    const d = segmentCoordsDist(seg.x1Mm, seg.y1Mm, seg.x2Mm, seg.y2Mm, e.x1, e.y1, e.x2, e.y2);
+    if (d === 0) return 0;
+    if (d < minD) minD = d;
+  }
+  return Math.max(0, minD - seg.widthMm / 2);
+}
+
+function flashToRegionGap(fl: GerberFlash, ir: IndexedRegion): number {
+  if (ir.region.points.length < 3) return Infinity;
+  if (pointInRegion(fl.xMm, fl.yMm, ir)) return 0;
+  let minD = Infinity;
+  for (const e of ir.edges) { const d = pointToSegmentDist(fl.xMm, fl.yMm, e.x1, e.y1, e.x2, e.y2); if (d < minD) minD = d; }
+  return Math.max(0, minD - flashEffectiveRadius(fl));
+}
+
+function regionToRegionGap(a: IndexedRegion, b: IndexedRegion): number {
+  if (a.region.points.length < 3 || b.region.points.length < 3) return Infinity;
+  if (a.region.points.some((p) => pointInRegion(p.xMm, p.yMm, b)) || b.region.points.some((p) => pointInRegion(p.xMm, p.yMm, a))) return 0;
+  let minGap = Infinity;
+  for (const ea of a.edges) {
+    for (const eb of b.edges) {
+      const d = segmentCoordsDist(ea.x1, ea.y1, ea.x2, ea.y2, eb.x1, eb.y1, eb.x2, eb.y2);
+      if (d === 0) return 0;
+      if (d < minGap) minGap = d;
+    }
+  }
+  return minGap;
+}
+
+function extractOutlineSegments(profileLayer: ParsedGerberLayer): GerberSegment[] {
+  const segs: GerberSegment[] = [...profileLayer.segments];
+  for (const reg of profileLayer.regions) {
+    for (let i = 0; i + 1 < reg.points.length; i++) {
+      segs.push({ x1Mm: reg.points[i].xMm, y1Mm: reg.points[i].yMm, x2Mm: reg.points[i + 1].xMm, y2Mm: reg.points[i + 1].yMm, widthMm: 0, apertureCode: -1, polarity: 'dark', isArc: false });
+    }
+  }
+  return segs;
+}
+
+function checkOutlineClosed(segs: GerberSegment[], tolMm = 0.05): { closed: boolean; openEndpointCount: number } {
+  if (segs.length < 3) return { closed: false, openEndpointCount: segs.length * 2 };
+  const pts: Array<{ x: number; y: number }> = [], deg: number[] = [];
+  const grid = new SpatialGrid2D(Math.max(0.25, tolMm * 4), segs.length * 2);
+  const findOrAdd = (x: number, y: number): number => {
+    let found = -1;
+    grid.query(x - tolMm, y - tolMm, x + tolMm, y + tolMm, (idx) => {
+      if (Math.hypot(pts[idx].x - x, pts[idx].y - y) <= tolMm) { found = idx; return true; }
+    });
+    if (found >= 0) return found;
+    const idx = pts.length;
+    pts.push({ x, y }); deg.push(0); grid.insert(idx, x, y, x, y);
+    return idx;
+  };
+  for (const s of segs) {
+    if (Math.hypot(s.x2Mm - s.x1Mm, s.y2Mm - s.y1Mm) < 1e-5) continue;
+    const u = findOrAdd(s.x1Mm, s.y1Mm), v = findOrAdd(s.x2Mm, s.y2Mm);
+    if (u !== v) { deg[u]++; deg[v]++; }
+  }
+  let open = 0;
+  for (const d of deg) if (d < 2 || d % 2 !== 0) open++;
+  return { closed: pts.length >= 3 && open === 0, openEndpointCount: open };
+}
+
+function computeSegmentsBBox(segs: GerberSegment[]): GerberBBoxMm | null {
+  if (segs.length === 0) return null;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const s of segs) {
+    if (s.x1Mm < minX) minX = s.x1Mm; if (s.x2Mm < minX) minX = s.x2Mm;
+    if (s.y1Mm < minY) minY = s.y1Mm; if (s.y2Mm < minY) minY = s.y2Mm;
+    if (s.x1Mm > maxX) maxX = s.x1Mm; if (s.x2Mm > maxX) maxX = s.x2Mm;
+    if (s.y1Mm > maxY) maxY = s.y1Mm; if (s.y2Mm > maxY) maxY = s.y2Mm;
+  }
+  return { minX, minY, maxX, maxY };
+}
+
+function copperPrimPairGap(a: CopperPrim, b: CopperPrim): number {
+  if (a.kind === 0 && b.kind === 0) return segmentToSegmentDist(a.seg, b.seg) - (a.seg.widthMm + b.seg.widthMm) / 2;
+  if (a.kind === 1 && b.kind === 1) return flashToFlashGap(a.fl, b.fl);
+  if (a.kind === 0 && b.kind === 1) {
+    return isRectLikeFlash(b.fl)
+      ? segmentToRectDist(a.seg, b.fl.xMm, b.fl.yMm, b.fl.widthMm / 2, b.fl.heightMm / 2) - a.seg.widthMm / 2
+      : pointToSegmentDist(b.fl.xMm, b.fl.yMm, a.seg.x1Mm, a.seg.y1Mm, a.seg.x2Mm, a.seg.y2Mm) - a.seg.widthMm / 2 - b.r;
+  }
+  if (a.kind === 1 && b.kind === 0) return copperPrimPairGap(b, a);
+  if (a.kind === 0 && b.kind === 2) return segmentToRegionGap(a.seg, b.ir);
+  if (a.kind === 2 && b.kind === 0) return segmentToRegionGap(b.seg, a.ir);
+  if (a.kind === 1 && b.kind === 2) return flashToRegionGap(a.fl, b.ir);
+  if (a.kind === 2 && b.kind === 1) return flashToRegionGap(b.fl, a.ir);
+  return regionToRegionGap((a as Extract<CopperPrim, { kind: 2 }>).ir, (b as Extract<CopperPrim, { kind: 2 }>).ir);
+}
+
+const copperPrimPairTouching = (a: CopperPrim, b: CopperPrim, gap: number): boolean =>
+  gap <= 0.005 ||
+  (a.kind === 0 && b.kind === 0 && endpointsTouch(a.seg, b.seg)) ||
+  (a.kind === 0 && b.kind === 1 && segmentEndpointInsideFlash(a.seg, b.fl)) ||
+  (a.kind === 1 && b.kind === 0 && segmentEndpointInsideFlash(b.seg, a.fl));
+
+const formatCopperPrimPairLoc = (a: CopperPrim, b: CopperPrim): string => {
+  const lbl = (p: CopperPrim) => (p.kind === 0 ? `trace ${fmtCoord(p.seg.x1Mm, p.seg.y1Mm)}` : p.kind === 1 ? `pad ${fmtCoord(p.fl.xMm, p.fl.yMm)}` : 'copper region');
+  return `${lbl(a)} vs ${lbl(b)}`;
+};
+
+export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleExecutionOptions): GerberRuleExecutionResult {
+  const findings: AuditFinding[] = [];
+  const unknownRules = new Set<string>();
+  const naRules = new Set<string>();
+  const push = (ruleId: string, conclusion: CheckConclusion, severity: Severity, title: string, evidence: string, suggestion: string, objectTypes?: string[]) =>
+    findings.push({ ruleId, stage: 'GBR', conclusion, category: 'dfm', severity, title, designators: [], nets: [], evidence, suggestion, autoFixable: false, ...(objectTypes ? { objectTypes } : {}) });
+
+  const pkg = snapshot.gerberData?.packageData as GerberPackageSummary | undefined;
+  if (!pkg) {
+    for (const rid of ALL_GERBER_RULE_IDS) naRules.add(rid);
+    return { findings, unknownRules, naRules, blockedReason: 'No Gerber package attached to snapshot.' };
+  }
+
+  // 1. GBR-PARSE-INTEGRITY
+  if (pkg.securityIssues.length > 0) {
+    for (const sec of pkg.securityIssues) {
+      push('GBR-PARSE-INTEGRITY', 'FAIL', 'critical', `Gerber 归档安全校验拦截 [${sec.code}]`,
+        `${sec.message}${sec.entryPath ? ` (entry: ${sec.entryPath})` : ''} | source=${pkg.sourcePath}`,
+        '拒绝处理存在路径穿越、符号链接、重复路径或 Zip Bomb 风险的归档，请使用可信 EDA 工具重新导出标准 Gerber 压缩包。');
+    }
+    for (const rid of ALL_GERBER_RULE_IDS) if (rid !== 'GBR-PARSE-INTEGRITY') unknownRules.add(rid);
+    return { findings, unknownRules, naRules, blockedReason: 'Gerber archive rejected by security checks.' };
+  }
+
+  for (const f of pkg.files) {
+    const errs = f.gerber?.errors ?? f.excellon?.errors ?? f.jobFile?.errors ?? [];
+    if (errs.length > 0) {
+      push('GBR-PARSE-INTEGRITY', 'FAIL', 'high', `Gerber/Excellon 文件解析失败或截断：${f.relativePath}`,
+        `文件 ${f.relativePath} (${f.role}) 存在格式错误：${errs.join('；')}`,
+        '检查导出的 RS-274X/Excellon 文件是否完整（包含 %FS/%MO/M02* 或 M30 结束符），重新导出完整制造文件。');
+    }
+    const unsup = f.gerber?.unsupportedFeatures ?? f.excellon?.unsupportedFeatures ?? [];
+    if (unsup.length > 0) {
+      push('GBR-PARSE-INTEGRITY', 'UNKNOWN', 'medium', `Gerber 高级语法超出精确几何验证范围：${f.relativePath}`,
+        `文件 ${f.relativePath} 使用了当前引擎未完全展开的高级特性：${unsup.join('；')}。受影响的几何间距/线宽检查将标记为 UNKNOWN，不视为 PASS。`,
+        '使用支持完整宏观表达式/负片/阵列展开的 CAM 工具（如 Ucamco Reference Gerber Viewer）人工复核该层。');
+    }
+  }
+
+  if (!pkg.files.some((f) => f.format === 'rs274x' || f.format === 'excellon')) {
+    push('GBR-PARSE-INTEGRITY', 'FAIL', 'critical', '未在输入路径中发现有效的 Gerber 或 Excellon 制造文件',
+      `来源 "${pkg.sourcePath}" 共扫描 ${pkg.files.length} 个文件，但未识别到任何有效 RS-274X 或 Excellon 文件。`,
+      '确认导入目录或 ZIP 包含标准 Gerber (.gbr/.gtl/.gbl 等) 与钻孔文件 (.drl/.xln)。');
+    for (const rid of ALL_GERBER_RULE_IDS) if (rid !== 'GBR-PARSE-INTEGRITY') unknownRules.add(rid);
+    return { findings, unknownRules, naRules, blockedReason: 'No valid Gerber/Excellon files found.' };
+  }
+
+  const fabProfile = resolveFabProcessProfile(options?.fabProfileId ?? snapshot.gerberData?.fabProfileId, options?.customFabProfile);
+  const effectiveLimits = fabProfile
+    ? resolveEffectiveFabLimits(fabProfile, {
+        layerCount: Math.max(1, pkg.copperLayerCount || pkg.jobFile?.layerNumber || 2),
+        ...(pkg.jobFile?.boardThicknessMm ? { boardThicknessMm: pkg.jobFile.boardThicknessMm } : {}),
+        ...(options?.processConditions ?? {}),
+      })
+    : undefined;
+
+  // 2. GBR-LAYER-COMPLETENESS
+  const byRole = new Map<string, ClassifiedGerberFile[]>();
+  for (const f of pkg.files) {
+    if (f.role === 'other' || f.role === 'job_file') continue;
+    const key = f.role === 'copper_inner' ? `copper_inner_${f.innerLayerIndex ?? 'x'}` : f.role;
+    let arr = byRole.get(key);
+    if (!arr) byRole.set(key, (arr = []));
+    arr.push(f);
+  }
+  const copperFiles = pkg.files.filter((f) => f.role === 'copper_top' || f.role === 'copper_bottom' || f.role === 'copper_inner');
+  if (copperFiles.length === 0) {
+    push('GBR-LAYER-COMPLETENESS', 'FAIL', 'critical', '缺少铜箔层（Copper Layer）', '制造包中未识别到任何 Top/Bottom/Inner 铜箔层，无法进行制板加工。', '确认已导出全部铜箔层并包含 Gerber X2 %TF.FileFunction% 属性或标准后缀 (.gtl/.gbl)。');
+  }
+  for (const [roleKey, list] of byRole.entries()) {
+    if (list.length > 1 && roleKey !== 'drill_pth' && roleKey !== 'drill_npth') {
+      push('GBR-LAYER-COMPLETENESS', 'FAIL', 'high', `检测到重复/冲突的 Gerber 图层角色：${roleKey}`,
+        `图层角色 ${roleKey} 对应多个文件：${list.map((f) => f.relativePath).join(', ')}，板厂 CAM 导入时可能产生误选或叠加风险。`,
+        '移除冗余或旧版本 Gerber 文件，确保每个物理图层角色唯一对应一个制造文件。');
+    }
+  }
+  if (pkg.jobFile?.layerNumber && copperFiles.length > 0 && pkg.jobFile.layerNumber !== copperFiles.length) {
+    push('GBR-LAYER-COMPLETENESS', 'FAIL', 'high', 'Gerber Job File 层数与实际铜箔层数不一致',
+      `.gbrjob 声明 LayerNumber=${pkg.jobFile.layerNumber}，但实际检测到 ${copperFiles.length} 个铜箔层 (${copperFiles.map((f) => f.relativePath).join(', ')})。`,
+      '核对内电层/信号层导出列表并重新生成同步的 .gbrjob 文件。');
+  }
+  if (byRole.has('copper_top') && !byRole.has('soldermask_top')) {
+    push('GBR-LAYER-COMPLETENESS', 'RISK', 'medium', '缺少顶层阻焊层（Top Soldermask）', '存在顶层铜箔但未发现顶层阻焊文件 (.gts / Soldermask,Top)，可能导致板厂默认全裸铜或退单。', '导出顶层阻焊层并在 .gbrjob 或 X2 属性中明确标注。');
+  }
+  if (byRole.has('copper_bottom') && !byRole.has('soldermask_bottom')) {
+    push('GBR-LAYER-COMPLETENESS', 'RISK', 'medium', '缺少底层阻焊层（Bottom Soldermask）', '存在底层铜箔但未发现底层阻焊文件 (.gbs / Soldermask,Bot)。', '导出底层阻焊层并重新打包。');
+  }
+  const drillFiles = pkg.files.filter((f) => f.format === 'excellon' && f.excellon);
+  if (copperFiles.length >= 2 && drillFiles.length === 0) {
+    push('GBR-LAYER-COMPLETENESS', 'RISK', 'high', '多层板制造包缺少 Excellon 钻孔文件',
+      `检测到 ${copperFiles.length} 层铜箔但未发现任何 Excellon 钻孔文件 (.drl/.xln)，双面/多层互连过孔与插件孔无法加工。`,
+      '导出 PTH/NPTH Excellon 钻孔文件并随 Gerber 一同提交。');
+  }
+
+  // 3. GBR-BOARD-OUTLINE-INVALID
+  const profileFiles = byRole.get('profile') ?? [];
+  let outlineSegments: GerberSegment[] = [], outlineBBox: GerberBBoxMm | null = null, outlineValid = false;
+  if (profileFiles.length === 0 || !profileFiles[0].gerber) {
+    push('GBR-BOARD-OUTLINE-INVALID', 'FAIL', 'critical', '缺少板框外形层（Board Outline / Profile）', '未检测到 Profile / Edge.Cuts / .gko / .gm1 板框文件，板厂无法确定 CNC 锣边外形。', '导出闭合的板框层（推荐附带 X2 %TF.FileFunction,Profile,NP*% 属性）。');
+  } else {
+    const pf = profileFiles[0];
+    outlineSegments = extractOutlineSegments(pf.gerber!);
+    const closedCheck = checkOutlineClosed(outlineSegments);
+    outlineBBox = computeSegmentsBBox(outlineSegments);
+    if (!closedCheck.closed || !outlineBBox) {
+      push('GBR-BOARD-OUTLINE-INVALID', 'FAIL', 'critical', `板框轮廓未闭合或几何无效：${pf.relativePath}`,
+        `板框文件 ${pf.relativePath} 共 ${outlineSegments.length} 段轮廓，检测到 ${closedCheck.openEndpointCount} 个未闭合端点（容差 0.05mm）。`,
+        '修复板框缺口或重叠断线，确保外形轮廓完全首尾闭合。');
+    } else {
+      outlineValid = true;
+      const sx = outlineBBox.maxX - outlineBBox.minX, sy = outlineBBox.maxY - outlineBBox.minY;
+      if (effectiveLimits) {
+        if (sx < effectiveLimits.minBoardSizeMm.x - EPS || sy < effectiveLimits.minBoardSizeMm.y - EPS) {
+          push('GBR-BOARD-OUTLINE-INVALID', 'FAIL', 'high', `板框尺寸小于 ${effectiveLimits.profileName} 最小制造能力`,
+            `实测板框尺寸 ${sx.toFixed(2)}×${sy.toFixed(2)}mm，低于 ${effectiveLimits.profileName} 最小尺寸 ${effectiveLimits.minBoardSizeMm.x}×${effectiveLimits.minBoardSizeMm.y}mm。`,
+            '增大单板外形或通过拼板（Panelization）满足最小加工尺寸。');
+        }
+        if (sx > effectiveLimits.maxBoardSizeMm.x + EPS || sy > effectiveLimits.maxBoardSizeMm.y + EPS) {
+          push('GBR-BOARD-OUTLINE-INVALID', 'FAIL', 'high', `板框尺寸超出 ${effectiveLimits.profileName} 最大制造能力`,
+            `实测板框尺寸 ${sx.toFixed(2)}×${sy.toFixed(2)}mm，超过最大允许尺寸 ${effectiveLimits.maxBoardSizeMm.x}×${effectiveLimits.maxBoardSizeMm.y}mm。`,
+            '缩小单板尺寸或确认板厂超大板特殊工艺。');
+        }
+      }
+      if (pkg.jobFile?.sizeMm && (Math.abs(sx - pkg.jobFile.sizeMm.x) > 0.5 || Math.abs(sy - pkg.jobFile.sizeMm.y) > 0.5)) {
+        push('GBR-BOARD-OUTLINE-INVALID', 'RISK', 'medium', '板框实际尺寸与 .gbrjob 声明尺寸偏差超过 0.5mm',
+          `实测板框 ${sx.toFixed(2)}×${sy.toFixed(2)}mm，.gbrjob 声明 ${pkg.jobFile.sizeMm.x.toFixed(2)}×${pkg.jobFile.sizeMm.y.toFixed(2)}mm。`,
+          '重新导出同步的板框与 .gbrjob，避免单位或坐标原点不一致。');
+      }
+    }
+  }
+
+  // Pre-index outer copper flashes ONCE
+  const outerFlashes: GerberFlash[] = [];
+  let maxOuterR = 0.5;
+  for (const cf of copperFiles) {
+    if ((cf.role === 'copper_top' || cf.role === 'copper_bottom') && cf.gerber) {
+      for (const fl of cf.gerber.flashes) {
+        if (fl.polarity === 'dark') { outerFlashes.push(fl); const r = flashEffectiveRadius(fl); if (r > maxOuterR) maxOuterR = r; }
+      }
+    }
+  }
+  const outerFlashGrid = new SpatialGrid2D(Math.max(1.0, maxOuterR * 2), outerFlashes.length);
+  for (let i = 0; i < outerFlashes.length; i++) {
+    const fl = outerFlashes[i], r = flashEffectiveRadius(fl) + 0.05;
+    outerFlashGrid.insert(i, fl.xMm - r, fl.yMm - r, fl.xMm + r, fl.yMm + r);
+  }
+
+  // 4. GBR-DRILL-ALIGNMENT
+  if (drillFiles.length === 0) naRules.add('GBR-DRILL-ALIGNMENT');
+  else if (!outlineBBox) unknownRules.add('GBR-DRILL-ALIGNMENT');
+  else {
+    let oobCnt = 0, pthTot = 0, pthMiss = 0;
+    let firstOob: { file: string; x: number; y: number; tool: string } | undefined;
+    for (const df of drillFiles) {
+      const exc = df.excellon!;
+      for (const h of exc.hits) {
+        const outBox = h.xMm < outlineBBox.minX - 0.1 || h.xMm > outlineBBox.maxX + 0.1 || h.yMm < outlineBBox.minY - 0.1 || h.yMm > outlineBBox.maxY + 0.1;
+        if (outBox || (outlineValid && outlineSegments.length >= 3 && !pointInClosedOutline(h.xMm, h.yMm, outlineSegments, 0.1))) {
+          oobCnt++; if (!firstOob) firstOob = { file: df.relativePath, x: h.xMm, y: h.yMm, tool: h.toolCode };
+        }
+        if (h.plated && outerFlashes.length > 0) {
+          pthTot++;
+          let hasPad = false;
+          outerFlashGrid.query(h.xMm, h.yMm, h.xMm, h.yMm, (fi) => {
+            const fl = outerFlashes[fi];
+            if (Math.hypot(fl.xMm - h.xMm, fl.yMm - h.yMm) <= flashEffectiveRadius(fl) + 0.05) { hasPad = true; return true; }
+          });
+          if (!hasPad) pthMiss++;
+        }
+      }
+      for (const s of exc.slots) {
+        for (const [sx, sy] of [[s.x1Mm, s.y1Mm], [s.x2Mm, s.y2Mm]]) {
+          if (sx < outlineBBox.minX - 0.1 || sx > outlineBBox.maxX + 0.1 || sy < outlineBBox.minY - 0.1 || sy > outlineBBox.maxY + 0.1) {
+            oobCnt++; if (!firstOob) firstOob = { file: df.relativePath, x: sx, y: sy, tool: s.toolCode };
+          }
+        }
+      }
+    }
+    if (oobCnt > 0 && firstOob) {
+      push('GBR-DRILL-ALIGNMENT', 'FAIL', 'critical', '钻孔坐标超出板框边界（疑似原点偏移或公英制单位错位）',
+        `共有 ${oobCnt} 个钻孔/槽孔落在板框外（首个异常：${firstOob.file} ${firstOob.tool} @ ${fmtCoord(firstOob.x, firstOob.y)}，板框范围 X[${outlineBBox.minX.toFixed(2)}, ${outlineBBox.maxX.toFixed(2)}] Y[${outlineBBox.minY.toFixed(2)}, ${outlineBBox.maxY.toFixed(2)}]mm）。`,
+        '统一 Gerber 与 Excellon 的坐标原点、前导/后导零抑制设置及公英制单位（推荐全部使用 Metric + 绝对坐标）。', ['Drill↔Outline']);
+    } else if (pthTot >= 2 && pthMiss / pthTot >= 0.5) {
+      push('GBR-DRILL-ALIGNMENT', 'FAIL', 'high', '大量金属化钻孔（PTH）未与外层铜焊盘对齐（疑似钻孔偏移或镜像）',
+        `${pthMiss}/${pthTot} 个 PTH 钻孔在顶/底层铜箔上找不到对应焊盘，存在钻孔偏移或镜像导出风险。`,
+        '在 CAM 查看器中叠加顶/底层铜箔与钻孔层，检查是否误选了镜像输出或不同原点。', ['Drill↔CopperPad']);
+    }
+  }
+
+  if (!effectiveLimits) {
+    for (const r of ['GBR-COPPER-TRACE-WIDTH', 'GBR-COPPER-CLEARANCE', 'GBR-DRILL-ANNULAR-RING', 'GBR-COPPER-TO-EDGE', 'GBR-SOLDERMASK-SILKSCREEN']) naRules.add(r);
+    return { findings, unknownRules, naRules, blockedReason: 'No fab process profile selected; fab-threshold checks marked NOT_APPLICABLE.' };
+  }
+
+  // 5. GBR-COPPER-TRACE-WIDTH & 6. GBR-COPPER-CLEARANCE
+  const copperSegGrids: Array<{ cf: ClassifiedGerberFile; segs: GerberSegment[]; grid: SpatialGrid2D }> = [];
+  if (copperFiles.length === 0) {
+    unknownRules.add('GBR-COPPER-TRACE-WIDTH'); unknownRules.add('GBR-COPPER-CLEARANCE');
+  } else {
+    for (const cf of copperFiles) {
+      const layer = cf.gerber;
+      if (!layer || layer.errors.length > 0) { unknownRules.add('GBR-COPPER-TRACE-WIDTH'); unknownRules.add('GBR-COPPER-CLEARANCE'); continue; }
+      if (layer.hasNegativePolarity || layer.unsupportedFeatures.length > 0) {
+        const reason = layer.hasNegativePolarity
+          ? `铜层 ${cf.relativePath} 使用了负片极性（%LPC*% 或 FilePolarity=Negative，共 ${layer.clearObjectCount} 个反白对象）`
+          : `铜层 ${cf.relativePath} 包含未展开的高级 Gerber 语法`;
+        push('GBR-COPPER-CLEARANCE', 'UNKNOWN', 'medium', `负片极性/复杂语法阻断精确铜间距验证：${cf.relativePath}`,
+          `${reason}。反白/减法图形会改变真实铜间距与残铜宽度，当前确定性矢量间距引擎不自动放行为 PASS，需 CAM 布尔运算复核。`,
+          '建议使用正片极性（%LPD*%）重新导出 Gerber，或在板厂 CAM 工具中复核负片清除区域的真实线宽与间距。', ['Copper(LPC)']);
+      }
+
+      const darkSegs = layer.segments.filter((s) => s.polarity === 'dark');
+      let minW = Infinity, worstSeg: GerberSegment | undefined, narrowCnt = 0;
+      for (const s of darkSegs) {
+        if (s.widthMm > 0 && s.widthMm < effectiveLimits.minTraceWidthMm - EPS) { narrowCnt++; if (s.widthMm < minW) { minW = s.widthMm; worstSeg = s; } }
+      }
+      if (narrowCnt > 0 && worstSeg) {
+        push('GBR-COPPER-TRACE-WIDTH', 'FAIL', 'high', `铜线宽低于 ${effectiveLimits.profileName} 最小制程能力：${cf.relativePath}`,
+          `${cf.relativePath} (${cf.role}) 检测到 ${narrowCnt} 段走线宽度不足，最窄 ${minW.toFixed(3)}mm @ ${fmtCoord(worstSeg.x1Mm, worstSeg.y1Mm)}→${fmtCoord(worstSeg.x2Mm, worstSeg.y2Mm)}，低于 ${effectiveLimits.profileName} (${effectiveLimits.conditions.layerCount}层/${effectiveLimits.conditions.copperOz}oz) 最小线宽 ${effectiveLimits.minTraceWidthMm.toFixed(3)}mm。`,
+          `将细走线加宽至 ≥ ${effectiveLimits.minTraceWidthMm.toFixed(3)}mm（建议留余量），避免蚀刻断线。`, ['CopperTrack']);
+      }
+
+      if (!layer.hasNegativePolarity) {
+        const segGrid = new SpatialGrid2D(Math.max(1.0, effectiveLimits.minHoleToCopperMm * 4), darkSegs.length);
+        for (let i = 0; i < darkSegs.length; i++) {
+          const s = darkSegs[i], hw = s.widthMm / 2;
+          segGrid.insert(i, Math.min(s.x1Mm, s.x2Mm) - hw, Math.min(s.y1Mm, s.y2Mm) - hw, Math.max(s.x1Mm, s.x2Mm) + hw, Math.max(s.y1Mm, s.y2Mm) + hw);
+        }
+        copperSegGrids.push({ cf, segs: darkSegs, grid: segGrid });
+      }
+
+      if (!layer.hasNegativePolarity && layer.unsupportedFeatures.length === 0) {
+        const widthSegs = darkSegs.filter((s) => s.widthMm > 0);
+        const darkFlashes = layer.flashes.filter((fl) => fl.polarity === 'dark');
+        const darkRegions = layer.regions.filter((r) => r.polarity === 'dark' && r.points.length >= 3);
+        const prims: CopperPrim[] = [];
+        for (const s of widthSegs) {
+          if (prims.length >= MAX_CLEARANCE_PRIMITIVES) break;
+          const hw = s.widthMm / 2;
+          prims.push({ kind: 0, seg: s, netName: s.netName, minX: Math.min(s.x1Mm, s.x2Mm) - hw, minY: Math.min(s.y1Mm, s.y2Mm) - hw, maxX: Math.max(s.x1Mm, s.x2Mm) + hw, maxY: Math.max(s.y1Mm, s.y2Mm) + hw });
+        }
+        for (const fl of darkFlashes) {
+          if (prims.length >= MAX_CLEARANCE_PRIMITIVES) break;
+          const r = flashEffectiveRadius(fl);
+          prims.push({ kind: 1, fl, r, netName: fl.netName, minX: fl.xMm - r, minY: fl.yMm - r, maxX: fl.xMm + r, maxY: fl.yMm + r });
+        }
+        let regionCount = 0;
+        for (const reg of darkRegions) {
+          if (prims.length >= MAX_CLEARANCE_PRIMITIVES) break;
+          const ir = indexRegion(reg); regionCount++;
+          prims.push({ kind: 2, ir, netName: reg.netName, minX: ir.minX, minY: ir.minY, maxX: ir.maxX, maxY: ir.maxY });
+        }
+        if (prims.length < widthSegs.length + darkFlashes.length + darkRegions.length) unknownRules.add('GBR-COPPER-CLEARANCE');
+
+        const n = prims.length, padMargin = Math.max(0.02, effectiveLimits.minTraceSpacingMm + 0.02);
+        const grid = new SpatialGrid2D(Math.max(0.8, padMargin * 4), n);
+        const parent = new Int32Array(n);
+        for (let i = 0; i < n; i++) { parent[i] = i; const p = prims[i]; grid.insert(i, p.minX, p.minY, p.maxX, p.maxY); }
+        const findRoot = (x: number): number => { let r = x; while (parent[r] !== r) r = parent[r]; while (parent[x] !== r) { const nxt = parent[x]; parent[x] = r; x = nxt; } return r; };
+
+        const nearPairs: Array<[number, number, number]> = [];
+        const spacingLimit = effectiveLimits.minTraceSpacingMm;
+        for (let i = 0; i < n; i++) {
+          const a = prims[i];
+          grid.query(a.minX - padMargin, a.minY - padMargin, a.maxX + padMargin, a.maxY + padMargin, (j) => {
+            if (j <= i) return;
+            const b = prims[j];
+            if (a.maxX + padMargin < b.minX || b.maxX + padMargin < a.minX || a.maxY + padMargin < b.minY || b.maxY + padMargin < a.minY) return;
+            const gap = copperPrimPairGap(a, b);
+            if (copperPrimPairTouching(a, b, gap)) {
+              const ra = findRoot(i), rb = findRoot(j); if (ra !== rb) parent[ra] = rb;
+            } else if (gap < spacingLimit - EPS) {
+              if (a.kind === 1 && b.kind === 1 && Math.hypot(a.fl.xMm - b.fl.xMm, a.fl.yMm - b.fl.yMm) < 0.005) return;
+              nearPairs.push([i, j, gap]);
+            }
+          });
+        }
+
+        let minClear = Infinity, worstLoc = '', shortCnt = 0, violCnt = 0;
+        const netsByRoot = new Map<number, Set<string>>();
+        for (let i = 0; i < n; i++) {
+          const netName = prims[i].netName;
+          if (!netName) continue;
+          const root = findRoot(i);
+          let set = netsByRoot.get(root);
+          if (!set) netsByRoot.set(root, (set = new Set()));
+          set.add(netName);
+        }
+        for (const names of netsByRoot.values()) {
+          if (names.size > 1) { shortCnt++; minClear = 0; worstLoc = `${cf.relativePath}: physically connected copper has conflicting X2 nets (${[...names].join(', ')})`; }
+        }
+        for (const [i, j, gap] of nearPairs) {
+          const a = prims[i], b = prims[j];
+          if ((a.netName && b.netName && a.netName === b.netName) || findRoot(i) === findRoot(j)) continue;
+          if (gap <= 0.005) shortCnt++; else violCnt++;
+          if (gap < minClear) { minClear = gap; worstLoc = formatCopperPrimPairLoc(a, b); }
+        }
+        if (shortCnt > 0 || violCnt > 0) {
+          push('GBR-COPPER-CLEARANCE', 'FAIL', shortCnt > 0 ? 'critical' : 'high',
+            shortCnt > 0 ? `铜层疑似短路或间距归零：${cf.relativePath}` : `铜间距低于 ${effectiveLimits.profileName} 最小制程能力：${cf.relativePath}`,
+            `${cf.relativePath} (${cf.role}) 在合并同层走线、焊盘及 ${regionCount} 个铺铜区域的物理连通域后，检测到 ${shortCnt} 处疑似接触/短路、${violCnt} 处异网间距违规，最小间距 ${Math.max(0, minClear).toFixed(3)}mm（位置：${worstLoc}），低于 ${effectiveLimits.profileName} 最小间距 ${effectiveLimits.minTraceSpacingMm.toFixed(3)}mm。`,
+            `将异网铜皮、焊盘和走线的间距拉开至 ≥ ${effectiveLimits.minTraceSpacingMm.toFixed(3)}mm；同网物理接触/重叠已先合并连通域。`, ['Copper↔Copper']);
+        }
+      }
+    }
+  }
+
+  // 7. GBR-DRILL-ANNULAR-RING
+  if (drillFiles.length === 0) naRules.add('GBR-DRILL-ANNULAR-RING');
+  else {
+    let smallHoleCnt = 0, minHoleMm = Infinity, smallHoleLoc = '';
+    let badSlotCnt = 0, worstSlot = '';
+    let smallRingCnt = 0, minRingMm = Infinity, worstRing = '';
+    let holeCuCnt = 0, minHoleCu = Infinity, worstHoleCu = '';
+    for (const df of drillFiles) {
+      const exc = df.excellon!;
+      for (const h of exc.hits) {
+        if (h.diameterMm < effectiveLimits.minDrillHoleMm - EPS) {
+          smallHoleCnt++; if (h.diameterMm < minHoleMm) { minHoleMm = h.diameterMm; smallHoleLoc = `${df.relativePath} ${h.toolCode} @ ${fmtCoord(h.xMm, h.yMm)}`; }
+        }
+        if (h.plated && outerFlashes.length > 0) {
+          let bestPad: GerberFlash | undefined, bestDist = Infinity;
+          outerFlashGrid.query(h.xMm, h.yMm, h.xMm, h.yMm, (fi) => {
+            const fl = outerFlashes[fi], d = Math.hypot(fl.xMm - h.xMm, fl.yMm - h.yMm);
+            if (d <= flashEffectiveRadius(fl) + 0.02 && d < bestDist) { bestDist = d; bestPad = fl; }
+          });
+          if (bestPad) {
+            const padMin = Math.min(bestPad.widthMm, bestPad.heightMm);
+            const ring = (padMin - h.diameterMm) / 2 - bestDist;
+            if (ring < effectiveLimits.minAnnularRingMm - EPS) {
+              smallRingCnt++; if (ring < minRingMm) { minRingMm = ring; worstRing = `${df.relativePath} ${h.toolCode} (孔径 ${h.diameterMm.toFixed(3)}mm / 焊盘 ${padMin.toFixed(3)}mm) @ ${fmtCoord(h.xMm, h.yMm)}`; }
+            }
+          }
+        }
+        const searchR = h.diameterMm / 2 + effectiveLimits.minHoleToCopperMm + 0.01;
+        for (const { cf, segs, grid } of copperSegGrids) {
+          grid.query(h.xMm - searchR, h.yMm - searchR, h.xMm + searchR, h.yMm + searchR, (si) => {
+            const seg = segs[si];
+            if (Math.hypot(seg.x1Mm - h.xMm, seg.y1Mm - h.yMm) <= h.diameterMm / 2 + 0.25 || Math.hypot(seg.x2Mm - h.xMm, seg.y2Mm - h.yMm) <= h.diameterMm / 2 + 0.25) return;
+            const gap = pointToSegmentDist(h.xMm, h.yMm, seg.x1Mm, seg.y1Mm, seg.x2Mm, seg.y2Mm) - h.diameterMm / 2 - seg.widthMm / 2;
+            if (gap < effectiveLimits.minHoleToCopperMm - EPS) {
+              holeCuCnt++; if (gap < minHoleCu) { minHoleCu = gap; worstHoleCu = `${df.relativePath} ${h.toolCode} @ ${fmtCoord(h.xMm, h.yMm)} vs ${cf.relativePath}`; }
+            }
+          });
+        }
+      }
+      for (const s of exc.slots) {
+        if (s.plated && (s.widthMm < effectiveLimits.minPlatedSlotWidthMm - EPS || s.lengthMm < s.widthMm * 2 - EPS)) {
+          badSlotCnt++; if (!worstSlot) worstSlot = `${df.relativePath} ${s.toolCode} 槽宽 ${s.widthMm.toFixed(3)}mm × 长 ${s.lengthMm.toFixed(3)}mm @ ${fmtCoord(s.x1Mm, s.y1Mm)}`;
+        }
+      }
+    }
+    if (smallHoleCnt > 0) push('GBR-DRILL-ANNULAR-RING', 'FAIL', 'high', `钻孔孔径低于 ${effectiveLimits.profileName} 最小钻孔能力`, `检测到 ${smallHoleCnt} 个过小钻孔，最小孔径 ${minHoleMm.toFixed(3)}mm（${smallHoleLoc}），低于最小要求 ${effectiveLimits.minDrillHoleMm.toFixed(3)}mm。`, `增大钻孔直径至 ≥ ${effectiveLimits.minDrillHoleMm.toFixed(3)}mm。`, ['Drill']);
+    if (badSlotCnt > 0) push('GBR-DRILL-ANNULAR-RING', 'FAIL', 'high', `金属化槽孔（G85）尺寸不符合 ${effectiveLimits.profileName} 制造能力`, `检测到 ${badSlotCnt} 个不合规槽孔（首个：${worstSlot}），要求最小金属化槽宽 ≥ ${effectiveLimits.minPlatedSlotWidthMm.toFixed(2)}mm 且槽长 ≥ 2×槽宽。`, `加宽金属化槽孔至 ≥ ${effectiveLimits.minPlatedSlotWidthMm.toFixed(2)}mm 并确保长宽比 ≥ 2:1。`, ['PlatedSlot']);
+    if (smallRingCnt > 0) push('GBR-DRILL-ANNULAR-RING', 'FAIL', 'high', 'PTH 孔环（Annular Ring）宽度不足', `检测到 ${smallRingCnt} 个焊盘孔环过小，最小单边孔环 ${Math.max(0, minRingMm).toFixed(3)}mm（${worstRing}），低于 ${effectiveLimits.profileName} 最小要求 ${effectiveLimits.minAnnularRingMm.toFixed(3)}mm。`, `增大焊盘外径或减小钻孔直径，确保单边孔环 ≥ ${effectiveLimits.recommendedAnnularRingMm.toFixed(2)}mm（绝对下限 ${effectiveLimits.minAnnularRingMm.toFixed(2)}mm）。`, ['Drill↔Pad']);
+    if (holeCuCnt > 0) push('GBR-DRILL-ANNULAR-RING', 'FAIL', 'high', '钻孔边到邻近铜线间距不足', `检测到 ${holeCuCnt} 处孔边到铜线间距违规，最小 ${Math.max(0, minHoleCu).toFixed(3)}mm（${worstHoleCu}），低于 ${effectiveLimits.minHoleToCopperMm.toFixed(3)}mm。`, `将邻近铜线避让钻孔边缘 ≥ ${effectiveLimits.minHoleToCopperMm.toFixed(2)}mm，防止钻孔偏位导致破孔短路。`, ['Drill↔CopperTrack']);
+  }
+
+  // 8. GBR-COPPER-TO-EDGE
+  if (!outlineValid || outlineSegments.length === 0 || copperFiles.length === 0) unknownRules.add('GBR-COPPER-TO-EDGE');
+  else {
+    const edgeMargin = effectiveLimits.minCopperToEdgeMm + 0.01;
+    const outlineGrid = new SpatialGrid2D(Math.max(1.0, edgeMargin * 4), outlineSegments.length);
+    for (let i = 0; i < outlineSegments.length; i++) {
+      const o = outlineSegments[i];
+      outlineGrid.insert(i, Math.min(o.x1Mm, o.x2Mm), Math.min(o.y1Mm, o.y2Mm), Math.max(o.x1Mm, o.x2Mm), Math.max(o.y1Mm, o.y2Mm));
+    }
+    let edgeCnt = 0, minEdge = Infinity, worstEdge = '';
+    for (const cf of copperFiles) {
+      const layer = cf.gerber;
+      if (!layer || layer.errors.length > 0) continue;
+      for (const s of layer.segments) {
+        if (s.polarity !== 'dark') continue;
+        const pad = s.widthMm / 2 + edgeMargin;
+        outlineGrid.query(Math.min(s.x1Mm, s.x2Mm) - pad, Math.min(s.y1Mm, s.y2Mm) - pad, Math.max(s.x1Mm, s.x2Mm) + pad, Math.max(s.y1Mm, s.y2Mm) + pad, (oi) => {
+          const gap = segmentToSegmentDist(s, outlineSegments[oi]) - s.widthMm / 2;
+          if (gap < effectiveLimits.minCopperToEdgeMm - EPS) { edgeCnt++; if (gap < minEdge) { minEdge = gap; worstEdge = `${cf.relativePath} trace @ ${fmtCoord(s.x1Mm, s.y1Mm)}`; } }
+        });
+      }
+      for (const fl of layer.flashes) {
+        if (fl.polarity !== 'dark') continue;
+        const r = flashEffectiveRadius(fl), pad = r + edgeMargin;
+        outlineGrid.query(fl.xMm - pad, fl.yMm - pad, fl.xMm + pad, fl.yMm + pad, (oi) => {
+          const os = outlineSegments[oi];
+          const gap = pointToSegmentDist(fl.xMm, fl.yMm, os.x1Mm, os.y1Mm, os.x2Mm, os.y2Mm) - r;
+          if (gap < effectiveLimits.minCopperToEdgeMm - EPS) { edgeCnt++; if (gap < minEdge) { minEdge = gap; worstEdge = `${cf.relativePath} pad @ ${fmtCoord(fl.xMm, fl.yMm)}`; } }
+        });
+      }
+    }
+    if (edgeCnt > 0) {
+      push('GBR-COPPER-TO-EDGE', 'FAIL', 'high', `铜箔距板边距离小于 ${effectiveLimits.profileName} 最小安全距离`,
+        `检测到 ${edgeCnt} 处铜箔距板框过近，最小净距 ${Math.max(0, minEdge).toFixed(3)}mm（${worstEdge}），低于 CNC 锣边最小要求 ${effectiveLimits.minCopperToEdgeMm.toFixed(2)}mm。`,
+        `将走线/焊盘/铺铜内缩至距板框 ≥ ${effectiveLimits.minCopperToEdgeMm.toFixed(2)}mm（V-cut 拼板建议 ≥ 0.40mm）。`, ['Copper↔Outline']);
+    }
+  }
+
+  // 9. GBR-SOLDERMASK-SILKSCREEN
+  const smPairs = [
+    { side: 'Top', mask: byRole.get('soldermask_top')?.[0], silk: byRole.get('silkscreen_top')?.[0] },
+    { side: 'Bottom', mask: byRole.get('soldermask_bottom')?.[0], silk: byRole.get('silkscreen_bottom')?.[0] },
+  ];
+  if (!smPairs.some((p) => p.mask?.gerber || p.silk?.gerber)) naRules.add('GBR-SOLDERMASK-SILKSCREEN');
+  else {
+    for (const pair of smPairs) {
+      const maskLayer = pair.mask?.gerber, silkLayer = pair.silk?.gerber;
+      const openings = maskLayer && maskLayer.errors.length === 0 ? maskLayer.flashes.filter((f) => f.polarity === 'dark') : [];
+      let openingGrid: SpatialGrid2D | undefined;
+      if (openings.length > 0) {
+        const lim = effectiveLimits.minSolderMaskBridgeMm;
+        openingGrid = new SpatialGrid2D(Math.max(0.8, lim * 4), openings.length);
+        for (let i = 0; i < openings.length; i++) { const o = openings[i], r = flashEffectiveRadius(o); openingGrid.insert(i, o.xMm - r, o.yMm - r, o.xMm + r, o.yMm + r); }
+        let thinCnt = 0, minBr = Infinity, brLoc = '';
+        for (let i = 0; i < openings.length; i++) {
+          const a = openings[i], pad = flashEffectiveRadius(a) + lim + 0.01;
+          openingGrid.query(a.xMm - pad, a.yMm - pad, a.xMm + pad, a.yMm + pad, (j) => {
+            if (j <= i) return;
+            const b = openings[j], gap = flashToFlashGap(a, b);
+            if (gap > 0.005 && gap < lim - EPS) { thinCnt++; if (gap < minBr) { minBr = gap; brLoc = `${pair.mask!.relativePath} @ ${fmtCoord(a.xMm, a.yMm)} & ${fmtCoord(b.xMm, b.yMm)}`; } }
+          });
+        }
+        if (thinCnt > 0) {
+          push('GBR-SOLDERMASK-SILKSCREEN', 'RISK', 'medium', `${pair.side} 阻焊桥（Solder Mask Dam）宽度不足`,
+            `检测到 ${thinCnt} 处阻焊开窗间阻焊桥过窄，最小 ${minBr.toFixed(3)}mm（${brLoc}），低于 ${effectiveLimits.conditions.solderMaskColor} 油墨最小阻焊桥能力 ${lim.toFixed(2)}mm，回流焊易发生连锡。`,
+            `减小阻焊开窗单边扩张或选用绿色阻焊油墨，保证焊盘间阻焊桥 ≥ ${lim.toFixed(2)}mm。`, ['SoldermaskDam']);
+        }
+      }
+      if (silkLayer && silkLayer.errors.length === 0) {
+        let thinSilk = 0, minSilk = Infinity, onPad = 0, firstOnPad = '';
+        for (const s of silkLayer.segments) {
+          if (s.polarity !== 'dark') continue;
+          if (s.widthMm > 0 && s.widthMm < effectiveLimits.minSilkscreenWidthMm - EPS) { thinSilk++; if (s.widthMm < minSilk) minSilk = s.widthMm; }
+          if (openingGrid) {
+            const hw = s.widthMm / 2;
+            openingGrid.query(Math.min(s.x1Mm, s.x2Mm) - hw, Math.min(s.y1Mm, s.y2Mm) - hw, Math.max(s.x1Mm, s.x2Mm) + hw, Math.max(s.y1Mm, s.y2Mm) + hw, (oi) => {
+              const op = openings[oi];
+              if (pointToSegmentDist(op.xMm, op.yMm, s.x1Mm, s.y1Mm, s.x2Mm, s.y2Mm) < flashEffectiveRadius(op) + hw - 0.01) {
+                onPad++; if (!firstOnPad) firstOnPad = `${pair.silk!.relativePath} @ ${fmtCoord(s.x1Mm, s.y1Mm)} 覆盖开窗 ${fmtCoord(op.xMm, op.yMm)}`;
+                return true;
+              }
+            });
+          }
+        }
+        if (onPad > 0) push('GBR-SOLDERMASK-SILKSCREEN', 'RISK', 'medium', `${pair.side} 丝印上焊盘（Silkscreen Over Pad）`, `检测到 ${onPad} 段丝印线条落入阻焊开窗/焊盘区域（首个：${firstOnPad}），可能影响焊接润湿或被板厂自动削字。`, '调整丝印位置避开焊盘阻焊开窗区域（建议保持 ≥ 0.15mm 间距）。', ['Silkscreen↔Pad']);
+        if (thinSilk > 0) push('GBR-SOLDERMASK-SILKSCREEN', 'RISK', 'low', `${pair.side} 丝印线宽低于 ${effectiveLimits.profileName} 最小可印线宽`, `检测到 ${thinSilk} 段丝印线宽过细，最细 ${minSilk.toFixed(3)}mm，低于最小要求 ${effectiveLimits.minSilkscreenWidthMm.toFixed(2)}mm，成品字符可能模糊不清。`, `将丝印线宽调整至 ≥ ${effectiveLimits.minSilkscreenWidthMm.toFixed(2)}mm（6mil）。`, ['Silkscreen']);
+      }
+    }
+  }
+
+  return { findings, unknownRules, naRules, effectiveLimits };
+}

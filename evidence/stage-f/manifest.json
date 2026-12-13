@@ -1,16 +1,16 @@
 {
-  "capturedAt": "2026-12-08T09:32:41.179Z",
-  "gitSha": "5b269718cab0277ff3c9612b54ef3715b5dc5483",
+  "capturedAt": "2026-12-12T15:24:29.350Z",
+  "gitSha": "2a672a6e16af2d37669be14446e42fc8e26f5a25",
   "nodeVersion": "v26.14.0",
   "platform": "win32",
   "lcedaBinary": "E:/lceda-pro/lceda-pro.exe",
   "cases": [
     {
       "caseId": "case1-555-charger",
-      "scanId": "scan_mxei2hp7_3276d59180ca",
-      "durationMs": 9696,
-      "sourceHashBefore": "833b8322ec6aeb1464f65901aeb82f059a2671a9e56006232afd212f513b28ce",
-      "sourceHashAfter": "833b8322ec6aeb1464f65901aeb82f059a2671a9e56006232afd212f513b28ce",
+      "scanId": "scan_mxkkeeag_b78b92667e22",
+      "durationMs": 8418,
+      "sourceHashBefore": "f459c87c057190f05437e35e7fb3487005cfb6bba378c36d5c8c14bd6b5ac693",
+      "sourceHashAfter": "f459c87c057190f05437e35e7fb3487005cfb6bba378c36d5c8c14bd6b5ac693",
       "sourceUnchanged": true,
       "edaExecuted": true,
       "componentCount": 5,
@@ -33,8 +33,8 @@
     },
     {
       "caseId": "case2-mcu-board",
-      "scanId": "scan_mxei2rho_2e995d078bca",
-      "durationMs": 12687,
+      "scanId": "scan_mxkkenj4_b85cc833c361",
+      "durationMs": 11974,
       "sourceHashBefore": "0f745b37f6e66dcbdf95fd1fd25618b09529a44193fb10cfecafa6cdd5bdf57c",
       "sourceHashAfter": "0f745b37f6e66dcbdf95fd1fd25618b09529a44193fb10cfecafa6cdd5bdf57c",
       "sourceUnchanged": true,
@@ -58,8 +58,8 @@
     },
     {
       "caseId": "case3-buck-power",
-      "scanId": "scan_mxei2z3f_12afef3e61db",
-      "durationMs": 9849,
+      "scanId": "scan_mxkkeudi_776e76908557",
+      "durationMs": 8865,
       "sourceHashBefore": "c5c43baaababe45ffd73a07b824726f1ffec8512a1098c217f20977d73afcec4",
       "sourceHashAfter": "c5c43baaababe45ffd73a07b824726f1ffec8512a1098c217f20977d73afcec4",
       "sourceUnchanged": true,
@@ -83,8 +83,8 @@
   ],
   "realFixLoop": {
     "fixtureBase": "examples/case2-mcu-board (temp copy)",
-    "planId": "plan_mxei38zi_bd9bd4cb5b06",
-    "planHash": "9a2b80a7134ebb2c3ad0ef13381b13331cbf19a3facfd790dd84c2dccc032287",
+    "planId": "plan_mxkkf3s6_cc449091ae6c",
+    "planHash": "666fe7e925b1adf8582d4b4b5b60b1947eba86a727ed1921335bfb4ba1437776",
     "operationCount": 3,
     "operations": [
       {
@@ -147,7 +147,7 @@
       }
     ],
     "unapprovedRejected": true,
-    "runId": "run_mxei38zs_11947fa4e7d9",
+    "runId": "run_mxkkf3sj_7be741b8fbda",
     "state": "SUCCEEDED",
     "appliedOperationIds": [
       "op_1",
@@ -158,8 +158,8 @@
     "verifyResult": {
       "status": "PASS",
       "sourceUnchanged": true,
-      "beforeScanId": "scan_mxei38z7_e1d45875eb53",
-      "afterScanId": "scan_mxei3ql1_e28e02de5069",
+      "beforeScanId": "scan_mxkkf3rs_89a94ef87f99",
+      "afterScanId": "scan_mxkkfkf1_9ea5b3265b8b",
       "resolved": [
         "DFM-UNANNOTATED-DESIGNATOR|dfm|?[CL05B104KO5NNNC]|",
         "DS-STM32-BOOT0-FLOAT|electrical|U1|U1.BOOT0(#44)",
@@ -168,7 +168,9 @@
       "improvements": [],
       "newFindings": [],
       "regressions": [],
-      "limitations": []
+      "limitations": [
+        "Pre-existing ELEC-IC-DECOUPLING-MISSING|electrical|U1,U2|5V became visible after fix additions brought component count to 6 (>= 6)."
+      ]
     },
     "secondPlanOperationCount": 0
   },

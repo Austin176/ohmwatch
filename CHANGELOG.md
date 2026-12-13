@@ -1,8 +1,29 @@
 # 更新记录 (Changelog)
 
-本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范，完整记录 **OhmWatch** 在「嘉立创EDA AI驱动硬件开发工具生态热身赛」期间的每一次迭代演进、问题修复与实测结果。
+本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范，完整记录 **OhmWatch** 的每一次迭代演进、问题修复与实测结果。
 
 ---
+
+## [v1.0.0] — 2026-12-13（三阶段 `SCH → PCB → Gerber + SYNC` 审查引擎、桌面工作台、受控双引擎 AI 复核与全面质量加固）
+
+### 新增 (Added)
+- **三阶段 + 跨阶段确定性硬件审查引擎（`SCH → PCB → Gerber/CAM + SYNC`）**：
+  - 统一五态审查结论（`PASS` / `FAIL` / `RISK` / `UNKNOWN` / `NOT_APPLICABLE`）与覆盖盲区/采集缺口透明披露，禁止将零告警伪装为打样许可；
+  - 零外部依赖纯 TypeScript Gerber RS-274X + Excellon DRL 制造审查引擎（`src/gerber/`、`src/analyzer/gerberRules.ts`），遇到负片极性（`%LPC*%`）或未展开宏表达式诚实降级为 `UNKNOWN`；
+  - PCB 物理实现扩展审查（`src/analyzer/pcbPhysicalRules.ts`、`src/analyzer/routingRules.ts`）与跨阶段一致性校验（`src/analyzer/crossStageSyncRules.ts`、`src/analyzer/stageInvalidation.ts`）；
+  - 设计前硬件约束简报（`src/policy/designBrief.ts`、`ohmwatch_design_brief` MCP 工具）与用户错漏反馈学习闭环（`src/policy/learnedKnowledge.ts`）。
+- **受控双引擎独立 AI 复核（`src/ai/`）**：
+  - CLI `--mode deep --ai` 与官方 DeepSeek Flash（`deepseek-flash`）工作台路径接入有界独立审查：不预读确定性规则告警，仅基于真实网表/引脚/器件证据核验后交叉复核；未证实结论不进入自动修复。
+- **双语桌面与 Web 工作台（`ui/`）**：
+  - 基于 React 19 + Vite + Tauri v2 的独立桌面与浏览器工作台，内置离线 EasyEDA 查看器、中英文即时切换、真实 `lceda-pro` 位号高亮定位（`POST /api/locate`）与独立后端打包脚本。
+
+### 变更与安全加固 (Changed & Security)
+- 加固 SHA-256 快照复用校验、审批完整性、本地路径与符号链接守卫、跨站请求检查及反馈路径脱敏（详见 `docs/RELIABILITY_REVIEW.md`）。
+- 规格书公开下载（`src/security/publicDownload.ts`）逐跳校验公网 IPv4、固定 DNS、限制重定向次数、耗时与体积；UI 模型 API Key 仅存当前会话并清理历史明文存储。
+- 统一全仓（CLI、API、MCP、UI、Tauri、Cargo、lockfiles 与文档）版本号为 **`1.0.0`**（`v1.0.0`），同步提供 `scripts/release-check.mjs` 与 `scripts/export-release-artifacts.mjs` 发行校验流水线。
+
+### 验证 (Verified)
+- 离线单元测试 `npm test`：**638 / 638** 全通过（0 失败），`npm run release:versions`、`npm run typecheck`、`npm run typecheck --prefix ui`、`npm run build --prefix ui` 与 `npm run build:server --prefix ui` 全部通过。
 
 ## [v0.7.0] — 2026-12-08（一档受控原理图自动修复闭环、`SCH_Source*` 执行器、外部 6 板 100% 精确率/召回率与 AGPL-3.0 双重授权）
 

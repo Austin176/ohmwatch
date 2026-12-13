@@ -1,7 +1,7 @@
 {
   "fixtureBase": "examples/case2-mcu-board (temp copy)",
-  "planId": "plan_mxei38zi_bd9bd4cb5b06",
-  "planHash": "9a2b80a7134ebb2c3ad0ef13381b13331cbf19a3facfd790dd84c2dccc032287",
+  "planId": "plan_mxkkf3s6_cc449091ae6c",
+  "planHash": "666fe7e925b1adf8582d4b4b5b60b1947eba86a727ed1921335bfb4ba1437776",
   "operationCount": 3,
   "operations": [
     {
@@ -64,7 +64,7 @@
     }
   ],
   "unapprovedRejected": true,
-  "runId": "run_mxei38zs_11947fa4e7d9",
+  "runId": "run_mxkkf3sj_7be741b8fbda",
   "state": "SUCCEEDED",
   "appliedOperationIds": [
     "op_1",
@@ -75,8 +75,8 @@
   "verifyResult": {
     "status": "PASS",
     "sourceUnchanged": true,
-    "beforeScanId": "scan_mxei38z7_e1d45875eb53",
-    "afterScanId": "scan_mxei3ql1_e28e02de5069",
+    "beforeScanId": "scan_mxkkf3rs_89a94ef87f99",
+    "afterScanId": "scan_mxkkfkf1_9ea5b3265b8b",
     "resolved": [
       "DFM-UNANNOTATED-DESIGNATOR|dfm|?[CL05B104KO5NNNC]|",
       "DS-STM32-BOOT0-FLOAT|electrical|U1|U1.BOOT0(#44)",
@@ -85,7 +85,9 @@
     "improvements": [],
     "newFindings": [],
     "regressions": [],
-    "limitations": []
+    "limitations": [
+      "Pre-existing ELEC-IC-DECOUPLING-MISSING|electrical|U1,U2|5V became visible after fix additions brought component count to 6 (>= 6)."
+    ]
   },
   "secondPlanOperationCount": 0
 }

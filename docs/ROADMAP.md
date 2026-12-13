@@ -4,21 +4,16 @@
 
 ---
 
-## Current Milestone: `v0.6.1 → v0.7.0` (Released `v0.7.0`)
+## Current Milestone: `v1.0.0` (Released `v1.0.0`)
 
-- [x] **Zero-Mutation Read-Only Ingestion**: `.eprj3` staged headless collection + `.epro` / `.epro2` direct archive scan (`<= 32 MiB`) with `PathGuard` and before/after SHA-256 verification.
-- [x] **Modular Layer-1 Electrical & DFM Engine**: Split into 6 focused modules (`src/analyzer/`), covering voltage range/discrete rails/AbsMax, cross-voltage-domain conflicts, milliohm rail shorts, differential cap derating, diode & cap polarity, single-ended open passives, LED/I2C/USB-C, native SCH ERC / PCB DRC aggregation, and JLCPCB Basic Part cost hints.
-- [x] **Layer-1.5 Cross-Datasheet Engine (27 Built-In ICs)**: Covers MCUs/DSPs, LDOs, chargers, Buck/Boost converters, USB bridges/hubs, sensors, flash, and timers — including cross-family checks for internal LDO external loading (`REGN`/`V3`/`VCAP`/`VDD33`/`REGOUT`), DAC capacitive overload, and core VREG low-ESR ceramic requirements.
-- [x] **External 6-Board Benchmark**: `100.0%` actionable precision (`19 TP / 0 FP`) and `100.0%` independent errata recall (`8 / 8`) across 6 third-party GitHub open-source boards, plus empirical bare-LLM NO-GO evaluation (`0.0%` precision).
-- [x] **Board-Type Policy & Disclosed Waivers**: 5 built-in presets (`mcu-mainboard`, `sensor-breakout`, `power-industrial`, `compact-fc`, `hand-solder-proto`), `policy init` / `policy validate`, non-disableable fatal safety floor, and transparent per-device/per-net waivers.
-- [x] **AI PDF-to-Rule Datasheet Compiler**: `datasheet gaps`, `datasheet validate --strict-quotes` (real-board pin dry-run), and `datasheet approve` (SHA-256 PDF binding).
-- [x] **Controlled Tier-1 Schematic Repair Loop**: `plan → real-TTY HMAC approve → isolated SCH_Source* apply → allowlisted topology-diff verify` with `--export-epro2` & `--export-png` for 4 safe non-destructive schematic operations.
-- [x] **Agent & MCP Ecosystem**: Bounded 4-stage read-only Agent, read-only/plan-only standard stdio MCP server, and `SKILL.md`.
-- [x] **Merge & Tag `v0.7.0`**: Merge `feat/v0.7.0-agent-core` to `main`, tag `v0.7.0` (`AGPL-3.0-only` + commercial dual-licensing), and prepare GitHub Release notes.
+- [x] **Three-Stage Evidence-First Engine (`SCH → PCB → Gerber/CAM + SYNC`)**: Deterministic rules across schematic electrical/datasheet, PCB physical implementation, zero-dependency Gerber RS-274X + Excellon DRL CAM, and cross-stage `SCH↔PCB` / `PCB↔Gerber` sync with explicit 5-state conclusions (`PASS / FAIL / RISK / UNKNOWN / NOT_APPLICABLE`).
+- [x] **Bilingual Desktop & Web Workbench (`ui/`)**: React 19 + Vite + Tauri v2 workbench with offline EasyEDA viewer, live `lceda-pro` component highlighting (`POST /api/locate`), and EN/中文 toggle.
+- [x] **Bounded Dual-Engine AI Review & Pre-Design Guardrail Brief**: Independent evidence-verified AI cross-review (`--mode deep --ai` / `deepseek-flash`), pre-design hardware guardrail brief (`ohmwatch_design_brief`), and 638 offline regression tests.
+- [x] **Prior `v0.7.0` Foundation**: Zero-mutation `.eprj3`/`.epro2` ingestion, 27 built-in IC datasheet profiles, board-type policy & waivers, AI PDF-to-Rule compiler, controlled Tier-1 schematic repair loop, and `AGPL-3.0-only` + commercial dual-licensing.
 
 ---
 
-## Next: `v0.7.x` — Unseen-Domain Generalization & Community Adoption
+## Next: `v1.1.x` — Unseen-Domain Generalization & Community Adoption
 
 - [x] **Datasheet Module Refactor**: Split `src/datasheet/specs.ts` (~1,473 lines) into clean validation, loader, coverage-policy, and rule-execution modules (`types.ts`, `profileValidation.ts`, `profileLoader.ts`, `coveragePolicy.ts`, `ruleExecutor.ts`, plus backwards-compatible `specs.ts` facade) before expanding past 30+ built-in ICs.
 - [ ] **Unseen External Blind Benchmark Set (Batch 2)**: Add 4–6 new third-party open-source boards from uncovered hardware domains — **CAN bus transceivers, H-bridge / BLDC motor drivers, multi-rail switching power supplies, and isolated RS-485/industrial I/O** — to test true out-of-sample generalization.
@@ -28,7 +23,7 @@
 
 ---
 
-## Mid-Term: `v0.8.x` — Grounded Datasheet-RAG & Workflow Polish
+## Mid-Term: `v1.2.x` — Grounded Datasheet-RAG & Workflow Polish
 
 - [ ] **Grounded Datasheet-RAG Experiment (`P1-C`)**: Re-evaluate LLM semantic review *only* when official PDF datasheet excerpts are explicitly supplied in context (zero parameter fabrication from memory), gated strictly by the **≥ 60% external precision & ≥ 2 blindspot catches** Go/No-Go threshold.
 - [ ] **Interactive Terminal Demo & Visual Diff Reports**: Add recorded CLI walkthrough GIFs and optional HTML/visual schematic pin-highlight audit reports.
@@ -36,7 +31,7 @@
 
 ---
 
-## Long-Term: `v0.9+` — Multi-EDA Exploration
+## Long-Term: `v2.0+` — Multi-EDA Exploration
 
 - [ ] **KiCad Schematic/Netlist Adapter**: Explore a read-only KiCad adapter sharing the same deterministic rule core, board policy engine, and 27+ IC datasheet library — shipping only after matching real-board external precision standards.
 - [ ] **Explicitly Out of Scope (Unless Real Geometry/Physics Data Exists)**: Full SI/PI electromagnetic simulation, 3D thermal FEA, EMC compliance prediction, FPGA timing closure, and automated high-speed PCB rerouting.

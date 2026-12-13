@@ -451,8 +451,14 @@ test('P4312-10: static source audit confirms zero legacy HTTP fetch in src/llm/p
   assert.deepEqual(supportImportFiles, [], `Production src/ must NEVER import tests/support: ${supportImportFiles.join(', ')}`);
   assert.deepEqual(
     fetchCallFiles,
-    ['src/llm/providers/openaiCompatibleProvider.ts'],
-    `Sole real LLM HTTP fetch egress in src/ must be openaiCompatibleProvider.ts (found: ${fetchCallFiles.join(', ')})`,
+    ['src/datasheet/sourceAdapters.ts', 'src/llm/providers/openaiCompatibleProvider.ts'],
+    `Authorized HTTP fetch egress in src/ must be strictly limited to datasheet/sourceAdapters.ts and llm/providers/openaiCompatibleProvider.ts (found: ${fetchCallFiles.join(', ')})`,
+  );
+  const dsAdapterSrc = readFileSync(join(REPO_ROOT, 'src', 'datasheet', 'sourceAdapters.ts'), 'utf-8');
+  assert.doesNotMatch(
+    dsAdapterSrc,
+    /\/chat\/completions|\/messages|:generateContent|Authorization/i,
+    'src/datasheet/sourceAdapters.ts must never invoke LLM endpoints or send auth headers',
   );
 });
 

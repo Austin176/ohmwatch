@@ -2,12 +2,7 @@
 import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import type { AuditFinding } from './rules.ts';
 import { matchDatasheetProfile } from '../datasheet/specs.ts';
-import {
-  assertNoEmbeddedApiKey,
-  defaultHttpTransport,
-  type LlmModelConfig,
-  type LlmTransport,
-} from '../llm/provider.ts';
+import { assertNoEmbeddedApiKey, defaultHttpTransport, type LlmModelConfig, type LlmTransport } from '../llm/provider.ts';
 import { MAX_RAW_RESPONSE_BYTES, type VerifiedAuditFinding } from '../evidence/schema.ts';
 import { validateSemanticCandidates } from '../evidence/validator.ts';
 import { deduplicateSemanticFindings } from '../evidence/deduplicator.ts';
@@ -21,10 +16,7 @@ export interface SemanticAuditResult {
   unrelatedNetDroppedCount: number;
   duplicateDroppedCount: number;
   rawItemCount: number;
-  usage?: {
-    inputTokens?: number;
-    outputTokens?: number;
-  };
+  usage?: { inputTokens?: number; outputTokens?: number };
 }
 
 export const SYSTEM_PROMPT = `你是一名资深硬件审图与 DFM 审查专家（OhmWatch Semantic Engine）。
@@ -56,51 +48,28 @@ export const SYSTEM_PROMPT = `你是一名资深硬件审图与 DFM 审查专家
   ]
 }`;
 
-const MAX_PROMPT_COMPONENTS = 120;
-const MAX_PROMPT_NETS = 200;
+export const MAX_PROMPT_COMPONENTS = 120;
+export const MAX_PROMPT_NETS = 200;
 
-export function buildSemanticPrompt(
-  snapshot: ProjectSnapshot,
-  deterministicFindings: AuditFinding[],
-): string {
-  const truncatedComponents = snapshot.components.length > MAX_PROMPT_COMPONENTS;
-  const truncatedNets = snapshot.nets.length > MAX_PROMPT_NETS;
-  const selectedComponents = snapshot.components.slice(0, MAX_PROMPT_COMPONENTS);
-  const selectedNets = snapshot.nets.slice(0, MAX_PROMPT_NETS);
-
+export function buildSemanticPrompt(snapshot: ProjectSnapshot, deterministicFindings: AuditFinding[]): string {
   const compactPayload = {
     projectName: snapshot.projectName,
-    promptTruncated: truncatedComponents || truncatedNets,
+    promptTruncated: snapshot.components.length > MAX_PROMPT_COMPONENTS || snapshot.nets.length > MAX_PROMPT_NETS,
     totalComponentCount: snapshot.components.length,
     totalNetCount: snapshot.nets.length,
-    components: selectedComponents.map((c) => {
-      const dsProfile = matchDatasheetProfile(c);
-      return {
-        designator: c.designator,
-        partNumber: c.partNumber,
-        manufacturer: c.manufacturer,
-        lcscId: c.lcscId,
-        footprint: c.footprint,
-        supplyVoltage: c.supplyVoltage,
-        ratedVoltage: c.ratedVoltage,
-        value: c.value,
-        datasheetUrl: c.datasheetUrl,
-        datasheetNotes: dsProfile?.summary,
-        description: c.description?.slice(0, 160),
-        pins: c.pins.map((p) => `${p.name}(#${p.number})->${p.net || 'OPEN'}`),
-      };
-    }),
-    nets: selectedNets.map((n) => ({
+    components: snapshot.components.slice(0, MAX_PROMPT_COMPONENTS).map((c) => ({
+      designator: c.designator, partNumber: c.partNumber, manufacturer: c.manufacturer, lcscId: c.lcscId,
+      footprint: c.footprint, supplyVoltage: c.supplyVoltage, ratedVoltage: c.ratedVoltage, value: c.value,
+      datasheetUrl: c.datasheetUrl, datasheetNotes: matchDatasheetProfile(c)?.summary,
+      description: c.description?.slice(0, 160),
+      pins: c.pins.map((p) => `${p.name}(#${p.number})->${p.net || 'OPEN'}`),
+    })),
+    nets: snapshot.nets.slice(0, MAX_PROMPT_NETS).map((n) => ({
       name: n.name,
       connections: n.pins.map((p) => `${p.designator}.${p.pinName}(#${p.pinNumber})`),
     })),
-    alreadyDetectedByLayer1: deterministicFindings.map((f) => ({
-      ruleId: f.ruleId,
-      designators: f.designators,
-      title: f.title,
-    })),
+    alreadyDetectedByLayer1: deterministicFindings.map((f) => ({ ruleId: f.ruleId, designators: f.designators, title: f.title })),
   };
-
   return `请审查以下嘉立创EDA工程拓扑并按要求返回 JSON：\n${JSON.stringify(compactPayload, null, 2)}`;
 }
 
@@ -119,35 +88,15 @@ export function extractJsonObject(raw: string): unknown {
   return JSON.parse(candidate.slice(start, end + 1));
 }
 
-/**
- * Grounding verifier (delegates to unified src/evidence validator + deduplicator):
- * 1. Rejects non-existent designators (no partNumber spoofing).
- * 2. Rejects non-existent nets, pins not belonging to cited component, and real-but-unconnected nets.
- * 3. Validates datasheet references strictly against controlled registry & caps unconfirmed severity.
- * 4. Neutralizes prompt injection & deduplicates against Layer 1/1.5 and self-duplicates.
- */
 export function verifyAndNormalizeSemanticFindings(
   parsed: unknown,
   snapshot: ProjectSnapshot,
   deterministicFindings: AuditFinding[] = [],
-): {
-  findings: VerifiedAuditFinding[];
-  hallucinationDroppedCount: number;
-  unrelatedNetDroppedCount: number;
-  duplicateDroppedCount: number;
-  rawItemCount: number;
-} {
+) {
   const obj = parsed as { findings?: unknown[] };
-  if (!obj || !Array.isArray(obj.findings)) {
-    throw new Error('JSON object missing "findings" array');
-  }
-
+  if (!obj || !Array.isArray(obj.findings)) throw new Error('JSON object missing "findings" array');
   const { validFindings, invalidCount, unrelatedNetDroppedCount } = validateSemanticCandidates(obj.findings, snapshot);
-  const { uniqueFindings, duplicateDroppedCount } = deduplicateSemanticFindings(
-    validFindings,
-    deterministicFindings,
-  );
-
+  const { uniqueFindings, duplicateDroppedCount } = deduplicateSemanticFindings(validFindings, deterministicFindings);
   return {
     findings: uniqueFindings,
     hallucinationDroppedCount: invalidCount,
@@ -165,40 +114,17 @@ export async function runSemanticAudit(
 ): Promise<SemanticAuditResult> {
   assertNoEmbeddedApiKey(modelConfig, 'runSemanticAudit.modelConfig');
   if (!transport || transport === defaultHttpTransport) {
-    throw new Error(
-      'Security error [LEGACY_LLM_PATH_DISABLED]: runSemanticAudit cannot use legacy defaultHttpTransport for direct real LLM network egress.',
-    );
+    throw new Error('Security error [LEGACY_LLM_PATH_DISABLED]: runSemanticAudit cannot use legacy defaultHttpTransport for direct real LLM network egress.');
   }
   const userPrompt = buildSemanticPrompt(snapshot, deterministicFindings);
-
-  // P1-42: Detect output truncation (finishReason=length) and retry once with 2x maxTokens
-  let res = await transport(modelConfig, {
-    systemPrompt: SYSTEM_PROMPT,
-    userPrompt,
-  });
+  let res = await transport(modelConfig, { systemPrompt: SYSTEM_PROMPT, userPrompt });
   if (res.finishReason === 'length') {
     const bumpedMaxTokens = Math.min(8192, (modelConfig.maxTokens ?? 2048) * 2);
-    res = await transport(
-      { ...modelConfig, maxTokens: bumpedMaxTokens },
-      { systemPrompt: SYSTEM_PROMPT, userPrompt },
-    );
+    res = await transport({ ...modelConfig, maxTokens: bumpedMaxTokens }, { systemPrompt: SYSTEM_PROMPT, userPrompt });
     if (res.finishReason === 'length') {
       throw new Error('Model response truncated (finishReason=length) even after retry; refusing partial JSON.');
     }
   }
-
-  const parsed = extractJsonObject(res.content);
-  const verified = verifyAndNormalizeSemanticFindings(parsed, snapshot, deterministicFindings);
-
-  return {
-    vendor: modelConfig.vendor,
-    model: res.resolvedModel,
-    durationMs: res.durationMs,
-    findings: verified.findings,
-    hallucinationDroppedCount: verified.hallucinationDroppedCount,
-    unrelatedNetDroppedCount: verified.unrelatedNetDroppedCount,
-    duplicateDroppedCount: verified.duplicateDroppedCount,
-    rawItemCount: verified.rawItemCount,
-    usage: res.usage,
-  };
+  const verified = verifyAndNormalizeSemanticFindings(extractJsonObject(res.content), snapshot, deterministicFindings);
+  return { vendor: modelConfig.vendor, model: res.resolvedModel, durationMs: res.durationMs, ...verified, usage: res.usage };
 }

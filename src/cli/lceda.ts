@@ -1,227 +1,207 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
 export interface LcedaEnvelope<T = unknown> {
-  ok: boolean;
-  value?: T;
-  error?: {
-    code?: string;
-    message?: string;
-    cause?: unknown;
-  };
-  logs?: unknown[];
-  durationMs?: number;
+  ok: boolean; value?: T; error?: { code?: string; message?: string; cause?: unknown }; logs?: unknown[]; durationMs?: number;
 }
-
 export interface LcedaSession {
-  sessionId: string;
-  renderId: number;
-  status: string;
-  headless: boolean;
-  origin: string;
-  path: string | null;
-  title: string;
+  sessionId: string; renderId: number; status: string; headless: boolean; origin: string; path: string | null; title: string;
+}
+export interface LcedaOpenedSession { sessionId: string; renderId: number; path: string; headless: boolean }
+export interface FormatValidateProblem { severity?: string; code?: string; message?: string; line?: number; field?: string }
+export interface FormatValidateResult { ok: boolean; file: string; problemCount: number; warningCount?: number; problems: FormatValidateProblem[] }
+export interface LcedaBinaryInfo { detected: boolean; binaryPath: string | null; source: 'env' | 'saved' | 'auto' | 'path' | 'none' }
+
+const settingsPath = () => join(homedir(), '.ohmwatch', 'settings.json');
+const isExecutableFile = (p: string): boolean => { try { return existsSync(p) && statSync(p).isFile(); } catch { return false; } };
+
+export function getSavedLcedaBinary(): string | null {
+  try {
+    const file = settingsPath();
+    if (!existsSync(file)) return null;
+    const bin = (JSON.parse(readFileSync(file, 'utf-8')) as { lcedaBin?: unknown }).lcedaBin;
+    return typeof bin === 'string' && bin.trim() ? bin.trim() : null;
+  } catch { return null; }
 }
 
-export interface LcedaOpenedSession {
-  sessionId: string;
-  renderId: number;
-  path: string;
-  headless: boolean;
+export function setSavedLcedaBinary(binPath: string | null): void {
+  const file = settingsPath();
+  let cur: Record<string, unknown> = {};
+  try { if (existsSync(file)) cur = JSON.parse(readFileSync(file, 'utf-8')) as Record<string, unknown>; } catch { cur = {}; }
+  if (binPath?.trim()) cur.lcedaBin = resolve(binPath.trim());
+  else delete cur.lcedaBin;
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify(cur, null, 2), 'utf-8');
 }
 
-export interface FormatValidateProblem {
-  severity?: string;
-  code?: string;
-  message?: string;
-  line?: number;
-  field?: string;
+function buildAutoCandidates(): string[] {
+  const pairs: [string, string][] = [
+    ['lceda-pro', 'lceda-pro.exe'], ['JLCEDA-Pro', 'lceda-pro.exe'], ['LCEDA-Pro', 'lceda-pro.exe'],
+    ['easyeda-pro', 'easyeda-pro.exe'], ['EasyEDA-Pro', 'easyeda-pro.exe'],
+  ];
+  const local = process.env.LOCALAPPDATA ? pairs.map(([d, e]) => join(process.env.LOCALAPPDATA!, 'Programs', d, e)) : [];
+  return [
+    ...local, ...pairs.map(([d, e]) => `C:\\Program Files\\${d}\\${e}`),
+    'D:\\lceda-pro\\lceda-pro.exe', 'D:\\JLCEDA-Pro\\lceda-pro.exe', 'D:\\Program Files\\lceda-pro\\lceda-pro.exe',
+    'D:\\Program Files\\JLCEDA-Pro\\lceda-pro.exe', 'E:\\lceda-pro\\lceda-pro.exe', 'E:\\JLCEDA-Pro\\lceda-pro.exe',
+    'F:\\lceda-pro\\lceda-pro.exe', '/Applications/JLCEDA-Pro.app/Contents/MacOS/lceda-pro',
+    '/Applications/EasyEDA-Pro.app/Contents/MacOS/easyeda-pro',
+  ];
 }
 
-export interface FormatValidateResult {
-  ok: boolean;
-  file: string;
-  problemCount: number;
-  warningCount?: number;
-  problems: FormatValidateProblem[];
-}
-
-const DEFAULT_CANDIDATES = [
-  process.env.LCEDA_PRO_BIN,
-  process.env.EASYEDA_PRO_BIN,
-  'E:\\lceda-pro\\lceda-pro.exe',
-  'C:\\Program Files\\lceda-pro\\lceda-pro.exe',
-  'C:\\Program Files\\easyeda-pro\\easyeda-pro.exe',
-  'C:\\Program Files\\EasyEDA-Pro\\easyeda-pro.exe',
-  '/Applications/JLCEDA-Pro.app/Contents/MacOS/lceda-pro',
-  '/Applications/EasyEDA-Pro.app/Contents/MacOS/easyeda-pro',
-].filter((p): p is string => Boolean(p));
-
-export function toPosixPath(p: string): string {
-  return p.replace(/\\/g, '/');
-}
-
-export function resolveLcedaBinary(): string {
-  for (const candidate of DEFAULT_CANDIDATES) {
-    if (existsSync(candidate)) {
-      return candidate;
-    }
+export function detectLcedaBinaryInfo(): LcedaBinaryInfo {
+  for (const p of [process.env.LCEDA_PRO_BIN, process.env.EASYEDA_PRO_BIN]) {
+    if (p?.trim() && isExecutableFile(p)) return { detected: true, binaryPath: resolve(p), source: 'env' };
   }
-  return 'lceda-pro';
+  const saved = getSavedLcedaBinary();
+  if (saved && isExecutableFile(saved)) return { detected: true, binaryPath: resolve(saved), source: 'saved' };
+  for (const c of buildAutoCandidates()) if (isExecutableFile(c)) return { detected: true, binaryPath: resolve(c), source: 'auto' };
+  const cmd = process.platform === 'win32' ? 'where' : 'which';
+  for (const bin of ['lceda-pro', 'easyeda-pro']) {
+    try {
+      const first = execFileSync(cmd, [bin], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2500, windowsHide: true })
+        .split(/\r?\n/).map((s) => s.trim()).find(Boolean);
+      if (first && isExecutableFile(first)) return { detected: true, binaryPath: resolve(first), source: 'path' };
+    } catch { /* next */ }
+  }
+  return { detected: false, binaryPath: null, source: 'none' };
 }
 
-export async function runLcedaCommand<T = unknown>(
-  args: string[],
-  timeoutMs = 60_000,
-): Promise<LcedaEnvelope<T>> {
-  const bin = resolveLcedaBinary();
+export const LCEDA_BARRIER_GUARD_SOURCE = `
+const assertBarrierOk = (result, label) => {
+  if (result === false || (result && typeof result === 'object' && result.ok === false)) throw new Error(label + ' failed: ' + JSON.stringify(result));
+  return result;
+};
+const assertArrayResult = (result, label) => {
+  if (!Array.isArray(result)) throw new Error(label + ' returned a non-array result: ' + JSON.stringify(result));
+  return result;
+};
+`;
+
+export const toPosixPath = (p: string): string => p.replace(/\\/g, '/');
+export const resolveLcedaBinary = (): string => {
+  const info = detectLcedaBinaryInfo();
+  return info.detected && info.binaryPath ? info.binaryPath : 'lceda-pro';
+};
+const buildCleanLcedaEnv = (): NodeJS.ProcessEnv => { const env = { ...process.env }; delete env.NODE_OPTIONS; return env; };
+
+export function isSpawnOwnerFailed(res: LcedaEnvelope<unknown>): boolean {
+  return !res.ok && (res.error?.code === 'SPAWN_OWNER_FAILED' || /SPAWN_OWNER_FAILED|WMIC\.exe/i.test(res.error?.message ?? ''));
+}
+
+let inFlightOwnerLaunch: Promise<boolean> | null = null;
+async function ensureLcedaOwnerRunning(maxWaitMs = 35_000): Promise<boolean> {
+  if (inFlightOwnerLaunch) return inFlightOwnerLaunch;
+  inFlightOwnerLaunch = (async () => {
+    try { if ((await runLcedaCommand<{ connected?: boolean }>(['doctor'], 4_000)).value?.connected) return true; } catch { /* launch */ }
+    const bin = resolveLcedaBinary();
+    try {
+      const child = process.platform === 'win32'
+        ? spawn('cmd.exe', ['/c', 'start', '""', '/min', bin], { detached: true, stdio: 'ignore', windowsHide: true, env: buildCleanLcedaEnv() })
+        : spawn(bin, [], { detached: true, stdio: 'ignore', env: buildCleanLcedaEnv() });
+      child.unref();
+    } catch { return false; }
+    for (const deadline = Date.now() + maxWaitMs; Date.now() < deadline;) {
+      await new Promise((r) => setTimeout(r, 350));
+      try { if ((await runLcedaCommand<{ connected?: boolean }>(['doctor'], 5_000)).value?.connected) return true; } catch { /* retry */ }
+    }
+    return false;
+  })().finally(() => { inFlightOwnerLaunch = null; });
+  return inFlightOwnerLaunch;
+}
+
+export async function runLcedaCommand<T = unknown>(args: string[], timeoutMs = 60_000): Promise<LcedaEnvelope<T>> {
   let raw = '';
   try {
-    const { stdout, stderr } = await execFileAsync(bin, args, {
-      timeout: timeoutMs,
-      maxBuffer: 10 * 1024 * 1024,
-      windowsHide: true,
-    });
+    const { stdout, stderr } = await execFileAsync(resolveLcedaBinary(), args, { timeout: timeoutMs, maxBuffer: 10 * 1024 * 1024, windowsHide: true, env: buildCleanLcedaEnv() });
     raw = (stdout || stderr || '').trim();
   } catch (err: unknown) {
-    const e = err as { stdout?: string; stderr?: string; message?: string };
+    const e = err as { stdout?: string; stderr?: string };
     raw = (e.stdout || e.stderr || '').trim();
-    if (!raw.includes('{')) {
-      throw err;
-    }
+    if (!raw.includes('{')) throw err;
   }
-
-  const jsonStart = raw.indexOf('{');
-  if (jsonStart === -1) {
-    throw new Error(`Unexpected lceda-pro output: ${raw.slice(0, 300)}`);
-  }
-  const jsonEnd = raw.lastIndexOf('}');
-  const slice = jsonEnd >= jsonStart ? raw.slice(jsonStart, jsonEnd + 1) : raw.slice(jsonStart);
-  return JSON.parse(slice) as LcedaEnvelope<T>;
+  const s = raw.indexOf('{');
+  if (s === -1) throw new Error(`Unexpected lceda-pro output: ${raw.slice(0, 300)}`);
+  const e = raw.lastIndexOf('}');
+  return JSON.parse(e >= s ? raw.slice(s, e + 1) : raw.slice(s)) as LcedaEnvelope<T>;
 }
 
 export async function listSessions(onlyAlive = false): Promise<LcedaSession[]> {
   const res = await runLcedaCommand<LcedaSession[]>(['session', 'list']);
-  if (!res.ok || !Array.isArray(res.value)) {
-    throw new Error(`Failed to list LCEDA sessions: ${JSON.stringify(res.error ?? res)}`);
-  }
+  if (!res.ok || !Array.isArray(res.value)) throw new Error(`Failed to list LCEDA sessions: ${JSON.stringify(res.error ?? res)}`);
   return onlyAlive ? res.value.filter((s) => s.status === 'alive') : res.value;
 }
 
-export async function openProjectSession(
-  eprj3FilePath?: string,
-  headless = true,
-  timeoutMs = 60_000,
-): Promise<LcedaOpenedSession> {
-  const args = ['open'];
-  if (eprj3FilePath) {
-    args.push('--path', toPosixPath(eprj3FilePath));
+export function selectInteractiveSession(sessions: readonly LcedaSession[]): LcedaSession | undefined {
+  const candidates = sessions.filter((s) => s.status === 'alive' && !s.headless);
+  if (candidates.length > 1) {
+    const ids = candidates.map((s) => `${s.sessionId} (${s.title})`).join(', ');
+    throw new Error(`Ambiguous live-session selection: found multiple interactive LCEDA sessions: ${ids}. Close unused editor sessions or pass --project <path> for an explicit read-only scan.`);
   }
-  args.push('--headless', String(headless));
-  const res = await runLcedaCommand<LcedaOpenedSession>(args, timeoutMs);
-  if (!res.ok || !res.value?.sessionId) {
-    throw new Error(`Failed to open .eprj3 project: ${JSON.stringify(res.error ?? res)}`);
+  return candidates[0];
+}
+
+export async function openProjectSession(eprj3FilePath?: string, headless = true, timeoutMs = 60_000): Promise<LcedaOpenedSession> {
+  const args = ['open', ...(eprj3FilePath ? ['--path', toPosixPath(eprj3FilePath)] : []), '--headless', String(headless)];
+  let res = await runLcedaCommand<LcedaOpenedSession>(args, timeoutMs);
+  if (isSpawnOwnerFailed(res)) {
+    if (!(await ensureLcedaOwnerRunning(35_000))) {
+      throw new Error('无法自动拉起嘉立创 EDA 专业版（Windows 11 已移除 WMIC.exe，且后台拉起超时）。请先手动打开「嘉立创 EDA 专业版」客户端后再点击重试扫描。');
+    }
+    res = await runLcedaCommand<LcedaOpenedSession>(args, timeoutMs);
   }
+  if (!res.ok || !res.value?.sessionId) throw new Error(`Failed to open .eprj3 project: ${JSON.stringify(res.error ?? res)}`);
   return res.value;
 }
 
 export async function closeSession(sessionId: string, destroy = true): Promise<void> {
-  const args = ['session', 'close', '--session', sessionId];
-  if (destroy) args.push('--destroy');
-  await runLcedaCommand(args, 15_000).catch(() => undefined);
+  await runLcedaCommand(['session', 'close', '--session', sessionId, ...(destroy ? ['--destroy'] : [])], 15_000).catch(() => undefined);
 }
 
 export async function validateSourceFile(filePath: string): Promise<FormatValidateResult> {
-  const res = await runLcedaCommand<{
-    problems?: FormatValidateProblem[];
-    summary?: { error?: number; warning?: number; info?: number; errorCount?: number; total?: number };
-  }>(['format', 'validate', '--file', toPosixPath(filePath), '--lenient', 'true', '--max-problems', '200'], 30_000);
-
-  const problems = Array.isArray(res.value?.problems) ? res.value!.problems! : [];
-  const errorCount =
-    res.value?.summary?.error ??
-    res.value?.summary?.errorCount ??
-    problems.filter((p) => p.severity === 'error').length;
-  const warningCount =
-    res.value?.summary?.warning ?? problems.filter((p) => p.severity === 'warning').length;
-  return {
-    ok: res.ok && errorCount === 0,
-    file: filePath,
-    problemCount: errorCount,
-    warningCount,
-    problems,
-  };
+  const res = await runLcedaCommand<{ problems?: FormatValidateProblem[]; summary?: { error?: number; warning?: number; errorCount?: number } }>(
+    ['format', 'validate', '--file', toPosixPath(filePath), '--lenient', 'true', '--max-problems', '200'], 30_000,
+  );
+  const problems = Array.isArray(res.value?.problems) ? res.value.problems : [];
+  const errorCount = res.value?.summary?.error ?? res.value?.summary?.errorCount ?? problems.filter((p) => p.severity === 'error').length;
+  const warningCount = res.value?.summary?.warning ?? problems.filter((p) => p.severity === 'warning').length;
+  return { ok: res.ok && errorCount === 0, file: filePath, problemCount: errorCount, warningCount, problems };
 }
 
-export function buildInvokeArgs(
-  sessionId: string,
-  code: string,
-  timeoutMs = 60_000,
-  opts?: { codeFile?: string },
-): string[] {
-  // P1-55: Keep CLI internal budget slightly smaller than Node execFile timeout so CLI returns controlled REQUEST_TIMEOUT
-  const cliBudget = Math.max(1_000, timeoutMs - 5_000);
-  const args = ['invoke', '--session', sessionId, '--ext-uuid', 'eda', '--timeout', String(cliBudget)];
-  if (opts?.codeFile) {
-    args.push('--code-file', toPosixPath(opts.codeFile));
-  } else {
-    args.push('--code', code);
-  }
-  return args;
+export function buildInvokeArgs(sessionId: string, code: string, timeoutMs = 60_000, opts?: { codeFile?: string }): string[] {
+  const tail = opts?.codeFile ? ['--code-file', toPosixPath(opts.codeFile)] : ['--code', code];
+  return ['invoke', '--session', sessionId, '--ext-uuid', 'eda', '--timeout', String(Math.max(1_000, timeoutMs - 5_000)), ...tail];
 }
 
 export class LcedaInvokeError extends Error {
   readonly kind: 'cli-timeout' | 'node-timeout' | 'cli-error';
   readonly envelope?: LcedaEnvelope<unknown>;
-
-  constructor(
-    message: string,
-    kind: 'cli-timeout' | 'node-timeout' | 'cli-error',
-    envelope?: LcedaEnvelope<unknown>,
-  ) {
-    super(message);
-    this.name = 'LcedaInvokeError';
-    this.kind = kind;
-    this.envelope = envelope;
+  constructor(message: string, kind: 'cli-timeout' | 'node-timeout' | 'cli-error', envelope?: LcedaEnvelope<unknown>) {
+    super(message); this.name = 'LcedaInvokeError'; this.kind = kind; this.envelope = envelope;
   }
-
-  isTimeout(): boolean {
-    return this.kind === 'cli-timeout' || this.kind === 'node-timeout';
-  }
+  isTimeout(): boolean { return this.kind === 'cli-timeout' || this.kind === 'node-timeout'; }
 }
 
-export async function invokeCode<T = unknown>(
-  sessionId: string,
-  code: string,
-  timeoutMs = 60_000,
-  opts?: { codeFile?: string },
-): Promise<T> {
+export async function invokeCode<T = unknown>(sessionId: string, code: string, timeoutMs = 60_000, opts?: { codeFile?: string }): Promise<T> {
   let res: LcedaEnvelope<T>;
   try {
     res = await runLcedaCommand<T>(buildInvokeArgs(sessionId, code, timeoutMs, opts), timeoutMs);
   } catch (err) {
     const killed = (err as { killed?: boolean })?.killed === true;
     throw new LcedaInvokeError(
-      killed
-        ? `LCEDA invoke terminated by Node timeout (${timeoutMs}ms); injected code may still be running inside editor`
-        : err instanceof Error
-          ? err.message
-          : String(err),
+      killed ? `LCEDA invoke terminated by Node timeout (${timeoutMs}ms); injected code may still be running inside editor` : err instanceof Error ? err.message : String(err),
       killed ? 'node-timeout' : 'cli-error',
     );
   }
   if (!res.ok) {
-    const codeTag = res.error?.code ? `[${res.error.code}] ` : '';
-    const isCliTimeout = res.error?.code === 'REQUEST_TIMEOUT';
-    throw new LcedaInvokeError(
-      `LCEDA invoke failed ${codeTag}${JSON.stringify(res.error ?? res)}`,
-      isCliTimeout ? 'cli-timeout' : 'cli-error',
-      res,
-    );
+    const tag = res.error?.code ? `[${res.error.code}] ` : '';
+    throw new LcedaInvokeError(`LCEDA invoke failed ${tag}${JSON.stringify(res.error ?? res)}`, res.error?.code === 'REQUEST_TIMEOUT' ? 'cli-timeout' : 'cli-error', res);
   }
   return res.value as T;
 }

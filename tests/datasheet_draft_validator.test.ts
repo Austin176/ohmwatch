@@ -80,14 +80,17 @@ function makeMixedBoardSnapshot(): ProjectSnapshot {
 
 test('DS-DRAFT-01: findUncoveredActiveIcs ignores covered builtin ICs, passives, and headers; surfaces unknown active IC', () => {
   const snap = makeMixedBoardSnapshot();
+  // DRV8833 is now built-in; use an uncovered stepper driver to verify gap detection
+  snap.components[1].partNumber = 'TMC2209LA';
+  snap.components[1].displayName = 'TMC2209LA Stepper Driver';
   const gaps = findUncoveredActiveIcs(snap);
   assert.equal(gaps.length, 1);
   assert.equal(gaps[0].designator, 'U4');
-  assert.equal(gaps[0].partNumber, 'DRV8833PWPR');
-  assert.equal(gaps[0].suggestedFileName, 'datasheets/drv8833pwpr.json');
+  assert.equal(gaps[0].partNumber, 'TMC2209LA');
+  assert.equal(gaps[0].suggestedFileName, 'datasheets/tmc2209la.json');
 
   const prompt = renderDatasheetExtractionPrompt(gaps[0]);
-  assert.match(prompt, /DRV8833PWPR/);
+  assert.match(prompt, /TMC2209LA/);
   assert.match(prompt, /sourceQuote/);
   assert.match(prompt, /datasheet validate/);
 });

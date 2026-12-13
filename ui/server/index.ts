@@ -1,0 +1,1907 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { checkLocalRequest, existingPathWithin, registeredFilePath, githubOpenCommand, HttpInputError, readBoundedJson } from './requestGuard.ts';
+import { createHash } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync, statSync, lstatSync, realpathSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { basename, extname, join, resolve, dirname } from 'node:path';
+import { Readable } from 'node:stream';
+import { userInfo } from 'node:os';
+import { fileURLToPath } from 'node:url';
+
+import { convertToModelMessages, generateText, stepCountIs, streamText, tool, type UIMessage } from 'ai';
+import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
+import { createGoogleGenerativeAI } from '@ai-sdk/google';
+import { createAnthropic } from '@ai-sdk/anthropic';
+import { z } from 'zod';
+
+import { executeScan, isStandaloneGerberTarget } from '../../src/application/scan.ts';
+import { collectOfflineSnapshotFromProject } from '../../src/collector/offlineEdaParser.ts';
+import { BUILTIN_FAB_PROFILES } from '../../src/gerber/processProfile.ts';
+import { renderScanMarkdown } from '../../src/report/markdown.ts';
+import { runDualEngineHardwareReview } from '../../src/ai/dualEngineReview.ts';
+import { createOpenAiCompatibleProvider } from '../../src/llm/providerFactory.ts';
+import { redactLlmSecrets } from '../../src/llm/providerErrors.ts';
+import { computeDirectoryHash, computeFileHash } from '../../src/security/integrity.ts';
+import { stripWinLocalVerbatimPrefix } from '../../src/security/pathGuard.ts';
+import {
+  buildSemanticPrompt,
+  extractJsonObject,
+  SYSTEM_PROMPT as SEMANTIC_SYSTEM_PROMPT,
+} from '../../src/analyzer/semanticAudit.ts';
+import { validateSemanticCandidates } from '../../src/evidence/validator.ts';
+import { deduplicateSemanticFindings } from '../../src/evidence/deduplicator.ts';
+import { executePlanFix } from '../../src/application/planFix.ts';
+import { executeApplyFix } from '../../src/application/applyFix.ts';
+import { detectLcedaBinaryInfo, invokeCode, listSessions, setSavedLcedaBinary, toPosixPath } from '../../src/cli/lceda.ts';
+import {
+  recordHumanApproval,
+  WorkflowStore,
+  type ScanRecord,
+} from '../../src/security/approval.ts';
+import {
+  clonePresetPolicy,
+  isBoardPresetName,
+  loadEffectiveBoardPolicy,
+  profileBoardFromSnapshot,
+  validateBoardPolicy,
+  type BoardPolicy,
+  type BoardPresetName,
+} from '../../src/policy/boardPolicy.ts';
+import {
+  addExemptPart,
+  addFeedbackEntry,
+  buildContributionBundle,
+  getExemptPartSet,
+  loadLearnedKnowledge,
+  loadProjectPersistedPolicy,
+  removeExemptPart,
+  removeFeedbackEntry,
+  renderContributionMarkdown,
+  saveProjectPersistedPolicy,
+  updateGlobalPreferences,
+  type ExemptPartCategory,
+  type UserFeedbackKind,
+} from '../../src/policy/learnedKnowledge.ts';
+import { runCorpusCalibration } from '../../src/bench/corpusCalibrator.ts';
+import {
+  BUILTIN_DATASHEET_PROFILES,
+  classifyComponentDatasheetCoverage,
+  loadProjectDatasheetProfilesWithTrust,
+  matchDatasheetProfile,
+} from '../../src/datasheet/specs.ts';
+import { validateDatasheetDraft } from '../../src/datasheet/draftValidator.ts';
+import {
+  autoResolveGapsViaLcedaCli,
+  compileDatasheetDeterministic,
+  compileDatasheetWithAi,
+  deleteUserDatasheetProfile,
+  downloadPdfBuffer,
+  getUserDatasheetDir,
+  getUserDatasheetProfiles,
+  getUserPdfPath,
+  listUserDatasheetEntries,
+  lookupComponentDatasheet,
+  saveUserDatasheetProfile,
+} from './datasheetCompiler.ts';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const UI_ROOT = process.env.OHMWATCH_UI_ROOT
+  ? resolve(stripWinLocalVerbatimPrefix(process.env.OHMWATCH_UI_ROOT))
+  : resolve(__dirname, '..');
+const REPO_ROOT = process.env.OHMWATCH_REPO_ROOT
+  ? resolve(stripWinLocalVerbatimPrefix(process.env.OHMWATCH_REPO_ROOT))
+  : resolve(UI_ROOT, '..');
+const PORT = Number(process.env.OHMWATCH_UI_PORT ?? 4317);
+
+const store = new WorkflowStore();
+const latestScansByProject = new Map<string, ScanRecord>();
+const latestPoliciesByProject = new Map<string, BoardPolicy>();
+const inFlightScanTails = new Map<string, Promise<void>>();
+const recentPdfBuffers = new Map<string, { buf: Buffer; fileName: string; at: number }>();
+const scannedProjectRoots = new Set<string>();
+const registeredImages = new Map<string, string>();
+const allowedOpenPaths = new Set<string>();
+const allowedExportFiles = new Set<string>();
+
+function canonicalPathKey(p: string): string {
+  const normalized = resolve(stripWinLocalVerbatimPrefix(p));
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+function getProjectCacheKey(rawPath: string): string {
+  return canonicalPathKey(normalizeProjectInput(rawPath));
+}
+
+async function runSerializedProjectScan<T>(projectKey: string, task: () => Promise<T>): Promise<T> {
+  const prev = inFlightScanTails.get(projectKey) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolveLock) => {
+    release = resolveLock;
+  });
+  const chained = prev.catch(() => {}).then(() => current);
+  inFlightScanTails.set(projectKey, chained);
+  await prev.catch(() => {});
+  try {
+    return await task();
+  } finally {
+    release();
+    if (inFlightScanTails.get(projectKey) === chained) {
+      inFlightScanTails.delete(projectKey);
+    }
+  }
+}
+
+function isAllowedSystemPath(target: string): boolean {
+  const resolved = resolve(stripWinLocalVerbatimPrefix(target));
+  const key = canonicalPathKey(resolved);
+  for (const p of allowedOpenPaths) {
+    if (canonicalPathKey(p) === key) return true;
+  }
+  for (const p of allowedExportFiles) {
+    if (canonicalPathKey(p) === key) return true;
+  }
+  if (store.listRuns().some(run => [run.isolatedContainerDir, run.publishedOutputDir, run.exportedEpro2Path].some(path => path && canonicalPathKey(path) === key))) return true;
+  if (existingPathWithin(resolved, getUserDatasheetDir())) return true;
+  for (const root of scannedProjectRoots) {
+    if (existingPathWithin(resolved, root)) return true;
+  }
+  return false;
+}
+
+function openInFileManager(targetPath: string): void {
+  const resolved = resolve(targetPath);
+  const isFile = existsSync(resolved) && statSync(resolved).isFile();
+  if (process.platform === 'win32') {
+    const args = isFile ? [`/select,${resolved}`] : [resolved];
+    execFile('explorer.exe', args, { windowsHide: true }, () => {});
+  } else if (process.platform === 'darwin') {
+    const args = isFile ? ['-R', resolved] : [resolved];
+    execFile('open', args, () => {});
+  } else {
+    execFile('xdg-open', [isFile ? dirname(resolved) : resolved], () => {});
+  }
+}
+
+function normalizeProjectInput(rawPath: string): string {
+  const resolved = resolve(stripWinLocalVerbatimPrefix(rawPath));
+  if (!existsSync(resolved)) return resolved;
+  const st = statSync(resolved);
+  if (st.isFile()) {
+    const ext = extname(resolved).toLowerCase();
+    // If user picked an inner schematic/PCB file (.esch2/.epcb2/.epan2), resolve up to its project directory
+    if (ext === '.esch2' || ext === '.epcb2' || ext === '.epan2' || ext === '.ecfg') {
+      return dirname(resolved);
+    }
+  }
+  return resolved;
+}
+
+function cachePdfBuffer(sha256: string, buf: Buffer, fileName: string) {
+  recentPdfBuffers.set(sha256, { buf, fileName, at: Date.now() });
+  if (recentPdfBuffers.size > 6) {
+    const oldestKey = Array.from(recentPdfBuffers.entries()).sort((a, b) => a[1].at - b[1].at)[0]?.[0];
+    if (oldestKey) recentPdfBuffers.delete(oldestKey);
+  }
+}
+
+export interface ModelConfigInput {
+  provider: string;
+  protocol?: 'openai-compatible' | 'gemini' | 'anthropic';
+  model: string;
+  apiKey?: string;
+  baseUrl?: string;
+  envKey?: string;
+}
+
+interface CatalogModel {
+  id: string;
+  name: string;
+  toolCall: boolean;
+  reasoning: boolean;
+  contextLimit?: number;
+}
+
+interface CatalogProvider {
+  id: string;
+  name: string;
+  protocol: 'openai-compatible' | 'gemini' | 'anthropic';
+  baseUrl: string;
+  envKey: string;
+  models: CatalogModel[];
+}
+
+const FALLBACK_CATALOG: CatalogProvider[] = [
+  {
+    id: 'teleai',
+    name: '天翼 AI 星辰 (TeleAI)',
+    protocol: 'openai-compatible',
+    baseUrl: 'https://api-maas.teleai.com.cn/v1',
+    envKey: 'TELEAI_API_KEY',
+    models: [
+      { id: 'Xing4.1-Preview', name: '星辰 Xing4.1-Preview', toolCall: true, reasoning: true, contextLimit: 1000000 },
+      { id: 'Xing4.0-29B-A4B', name: '星辰 Xing4.0-29B-A4B', toolCall: true, reasoning: false, contextLimit: 262144 },
+      { id: 'TeleChat3-438B-A24B', name: 'TeleChat3-438B-A24B', toolCall: true, reasoning: false, contextLimit: 262144 },
+    ],
+  },
+  {
+    id: 'ollama',
+    name: 'Ollama (本地免费模型)',
+    protocol: 'openai-compatible',
+    baseUrl: 'http://127.0.0.1:11434/v1',
+    envKey: '',
+    models: [
+      { id: 'qwen2.5:7b', name: 'Qwen 2.5 7B (本地)', toolCall: true, reasoning: false, contextLimit: 32768 },
+      { id: 'deepseek-r1:8b', name: 'DeepSeek R1 8B (本地)', toolCall: false, reasoning: true, contextLimit: 32768 },
+    ],
+  },
+  {
+    id: 'deepseek',
+    name: 'DeepSeek',
+    protocol: 'openai-compatible',
+    baseUrl: 'https://api.deepseek.com/v1',
+    envKey: 'DEEPSEEK_API_KEY',
+    models: [
+      { id: 'deepseek-flash', name: 'DeepSeek V4.1 Flash', toolCall: true, reasoning: false, contextLimit: 65536 },
+    ],
+  },
+  {
+    id: 'alibaba',
+    name: 'Alibaba Cloud (Qwen)',
+    protocol: 'openai-compatible',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    envKey: 'DASHSCOPE_API_KEY',
+    models: [
+      { id: 'qwen-plus', name: 'Qwen Plus', toolCall: true, reasoning: false, contextLimit: 131072 },
+      { id: 'qwen-max', name: 'Qwen Max', toolCall: true, reasoning: false, contextLimit: 131072 },
+      { id: 'qwen3-coder-plus', name: 'Qwen3 Coder Plus', toolCall: true, reasoning: false, contextLimit: 131072 },
+    ],
+  },
+  {
+    id: 'google',
+    name: 'Google Gemini',
+    protocol: 'gemini',
+    baseUrl: '',
+    envKey: 'GEMINI_API_KEY',
+    models: [
+      { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash', toolCall: true, reasoning: true, contextLimit: 1048576 },
+      { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', toolCall: true, reasoning: true, contextLimit: 1048576 },
+    ],
+  },
+  {
+    id: 'anthropic',
+    name: 'Anthropic Claude',
+    protocol: 'anthropic',
+    baseUrl: '',
+    envKey: 'ANTHROPIC_API_KEY',
+    models: [
+      { id: 'claude-sonnet-4-20250514', name: 'Claude Sonnet 4', toolCall: true, reasoning: true, contextLimit: 200000 },
+      { id: 'claude-3-5-sonnet-latest', name: 'Claude 3.5 Sonnet', toolCall: true, reasoning: false, contextLimit: 200000 },
+    ],
+  },
+  {
+    id: 'openai',
+    name: 'OpenAI',
+    protocol: 'openai-compatible',
+    baseUrl: 'https://api.openai.com/v1',
+    envKey: 'OPENAI_API_KEY',
+    models: [
+      { id: 'gpt-4o', name: 'GPT-4o', toolCall: true, reasoning: false, contextLimit: 128000 },
+      { id: 'gpt-4o-mini', name: 'GPT-4o Mini', toolCall: true, reasoning: false, contextLimit: 128000 },
+    ],
+  },
+  {
+    id: 'openrouter',
+    name: 'OpenRouter',
+    protocol: 'openai-compatible',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    envKey: 'OPENROUTER_API_KEY',
+    models: [
+      { id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', toolCall: true, reasoning: true, contextLimit: 200000 },
+      { id: 'deepseek/deepseek-chat', name: 'DeepSeek Chat', toolCall: true, reasoning: false, contextLimit: 65536 },
+    ],
+  },
+];
+
+let cachedCatalog: { fetchedAt: number; source: 'models.dev' | 'fallback'; providers: CatalogProvider[] } | null = null;
+
+function inferProtocol(providerId: string, npmPkg?: string): 'openai-compatible' | 'gemini' | 'anthropic' {
+  const id = providerId.toLowerCase();
+  const npm = (npmPkg ?? '').toLowerCase();
+  if (id === 'google' || id === 'gemini' || npm.includes('@ai-sdk/google')) return 'gemini';
+  if (id === 'anthropic' || npm.includes('@ai-sdk/anthropic')) return 'anthropic';
+  return 'openai-compatible';
+}
+
+async function fetchModelsDevCatalog(forceRefresh = false): Promise<{
+  fetchedAt: number;
+  source: 'models.dev' | 'fallback';
+  providers: CatalogProvider[];
+}> {
+  if (!forceRefresh && cachedCatalog && Date.now() - cachedCatalog.fetchedAt < 6 * 60 * 60 * 1000) {
+    return cachedCatalog;
+  }
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    const resp = await fetch('https://models.dev/api.json', { signal: controller.signal });
+    clearTimeout(timer);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const raw = (await resp.json()) as Record<
+      string,
+      {
+        id?: string;
+        name?: string;
+        npm?: string;
+        api?: string;
+        env?: string[];
+        models?: Record<
+          string,
+          {
+            id?: string;
+            name?: string;
+            tool_call?: boolean;
+            reasoning?: boolean;
+            limit?: { context?: number };
+          }
+        >;
+      }
+    >;
+
+    const providers: CatalogProvider[] = [];
+    for (const [key, p] of Object.entries(raw)) {
+      if (!p || typeof p !== 'object' || !p.models) continue;
+      const protocol = inferProtocol(p.id || key, p.npm);
+      const models: CatalogModel[] = Object.entries(p.models)
+        .map(([mKey, m]) => ({
+          id: m?.id || mKey,
+          name: m?.name || mKey,
+          toolCall: Boolean(m?.tool_call),
+          reasoning: Boolean(m?.reasoning),
+          contextLimit: m?.limit?.context,
+        }))
+        .slice(0, 60);
+      if (models.length === 0) continue;
+      providers.push({
+        id: p.id || key,
+        name: p.name || key,
+        protocol,
+        baseUrl: p.api || (key === 'openai' ? 'https://api.openai.com/v1' : ''),
+        envKey: Array.isArray(p.env) && p.env[0] ? p.env[0] : `${key.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_API_KEY`,
+        models,
+      });
+    }
+
+    const guaranteedIds = new Set(['teleai', 'ollama']);
+    for (const gp of FALLBACK_CATALOG.filter((p) => guaranteedIds.has(p.id))) {
+      if (!providers.some((p) => p.id.toLowerCase() === gp.id)) {
+        providers.push(gp);
+      }
+    }
+
+    const priority = ['deepseek', 'teleai', 'alibaba', 'ollama', 'google', 'anthropic', 'openai', 'openrouter', 'moonshotai', 'zhipuai', 'siliconflow', 'groq', 'xai'];
+    providers.sort((a, b) => {
+      const ia = priority.indexOf(a.id);
+      const ib = priority.indexOf(b.id);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.name.localeCompare(b.name);
+    });
+
+    if (providers.length > 0) {
+      cachedCatalog = { fetchedAt: Date.now(), source: 'models.dev', providers };
+      return cachedCatalog;
+    }
+  } catch {
+    // Fallback to built-in catalog when offline or blocked
+  }
+
+  cachedCatalog = { fetchedAt: Date.now(), source: 'fallback', providers: FALLBACK_CATALOG };
+  return cachedCatalog;
+}
+
+function buildLanguageModel(cfg: ModelConfigInput) {
+  const protocol = cfg.protocol ?? inferProtocol(cfg.provider);
+  const envKeyName = cfg.envKey?.trim();
+  const envValue = envKeyName ? process.env[envKeyName] : undefined;
+
+  if (protocol === 'gemini') {
+    const apiKey = cfg.apiKey?.trim() || envValue || process.env.GEMINI_API_KEY || process.env.GOOGLE_GENERATIVE_AI_API_KEY || '';
+    if (!apiKey) throw new Error(`Missing Gemini API Key (${envKeyName || 'GEMINI_API_KEY'}).`);
+    const google = createGoogleGenerativeAI({ apiKey, ...(cfg.baseUrl ? { baseURL: cfg.baseUrl } : {}) });
+    return google(cfg.model || 'gemini-2.5-flash');
+  }
+  if (protocol === 'anthropic') {
+    const apiKey = cfg.apiKey?.trim() || envValue || process.env.ANTHROPIC_API_KEY || '';
+    if (!apiKey) throw new Error(`Missing Anthropic API Key (${envKeyName || 'ANTHROPIC_API_KEY'}).`);
+    const anthropic = createAnthropic({ apiKey, ...(cfg.baseUrl ? { baseURL: cfg.baseUrl } : {}) });
+    return anthropic(cfg.model || 'claude-3-5-sonnet-latest');
+  }
+
+  const providerId = (cfg.provider || '').trim().toLowerCase();
+  const providerFallbackEnv =
+    providerId === 'deepseek'
+      ? process.env.DEEPSEEK_API_KEY
+      : providerId === 'alibaba'
+        ? process.env.DASHSCOPE_API_KEY
+        : providerId === 'openai'
+          ? process.env.OPENAI_API_KEY
+          : providerId === 'teleai'
+            ? process.env.TELEAI_API_KEY
+            : !providerId
+              ? process.env.DEEPSEEK_API_KEY || process.env.DASHSCOPE_API_KEY || process.env.OPENAI_API_KEY
+              : undefined;
+  const providerBaseUrl = cfg.baseUrl?.trim() || (providerId === 'ollama' ? 'http://127.0.0.1:11434/v1' : FALLBACK_CATALOG.find((p) => p.id === providerId)?.baseUrl || 'https://api.deepseek.com/v1');
+  const endpoint = new URL(providerBaseUrl);
+  const isLocalOllama = providerId === 'ollama' && ['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname);
+  const apiKey = cfg.apiKey?.trim() || envValue || providerFallbackEnv || (isLocalOllama ? 'ollama' : '');
+  if (!apiKey) {
+    throw new Error(
+      `未配置 ${cfg.provider || '当前模型'} 的 API Key（${envKeyName || '请在模型设置中填写'}），可先点「预览 PDF」直接查看手册，或在「模型设置」中填写 Key。`,
+    );
+  }
+  const compat = createOpenAICompatible({
+    name: cfg.provider || 'openai-compatible',
+    baseURL: providerBaseUrl,
+    apiKey,
+    ...(endpoint.hostname === 'api.deepseek.com' && (cfg.model || 'deepseek-flash') === 'deepseek-flash' ? {
+      fetch: (input: RequestInfo | URL, init?: RequestInit) => {
+        if (typeof init?.body !== 'string') return fetch(input, init);
+        const body = JSON.parse(init.body);
+        return fetch(input, { ...init, body: JSON.stringify({ ...body, thinking: { type: 'disabled' } }) });
+      },
+    } : {}),
+  });
+  return compat(cfg.model || 'deepseek-flash');
+}
+
+async function readJsonBody<T = Record<string, unknown>>(req: IncomingMessage): Promise<T> {
+  return readBoundedJson<T>(req);
+}
+
+function sendJson(res: ServerResponse, status: number, payload: unknown) {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(body);
+}
+
+function listProjectExamples() {
+  const items: Array<{ label: string; path: string; group: string }> = [];
+  for (const group of ['examples', 'showcase']) {
+    const dir = join(REPO_ROOT, group);
+    if (!existsSync(dir)) continue;
+    for (const entry of readdirSync(dir)) {
+      const full = join(dir, entry);
+      if (statSync(full).isDirectory()) {
+        items.push({ label: `${group}/${entry}`, path: full, group });
+      }
+    }
+  }
+  return items;
+}
+
+function findProjectImages(projectPath: string): string[] {
+  const candidates = [projectPath, join(projectPath, 'images')];
+  const images: string[] = [];
+  for (const dir of candidates) {
+    if (!existsSync(dir) || !statSync(dir).isDirectory()) continue;
+    for (const file of readdirSync(dir)) {
+      if (/\.(png|jpg|jpeg|webp)$/i.test(file)) {
+        const path = resolve(dir, file);
+        if (existingPathWithin(path, projectPath) && lstatSync(path).isFile()) images.push(path);
+      }
+    }
+  }
+  return images.slice(0, 8);
+}
+
+function computeDatasheetCoverage(scan: ScanRecord) {
+  const projectRootDir = statSync(scan.projectPath).isDirectory()
+    ? scan.projectPath
+    : dirname(scan.projectPath);
+  const loaded = loadProjectDatasheetProfilesWithTrust({ projectRootDir, store });
+  const userProfiles = getUserDatasheetProfiles();
+  const baseIds = new Set(loaded.profiles.map((p) => p.profileId));
+  const extraUserProfiles = userProfiles.filter((p) => !baseIds.has(p.profileId));
+  const userIds = new Set(extraUserProfiles.map((p) => p.profileId));
+  const profiles = [...loaded.profiles, ...BUILTIN_DATASHEET_PROFILES, ...extraUserProfiles];
+
+  const exemptSet = getExemptPartSet();
+  const items = scan.snapshot.components.map((comp, index) => {
+    const matched = matchDatasheetProfile(comp, profiles);
+    const evaluated = matched
+      ? loaded.evaluatedProfiles.find((e) => e.profile.profileId === matched.profileId)
+      : undefined;
+    const isUserLib = matched ? userIds.has(matched.profileId) && !evaluated : false;
+    const trustLevel = matched
+      ? evaluated
+        ? evaluated.trustLevel
+        : isUserLib
+          ? 'USER_LIBRARY'
+          : 'BUILTIN_VERIFIED'
+      : undefined;
+    const policy = classifyComponentDatasheetCoverage({
+      comp,
+      matchedProfile: matched,
+      matchedProfileTrustLevel: trustLevel === 'USER_LIBRARY' ? 'PROJECT_APPROVED' : trustLevel,
+      exemptPartNumbers: exemptSet,
+      index,
+    });
+    return {
+      designator: comp.designator,
+      partNumber: comp.partNumber,
+      lcscId: comp.lcscId || '',
+      datasheetUrl: comp.datasheetUrl || '',
+      value: comp.value || '',
+      footprint: comp.footprint || '',
+      pinCount: comp.pins.length,
+      pinNames: comp.pins.map((p) => `${p.name || p.number}(#${p.number})`).slice(0, 24),
+      requirement: policy.requirement,
+      status: policy.matched && !policy.blocking ? 'COVERED' : policy.reasonCode,
+      matchedProfileId: matched?.profileId ?? null,
+      trustLevel: trustLevel ?? null,
+      reason: policy.basis,
+    };
+  });
+
+  const gaps = items.filter(
+    (item) =>
+      (item.requirement === 'REQUIRED' || item.requirement === 'UNKNOWN') &&
+      item.status !== 'COVERED',
+  );
+  const covered = items.filter((item) => item.matchedProfileId !== null);
+
+  return {
+    totalComponents: items.length,
+    coveredCount: covered.length,
+    gapCount: gaps.length,
+    gaps,
+    covered,
+  };
+}
+
+function summarizeScanForPrompt(scan: ScanRecord | undefined): string {
+  if (!scan) return '当前尚未执行扫描。';
+  const findings = scan.findings.slice(0, 25).map((f) => ({
+    ruleId: f.ruleId,
+    severity: f.severity,
+    title: f.title,
+    designators: f.designators,
+    nets: f.nets,
+    evidence: f.evidence,
+    suggestion: f.suggestion,
+    datasheetUrl: f.datasheetUrl,
+  }));
+  return JSON.stringify(
+    {
+      scanId: scan.scanId,
+      projectId: scan.projectId,
+      projectPath: scan.projectPath,
+      stats: {
+        componentCount: scan.snapshot.components.length,
+        netCount: scan.snapshot.nets.length,
+      },
+      findingsCount: scan.findings.length,
+      findings,
+    },
+    null,
+    2,
+  );
+}
+
+const BOARD_PRESETS = [
+  { id: 'mcu-mainboard', name: 'MCU 主控板', desc: '通用单片机主板，默认 1.5x 电容降额与标准 I2C 上拉检查' },
+  { id: 'sensor-breakout', name: '传感器子板', desc: '允许 I2C 上拉由宿主底板提供，减少传感器模块误报' },
+  { id: 'power-industrial', name: '工业电源板', desc: '启用 2.0x 严格电容耐压降额与高压隔离审查' },
+  { id: 'compact-fc', name: '高密度飞控板', desc: '适配紧凑布局与多路供电轨的飞控/机器人板' },
+  { id: 'hand-solder-proto', name: '手工焊接原型板', desc: '放宽部分自动化贴片 DFM 提示，聚焦电气安全' },
+];
+
+const server = createServer(async (req, res) => {
+  try {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    const url = new URL(req.url ?? '/', `http://127.0.0.1:${PORT}`);
+
+    // Static read-only EasyEDA Pro offline viewer HTML: embedded via <iframe> from Tauri
+    // (tauri.localhost -> 127.0.0.1 triggers Sec-Fetch-Site: cross-site with no Origin header).
+    if (req.method === 'GET' && url.pathname === '/viewer/easyeda-viewer.html') {
+      const host = String(req.headers.host ?? '').toLowerCase();
+      if (host !== `127.0.0.1:${PORT}` && host !== `localhost:${PORT}`) {
+        return sendJson(res, 403, { error: 'Untrusted Host' });
+      }
+      const serverDir = dirname(fileURLToPath(import.meta.url));
+      const candidates = [
+        resolve(serverDir, '..', 'viewer', 'easyeda-viewer.html'),
+        resolve(REPO_ROOT, 'ui', 'viewer', 'easyeda-viewer.html'),
+      ];
+      const viewerFile = candidates.find((p) => existsSync(p));
+      if (!viewerFile) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        return res.end('easyeda-viewer.html not found');
+      }
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'public, max-age=3600',
+      });
+      return res.end(readFileSync(viewerFile));
+    }
+
+    const rejection = checkLocalRequest(req.headers, PORT, req.method);
+    if (rejection) return sendJson(res, 403, { error: rejection });
+    const origin = req.headers.origin;
+    if (origin) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+    }
+    if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
+
+    if (req.method === 'GET' && url.pathname === '/api/health') {
+      const lcedaInfo = detectLcedaBinaryInfo();
+      return sendJson(res, 200, {
+        ok: true,
+        version: '1.0.0',
+        repoRoot: REPO_ROOT,
+        nodeVersion: process.version,
+        lcedaCliDetected: lcedaInfo.detected,
+        lcedaBinaryPath: lcedaInfo.binaryPath,
+        lcedaBinarySource: lcedaInfo.source,
+        builtinChipCount: BUILTIN_DATASHEET_PROFILES.length,
+        userChipCount: listUserDatasheetEntries().length,
+      });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/settings/lceda-path') {
+      const body = await readJsonBody<{ path?: string }>(req);
+      let candidate = (body.path ?? '').trim();
+      if (!candidate) {
+        setSavedLcedaBinary(null);
+        const info = detectLcedaBinaryInfo();
+        return sendJson(res, 200, { ok: true, ...info });
+      }
+      candidate = resolve(candidate);
+      if (existsSync(candidate) && statSync(candidate).isDirectory()) {
+        const winCandidates = [
+          join(candidate, 'lceda-pro.exe'),
+          join(candidate, 'easyeda-pro.exe'),
+          join(candidate, 'lceda-pro'),
+          join(candidate, 'easyeda-pro'),
+        ];
+        const found = winCandidates.find((p) => existsSync(p) && statSync(p).isFile());
+        if (found) candidate = found;
+      }
+      if (!existsSync(candidate) || !statSync(candidate).isFile()) {
+        return sendJson(res, 400, {
+          error: `未找到可执行文件：${candidate}。请选择嘉立创 EDA 专业版安装目录下的 lceda-pro.exe（或 easyeda-pro.exe）。`,
+        });
+      }
+      setSavedLcedaBinary(candidate);
+      const info = detectLcedaBinaryInfo();
+      return sendJson(res, 200, { ok: true, ...info });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/open-path') {
+      const body = await readJsonBody<{ path?: string }>(req);
+      const target = (body.path ?? '').trim();
+      if (!target || !existsSync(resolve(target))) {
+        return sendJson(res, 404, { error: '目标路径不存在' });
+      }
+      if (!isAllowedSystemPath(target)) {
+        return sendJson(res, 403, { error: '路径不在允许打开的工程或导出范围内' });
+      }
+      openInFileManager(target);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/open-external') {
+      const body = await readJsonBody<{ url?: string }>(req);
+      const rawUrl = (body.url ?? '').trim();
+      const command = githubOpenCommand(rawUrl);
+      if (!command) return sendJson(res, 403, { error: '仅允许打开受信任的 https://github.com 外部链接' });
+      execFile(command.executable, command.args, { windowsHide: true }, () => {});
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/download-export') {
+      const target = url.searchParams.get('path') ?? '';
+      const resolved = resolve(target);
+      const registeredExport = allowedExportFiles.has(resolved) || store.listRuns().some((run) => run.exportedEpro2Path && resolve(run.exportedEpro2Path) === resolved);
+      if (!target || !registeredExport || extname(resolved).toLowerCase() !== '.epro2' || !existsSync(resolved) || !statSync(resolved).isFile()) {
+        res.writeHead(404);
+        return res.end('Not found');
+      }
+      const fileName = basename(resolved);
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+          });
+      return res.end(readFileSync(resolved));
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/examples') {
+      const fabProfiles = Object.values(BUILTIN_FAB_PROFILES).map((p) => ({
+        id: p.profileId,
+        name: p.profileName,
+        version: p.version,
+      }));
+      return sendJson(res, 200, { examples: listProjectExamples(), presets: BOARD_PRESETS, fabProfiles });
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/models-catalog') {
+      const force = url.searchParams.get('refresh') === '1';
+      const catalog = await fetchModelsDevCatalog(force);
+      return sendJson(res, 200, catalog);
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/policy') {
+      const presetParam = url.searchParams.get('preset') ?? 'mcu-mainboard';
+      const preset: BoardPresetName = isBoardPresetName(presetParam)
+        ? presetParam
+        : 'mcu-mainboard';
+      return sendJson(res, 200, {
+        preset,
+        policy: clonePresetPolicy(preset),
+        presets: BOARD_PRESETS,
+      });
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/runs') {
+      const runs = store.listRuns().slice(0, 30);
+      return sendJson(res, 200, { runs });
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/datasheet/library') {
+      return sendJson(res, 200, {
+        builtinCount: BUILTIN_DATASHEET_PROFILES.length,
+        userDir: getUserDatasheetDir(),
+        entries: listUserDatasheetEntries(),
+      });
+    }
+
+    if (req.method === 'DELETE' && url.pathname.startsWith('/api/datasheet/library/')) {
+      const profileId = decodeURIComponent(url.pathname.slice('/api/datasheet/library/'.length));
+      const deleted = deleteUserDatasheetProfile(profileId);
+      return sendJson(res, deleted ? 200 : 404, { ok: deleted, deleted });
+    }
+
+    if (req.method === 'GET' && url.pathname.startsWith('/api/datasheet/pdf/')) {
+      const sha256 = decodeURIComponent(url.pathname.slice('/api/datasheet/pdf/'.length)).trim().toLowerCase();
+      if (!/^[a-f0-9]{64}$/.test(sha256)) {
+        return sendJson(res, 400, { error: '无效的 PDF SHA256 标识。' });
+      }
+      const cached = recentPdfBuffers.get(sha256);
+      let buf: Buffer | undefined = cached?.buf;
+      let fileName = cached?.fileName || `${sha256.slice(0, 12)}.pdf`;
+      if (!buf) {
+        const diskPath = getUserPdfPath(sha256);
+        if (diskPath) {
+          buf = readFileSync(diskPath);
+        }
+      }
+      if (!buf) {
+        res.writeHead(404);
+        return res.end('PDF not found');
+      }
+      res.writeHead(200, {
+        'Content-Type': 'application/pdf',
+        'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+        'Cache-Control': 'private, max-age=3600',
+          });
+      return res.end(buf);
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/datasheet/preview-pdf') {
+      const body = await readJsonBody<{
+        pdfUrl?: string;
+        pdfBase64?: string;
+        pdfFileName?: string;
+      }>(req);
+
+      let pdfBuffer: Buffer;
+      let pdfFileName = body.pdfFileName?.trim() || 'datasheet.pdf';
+
+      if (body.pdfBase64 && body.pdfBase64.trim()) {
+        const cleanB64 = body.pdfBase64.replace(/^data:application\/pdf;base64,/i, '');
+        pdfBuffer = Buffer.from(cleanB64, 'base64');
+      } else if (body.pdfUrl && body.pdfUrl.trim()) {
+        pdfBuffer = await downloadPdfBuffer(body.pdfUrl.trim());
+        try {
+          const urlName = new URL(body.pdfUrl.trim()).pathname.split('/').pop();
+          if (urlName && urlName.toLowerCase().endsWith('.pdf')) pdfFileName = urlName;
+        } catch {
+          // keep fallback
+        }
+      } else {
+        return sendJson(res, 400, { error: '请提供 PDF 链接或本地 PDF 文件。' });
+      }
+
+      if (pdfBuffer.length < 16 || pdfBuffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
+        return sendJson(res, 400, { error: '目标文件不是有效的 PDF（缺少 %PDF- 文件头）。' });
+      }
+      const sha256 = createHash('sha256').update(pdfBuffer).digest('hex');
+      cachePdfBuffer(sha256, pdfBuffer, pdfFileName);
+      return sendJson(res, 200, {
+        sha256,
+        fileName: pdfFileName,
+        sizeBytes: pdfBuffer.length,
+        previewUrl: `/api/datasheet/pdf/${sha256}`,
+      });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/datasheet/lookup') {
+      const body = await readJsonBody<{ lcscId?: string; partNumber?: string; existingUrl?: string }>(req);
+      const result = await lookupComponentDatasheet({
+        lcscId: body.lcscId,
+        partNumber: body.partNumber,
+        existingUrl: body.existingUrl,
+      });
+      return sendJson(res, 200, result);
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/datasheet/auto-resolve-cli') {
+      const body = await readJsonBody<{ projectPath?: string }>(req);
+      const scanKey = body.projectPath?.trim() ? getProjectCacheKey(body.projectPath) : '';
+      const scan = scanKey ? latestScansByProject.get(scanKey) : undefined;
+      if (!scan) {
+        return sendJson(res, 400, { error: '请先扫描工程后再执行 CLI 缺口补全。' });
+      }
+      const coverage = computeDatasheetCoverage(scan);
+      const result = await autoResolveGapsViaLcedaCli({
+        snapshot: scan.snapshot,
+        gaps: coverage.gaps.map((g) => ({
+          designator: g.designator,
+          partNumber: g.partNumber,
+          lcscId: g.lcscId,
+        })),
+      });
+      return sendJson(res, 200, result);
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/datasheet/compile') {
+      const body = await readJsonBody<{
+        projectPath?: string;
+        designator?: string;
+        partNumber?: string;
+        lcscId?: string;
+        pdfUrl?: string;
+        pdfBase64?: string;
+        pdfFileName?: string;
+        mode?: 'ai' | 'deterministic';
+        modelConfig?: ModelConfigInput;
+      }>(req);
+
+      const partNumber = body.partNumber?.trim() || 'CUSTOM-IC';
+      let pdfBuffer: Buffer;
+      let pdfFileName = body.pdfFileName?.trim() || `${partNumber}.pdf`;
+
+      if (body.pdfBase64 && body.pdfBase64.trim()) {
+        const cleanB64 = body.pdfBase64.replace(/^data:application\/pdf;base64,/i, '');
+        pdfBuffer = Buffer.from(cleanB64, 'base64');
+      } else if (body.pdfUrl && body.pdfUrl.trim()) {
+        pdfBuffer = await downloadPdfBuffer(body.pdfUrl.trim());
+        try {
+          const urlName = new URL(body.pdfUrl.trim()).pathname.split('/').pop();
+          if (urlName && urlName.toLowerCase().endsWith('.pdf')) pdfFileName = urlName;
+        } catch {
+          // keep fallback name
+        }
+      } else {
+        return sendJson(res, 400, { error: '请提供 PDF 下载链接或上传本地原厂 PDF 文件。' });
+      }
+
+      const scanKey = body.projectPath?.trim() ? getProjectCacheKey(body.projectPath.trim()) : '';
+      const scan = scanKey ? latestScansByProject.get(scanKey) : undefined;
+      const targetComponent = scan?.snapshot.components.find((c) => {
+        if (body.designator && c.designator.toUpperCase() === body.designator.trim().toUpperCase()) {
+          return true;
+        }
+        return c.partNumber.toUpperCase() === partNumber.toUpperCase();
+      });
+
+      if (body.mode === 'deterministic') {
+        const compiled = await compileDatasheetDeterministic({
+          pdfBuffer,
+          pdfFileName,
+          designator: body.designator,
+          partNumber,
+          lcscId: body.lcscId || targetComponent?.lcscId,
+          snapshot: scan?.snapshot,
+          targetComponent,
+        });
+        cachePdfBuffer(compiled.pdfMeta.sha256, pdfBuffer, pdfFileName);
+        return sendJson(res, 200, compiled);
+      }
+
+      const cfg: ModelConfigInput = body.modelConfig ?? { provider: 'deepseek', model: 'deepseek-flash' };
+      const protocol = cfg.protocol ?? inferProtocol(cfg.provider);
+      const model = buildLanguageModel(cfg);
+
+      const compiled = await compileDatasheetWithAi({
+        model,
+        protocol,
+        pdfBuffer,
+        pdfFileName,
+        designator: body.designator,
+        partNumber,
+        lcscId: body.lcscId || targetComponent?.lcscId,
+        snapshot: scan?.snapshot,
+        targetComponent,
+      });
+
+      cachePdfBuffer(compiled.pdfMeta.sha256, pdfBuffer, pdfFileName);
+      return sendJson(res, 200, compiled);
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/datasheet/validate') {
+      const body = await readJsonBody<{ projectPath?: string; rawProfile?: unknown }>(req);
+      const scanKey = body.projectPath?.trim() ? getProjectCacheKey(body.projectPath.trim()) : '';
+      const scan = scanKey ? latestScansByProject.get(scanKey) : undefined;
+      const validation = validateDatasheetDraft({
+        rawProfile: body.rawProfile,
+        snapshot: scan?.snapshot,
+        strictQuotes: false,
+      });
+      return sendJson(res, 200, { validation });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/datasheet/save') {
+      const body = await readJsonBody<{
+        projectPath?: string;
+        rawProfile?: Record<string, unknown>;
+        pdfSha256?: string;
+        pdfBase64?: string;
+        documentName?: string;
+        sourceType?: 'lcsc' | 'url' | 'local-pdf' | 'manual';
+        lcscId?: string;
+        saveToGlobal?: boolean;
+        exportToProject?: boolean;
+      }>(req);
+
+      if (!body.rawProfile || typeof body.rawProfile !== 'object') {
+        return sendJson(res, 400, { error: '缺少有效的 rawProfile 对象。' });
+      }
+
+      const resolvedProject = body.projectPath?.trim() ? normalizeProjectInput(body.projectPath.trim()) : '';
+      const scanKey = resolvedProject ? canonicalPathKey(resolvedProject) : '';
+      const scan = scanKey ? latestScansByProject.get(scanKey) : undefined;
+
+      let pdfBuffer: Buffer | undefined;
+      let docName = body.documentName;
+      if (body.pdfBase64 && body.pdfBase64.trim()) {
+        pdfBuffer = Buffer.from(body.pdfBase64.replace(/^data:application\/pdf;base64,/i, ''), 'base64');
+      } else if (body.pdfSha256) {
+        const cached = recentPdfBuffers.get(body.pdfSha256);
+        if (cached) {
+          pdfBuffer = cached.buf;
+          if (!docName) docName = cached.fileName;
+        }
+      }
+
+      const exportProjectDir =
+        body.exportToProject && resolvedProject && existsSync(resolvedProject) && statSync(resolvedProject).isDirectory()
+          ? resolvedProject
+          : undefined;
+
+      const saved = saveUserDatasheetProfile({
+        rawProfile: body.rawProfile,
+        snapshot: scan?.snapshot,
+        pdfBuffer,
+        documentName: docName,
+        sourceType: body.sourceType ?? 'manual',
+        lcscId: body.lcscId,
+        saveToGlobal: body.saveToGlobal !== false,
+        exportProjectDir,
+      });
+      return sendJson(res, 200, { ok: true, ...saved });
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/image') {
+      const target = url.searchParams.get('path') ?? '';
+      const resolved = resolve(target);
+      const ext = extname(resolved).toLowerCase();
+      const allowedExt = ext === '.png' || ext === '.jpg' || ext === '.jpeg' || ext === '.webp';
+      const registered = target && allowedExt ? registeredFilePath(resolved, registeredImages) : null;
+      if (!registered) {
+        res.writeHead(404);
+        return res.end('Not found');
+      }
+      const mime =
+        ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+      res.writeHead(200, { 'Content-Type': mime });
+      return res.end(readFileSync(registered));
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/project-bundle') {
+      const target = normalizeProjectInput(url.searchParams.get('path') ?? '');
+      if (!target || !existsSync(target)) {
+        return sendJson(res, 404, { error: 'Project path not found' });
+      }
+      const allowedRoots = [...scannedProjectRoots, resolve(REPO_ROOT, 'examples')];
+      const isAllowed = allowedRoots.some((root) => existingPathWithin(target, root));
+      if (!isAllowed) {
+        return sendJson(res, 403, { error: 'Project path not authorized for viewer' });
+      }
+      const safePath = resolve(target);
+      const VIEWER_ALLOWED_EXT = new Set([
+        '.eprj3', '.esch2', '.epcb2', '.epan2', '.ecfg', '.esym2', '.epro2', '.epro', '.zip', '.elibz2',
+      ]);
+      const MAX_BUNDLE_BYTES = 48 * 1024 * 1024;
+      const files: Array<{ name: string; dataBase64: string }> = [];
+      let totalBytes = 0;
+
+      const st = statSync(safePath);
+      const isDirOrEprj3 = st.isDirectory() || extname(safePath).toLowerCase() === '.eprj3';
+      if (!isDirOrEprj3) {
+        const ext = extname(safePath).toLowerCase();
+        if (!VIEWER_ALLOWED_EXT.has(ext)) {
+          return sendJson(res, 400, { error: `Unsupported viewer file extension: ${ext}` });
+        }
+        if (st.size > MAX_BUNDLE_BYTES) {
+          return sendJson(res, 413, { error: 'Project archive exceeds 48MB viewer limit' });
+        }
+        files.push({
+          name: basename(safePath),
+          dataBase64: readFileSync(safePath).toString('base64'),
+        });
+      } else {
+        const rootDir = st.isDirectory() ? safePath : dirname(safePath);
+        const walk = (dir: string, prefix: string, depth: number) => {
+          if (depth > 6) return;
+          for (const ent of readdirSync(dir, { withFileTypes: true })) {
+            const lower = ent.name.toLowerCase();
+            if (ent.isDirectory()) {
+              if (['.ohmwatch-tmp', '.git', 'node_modules', 'backup', 'bak', '__macosx'].includes(lower)) continue;
+              walk(join(dir, ent.name), prefix ? `${prefix}/${ent.name}` : ent.name, depth + 1);
+            } else if (VIEWER_ALLOWED_EXT.has(extname(lower))) {
+              const full = join(dir, ent.name);
+              const fstat = statSync(full);
+              if (totalBytes + fstat.size > MAX_BUNDLE_BYTES) continue;
+              totalBytes += fstat.size;
+              files.push({
+                name: prefix ? `${prefix}/${ent.name}` : ent.name,
+                dataBase64: readFileSync(full).toString('base64'),
+              });
+            }
+          }
+        };
+        walk(rootDir, '', 0);
+      }
+      return sendJson(res, 200, {
+        projectId: basename(safePath),
+        files,
+      });
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/learned') {
+      return sendJson(res, 200, loadLearnedKnowledge());
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/learned/exempt-part') {
+      const body = await readJsonBody<{
+        partNumber?: string;
+        category?: ExemptPartCategory;
+        note?: string;
+      }>(req);
+      if (!body.partNumber?.trim()) {
+        return sendJson(res, 400, { error: 'partNumber 不能为空。' });
+      }
+      const next = addExemptPart({
+        partNumber: body.partNumber.trim(),
+        category: body.category ?? 'connector',
+        note: body.note,
+      });
+      return sendJson(res, 200, next);
+    }
+
+    if (req.method === 'DELETE' && url.pathname.startsWith('/api/learned/exempt-part/')) {
+      const pn = decodeURIComponent(url.pathname.slice('/api/learned/exempt-part/'.length));
+      const next = removeExemptPart(pn);
+      return sendJson(res, 200, next);
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/learned/preferences') {
+      const body = await readJsonBody<{
+        hideSmtExtendedByDefault?: boolean;
+        hideLowCoverageNotices?: boolean;
+      }>(req);
+      const next = updateGlobalPreferences({
+        ...(typeof body.hideSmtExtendedByDefault === 'boolean'
+          ? { hideSmtExtendedByDefault: body.hideSmtExtendedByDefault }
+          : {}),
+        ...(typeof body.hideLowCoverageNotices === 'boolean'
+          ? { hideLowCoverageNotices: body.hideLowCoverageNotices }
+          : {}),
+      });
+      return sendJson(res, 200, next);
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/learned/feedback') {
+      const body = await readJsonBody<{
+        kind?: UserFeedbackKind;
+        boardHint?: string;
+        ruleId?: string;
+        partNumbers?: string[];
+        footprints?: string[];
+        pinNames?: string[];
+        toolClaimed?: string;
+        expectedResult?: string;
+        actualIssue?: string;
+        resolutionOrEvidence?: string;
+      }>(req);
+      if (!body.actualIssue?.trim()) {
+        return sendJson(res, 400, { error: '请填写板子真实情况或改进建议。' });
+      }
+      const resEntry = addFeedbackEntry({
+        kind: body.kind ?? 'incorrect_evidence',
+        boardHint: body.boardHint,
+        ruleId: body.ruleId,
+        partNumbers: body.partNumbers,
+        footprints: body.footprints,
+        pinNames: body.pinNames,
+        toolClaimed: body.toolClaimed,
+        expectedResult: body.expectedResult,
+        actualIssue: body.actualIssue,
+        resolutionOrEvidence: body.resolutionOrEvidence,
+      });
+      return sendJson(res, 200, resEntry);
+    }
+
+    if (req.method === 'DELETE' && url.pathname.startsWith('/api/learned/feedback/')) {
+      const fbId = decodeURIComponent(url.pathname.slice('/api/learned/feedback/'.length));
+      const next = removeFeedbackEntry(fbId);
+      return sendJson(res, 200, next);
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/learned/contribution-bundle') {
+      const body = await readJsonBody<{
+        profileIds?: string[];
+        exemptPartNumbers?: string[];
+        feedbackIds?: string[];
+      }>(req);
+      const learned = loadLearnedKnowledge();
+      const userEntries = listUserDatasheetEntries();
+      const selectedProfiles = Array.isArray(body.profileIds)
+        ? userEntries.filter((e) => body.profileIds!.includes(e.profile.profileId))
+        : userEntries;
+      const selectedExempts = Array.isArray(body.exemptPartNumbers)
+        ? learned.exemptParts.filter((e) => body.exemptPartNumbers!.includes(e.partNumber))
+        : learned.exemptParts;
+      const selectedFeedbacks = Array.isArray(body.feedbackIds)
+        ? (learned.feedbackEntries ?? []).filter((f) => body.feedbackIds!.includes(f.id))
+        : (learned.feedbackEntries ?? []);
+
+      const bundle = buildContributionBundle({
+        profiles: selectedProfiles.map((e) => ({
+          profile: e.profile as unknown as Record<string, unknown>,
+          lcscId: e.lcscId,
+          sourceType: e.sourceType,
+          documentName: e.documentName,
+          addedAt: e.savedAt,
+        })),
+        exemptParts: selectedExempts,
+        feedbacks: selectedFeedbacks,
+      });
+      const markdown = renderContributionMarkdown(bundle);
+      const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      return sendJson(res, 200, {
+        bundle,
+        markdown,
+        filename: `ohmwatch-contribution-${dateStr}.json`,
+      });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/corpus/audit') {
+      const body = await readJsonBody<{ dirPath?: string; limit?: number }>(req);
+      const dir = body.dirPath?.trim() ? resolve(body.dirPath.trim()) : '';
+      if (!dir || !existsSync(dir)) {
+        return sendJson(res, 400, { error: `目录不存在: ${body.dirPath}` });
+      }
+      const report = await runCorpusCalibration({
+        dirPath: dir,
+        limit: body.limit && body.limit > 0 ? Math.min(body.limit, 50) : 20,
+      });
+      return sendJson(res, 200, report);
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/policy/save') {
+      const body = await readJsonBody<{ projectPath?: string; policy?: unknown }>(req);
+      const checked = validateBoardPolicy(body.policy);
+      if (!checked.ok || !checked.policy) {
+        return sendJson(res, 400, { error: `策略校验失败：${checked.errors.join('；')}` });
+      }
+      const targetPath = body.projectPath?.trim() ? normalizeProjectInput(body.projectPath) : '';
+      if (!targetPath || !existsSync(targetPath)) {
+        return sendJson(res, 400, { error: '请先选择有效的工程路径。' });
+      }
+      if (statSync(targetPath).isDirectory()) {
+        const outFile = join(targetPath, 'ohmwatch.policy.json');
+        const { writeFileSync } = await import('node:fs');
+        writeFileSync(outFile, JSON.stringify(checked.policy, null, 2), 'utf-8');
+        return sendJson(res, 200, { ok: true, policyPath: outFile, policy: checked.policy });
+      }
+      const saved = saveProjectPersistedPolicy(targetPath, checked.policy);
+      return sendJson(res, 200, { ok: true, policyPath: saved.policyPath, policy: saved.policy });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/locate') {
+      const body = await readJsonBody<{ projectPath?: string; designator?: string; net?: string }>(req);
+      const designator = body.designator?.trim();
+      const net = body.net?.trim();
+      if (!designator && !net) {
+        throw new HttpInputError(400, '请提供需要定位的器件位号（designator）或网络名（net）。');
+      }
+      const targetNorm = body.projectPath?.trim() ? toPosixPath(resolve(body.projectPath.trim())).toLowerCase() : '';
+      let sessions: Awaited<ReturnType<typeof listSessions>> = [];
+      try {
+        sessions = await listSessions(true);
+      } catch {
+        return sendJson(res, 200, { located: false, reason: 'lceda_unavailable' });
+      }
+      const matched = sessions.find((s) => {
+        if (!s.path || !targetNorm) return false;
+        const sNorm = toPosixPath(resolve(s.path)).toLowerCase();
+        return sNorm === targetNorm || sNorm.startsWith(targetNorm + '/') || targetNorm.startsWith(sNorm + '/');
+      });
+      if (!matched) {
+        return sendJson(res, 200, { located: false, reason: 'no_matching_session' });
+      }
+      if (designator) {
+        const script = `
+          const targetDes = ${JSON.stringify(designator)};
+          let boards = [];
+          for (let attempt = 0; attempt < 15; attempt++) {
+            boards = (await eda.dmt_Board.getAllBoardsInfo().catch(() => [])) || [];
+            if (boards.length > 0) break;
+            await new Promise((r) => setTimeout(r, 350));
+          }
+          const pages = [];
+          for (const b of boards) {
+            if (!b?.schematic?.uuid) continue;
+            const info = await eda.dmt_Schematic.getSchematicInfo(b.schematic.uuid).catch(() => null);
+            for (const pg of info?.page || []) {
+              if (pg?.uuid && !pages.some((p) => p.uuid === pg.uuid)) pages.push(pg);
+            }
+          }
+          const locateOnActivePage = async (pageName, tabId) => {
+            const comps = (await eda.sch_PrimitiveComponent.getAll().catch(() => [])) || [];
+            const hit = comps.find((c) => String(c.getState_Designator?.() || '').trim() === targetDes);
+            if (!hit) return null;
+            const pid = hit.getState_PrimitiveId?.();
+            if (!pid) return null;
+            try { eda.sch_SelectControl.clearSelected(); } catch {}
+            const selected = await eda.sch_SelectControl.doSelectPrimitives([pid]).catch(() => false);
+            if (selected && tabId) {
+              await eda.dmt_EditorControl.zoomToSelectedPrimitives(tabId).catch(() => false);
+            }
+            return { located: Boolean(selected), level: 'component', designator: targetDes, pageName };
+          };
+          if (pages.length > 0) {
+            for (const pg of pages) {
+              const tabId = await eda.dmt_EditorControl.openDocument(pg.uuid).catch(() => null);
+              if (tabId && eda.dmt_EditorControl.waitForDocumentReady) {
+                await eda.dmt_EditorControl.waitForDocumentReady(tabId).catch(() => false);
+              }
+              const res = await locateOnActivePage(pg.name || pg.uuid, tabId);
+              if (res) return res;
+            }
+          } else {
+            const res = await locateOnActivePage('active', undefined);
+            if (res) return res;
+          }
+          return { located: false, reason: 'component_not_found' };
+        `;
+        try {
+          const result = await invokeCode<{ located: boolean; level?: string; designator?: string; pageName?: string; reason?: string }>(
+            matched.sessionId,
+            script,
+            20_000,
+          );
+          return sendJson(res, 200, { ...result, sessionId: matched.sessionId });
+        } catch (err) {
+          return sendJson(res, 200, {
+            located: false,
+            reason: 'invoke_error',
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+      return sendJson(res, 200, { located: false, reason: 'net_copy_only' });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/scan') {
+      const body = await readJsonBody<{
+        projectPath?: string;
+        gerberPath?: string;
+        fabProfileId?: string;
+        policyMode?: 'auto' | 'custom';
+        presetName?: string;
+        customPolicy?: unknown;
+        stages?: Array<'SCH' | 'PCB' | 'GBR' | 'SYNC'>;
+        reuseSnapshot?: boolean;
+        forceFullRescan?: boolean;
+        engine?: 'offline' | 'lceda';
+      }>(req);
+      if (!body.projectPath?.trim()) return sendJson(res, 400, { error: '请选择工程路径或 Gerber 目录' });
+      const projectPath = normalizeProjectInput(body.projectPath);
+      if (!projectPath || !existsSync(projectPath)) {
+        return sendJson(res, 400, { error: `工程路径不存在: ${body.projectPath}` });
+      }
+      const gerberPath = body.gerberPath?.trim() ? resolve(stripWinLocalVerbatimPrefix(body.gerberPath.trim())) : undefined;
+      if (gerberPath && !existsSync(gerberPath)) {
+        return sendJson(res, 400, { error: `Gerber 路径不存在: ${body.gerberPath}` });
+      }
+      const fabProfileId = body.fabProfileId?.trim() || undefined;
+      const standaloneGerber = isStandaloneGerberTarget(projectPath);
+      const projectCacheKey = canonicalPathKey(projectPath);
+      const rootForImages = statSync(projectPath).isDirectory() ? projectPath : dirname(projectPath);
+
+      let resolvedCustomPolicy: BoardPolicy | undefined;
+      let presetName: BoardPresetName | undefined;
+
+      if (body.policyMode === 'custom' && body.customPolicy) {
+        const checked = validateBoardPolicy(body.customPolicy);
+        if (!checked.ok || !checked.policy) {
+          return sendJson(res, 400, { error: `自定义策略无效：${checked.errors.join('；')}` });
+        }
+        resolvedCustomPolicy = checked.policy;
+      } else if (body.policyMode !== 'auto' && body.presetName && isBoardPresetName(body.presetName)) {
+        presetName = body.presetName;
+      }
+
+      const abortController = new AbortController();
+      const onClientClose = () => {
+        if (!res.writableEnded) abortController.abort('CLIENT_CANCELLED');
+      };
+      req.on('close', onClientClose);
+
+      try {
+        const payload = await runSerializedProjectScan(projectCacheKey, async () => {
+          if (abortController.signal.aborted) {
+            throw new Error('SCAN_CANCELLED: client cancelled scan before execution.');
+          }
+          const cachedScan = latestScansByProject.get(projectCacheKey);
+          let canReuseSnapshot = false;
+
+          const effectiveBefore = loadEffectiveBoardPolicy({
+            projectPath,
+            presetName,
+          });
+          const persistedSingleFilePolicy =
+            !standaloneGerber && !resolvedCustomPolicy && !presetName && effectiveBefore.source !== 'auto-file' && !statSync(projectPath).isDirectory()
+              ? loadProjectPersistedPolicy(projectPath)
+              : null;
+          const effectivePolicyOverride = resolvedCustomPolicy ?? persistedSingleFilePolicy ?? undefined;
+
+          const learned = loadLearnedKnowledge();
+          const applyGlobalSmtPref = (p: BoardPolicy): BoardPolicy =>
+            learned.globalPreferences.hideSmtExtendedByDefault && p.rules.smtExtendedCheck !== false
+              ? { ...p, rules: { ...p.rules, smtExtendedCheck: false } }
+              : p;
+
+          const requestedEngine: 'offline' | 'lceda' = body.engine === 'lceda' ? 'lceda' : 'offline';
+          const currentHashForReuse =
+            !standaloneGerber && cachedScan && !body.forceFullRescan
+              ? (statSync(projectPath).isDirectory()
+                  ? computeDirectoryHash(projectPath)
+                  : computeFileHash(projectPath))
+              : null;
+          const canReuseSessionSnapshot = Boolean(
+            cachedScan &&
+              currentHashForReuse &&
+              cachedScan.sourceHash === currentHashForReuse &&
+              (requestedEngine === 'offline' || cachedScan.edaExecuted) &&
+              !cachedScan.snapshot.pcbDrcApiFailures?.length &&
+              cachedScan.snapshot.pcbDrcState !== 'error' &&
+              cachedScan.snapshot.pcbDrcState !== 'apiFailed',
+          );
+          if (canReuseSessionSnapshot) canReuseSnapshot = true;
+
+          let offlineSnapshotProvider: (() => Promise<ScanRecord['snapshot']>) | undefined;
+          if (!standaloneGerber && !canReuseSessionSnapshot && requestedEngine === 'offline') {
+            try {
+              const offlineSnap = collectOfflineSnapshotFromProject(projectPath);
+              if (
+                offlineSnap.components.length > 0 ||
+                offlineSnap.schDocumentState === 'available' ||
+                (offlineSnap.pcbTraceSegments?.length ?? 0) > 0 ||
+                (offlineSnap.pcbPads?.length ?? 0) > 0
+              ) {
+                offlineSnapshotProvider = async () => offlineSnap;
+              }
+            } catch {
+              // Fallback to local lceda-pro.exe if legacy binary archive cannot be parsed offline
+            }
+          }
+
+          let scan = await executeScan({
+            projectPath,
+            gerberPath,
+            fabProfileId,
+            policy: effectivePolicyOverride ? applyGlobalSmtPref(effectivePolicyOverride) : undefined,
+            presetName,
+            stages: body.stages,
+            signal: abortController.signal,
+            store,
+            enforceAllowedRoots: false,
+            extraTrustedProfiles: getUserDatasheetProfiles(),
+            ...(canReuseSessionSnapshot && cachedScan
+              ? { snapshotProvider: async () => cachedScan.snapshot }
+              : offlineSnapshotProvider
+                ? { snapshotProvider: offlineSnapshotProvider }
+                : cachedScan && !body.forceFullRescan && !gerberPath && !standaloneGerber
+                  ? { cachedScan }
+                  : {}),
+            forceRescan: Boolean(body.forceFullRescan || (!canReuseSessionSnapshot && !offlineSnapshotProvider && (gerberPath || standaloneGerber))),
+            onSnapshotReuse: (reused) => {
+              if (reused) canReuseSnapshot = true;
+            },
+          });
+
+          const boardProfile = profileBoardFromSnapshot(scan.snapshot);
+          const appliedPolicySource: 'custom' | 'project-file' | 'auto-profiled' | 'preset' =
+            resolvedCustomPolicy
+              ? 'custom'
+              : persistedSingleFilePolicy
+                ? 'project-file'
+                : effectiveBefore.source === 'auto-file'
+                  ? 'project-file'
+                  : presetName
+                    ? 'preset'
+                    : 'auto-profiled';
+
+          if (
+            !standaloneGerber &&
+            appliedPolicySource === 'auto-profiled' &&
+            (boardProfile.recommendedPreset !== 'mcu-mainboard' || learned.globalPreferences.hideSmtExtendedByDefault)
+          ) {
+            const firstSnapshot = scan.snapshot;
+            scan = await executeScan({
+              projectPath,
+              gerberPath,
+              fabProfileId,
+              policy: applyGlobalSmtPref(boardProfile.suggestedPolicy),
+              stages: body.stages,
+              signal: abortController.signal,
+              store,
+              enforceAllowedRoots: false,
+              extraTrustedProfiles: getUserDatasheetProfiles(),
+              cachedScan: scan,
+              // Never re-invoke LCEDA Pro on the immediate policy re-evaluation pass; reuse the snapshot just collected ms ago.
+              snapshotProvider: async () => firstSnapshot,
+            });
+          }
+
+          latestScansByProject.set(projectCacheKey, scan);
+          const images = standaloneGerber ? [] : findProjectImages(projectPath);
+          scannedProjectRoots.add(rootForImages);
+          for (const path of images) registeredImages.set(path, realpathSync(path));
+          const datasheetCoverage = computeDatasheetCoverage(scan);
+          const activePolicy = applyGlobalSmtPref(
+            effectivePolicyOverride ??
+              (appliedPolicySource === 'auto-profiled'
+                ? boardProfile.suggestedPolicy
+                : effectiveBefore.policy),
+          );
+
+          latestPoliciesByProject.set(projectCacheKey, activePolicy);
+          return {
+            scan,
+            images,
+            datasheetCoverage,
+            boardProfile,
+            appliedPolicySource,
+            activePolicy,
+            reusedSnapshot: canReuseSnapshot,
+            standaloneGerber,
+          };
+        });
+
+        if (abortController.signal.aborted || res.writableEnded) {
+          return;
+        }
+        return sendJson(res, 200, payload);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (abortController.signal.aborted || msg.includes('SCAN_CANCELLED')) {
+          if (!res.headersSent) {
+            return sendJson(res, 499, { cancelled: true, error: '扫描已取消' });
+          }
+          return;
+        }
+        throw err;
+      } finally {
+        req.off('close', onClientClose);
+      }
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/report') {
+      const body = await readJsonBody<{ projectPath?: string; verbose?: boolean }>(req);
+      const scanKey = body.projectPath?.trim() ? getProjectCacheKey(body.projectPath) : '';
+      const scan = scanKey ? latestScansByProject.get(scanKey) : undefined;
+      if (!scan) {
+        return sendJson(res, 404, { error: '请先执行扫描后再导出全流程报告。' });
+      }
+      const policy = latestPoliciesByProject.get(scanKey);
+      const snap = scan.snapshot;
+      const isGerberOnly = Boolean(snap.gerberData && snap.components.length === 0);
+      const markdown = renderScanMarkdown(
+        {
+          tool: 'OhmWatch',
+          version: '1.0.0',
+          mode: isGerberOnly ? 'gerber-standalone-readonly' : 'workbench-readonly',
+          project: {
+            name: snap.projectName || scan.projectId,
+            uuid: snap.projectUuid,
+            boardName: snap.boardName,
+            capturedAt: snap.capturedAt || scan.createdAt,
+            netlistSource: snap.netlistSource,
+            schDocumentState: snap.schDocumentState,
+            formatValidationProblems: scan.formatValidationProblems ?? 0,
+            componentCount: snap.components.length,
+            netCount: snap.nets.length,
+            schDrcPassed: snap.schDrcPassed,
+            schDrcStrictPassed: snap.schDrcStrictPassed,
+            schDrcDegraded: snap.schDrcDegraded,
+            schDrcItemCount: snap.schDrcItems.length,
+            pcbDrcState: snap.pcbDrcState,
+            pcbDrcApiFailures: snap.pcbDrcApiFailures,
+            pcbDrcCount: snap.pcbDrcItems.length,
+            coverage: snap.coverage,
+          },
+          semanticModel: null,
+          coverage: {
+            netlistUnavailable: snap.schDocumentState !== 'not_available' && snap.netlistSource !== 'jlceda_netlist_v2' && snap.netlistSource !== 'epro2_schema' && !isGerberOnly,
+            unknownRailNets: [],
+            unknownSupplySpecs: [],
+            unknownCapRated: [],
+            stageHashes: scan.stageHashes,
+            stageSummaries: scan.stageSummaries,
+            provenance: scan.provenance,
+            overallReleaseVerdict: scan.overallReleaseVerdict,
+            missingOperatingConditions: scan.missingOperatingConditions,
+          },
+          activePolicy: policy ? { source: 'default', policy } : undefined,
+          summary: {
+            total: scan.findings.length,
+            deterministicCount: scan.findings.length,
+            semanticCount: 0,
+            critical: scan.findings.filter((f) => f.severity === 'critical').length,
+            high: scan.findings.filter((f) => f.severity === 'high').length,
+            medium: scan.findings.filter((f) => f.severity === 'medium').length,
+            low: scan.findings.filter((f) => f.severity === 'low').length,
+            autoFixable: scan.findings.filter((f) => f.autoFixable).length,
+          },
+          findings: scan.findings,
+        },
+        { verbose: Boolean(body.verbose) },
+      );
+      return sendJson(res, 200, {
+        markdown,
+        filename: `${scan.projectId.replace(/[^a-zA-Z0-9._-]+/g, '_')}-ohmwatch-report.md`,
+        scanId: scan.scanId,
+      });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/plan') {
+      const body = await readJsonBody<{
+        projectPath?: string;
+        scanId?: string;
+        policyMode?: 'auto' | 'custom';
+        customPolicy?: unknown;
+      }>(req);
+      if (!body.projectPath?.trim()) return sendJson(res, 400, { error: '请选择工程路径' });
+      const projectPath = normalizeProjectInput(body.projectPath);
+      if (!projectPath || !existsSync(projectPath)) {
+        return sendJson(res, 400, { error: `工程路径不存在: ${body.projectPath}` });
+      }
+      const rootForImages = statSync(projectPath).isDirectory() ? projectPath : dirname(projectPath);
+      let resolvedCustomPolicy: BoardPolicy | undefined;
+      if (body.policyMode === 'custom' && body.customPolicy) {
+        const checked = validateBoardPolicy(body.customPolicy);
+        if (checked.ok && checked.policy) resolvedCustomPolicy = checked.policy;
+      }
+      const plan = await executePlanFix({
+        projectPath,
+        scanId: body.scanId,
+        policy: resolvedCustomPolicy,
+        store,
+        scanOptions: { enforceAllowedRoots: false },
+      });
+      scannedProjectRoots.add(rootForImages);
+      return sendJson(res, 200, { plan });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/approve-and-apply') {
+      const body = await readJsonBody<{ planId?: string; decision?: 'APPROVED' | 'REJECTED' }>(req);
+      const planId = body.planId?.trim();
+      if (!planId) return sendJson(res, 400, { error: '缺少 planId' });
+      const plan = store.getPlan(planId);
+      if (!plan) return sendJson(res, 404, { error: `未找到修复计划: ${planId}` });
+
+      if (body.decision !== 'APPROVED' && body.decision !== 'REJECTED') {
+        return sendJson(res, 400, { error: '必须明确提交 APPROVED 或 REJECTED' });
+      }
+      const decision = body.decision;
+      const actorId = userInfo().username || 'web-ui-operator';
+      const approval = recordHumanApproval(store, {
+        plan,
+        actorId,
+        sessionId: 'web-ui',
+        decision,
+      });
+
+      if (decision === 'REJECTED') {
+        return sendJson(res, 200, { status: 'REJECTED', approval });
+      }
+
+      const run = await executeApplyFix({
+        planId: plan.planId,
+        store,
+        allowedRoots: [REPO_ROOT, dirname(plan.projectPath)],
+        exportEpro2: true,
+      });
+      if (run.isolatedContainerDir) allowedOpenPaths.add(resolve(run.isolatedContainerDir));
+      if (run.publishedOutputDir) allowedOpenPaths.add(resolve(run.publishedOutputDir));
+      if (run.exportedEpro2Path) {
+        allowedExportFiles.add(resolve(run.exportedEpro2Path));
+        allowedOpenPaths.add(resolve(run.exportedEpro2Path));
+      }
+      return sendJson(res, 200, { status: 'APPLIED', approval, run });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/ai-review') {
+      const body = await readJsonBody<{
+        projectPath?: string;
+        modelConfig?: ModelConfigInput;
+      }>(req);
+      const scanKey = body.projectPath?.trim() ? getProjectCacheKey(body.projectPath) : '';
+      const scan = scanKey ? latestScansByProject.get(scanKey) : undefined;
+      if (!scan) {
+        return sendJson(res, 400, { error: '请先完成工程扫描后再执行 AI 深度拓扑复核。' });
+      }
+      const cfg: ModelConfigInput = body.modelConfig ?? { provider: 'deepseek', model: 'deepseek-flash' };
+      const currentHash = statSync(scan.projectPath).isDirectory() ? computeDirectoryHash(scan.projectPath) : computeFileHash(scan.projectPath);
+      if (currentHash !== scan.sourceHash) return sendJson(res, 409, { error: '工程已变更，请重新扫描再执行 AI 复核。' });
+      if (cfg.provider === 'deepseek' && (cfg.model || 'deepseek-flash') === 'deepseek-flash' && new URL(cfg.baseUrl || 'https://api.deepseek.com/v1').hostname === 'api.deepseek.com') {
+        const apiKey = cfg.apiKey?.trim() || process.env.DEEPSEEK_API_KEY?.trim();
+        if (!apiKey) return sendJson(res, 400, { error: '未配置 DeepSeek API Key。离线审查仍可使用。' });
+        const review = await runDualEngineHardwareReview(scan.snapshot, {
+          mode: 'deep', enableAiReview: true, policy: latestPoliciesByProject.get(scanKey),
+          projectRootDir: statSync(scan.projectPath).isDirectory() ? scan.projectPath : dirname(scan.projectPath),
+          extraTrustedProfiles: getUserDatasheetProfiles(), sourceOptions: { offlineOnly: true },
+          provider: createOpenAiCompatibleProvider({ providerId: 'deepseek', model: 'deepseek-flash', endpoint: cfg.baseUrl || 'https://api.deepseek.com/v1', apiKey }),
+        });
+        const findings = review.aiFindings.filter(f => f.verificationStatus !== 'REJECTED').map(f => ({
+          ruleId: f.ruleId || f.id, severity: f.verificationStatus === 'SUPPORTED_RISK' ? 'medium' : 'info', category: f.category,
+          title: `[${f.verificationStatus}] ${f.title}`, evidence: f.verificationBasis.join('；'), suggestion: f.recommendedVerification,
+          designators: f.designators, nets: f.nets, source: 'ai-semantic' as const,
+        }));
+        return sendJson(res, 200, { findings, warnings: review.warnings, durationMs: review.telemetry.durationMs, stats: {
+          rawCount: review.aiFindings.length, droppedHallucinations: review.aiRejectedFindings.length, droppedDuplicates: 0, keptCount: findings.length,
+        } });
+      }
+      const model = buildLanguageModel(cfg);
+      const prompt = buildSemanticPrompt(scan.snapshot, scan.findings);
+      const started = Date.now();
+      const resp = await generateText({
+        model,
+        system: SEMANTIC_SYSTEM_PROMPT,
+        prompt,
+        maxOutputTokens: 12288,
+        abortSignal: AbortSignal.timeout(90_000),
+      });
+      const candidateText = resp.text?.trim() ? resp.text : (resp.reasoningText ?? '');
+      const parsed = extractJsonObject(candidateText) as { findings?: unknown[] };
+      const rawList = Array.isArray(parsed?.findings) ? parsed.findings : [];
+      const validated = validateSemanticCandidates(rawList, scan.snapshot);
+      const deduped = deduplicateSemanticFindings(validated.validFindings, scan.findings);
+
+      return sendJson(res, 200, {
+        durationMs: Date.now() - started,
+        model: cfg.model,
+        provider: cfg.provider,
+        findings: deduped.uniqueFindings.map((f) => ({
+          ruleId: f.ruleId,
+          severity: f.severity,
+          category: f.category,
+          title: f.title,
+          evidence: f.evidence,
+          suggestion: f.suggestion,
+          designators: f.designators,
+          nets: f.nets,
+          source: 'ai-semantic' as const,
+        })),
+        stats: {
+          rawCount: rawList.length,
+          droppedHallucinations: validated.invalidCount + validated.unrelatedNetDroppedCount,
+          droppedDuplicates: deduped.duplicateDroppedCount,
+          keptCount: deduped.uniqueFindings.length,
+        },
+      });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/model/test') {
+      const body = await readJsonBody<{ modelConfig?: ModelConfigInput }>(req);
+      const cfg: ModelConfigInput = body.modelConfig ?? { provider: 'deepseek', model: 'deepseek-flash' };
+      const started = Date.now();
+      try {
+        const model = buildLanguageModel(cfg);
+        const resp = await generateText({
+          model,
+          prompt: 'Reply with OK only.',
+          maxOutputTokens: 16,
+          abortSignal: AbortSignal.timeout(15_000),
+        });
+        return sendJson(res, 200, {
+          ok: true,
+          latencyMs: Date.now() - started,
+          reply: (resp.text || 'OK').trim().slice(0, 60),
+        });
+      } catch (err) {
+        const msg = redactLlmSecrets(err instanceof Error ? err.message : String(err));
+        return sendJson(res, 200, {
+          ok: false,
+          latencyMs: Date.now() - started,
+          error: msg,
+        });
+      }
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/chat') {
+      const body = await readJsonBody<{
+        messages?: UIMessage[];
+        projectPath?: string;
+        presetName?: string;
+        modelConfig?: ModelConfigInput;
+      }>(req);
+
+      const messages = body.messages ?? [];
+      const projectPath = body.projectPath ? normalizeProjectInput(body.projectPath) : '';
+      const projectCacheKey = projectPath ? canonicalPathKey(projectPath) : '';
+      const activeScan = projectCacheKey ? latestScansByProject.get(projectCacheKey) : undefined;
+      const cfg: ModelConfigInput = body.modelConfig ?? { provider: 'deepseek', model: 'deepseek-flash' };
+      const model = buildLanguageModel(cfg);
+
+      const systemPrompt = [
+        '你是 OhmWatch 硬件安全与 DFM 审查助手，面向嘉立创 EDA 专业版（EasyEDA Pro）。',
+        '严格遵守零幻觉原则：只能引用真实扫描结果（findings）和芯片手册依据（datasheetUrl / evidence），禁止编造引脚、器件参数或不存在的告警。',
+        '当用户希望生成修复方案时，调用 plan_fix 工具；生成后提醒用户在聊天卡片中点击「批准并隔离执行修复」完成人工审批。',
+        '回复请简洁结构化，善用 Markdown 列表与行内代码标注位号和网络名。',
+        projectPath ? `当前工作工程路径: ${projectPath}` : '当前未选择工程路径。',
+        `最新确定性扫描结果摘要:\n${summarizeScanForPrompt(activeScan)}`,
+      ].join('\n\n');
+
+      const result = streamText({
+        model,
+        system: systemPrompt,
+        messages: await convertToModelMessages(messages),
+        stopWhen: stepCountIs(5),
+        tools: {
+          scan_project: tool({
+            description: '对当前嘉立创 EDA 工程执行确定性电气安全与 DFM 扫描',
+            inputSchema: z.object({
+              projectPath: z.string().optional().describe('工程路径，不填则使用当前选中工程'),
+            }),
+            execute: async ({ projectPath: argPath }) => {
+              if (!projectPath || (argPath?.trim() && resolve(argPath) !== projectPath)) {
+                throw new Error('只能操作当前用户选定的工程。');
+              }
+              const target = projectPath;
+              const presetName: BoardPresetName | undefined =
+                body.presetName && isBoardPresetName(body.presetName) ? body.presetName : undefined;
+              const scan = await executeScan({
+                projectPath: target,
+                presetName,
+                store,
+                enforceAllowedRoots: false,
+                extraTrustedProfiles: getUserDatasheetProfiles(),
+              });
+              latestScansByProject.set(canonicalPathKey(target), scan);
+              return {
+                scanId: scan.scanId,
+                projectId: scan.projectId,
+                findingsCount: scan.findings.length,
+                findings: scan.findings.slice(0, 15).map((f) => ({
+                  ruleId: f.ruleId,
+                  severity: f.severity,
+                  title: f.title,
+                  designators: f.designators,
+                  nets: f.nets,
+                  evidence: f.evidence,
+                  suggestion: f.suggestion,
+                })),
+              };
+            },
+          }),
+          plan_fix: tool({
+            description: '为当前工程生成受控一档原理图修复计划（需人工点击批准后才会执行）',
+            inputSchema: z.object({
+              projectPath: z.string().optional().describe('工程路径，不填则使用当前选中工程'),
+            }),
+            execute: async ({ projectPath: argPath }) => {
+              if (!projectPath || (argPath?.trim() && resolve(argPath) !== projectPath)) {
+                throw new Error('只能操作当前用户选定的工程。');
+              }
+              const target = projectPath;
+              const plan = await executePlanFix({
+                projectPath: target,
+                store,
+                scanOptions: { enforceAllowedRoots: false },
+              });
+              return {
+                planId: plan.planId,
+                projectId: plan.projectId,
+                operationCount: plan.operations.length,
+                operations: plan.operations,
+                expiresAt: plan.expiresAt,
+              };
+            },
+          }),
+        },
+      });
+
+      const response = result.toUIMessageStreamResponse();
+      const headers: Record<string, string> = {};
+      response.headers.forEach((v, k) => {
+        headers[k] = v;
+      });
+      res.writeHead(response.status, headers);
+      if (response.body) {
+        Readable.fromWeb(response.body as import('node:stream/web').ReadableStream).pipe(res);
+      } else {
+        res.end();
+      }
+      return;
+    }
+
+    const distDir = join(UI_ROOT, 'dist');
+    if (req.method === 'GET' && !url.pathname.startsWith('/api/') && existsSync(distDir)) {
+      const rel = url.pathname === '/' ? 'index.html' : url.pathname.replace(/^\/+/, '');
+      const filePath = resolve(distDir, rel);
+      if (existingPathWithin(filePath, distDir) && existsSync(filePath) && statSync(filePath).isFile()) {
+        const ext = extname(filePath).toLowerCase();
+        const mime =
+          ext === '.html'
+            ? 'text/html; charset=utf-8'
+            : ext === '.js' || ext === '.mjs'
+              ? 'application/javascript; charset=utf-8'
+              : ext === '.css'
+                ? 'text/css; charset=utf-8'
+                : ext === '.svg'
+                  ? 'image/svg+xml'
+                  : ext === '.png'
+                    ? 'image/png'
+                    : ext === '.ico'
+                      ? 'image/x-icon'
+                      : 'application/octet-stream';
+        res.writeHead(200, { 'Content-Type': mime });
+        return res.end(readFileSync(filePath));
+      }
+    }
+
+    sendJson(res, 404, { error: `Unknown route: ${req.method} ${url.pathname}` });
+  } catch (err) {
+    const message = redactLlmSecrets(err instanceof Error ? err.message : String(err));
+    if (!res.headersSent) sendJson(res, err instanceof HttpInputError ? err.status : 500, { error: message });
+    else res.end();
+  }
+});
+
+server.listen(PORT, '127.0.0.1', () => {
+  const address = server.address();
+  const boundPort = address && typeof address === 'object' ? address.port : PORT;
+  console.log(`[OhmWatch UI Server] listening on http://127.0.0.1:${boundPort}`);
+});
+
+for (const sig of ['SIGINT', 'SIGTERM'] as const) {
+  process.on(sig, () => {
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 2000).unref();
+  });
+}

@@ -15,7 +15,6 @@ import {
   createExecutionPlan,
   validateExecutionPlan,
   type ExecutionPlan,
-  type PlanStep,
 } from '../src/agent/planner.ts';
 import {
   SEMANTIC_REVIEW_PROMPT_VERSION,
@@ -2116,7 +2115,6 @@ test('C2-B-LLM-44: Context budget pre-check failure before validate_findings yie
   const root = mkdtempSync(join(tmpdir(), 'ohmwatch-llm-44-'));
   try {
     const proj = makeTempProject(root, 'proj-44');
-    const store = new WorkflowStore(join(root, 'state'));
     const spy = makeSpyRegistry();
 
     // Generate 10 valid candidates (~7.5 KiB total, each within MAX_EVIDENCE_CHARS) so commitCandidateFindings fits,

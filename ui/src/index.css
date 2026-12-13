@@ -1,0 +1,621 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --ease-apple: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.22, 1.08, 0.36, 1);
+  --ease-fluent: cubic-bezier(0.16, 1, 0.3, 1);
+  /* OhmWatch Design System — Light Mode (Apple × Linear Precision) */
+  --bg-main: #F5F7FA;
+  --bg-secondary: #FFFFFF;
+  --bg-panel: #FFFFFF;
+  --bg-panel-subtle: #F0F3F7;
+  --bg-floating: rgba(255, 255, 255, 0.86);
+  --bg-mica: #F5F7FA;
+  --surface-acrylic: rgba(255, 255, 255, 0.86);
+  --surface-titlebar: rgba(255, 255, 255, 0.84);
+  --surface-floating: rgba(255, 255, 255, 0.88);
+  --surface-card: #FFFFFF;
+  --surface-card-solid: #FFFFFF;
+  --surface-subtle: #F0F3F7;
+  --surface-hover: rgba(28, 36, 48, 0.055);
+  --border-subtle: #E3E8EF;
+  --border-strong: #CDD5E0;
+  --glass-rim-top: rgba(255, 255, 255, 0.96);
+  --glass-rim-bottom: rgba(28, 36, 48, 0.07);
+  --glass-fresnel: rgba(255, 255, 255, 0.72);
+  --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.92), inset 0 -0.5px 0 rgba(28, 36, 48, 0.04);
+  --spotlight-color: rgba(56, 109, 232, 0.075);
+  --shadow-card: 0 1px 2px rgba(28, 36, 48, 0.04), 0 4px 12px -4px rgba(28, 36, 48, 0.05);
+  --shadow-card-hover: 0 4px 12px rgba(28, 36, 48, 0.07), 0 12px 24px -8px rgba(56, 109, 232, 0.10);
+  --shadow-glass-float: 0 16px 40px -10px rgba(28, 36, 48, 0.16), 0 2px 8px rgba(28, 36, 48, 0.06);
+  --shadow-modal: 0 24px 64px -12px rgba(28, 36, 48, 0.22), 0 0 0 1px rgba(28, 36, 48, 0.08);
+  --pcb-chip-start: #FFFFFF;
+  --pcb-chip-end: #E3E8EF;
+  --pcb-chip-stroke: rgba(56, 109, 232, 0.36);
+  --pcb-chip-text: #1C2430;
+  --pcb-chip-sub: #386DE8;
+  --pcb-trace-a: #386DE8;
+  --pcb-trace-b: #168C7D;
+  --pcb-trace-c: #D97706;
+  --pcb-pulse-a: #386DE8;
+  --pcb-pulse-b: #168C7D;
+  --text-primary: #1C2430;
+  --text-secondary: #687487;
+  --text-tertiary: #7B8798;
+  --accent: #386DE8;
+  --accent-hover: #2959C9;
+  --accent-secondary: #168C7D;
+  --accent-glow: rgba(56, 109, 232, 0.24);
+  --accent-soft: rgba(56, 109, 232, 0.10);
+  --accent-border: rgba(56, 109, 232, 0.28);
+  /* Unified Engineering Status Tokens */
+  --danger: #D92D20;
+  --danger-soft: rgba(217, 45, 32, 0.10);
+  --danger-border: rgba(217, 45, 32, 0.26);
+  --warn: #C25E00;
+  --warn-soft: rgba(234, 136, 12, 0.12);
+  --warn-border: rgba(234, 136, 12, 0.30);
+  --ok: #15803D;
+  --ok-soft: rgba(22, 163, 74, 0.11);
+  --ok-border: rgba(22, 163, 74, 0.26);
+  --unknown: #5A6678;
+  --unknown-soft: rgba(104, 116, 135, 0.12);
+  --unknown-border: rgba(104, 116, 135, 0.28);
+  --na: #7B8798;
+  --na-soft: rgba(123, 135, 152, 0.10);
+  --na-border: rgba(123, 135, 152, 0.24);
+  --canvas-bg: #F8FAFC;
+  --canvas-grid: rgba(28, 36, 48, 0.08);
+  --scroll-thumb: rgba(28, 36, 48, 0.16);
+  --scroll-thumb-hover: rgba(28, 36, 48, 0.30);
+}
+
+.dark {
+  /* OhmWatch Design System — Dark Mode (Apple × Linear Precision) */
+  --bg-main: #0D1117;
+  --bg-secondary: #151B23;
+  --bg-panel: #171E27;
+  --bg-panel-subtle: #131922;
+  --bg-floating: rgba(32, 41, 54, 0.86);
+  --bg-mica: #0D1117;
+  --surface-acrylic: rgba(21, 27, 35, 0.86);
+  --surface-titlebar: rgba(21, 27, 35, 0.84);
+  --surface-floating: rgba(32, 41, 54, 0.88);
+  --surface-card: #171E27;
+  --surface-card-solid: #171E27;
+  --surface-subtle: #131922;
+  --surface-hover: rgba(232, 237, 245, 0.06);
+  --border-subtle: #283341;
+  --border-strong: #374558;
+  --glass-rim-top: rgba(232, 237, 245, 0.12);
+  --glass-rim-bottom: rgba(0, 0, 0, 0.28);
+  --glass-fresnel: rgba(91, 140, 255, 0.14);
+  --specular-top: inset 0 1px 0 rgba(232, 237, 245, 0.07), inset 0 -0.5px 0 rgba(0, 0, 0, 0.32);
+  --spotlight-color: rgba(91, 140, 255, 0.11);
+  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.30), 0 8px 20px -6px rgba(0, 0, 0, 0.32);
+  --shadow-card-hover: 0 6px 16px rgba(0, 0, 0, 0.42), 0 16px 32px -8px rgba(0, 0, 0, 0.45);
+  --shadow-glass-float: 0 18px 48px -8px rgba(0, 0, 0, 0.58), 0 2px 10px rgba(0, 0, 0, 0.38);
+  --shadow-modal: 0 32px 80px -10px rgba(0, 0, 0, 0.70), 0 0 0 1px rgba(232, 237, 245, 0.09);
+  --pcb-chip-start: #202936;
+  --pcb-chip-end: #131922;
+  --pcb-chip-stroke: rgba(91, 140, 255, 0.45);
+  --pcb-chip-text: #E8EDF5;
+  --pcb-chip-sub: #5B8CFF;
+  --pcb-trace-a: #5B8CFF;
+  --pcb-trace-b: #23B8A5;
+  --pcb-trace-c: #F59E0B;
+  --pcb-pulse-a: #93B4FF;
+  --pcb-pulse-b: #5EEAD4;
+  --text-primary: #E8EDF5;
+  --text-secondary: #96A2B2;
+  --text-tertiary: #758296;
+  --accent: #5B8CFF;
+  --accent-hover: #7AA2FF;
+  --accent-secondary: #23B8A5;
+  --accent-glow: rgba(91, 140, 255, 0.30);
+  --accent-soft: rgba(91, 140, 255, 0.15);
+  --accent-border: rgba(91, 140, 255, 0.36);
+  /* Unified Engineering Status Tokens */
+  --danger: #F87171;
+  --danger-soft: rgba(248, 113, 113, 0.14);
+  --danger-border: rgba(248, 113, 113, 0.34);
+  --warn: #FBBF24;
+  --warn-soft: rgba(251, 191, 36, 0.14);
+  --warn-border: rgba(251, 191, 36, 0.34);
+  --ok: #34D399;
+  --ok-soft: rgba(52, 211, 153, 0.14);
+  --ok-border: rgba(52, 211, 153, 0.32);
+  --unknown: #96A2B2;
+  --unknown-soft: rgba(150, 162, 178, 0.14);
+  --unknown-border: rgba(150, 162, 178, 0.30);
+  --na: #758296;
+  --na-soft: rgba(117, 130, 150, 0.12);
+  --na-border: rgba(117, 130, 150, 0.26);
+  --canvas-bg: #0B0F15;
+  --canvas-grid: rgba(150, 162, 178, 0.08);
+  --scroll-thumb: rgba(232, 237, 245, 0.16);
+  --scroll-thumb-hover: rgba(232, 237, 245, 0.30);
+}
+
+@layer base {
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    color: var(--text-primary);
+    background: var(--bg-mica);
+    overflow: hidden;
+  }
+
+  code, pre, .font-mono {
+    font-family: "SF Mono", "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.mica-canvas {
+  background: var(--bg-mica);
+}
+
+/* Floating Chrome: True Liquid Glass Refraction (Chromium / Tauri WebView2) + Fresnel Specular Rim */
+.acrylic-panel {
+  background: var(--surface-acrylic);
+  backdrop-filter: blur(26px) saturate(185%);
+  -webkit-backdrop-filter: blur(26px) saturate(185%);
+  box-shadow: inset -1px 0 0 var(--border-subtle), inset 0 1px 0 var(--glass-rim-top);
+}
+
+.acrylic-titlebar {
+  background: var(--surface-titlebar);
+  backdrop-filter: blur(24px) saturate(195%) url(#ohm-liquid-glass);
+  -webkit-backdrop-filter: blur(24px) saturate(195%);
+  box-shadow: inset 0 1px 0 var(--glass-rim-top), inset 0 -1px 0 var(--glass-rim-bottom), 0 4px 20px -8px rgba(15, 23, 42, 0.08);
+}
+
+.liquid-glass-floating {
+  background: var(--surface-floating);
+  backdrop-filter: blur(28px) saturate(200%) url(#ohm-liquid-glass);
+  -webkit-backdrop-filter: blur(28px) saturate(200%);
+  border: 1px solid var(--border-strong);
+  box-shadow:
+    inset 0 1px 0 var(--glass-rim-top),
+    inset 0 -1px 0 var(--glass-rim-bottom),
+    inset 0 0 0 1px var(--glass-fresnel),
+    var(--shadow-glass-float);
+}
+
+.liquid-glass-pill {
+  background: var(--surface-floating);
+  backdrop-filter: blur(18px) saturate(190%) url(#ohm-liquid-pill);
+  -webkit-backdrop-filter: blur(18px) saturate(190%);
+  border: 1px solid var(--border-subtle);
+  box-shadow:
+    inset 0 1px 0 var(--glass-rim-top),
+    inset 0 -0.5px 0 var(--glass-rim-bottom),
+    0 2px 10px -2px rgba(15, 23, 42, 0.08);
+  transition: transform 180ms var(--ease-spring), border-color 180ms ease, box-shadow 200ms var(--ease-apple), background-color 180ms ease;
+}
+
+.liquid-glass-pill:hover {
+  border-color: var(--accent-border);
+  box-shadow:
+    inset 0 1px 0 var(--glass-rim-top),
+    0 4px 16px -4px var(--accent-glow);
+}
+
+.liquid-cta-primary {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 92%, white 12%) 0%, var(--accent) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.36),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.16),
+    0 4px 14px -2px var(--accent-glow);
+  transition: transform 160ms var(--ease-spring), box-shadow 200ms var(--ease-apple), filter 160ms ease;
+}
+
+.liquid-cta-primary::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg, transparent 25%, rgba(255, 255, 255, 0.28) 50%, transparent 75%);
+  transform: translateX(-130%);
+  transition: transform 520ms var(--ease-apple);
+  pointer-events: none;
+}
+
+.liquid-cta-primary:hover:not(:disabled)::after {
+  transform: translateX(130%);
+}
+
+.liquid-cta-primary:hover:not(:disabled) {
+  filter: brightness(1.04);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    0 8px 22px -4px var(--accent-glow);
+}
+
+/* Crisp Reading Surfaces: High-legibility card with subtle cursor-tracking spotlight (never distorted) */
+.fluent-card {
+  position: relative;
+  background: var(--surface-card);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--specular-top), var(--shadow-card);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  transition: transform 220ms var(--ease-apple), box-shadow 240ms var(--ease-apple), border-color 180ms ease, background-color 180ms ease;
+}
+
+.spotlight-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(380px circle at var(--mx, 50%) var(--my, 50%), var(--spotlight-color), transparent 65%);
+  transition: opacity 260ms var(--ease-apple);
+}
+
+.spotlight-card:hover::before {
+  opacity: 1;
+}
+
+.fluent-card-lift:hover {
+  transform: translateY(-1.5px);
+  box-shadow: var(--specular-top), var(--shadow-card-hover);
+  border-color: var(--border-strong);
+}
+
+.fluent-card-danger {
+  border-left: 3px solid var(--danger) !important;
+  box-shadow: inset 3px 0 14px -6px var(--danger), var(--specular-top), var(--shadow-card);
+}
+
+.fluent-card-warn {
+  border-left: 3px solid var(--warn) !important;
+  box-shadow: inset 3px 0 14px -6px var(--warn), var(--specular-top), var(--shadow-card);
+}
+
+/* Tactile Hardware Keycap Badges for Designators & Nets */
+.hw-keycap {
+  background: var(--surface-card-solid);
+  border: 1px solid var(--border-strong);
+  box-shadow: inset 0 1px 0 var(--glass-rim-top), 0 1px 2px rgba(15, 23, 42, 0.08);
+  transition: transform 140ms var(--ease-spring), border-color 160ms ease, box-shadow 180ms ease, color 160ms ease;
+}
+
+.hw-keycap:hover {
+  border-color: var(--accent-border);
+  box-shadow: inset 0 1px 0 var(--glass-rim-top), 0 0 12px -2px var(--accent-glow);
+}
+
+/* Recessed Hardware Lab Evidence Readout Terminal */
+.evidence-readout {
+  background: color-mix(in srgb, var(--surface-card-solid) 65%, transparent);
+  border: 1px solid var(--border-subtle);
+  border-left: 2px solid var(--accent);
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.06);
+}
+
+.dark .evidence-readout {
+  background: rgba(6, 9, 16, 0.55);
+  box-shadow: inset 0 2px 10px rgba(0, 0, 0, 0.35);
+}
+
+/* Recessed Precision Glass Input */
+.glass-input {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-subtle);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.06);
+  transition: border-color 180ms ease, box-shadow 200ms var(--ease-apple), background-color 180ms ease;
+}
+
+.glass-input:focus-within,
+.glass-input:focus {
+  border-color: var(--accent-border);
+  background: var(--surface-card-solid);
+  box-shadow: 0 0 0 3px var(--accent-soft), inset 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+.fluent-press {
+  transition: transform 150ms var(--ease-spring), background-color 160ms ease, border-color 160ms ease, color 160ms ease, opacity 160ms ease, box-shadow 180ms ease;
+}
+
+.fluent-press:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* Smooth 60/120fps GPU-friendly Accordion */
+.accordion-grid {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 260ms var(--ease-apple), opacity 210ms var(--ease-apple);
+}
+
+.accordion-grid[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.accordion-inner {
+  overflow: hidden;
+}
+
+@keyframes viewEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.994);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes modalEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes backdropEnter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-view-enter {
+  animation: viewEnter 260ms var(--ease-apple) both;
+  will-change: transform, opacity;
+}
+
+.animate-modal-enter {
+  animation: modalEnter 260ms var(--ease-spring) both;
+  will-change: transform, opacity;
+}
+
+.animate-backdrop-enter {
+  animation: backdropEnter 180ms ease-out both;
+}
+
+@keyframes toastEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.animate-toast-enter {
+  animation: toastEnter 240ms var(--ease-spring) both;
+}
+
+@keyframes shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.skeleton-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--surface-subtle) 25%,
+    var(--surface-hover) 50%,
+    var(--surface-subtle) 75%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.5s infinite linear;
+}
+
+/* True Snell's Law LiquidGlass Shell Surfaces */
+.lg-shell {
+  position: relative;
+  border: 1px solid var(--border-strong);
+  transition: box-shadow 240ms var(--ease-apple), border-color 180ms ease;
+}
+
+.lg-surface-bar {
+  background: var(--surface-titlebar);
+  box-shadow:
+    inset 0 1px 0 var(--glass-rim-top),
+    inset 0 -1px 0 var(--glass-rim-bottom),
+    inset 0 0 0 1px var(--glass-fresnel),
+    0 10px 30px -10px rgba(15, 23, 42, 0.14);
+}
+
+.lg-surface-floating {
+  background: var(--surface-floating);
+  box-shadow:
+    inset 0 1px 0 var(--glass-rim-top),
+    inset 0 -1px 0 var(--glass-rim-bottom),
+    inset 0 0 0 1px var(--glass-fresnel),
+    var(--shadow-glass-float);
+}
+
+.lg-surface-pill {
+  background: var(--surface-floating);
+  box-shadow:
+    inset 0 1px 0 var(--glass-rim-top),
+    inset 0 -0.5px 0 var(--glass-rim-bottom),
+    0 4px 14px -4px rgba(15, 23, 42, 0.12);
+}
+
+/* Editorial Metallic Display Headline */
+.hero-metallic-title {
+  background: linear-gradient(180deg, #0B1220 0%, #334155 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.dark .hero-metallic-title {
+  background: linear-gradient(180deg, #FFFFFF 15%, #94A3B8 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* Holographic PCB Showcase Substrate — Ceramic Porcelain (Light) & Obsidian Silicon (Dark) */
+.pcb-holo-card {
+  background:
+    radial-gradient(circle at 22% 16%, rgba(0, 113, 227, 0.13), transparent 55%),
+    radial-gradient(circle at 84% 84%, rgba(99, 102, 241, 0.12), transparent 52%),
+    linear-gradient(155deg, #FFFFFF 0%, #EFF4FC 54%, #E3ECF8 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.98),
+    inset 0 0 26px rgba(0, 113, 227, 0.06),
+    0 22px 48px -14px rgba(15, 23, 42, 0.17);
+}
+
+.dark .pcb-holo-card {
+  background:
+    radial-gradient(circle at 25% 18%, rgba(56, 189, 248, 0.16), transparent 55%),
+    radial-gradient(circle at 82% 85%, rgba(99, 102, 241, 0.18), transparent 50%),
+    linear-gradient(155deg, #0B1220 0%, #050811 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    inset 0 0 28px rgba(56, 189, 248, 0.08),
+    0 24px 50px -16px rgba(2, 6, 23, 0.65);
+}
+
+@keyframes holoLaserSweep {
+  0% {
+    transform: translateY(-20%);
+    opacity: 0;
+  }
+  15% {
+    opacity: 1;
+  }
+  85% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(420%);
+    opacity: 0;
+  }
+}
+
+.holo-laser-line {
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    rgba(0, 113, 227, 0.14) 70%,
+    rgba(0, 113, 227, 0.72) 96%,
+    transparent 100%
+  );
+  animation: holoLaserSweep 3.4s var(--ease-apple) infinite;
+}
+
+.dark .holo-laser-line {
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    rgba(56, 189, 248, 0.16) 70%,
+    rgba(125, 211, 252, 0.85) 96%,
+    transparent 100%
+  );
+}
+
+@keyframes opticalScanBeam {
+  0% {
+    transform: translateY(-100%);
+  }
+  100% {
+    transform: translateY(100vh);
+  }
+}
+
+.optical-scan-beam {
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    rgba(56, 189, 248, 0.12) 78%,
+    rgba(56, 189, 248, 0.45) 98%,
+    transparent 100%
+  );
+  animation: opticalScanBeam 2.6s linear infinite;
+}
+
+@keyframes pcbSignalPulse {
+  from {
+    stroke-dashoffset: 660;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.pcb-signal-pulse {
+  animation: pcbSignalPulse 3.6s linear infinite;
+}
+
+.pcb-signal-pulse-slow {
+  animation: pcbSignalPulse 5.2s linear infinite;
+}
+
+/* Accessibility fallbacks per Liquid Glass best practices */
+@media (prefers-reduced-transparency: reduce) {
+  .lg-shell,
+  .acrylic-panel,
+  .acrylic-titlebar,
+  .liquid-glass-floating,
+  .liquid-glass-pill,
+  .fluent-card {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background: var(--surface-card-solid) !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-view-enter,
+  .animate-modal-enter,
+  .animate-toast-enter,
+  .holo-laser-line,
+  .optical-scan-beam,
+  .pcb-signal-pulse,
+  .pcb-signal-pulse-slow,
+  .liquid-cta-primary::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scroll-thumb);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scroll-thumb-hover);
+}

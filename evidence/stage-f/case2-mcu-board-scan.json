@@ -1,8 +1,8 @@
 {
   "summary": {
     "caseId": "case2-mcu-board",
-    "scanId": "scan_mxei2rho_2e995d078bca",
-    "durationMs": 12687,
+    "scanId": "scan_mxkkenj4_b85cc833c361",
+    "durationMs": 11974,
     "sourceHashBefore": "0f745b37f6e66dcbdf95fd1fd25618b09529a44193fb10cfecafa6cdd5bdf57c",
     "sourceHashAfter": "0f745b37f6e66dcbdf95fd1fd25618b09529a44193fb10cfecafa6cdd5bdf57c",
     "sourceUnchanged": true,
@@ -43,6 +43,14 @@
       "suggestion": "必须将供电电压降至推荐工作范围内（绝对最大上限 4V 并非可长期工作的推荐范围）。",
       "autoFixable": false,
       "reviewStatus": "CONFIRMED",
+      "ruleVersion": "1.1.0",
+      "stage": "SCH",
+      "authority": "L0",
+      "conclusion": "FAIL",
+      "lifecycle": "ACTIVE",
+      "factSources": [
+        "eda_direct"
+      ],
       "fingerprint": "ELEC-POWER-VOLTAGE-RANGE|electrical|gge1|5V",
       "findingId": "fnd_e91672dd32"
     },
@@ -50,6 +58,8 @@
       "ruleId": "ELEC-CROSS-VOLTAGE-DOMAIN",
       "category": "electrical",
       "severity": "critical",
+      "conclusion": "FAIL",
+      "authority": "L1",
       "title": "不同供电电压域 IC 信号线直接互联（电平冲突/IO 击穿风险）",
       "designators": [
         "U1",
@@ -65,6 +75,13 @@
       "evidence": "信号网络 UART_5V_TX 同时直连了 U1(3.3V) 与 U2(5V)，供电域无交集且最小压差达 1.7V。",
       "suggestion": "请确认低压侧引脚是否支持 5V-Tolerant，否则必须增加电平转换芯片或电阻分压/钳位保护。",
       "autoFixable": false,
+      "reviewStatus": "CONFIRMED",
+      "ruleVersion": "1.2.0",
+      "stage": "SCH",
+      "lifecycle": "ACTIVE",
+      "factSources": [
+        "eda_direct"
+      ],
       "fingerprint": "ELEC-CROSS-VOLTAGE-DOMAIN|electrical|gge1,gge2|UART_5V_TX",
       "findingId": "fnd_928f67ed56"
     },
@@ -72,6 +89,8 @@
       "ruleId": "PROTO-I2C-MISSING-PULLUP",
       "category": "protocol",
       "severity": "medium",
+      "conclusion": "RISK",
+      "authority": "L1",
       "title": "I2C 总线网络未检测到上拉电阻",
       "designators": [
         "U1",
@@ -80,10 +99,16 @@
       "nets": [
         "I2C_SCL"
       ],
-      "evidence": "检测到 I2C 信号网络 I2C_SCL，但未发现两端分别连接该信号与合法 I/O 正电源轨的上拉电阻。",
-      "suggestion": "请确认总线 I/O 电压域、速率模式与总线电容 Cb 后，按 NXP UM10204 公式 Rp_min=(Vpullup-VOLmax)/IOL、Rp_max=tr/(0.8473*Cb) 选型上拉电阻（未知电源域切勿盲目接 3.3V）。",
+      "evidence": "检测到 I2C 信号网络 I2C_SCL，但未发现两端分别连接该信号（含串联保护电阻后）与合法 I/O 正电源轨的上拉电阻。",
+      "suggestion": "请确认总线 I/O 电压域、速率模式与总线电容 Cb 后，按 NXP UM10204 公式 Rp_min=(Vpullup-VOLmax)/IOL、Rp_max=tr/(0.8473*Cb) 选型上拉电阻（未知电源域切勿盲目接 3.3V）；若由外部模块提供上拉可在 policy 中配置。",
       "autoFixable": false,
       "reviewStatus": "REVIEW_REQUIRED",
+      "ruleVersion": "1.1.0",
+      "stage": "SCH",
+      "lifecycle": "ACTIVE",
+      "factSources": [
+        "eda_direct"
+      ],
       "fingerprint": "PROTO-I2C-MISSING-PULLUP|protocol|U1,U3|I2C_SCL",
       "findingId": "fnd_1615d79ed4"
     },
@@ -91,6 +116,8 @@
       "ruleId": "PROTO-I2C-MISSING-PULLUP",
       "category": "protocol",
       "severity": "medium",
+      "conclusion": "RISK",
+      "authority": "L1",
       "title": "I2C 总线网络未检测到上拉电阻",
       "designators": [
         "U1",
@@ -99,10 +126,16 @@
       "nets": [
         "I2C_SDA"
       ],
-      "evidence": "检测到 I2C 信号网络 I2C_SDA，但未发现两端分别连接该信号与合法 I/O 正电源轨的上拉电阻。",
-      "suggestion": "请确认总线 I/O 电压域、速率模式与总线电容 Cb 后，按 NXP UM10204 公式 Rp_min=(Vpullup-VOLmax)/IOL、Rp_max=tr/(0.8473*Cb) 选型上拉电阻（未知电源域切勿盲目接 3.3V）。",
+      "evidence": "检测到 I2C 信号网络 I2C_SDA，但未发现两端分别连接该信号（含串联保护电阻后）与合法 I/O 正电源轨的上拉电阻。",
+      "suggestion": "请确认总线 I/O 电压域、速率模式与总线电容 Cb 后，按 NXP UM10204 公式 Rp_min=(Vpullup-VOLmax)/IOL、Rp_max=tr/(0.8473*Cb) 选型上拉电阻（未知电源域切勿盲目接 3.3V）；若由外部模块提供上拉可在 policy 中配置。",
       "autoFixable": false,
       "reviewStatus": "REVIEW_REQUIRED",
+      "ruleVersion": "1.1.0",
+      "stage": "SCH",
+      "lifecycle": "ACTIVE",
+      "factSources": [
+        "eda_direct"
+      ],
       "fingerprint": "PROTO-I2C-MISSING-PULLUP|protocol|U1,U3|I2C_SDA",
       "findingId": "fnd_e83f197303"
     },
@@ -118,6 +151,14 @@
       "evidence": "共有 1 个器件尚未完成位号自动编号。",
       "suggestion": "可通过 OhmWatch 受控审批计划（plan -> approve -> apply）在隔离副本中安全分配唯一位号。",
       "autoFixable": true,
+      "ruleVersion": "1.0.0",
+      "stage": "SCH",
+      "authority": "L4",
+      "conclusion": "FAIL",
+      "lifecycle": "ACTIVE",
+      "factSources": [
+        "eda_direct"
+      ],
       "fingerprint": "DFM-UNANNOTATED-DESIGNATOR|dfm|?[CL05B104KO5NNNC]|",
       "findingId": "fnd_88f8656cae"
     },
@@ -139,6 +180,14 @@
       "suggestion": "将 BOOT0 串联 10kΩ 下拉电阻至 GND（若需 ISP 升级可预留跳线至 3V3）。",
       "datasheetUrl": "https://item.szlcsc.com/datasheet/STM32F103C8T6/9243.html",
       "autoFixable": false,
+      "ruleVersion": "1.0.0",
+      "stage": "SCH",
+      "authority": "L1",
+      "conclusion": "FAIL",
+      "lifecycle": "ACTIVE",
+      "factSources": [
+        "eda_direct"
+      ],
       "fingerprint": "DS-STM32-BOOT0-FLOAT|electrical|gge1|U1.BOOT0(#44)",
       "findingId": "fnd_92443dcc92"
     },
@@ -160,6 +209,14 @@
       "suggestion": "在 CH340 的 V3 引脚与 GND 之间就近连接一颗 100nF (0.1uF) 退耦电容。",
       "datasheetUrl": "https://item.szlcsc.com/datasheet/CH340C/85852.html",
       "autoFixable": false,
+      "ruleVersion": "1.0.0",
+      "stage": "SCH",
+      "authority": "L1",
+      "conclusion": "FAIL",
+      "lifecycle": "ACTIVE",
+      "factSources": [
+        "eda_direct"
+      ],
       "fingerprint": "DS-CH340-V3-DECOUPLE|electrical|gge2|U2.V3(#4)",
       "findingId": "fnd_8d09dd4b9a"
     }

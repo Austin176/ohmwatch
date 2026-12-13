@@ -1150,7 +1150,7 @@ test('C2-B-LLM-P21-03 (P1-4): enforces strict Rev.2.3 character/array bounds, ru
 
 test('C2-B-LLM-P21-04 (P2-1): Rev.2.3 compatibility adapters (buildSemanticReviewProjection & parseSemanticReviewResponse) return real counts, sanitize analysisGoal, and preserve all detailed fields', () => {
   assert.equal(SEMANTIC_REVIEW_SCHEMA_VERSION, 'c2b-llm-semantic-review.v1');
-  assert.equal(SEMANTIC_REVIEW_PROMPT_VERSION, '2026-12-c2b-v1');
+  assert.equal(SEMANTIC_REVIEW_PROMPT_VERSION, '2026-12-c2b-v2');
   assert.equal(SEMANTIC_REVIEW_PROMPT_VERSION, SEMANTIC_PROMPT_VERSION);
   assert.equal(DEFAULT_LLM_PROMPT_MAX_BYTES, DEFAULT_MAX_PROMPT_BYTES);
 
@@ -1376,11 +1376,11 @@ test('C2-B-LLM-P22-01 (P1): drops sensitive JSON property key-value pairs recurs
 
 test('C2-B-LLM-P22-02 (P2): enforces frozen Rev.2.3 schemaVersion, promptVersion, and default 64 KiB byte ceiling', () => {
   assert.equal(SEMANTIC_REVIEW_SCHEMA_VERSION, 'c2b-llm-semantic-review.v1');
-  assert.equal(SEMANTIC_REVIEW_PROMPT_VERSION, '2026-12-c2b-v1');
+  assert.equal(SEMANTIC_REVIEW_PROMPT_VERSION, '2026-12-c2b-v2');
   assert.equal(DEFAULT_LLM_PROMPT_MAX_BYTES, 64 * 1024);
 
   // Legacy aliases point to the true frozen values (never 2.3.0 or c2b-semantic-review-v2.3)
-  assert.equal(SEMANTIC_PROMPT_VERSION, '2026-12-c2b-v1');
+  assert.equal(SEMANTIC_PROMPT_VERSION, '2026-12-c2b-v2');
   assert.equal(DEFAULT_MAX_PROMPT_BYTES, 64 * 1024);
   assert.notEqual(SEMANTIC_REVIEW_SCHEMA_VERSION, '2.3.0');
   assert.notEqual(SEMANTIC_REVIEW_PROMPT_VERSION, 'c2b-semantic-review-v2.3');
@@ -1393,9 +1393,9 @@ test('C2-B-LLM-P22-02 (P2): enforces frozen Rev.2.3 schemaVersion, promptVersion
   if (!res.ok) return;
 
   assert.equal(res.schemaVersion, 'c2b-llm-semantic-review.v1');
-  assert.equal(res.promptVersion, '2026-12-c2b-v1');
+  assert.equal(res.promptVersion, '2026-12-c2b-v2');
   assert.ok(res.messages[1].content.includes('"schemaVersion":"c2b-llm-semantic-review.v1"'));
-  assert.ok(res.messages[1].content.includes('"promptVersion":"2026-12-c2b-v1"'));
+  assert.ok(res.messages[1].content.includes('"promptVersion":"2026-12-c2b-v2"'));
 });
 
 test('C2-B-LLM-P22-03 (P2): enforces strict BuildSemanticReviewProjectionInput (required analysisGoal with runtime validation) and readonly [system, user] tuple messages', () => {
@@ -2764,4 +2764,106 @@ test('C2-B-LLM-P23-05 (P2): aligns SemanticReviewProjectionResult error return c
     assert.ok((rSkeletonOverflow.requestedBytes ?? 0) > 2048);
     assert.ok(rSkeletonOverflow.message.includes(String(rSkeletonOverflow.requestedBytes)));
   }
+});
+
+test('C2-B-LLM-P24-01: large-board projection keeps IC/interface/risk anchors, folds repeated R/C parts, and stays within the 8,192-token byte ceiling', () => {
+  const base = makeMockContext();
+  const components = [
+    {
+      designator: 'U1',
+      partNumber: 'STM32H2',
+      footprint: 'QFN-48',
+      pinCount: 3,
+      pins: ['VDD(#1)->3V3', 'GND(#2)->GND', 'SWDIO(#3)->SWDIO'],
+    },
+    {
+      designator: 'U_PWR',
+      partNumber: 'TPS63020',
+      footprint: 'VSON-14',
+      pinCount: 4,
+      pins: ['VIN(#1)->VBUS_RAW', 'VOUT(#2)->VCC_1V8', 'EN(#3)->PWR_EN', 'GND(#4)->GND'],
+    },
+    {
+      designator: 'J_USB',
+      partNumber: 'USB-C-16P',
+      footprint: 'USB-C',
+      pinCount: 4,
+      pins: ['VBUS(#1)->VBUS_RAW', 'D+(#2)->USB_DP', 'D-(#3)->USB_DM', 'GND(#4)->GND'],
+    },
+    ...Array.from({ length: 50 }, (_, index) => ({
+      designator: `C${index + 1}`,
+      partNumber: 'CL05A104KO5NNNC',
+      value: '100nF',
+      footprint: '0402',
+      pinCount: 2,
+      pins: ['1(#1)->VCC_1V8', '2(#2)->GND'],
+    })),
+    ...Array.from({ length: 27 }, (_, index) => ({
+      designator: `R${index + 1}`,
+      partNumber: 'RC0402FR-0710KL',
+      value: '10kΩ',
+      footprint: '0402',
+      pinCount: 2,
+      pins: ['1(#1)->SENSOR_SDA', '2(#2)->VCC_1V8'],
+    })),
+  ];
+  const nets = [
+    { name: 'SENSOR_SDA', pinCount: 28, connections: ['U1.SDA', 'R1.1'] },
+    { name: 'GND', pinCount: 60, connections: ['U1.GND', 'U_PWR.GND'] },
+    { name: 'VCC_1V8', pinCount: 52, connections: ['U_PWR.VOUT', 'C1.1'] },
+    { name: 'USB_DP', pinCount: 2, connections: ['J_USB.D+', 'U1.USB_DP'] },
+    { name: '3V3', pinCount: 1, connections: ['U1.VDD'] },
+  ];
+  const inspectSummary = {
+    ...(base.inspectSummary as Record<string, unknown>),
+    totalComponentCount: components.length,
+    returnedComponentCount: components.length,
+    totalNetCount: nets.length,
+    returnedNetCount: nets.length,
+    truncated: false,
+    components,
+    nets,
+  };
+  const context = makeMockContext({
+    inspectSummary: inspectSummary as unknown as PlanExecutionContext['inspectSummary'],
+    inspectCoverage: {
+      ...(base.inspectCoverage ?? {}),
+      totalComponentCount: components.length,
+      returnedComponentCount: components.length,
+      totalNetCount: nets.length,
+      returnedNetCount: nets.length,
+      truncated: false,
+    },
+  });
+
+  const result = buildSemanticReviewProjection({
+    snapshot: context,
+    analysisGoal: '大板语义审查：优先电源、主控、接口与确定性风险周边',
+    maxPromptBytes: 16 * 1024,
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+
+  const { trusted } = extractPromptSections(result.messages[1].content);
+  const projectedComponents = trusted.components as Array<{ designator: string }>;
+  const compressedGroups = trusted.compressedPassiveComponents as Array<{
+    family: string;
+    count: number;
+    designators: string[];
+    designatorsTruncated: boolean;
+    connectedNets: string[];
+  }>;
+
+  assert.ok(result.utf8Bytes <= 16 * 1024, 'final system + user prompt must remain under 8,192 conservative tokens');
+  assert.equal(result.includedCounts.totalComponents, components.length);
+  assert.equal(result.truncationMetadata.compressedPassiveComponentCount, 77);
+  assert.equal(result.truncationMetadata.passiveGroupCount, 2);
+  assert.deepEqual(projectedComponents.map((component) => component.designator), ['U1', 'U_PWR', 'J_USB']);
+  assert.equal(compressedGroups.reduce((sum, group) => sum + group.count, 0), 77);
+  assert.ok(compressedGroups.every((group) => group.designators.length > 0));
+  assert.ok(compressedGroups.some((group) => group.family === 'C' && group.count === 50));
+  assert.ok(compressedGroups.some((group) => group.family === 'R' && group.count === 27));
+  assert.ok(result.truncationMetadata.reasons.includes('COMPRESSED_REPEATED_PASSIVES'));
+  assert.equal(result.evidenceCompleteness.complete, false, 'aggregate passive details must be disclosed as incomplete evidence');
+  assert.equal(result.evidenceCompleteness.projectionTruncated, true);
 });

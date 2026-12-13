@@ -5,9 +5,15 @@ Third-party components, development dependencies, and external tools referenced 
 
 ---
 
-## 1. Runtime Dependencies
+## 1. Runtime Dependencies & Embedded Open-Source Assets
 
-OhmWatch runs directly on **Node.js `>= 22.18.0`** using native TypeScript execution and has **zero third-party runtime npm dependencies**.
+OhmWatch's core engine runs directly on **Node.js `>= 22.18.0`** using native TypeScript execution and has **zero third-party runtime npm dependencies**.
+
+The desktop UI (`ui/`) embeds the following open-source static asset:
+
+| Component | Source | License | Location | AGPL-3.0-only Compatibility | Retain Notice Required |
+|---|---|---|---|---|---|
+| `easyeda/easyeda-viewer` | `https://github.com/easyeda/easyeda-viewer` | `Apache-2.0` | `ui/viewer/easyeda-viewer.html` | Compatible | Yes (Apache-2.0 license and copyright notice retained) |
 
 ---
 

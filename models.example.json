@@ -1,10 +1,10 @@
 {
   "models": [
     {
-      "id": "deepseek-v3",
+      "id": "deepseek-flash",
       "vendor": "DeepSeek",
       "protocol": "openai-compatible",
-      "model": "deepseek-chat",
+      "model": "deepseek-flash",
       "baseUrl": "https://api.deepseek.com/v1",
       "apiKeyEnv": "DEEPSEEK_API_KEY"
     },

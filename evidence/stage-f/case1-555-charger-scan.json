@@ -1,10 +1,10 @@
 {
   "summary": {
     "caseId": "case1-555-charger",
-    "scanId": "scan_mxei2hp7_3276d59180ca",
-    "durationMs": 9696,
-    "sourceHashBefore": "833b8322ec6aeb1464f65901aeb82f059a2671a9e56006232afd212f513b28ce",
-    "sourceHashAfter": "833b8322ec6aeb1464f65901aeb82f059a2671a9e56006232afd212f513b28ce",
+    "scanId": "scan_mxkkeeag_b78b92667e22",
+    "durationMs": 8418,
+    "sourceHashBefore": "f459c87c057190f05437e35e7fb3487005cfb6bba378c36d5c8c14bd6b5ac693",
+    "sourceHashAfter": "f459c87c057190f05437e35e7fb3487005cfb6bba378c36d5c8c14bd6b5ac693",
     "sourceUnchanged": true,
     "edaExecuted": true,
     "componentCount": 5,
@@ -45,6 +45,14 @@
       "suggestion": "若确认为纯 5V 受电端 (Sink/UFP)，请在 CC1 与 CC2 各自独立串联 5.1kΩ (Rd) 电阻至 GND（禁止两脚共用单颗电阻）。",
       "autoFixable": false,
       "reviewStatus": "CONFIRMED",
+      "ruleVersion": "1.0.0",
+      "stage": "SCH",
+      "authority": "L1",
+      "conclusion": "FAIL",
+      "lifecycle": "ACTIVE",
+      "factSources": [
+        "eda_direct"
+      ],
       "fingerprint": "PROTO-USBC-CC-PULLDOWN|protocol|gge3|USBC1.CC1,USBC1.CC2",
       "findingId": "fnd_d42a1b0b99"
     },
@@ -66,6 +74,14 @@
       "suggestion": "请将供电改至 4.5V~16V 范围内的电源轨，或更换宽压型号。",
       "autoFixable": false,
       "reviewStatus": "CONFIRMED",
+      "ruleVersion": "1.1.0",
+      "stage": "SCH",
+      "authority": "L0",
+      "conclusion": "FAIL",
+      "lifecycle": "ACTIVE",
+      "factSources": [
+        "eda_direct"
+      ],
       "fingerprint": "ELEC-POWER-VOLTAGE-RANGE|electrical|gge1|3V3",
       "findingId": "fnd_1794e23157"
     },
@@ -87,6 +103,14 @@
       "suggestion": "请按芯片规格书将 VCC/VDD、GND 及明确要求接地的散热焊盘连接至对应网络，并就近配置去耦电容。",
       "autoFixable": false,
       "reviewStatus": "CONFIRMED",
+      "ruleVersion": "1.0.0",
+      "stage": "SCH",
+      "authority": "L0",
+      "conclusion": "FAIL",
+      "lifecycle": "ACTIVE",
+      "factSources": [
+        "eda_direct"
+      ],
       "fingerprint": "ELEC-IC-UNCONNECTED-POWER|electrical|gge2|U2.EP(#9)",
       "findingId": "fnd_a21a96ae7f"
     },
@@ -108,6 +132,14 @@
       "evidence": "检测到 LED LED1 引脚直接接入了 VBUS 与 GND，回路中未串联限流电阻。",
       "suggestion": "请确认 LED 正向压降 Vf、目标电流 I 与电阻功耗后，按简化直流模型 R=(Vdrive-Vf)/I 串联合适限流电阻。",
       "autoFixable": false,
+      "ruleVersion": "1.0.0",
+      "stage": "SCH",
+      "authority": "L1",
+      "conclusion": "FAIL",
+      "lifecycle": "ACTIVE",
+      "factSources": [
+        "eda_direct"
+      ],
       "fingerprint": "ELEC-LED-CURRENT-LIMIT|electrical|gge4|GND,VBUS",
       "findingId": "fnd_f9bc2fc133"
     },
@@ -126,6 +158,14 @@
       "evidence": "共有 1 个器件的所有引脚均未连接任何导线或网络标签，疑似漏连或冗余放置。",
       "suggestion": "核实这些器件是否遗漏连线，或将其从原理图中移除。",
       "autoFixable": false,
+      "ruleVersion": "1.0.0",
+      "stage": "SCH",
+      "authority": "L1",
+      "conclusion": "FAIL",
+      "lifecycle": "ACTIVE",
+      "factSources": [
+        "eda_direct"
+      ],
       "fingerprint": "ELEC-ISOLATED-COMPONENT|electrical|gge5|",
       "findingId": "fnd_ea28a5789e"
     },
@@ -147,6 +187,14 @@
       "suggestion": "不使用外部复位时，请将 RESET(#4) 直接连接至 VCC。",
       "datasheetUrl": "https://www.ti.com/cn/lit/ds/symlink/ne555.pdf",
       "autoFixable": false,
+      "ruleVersion": "1.0.0",
+      "stage": "SCH",
+      "authority": "L1",
+      "conclusion": "FAIL",
+      "lifecycle": "ACTIVE",
+      "factSources": [
+        "eda_direct"
+      ],
       "fingerprint": "DS-NE555-RESET-FLOAT|electrical|gge1|U1.RESET(#4)",
       "findingId": "fnd_748539f126"
     },
@@ -168,6 +216,14 @@
       "suggestion": "在 PROG(#2) 与 GND 之间串联 1.2kΩ（1A）~ 10kΩ（130mA）精度 1% 电阻。",
       "datasheetUrl": "https://item.szlcsc.com/datasheet/TP4056-42-ESOP8/17264.html",
       "autoFixable": false,
+      "ruleVersion": "1.0.0",
+      "stage": "SCH",
+      "authority": "L1",
+      "conclusion": "FAIL",
+      "lifecycle": "ACTIVE",
+      "factSources": [
+        "eda_direct"
+      ],
       "fingerprint": "DS-TP4056-PROG-OPEN|electrical|gge2|U2.PROG(#2)",
       "findingId": "fnd_eecfe6cb3e"
     }

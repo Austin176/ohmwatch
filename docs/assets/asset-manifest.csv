@@ -1,0 +1,13 @@
+asset,path,dimensions,kind,language,source_requirement,status
+hero,docs/assets/ohmwatch-banner.png,1600x800,generated-brand,shared,Nano Banana background (a1_banner_bg) + deterministic Chrome/PIL typography & existing ohmwatch-logo.svg,DONE
+social,docs/assets/ohmwatch-social.png,1280x640,generated-brand,shared,Nano Banana background (a2_social_bg) + deterministic Chrome/PIL typography & existing ohmwatch-logo.svg,DONE
+logo,docs/assets/ohmwatch-logo.svg,128x128,brand-logo,shared,Existing repository SVG logo,EXISTING
+architecture-zh,docs/assets/ohmwatch-workflow.svg,vector,diagram,zh-CN,Existing repository architecture SVG,EXISTING
+architecture-en,docs/assets/ohmwatch-workflow-en.svg,vector,diagram,en,Existing repository architecture SVG,EXISTING
+ui-overview-en,docs/assets/ui-overview-en.png,1440x900,real-screenshot,en,Captured from live local UI (v1.0.0) on http://localhost:5173/ (English toggle, 303 KiB),DONE
+ui-evidence-en,docs/assets/ui-evidence-en.png,1440x900,real-screenshot,en,Captured from live local UI on case2-mcu-board critical finding (English toggle, 317 KiB),DONE
+ui-overview-zh,docs/assets/ui-overview-zh.png,1440x900,real-screenshot,zh-CN,Captured from live local UI (v1.0.0) on http://localhost:5173/,DONE
+ui-evidence-zh,docs/assets/ui-evidence-zh.png,1440x900,real-screenshot,zh-CN,Captured from live local UI on case2-mcu-board critical finding,DONE
+quick-demo-zh,docs/assets/quick-demo-zh.gif,960x600,real-recording,zh-CN,Real local UI workflow on case2-mcu-board (real 13.2s scan + jump-cut captions, 178 KiB),DONE
+quick-demo-en,docs/assets/quick-demo-en.gif,960x600,real-recording,en,Real local UI workflow on case2-mcu-board in English mode (real 13.2s scan + jump-cut captions, 151 KiB),DONE
+benchmark,docs/assets/benchmark.svg,1200x700,data-chart,shared,actual benchmark matrix (11 boards scanned; pending independent ground-truth labels for full blind chart),PENDING

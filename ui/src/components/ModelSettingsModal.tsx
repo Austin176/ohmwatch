@@ -1,0 +1,364 @@
+import { useEffect, useMemo, useState } from 'react';
+import { AlertCircle, Check, Globe, KeyRound, Loader2, RefreshCw, Search, Wrench, X, Zap } from 'lucide-react';
+import { apiUrl } from '../lib/api.ts';
+import { useI18n } from '../lib/i18n.tsx';
+
+import type { ModelConfig } from '../types/workbench.ts';
+export type { ModelConfig } from '../types/workbench.ts';
+
+interface CatalogModel {
+  id: string;
+  name: string;
+  toolCall: boolean;
+  reasoning: boolean;
+  contextLimit?: number;
+}
+
+interface CatalogProvider {
+  id: string;
+  name: string;
+  protocol: 'openai-compatible' | 'gemini' | 'anthropic';
+  baseUrl: string;
+  envKey: string;
+  models: CatalogModel[];
+}
+
+export function ModelSettingsModal({
+  open,
+  config,
+  onClose,
+  onSave,
+}: {
+  open: boolean;
+  config: ModelConfig;
+  onClose: () => void;
+  onSave: (next: ModelConfig) => void;
+}) {
+  const { t } = useI18n();
+  const [draft, setDraft] = useState<ModelConfig>(config);
+  const [providers, setProviders] = useState<CatalogProvider[]>([]);
+  const [source, setSource] = useState<'models.dev' | 'fallback' | 'loading'>('loading');
+  const [providerQuery, setProviderQuery] = useState('');
+  const [modelQuery, setModelQuery] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
+  const [testingConn, setTestingConn] = useState(false);
+  const [testResult, setTestResult] = useState<{
+    ok: boolean;
+    latencyMs?: number;
+    reply?: string;
+    error?: string;
+  } | null>(null);
+
+  const handleTestConnection = async () => {
+    setTestingConn(true);
+    setTestResult(null);
+    try {
+      const resp = await fetch(apiUrl('/api/model/test'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ modelConfig: draft }),
+      });
+      const data = await resp.json();
+      setTestResult(data);
+    } catch (err) {
+      setTestResult({
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setTestingConn(false);
+    }
+  };
+
+  const loadCatalog = async (refresh = false) => {
+    setRefreshing(true);
+    try {
+      const resp = await fetch(apiUrl(`/api/models-catalog${refresh ? '?refresh=1' : ''}`));
+      const data = await resp.json();
+      setProviders(data.providers ?? []);
+      setSource(data.source ?? 'fallback');
+    } catch {
+      setSource('fallback');
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  useEffect(() => {
+    if (open) {
+      setDraft(config);
+      setTestResult(null);
+      if (providers.length === 0) void loadCatalog(false);
+    }
+  }, [open, config]);
+
+  const filteredProviders = useMemo(() => {
+    const q = providerQuery.trim().toLowerCase();
+    if (!q) return providers;
+    return providers.filter(
+      (p) => p.name.toLowerCase().includes(q) || p.id.toLowerCase().includes(q),
+    );
+  }, [providers, providerQuery]);
+
+  const activeProvider = useMemo(
+    () => providers.find((p) => p.id === draft.provider),
+    [providers, draft.provider],
+  );
+
+  const filteredModels = useMemo(() => {
+    const list = activeProvider?.models ?? [];
+    const q = modelQuery.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (m) => m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q),
+    );
+  }, [activeProvider, modelQuery]);
+
+  if (!open) return null;
+
+  const selectProvider = (p: CatalogProvider) => {
+    setDraft((prev) => ({
+      ...prev,
+      provider: p.id,
+      protocol: p.protocol,
+      baseUrl: p.baseUrl,
+      envKey: p.envKey,
+      model: p.models[0]?.id ?? prev.model,
+    }));
+    setModelQuery('');
+  };
+
+  return (
+    <div className="animate-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 backdrop-blur-md">
+      <div
+        className="liquid-glass-floating animate-modal-enter flex max-h-[86vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl"
+        style={{ boxShadow: 'var(--shadow-modal)' }}
+      >
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent)]">
+              <KeyRound className="h-4 w-4" />
+            </div>
+            <span className="text-sm font-semibold text-[var(--text-primary)]">
+              {t('模型接入与 models.dev 目录', 'Model Settings & models.dev Catalog')}
+            </span>
+            <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+              <Globe className="h-3 w-3 text-[var(--accent)]" />
+              {source === 'models.dev'
+                ? t(`models.dev · ${providers.length} 厂商`, `models.dev · ${providers.length} providers`)
+                : source === 'loading'
+                  ? t('同步中...', 'Syncing...')
+                  : t(`离线内置 · ${providers.length} 厂商`, `Offline · ${providers.length} providers`)}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => void loadCatalog(true)}
+              disabled={refreshing}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+            >
+              <RefreshCw className={`h-3 w-3 ${refreshing ? 'animate-spin' : ''}`} />
+              {t('同步 models.dev', 'Sync models.dev')}
+            </button>
+            <button
+              onClick={onClose}
+              className="rounded-lg p-1.5 text-[var(--text-tertiary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Body */}
+        <div className="grid min-h-0 flex-1 grid-cols-12 divide-x divide-[var(--border-subtle)]">
+          {/* Providers */}
+          <div className="col-span-4 flex min-h-0 flex-col bg-[var(--surface-subtle)]">
+            <div className="border-b border-[var(--border-subtle)] p-2.5">
+              <div className="flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-2.5 py-1.5 focus-within:border-[var(--accent)]">
+                <Search className="h-3.5 w-3.5 text-[var(--text-tertiary)]" />
+                <input
+                  type="text"
+                  value={providerQuery}
+                  onChange={(e) => setProviderQuery(e.target.value)}
+                  placeholder="搜索厂商..."
+                  className="w-full bg-transparent text-xs text-[var(--text-primary)] placeholder-[var(--text-tertiary)] outline-none"
+                />
+              </div>
+            </div>
+            <div className="flex-1 space-y-0.5 overflow-y-auto p-2">
+              {filteredProviders.map((p) => {
+                const active = p.id === draft.provider;
+                return (
+                  <button
+                    key={p.id}
+                    onClick={() => selectProvider(p)}
+                    className={`relative flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs transition ${
+                      active
+                        ? 'bg-[var(--accent-soft)] font-semibold text-[var(--accent)]'
+                        : 'text-[var(--text-primary)] hover:bg-[var(--surface-hover)]'
+                    }`}
+                  >
+                    {active && (
+                      <span className="absolute top-2 bottom-2 left-1 w-[3px] rounded-full bg-[var(--accent)]" />
+                    )}
+                    <span className="truncate pl-1">{p.name}</span>
+                    <span className="font-mono text-[10px] text-[var(--text-tertiary)]">
+                      {p.models.length}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Models + Credentials */}
+          <div className="col-span-8 flex min-h-0 flex-col p-4">
+            <div className="mb-3 grid grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="mb-1 block font-medium text-[var(--text-secondary)]">
+                  API Key（仅本次会话，留空读 <code className="text-[var(--accent)]">{draft.envKey || 'ENV'}</code>）
+                </label>
+                <input
+                  type="password"
+                  value={draft.apiKey}
+                  placeholder="sk-... / AIza..."
+                  onChange={(e) => setDraft({ ...draft, apiKey: e.target.value })}
+                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)] focus:bg-[var(--surface-card-solid)]"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-medium text-[var(--text-secondary)]">
+                  Base URL（{draft.protocol}）
+                </label>
+                <input
+                  type="text"
+                  value={draft.baseUrl}
+                  placeholder="默认官方端点"
+                  onChange={(e) => setDraft({ ...draft, baseUrl: e.target.value })}
+                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)] focus:bg-[var(--surface-card-solid)]"
+                />
+              </div>
+            </div>
+
+            <div className="mb-2.5 flex items-center gap-2">
+              <div className="flex flex-1 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-1.5 focus-within:border-[var(--accent)] focus-within:bg-[var(--surface-card-solid)]">
+                <Search className="h-3.5 w-3.5 text-[var(--text-tertiary)]" />
+                <input
+                  type="text"
+                  value={modelQuery}
+                  onChange={(e) => setModelQuery(e.target.value)}
+                  placeholder="搜索模型，或在右侧自定义 Model ID..."
+                  className="w-full bg-transparent text-xs text-[var(--text-primary)] placeholder-[var(--text-tertiary)] outline-none"
+                />
+              </div>
+              <input
+                type="text"
+                value={draft.model}
+                onChange={(e) => setDraft({ ...draft, model: e.target.value })}
+                className="w-48 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+              />
+            </div>
+
+            <div className="flex-1 space-y-1 overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-2">
+              {filteredModels.map((m) => {
+                const selected = m.id === draft.model;
+                return (
+                  <button
+                    key={m.id}
+                    onClick={() => setDraft({ ...draft, model: m.id })}
+                    className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs transition ${
+                      selected
+                        ? 'border border-[var(--accent-border)] bg-[var(--surface-card-solid)] font-semibold text-[var(--accent)] shadow-xs'
+                        : 'border border-transparent text-[var(--text-primary)] hover:bg-[var(--surface-card-solid)]/70'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate">{m.name}</div>
+                      <div className="truncate font-mono text-[10px] text-[var(--text-tertiary)]">
+                        {m.id}
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {m.toolCall && (
+                        <span className="inline-flex items-center gap-0.5 rounded-full bg-[var(--ok-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--ok)]">
+                          <Wrench className="h-2.5 w-2.5" />
+                          Tools
+                        </span>
+                      )}
+                      {m.contextLimit && (
+                        <span className="rounded-full bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+                          {Math.round(m.contextLimit / 1000)}k
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* Footer */}
+        <div className="space-y-2 border-t border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-5 py-3">
+          {testResult && (
+            <div
+              className={`flex items-start gap-2 rounded-xl border px-3 py-2 text-xs ${
+                testResult.ok
+                  ? 'border-[var(--ok-border)] bg-[var(--ok-soft)] text-[var(--ok)]'
+                  : 'border-[var(--danger-border)] bg-[var(--danger-soft)] text-[var(--danger)]'
+              }`}
+            >
+              {testResult.ok ? (
+                <Check className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="break-all">
+                {testResult.ok
+                  ? `连接成功（${testResult.latencyMs ?? 0}ms）· 模型响应：${testResult.reply || 'OK'}`
+                  : `连接失败：${testResult.error || '未知错误'}`}
+              </span>
+            </div>
+          )}
+          <div className="flex items-center justify-between">
+            <div className="font-mono text-[11px] text-[var(--text-secondary)]">
+              已选：<span className="font-semibold text-[var(--text-primary)]">{draft.provider} / {draft.model}</span>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => void handleTestConnection()}
+                disabled={testingConn}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3.5 py-1.5 text-xs font-semibold text-[var(--accent)] transition hover:brightness-105 disabled:opacity-50"
+              >
+                {testingConn ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Zap className="h-3.5 w-3.5" />
+                )}
+                {testingConn ? '测试中...' : '测试连接'}
+              </button>
+              <button
+                onClick={onClose}
+                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-4 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--surface-hover)]"
+              >
+                取消
+              </button>
+              <button
+                onClick={() => {
+                  onSave(draft);
+                  onClose();
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-[var(--accent-hover)]"
+              >
+                <Check className="h-3.5 w-3.5" />
+                保存并应用
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

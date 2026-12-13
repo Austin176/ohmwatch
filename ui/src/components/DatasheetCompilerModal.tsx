@@ -1,0 +1,932 @@
+import { useEffect, useState } from 'react';
+import {
+  AlertOctagon,
+  AlertTriangle,
+  BookOpen,
+  CheckCircle2,
+  Cpu,
+  ExternalLink,
+  Eye,
+  FileText,
+  Globe,
+  Link2,
+  Loader2,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  Upload,
+  X,
+} from 'lucide-react';
+import { apiUrl } from '../lib/api.ts';
+import type { ModelConfig } from './ModelSettingsModal.tsx';
+
+export interface CompilerTarget {
+  designator?: string;
+  partNumber: string;
+  lcscId?: string;
+  datasheetUrl?: string;
+  footprint?: string;
+  pinNames?: string[];
+}
+
+interface LookupCandidate {
+  lcscId?: string;
+  partNumber: string;
+  manufacturer?: string;
+  packageName?: string;
+  description?: string;
+  datasheetUrl?: string;
+  viewerUrl?: string;
+  supplyVoltageText?: string;
+  source: 'schematic' | 'lceda-cli';
+}
+
+interface PinRuleMatch {
+  ruleCode: string;
+  pinNameRegex: string;
+  matchedPins: Array<{ designator: string; pinNumber: string; pinName: string; net: string }>;
+}
+
+interface ValidationResult {
+  ok: boolean;
+  profileId?: string;
+  errors: string[];
+  warnings: string[];
+  matchedComponents: Array<{ designator: string; partNumber: string; pinCount: number }>;
+  pinRuleMatches: PinRuleMatch[];
+  unmatchedPinRules: string[];
+  dryRunFindings: Array<{ ruleId: string; severity: string; title: string }>;
+}
+
+interface QuoteCheck {
+  ruleCode: string;
+  sectionRef: string;
+  sourceQuote: string;
+  verified: boolean;
+}
+
+interface PdfMeta {
+  sha256: string;
+  totalPages: number;
+  selectedPages: number[];
+  isScannedPdf: boolean;
+  fileName: string;
+}
+
+export function DatasheetCompilerModal({
+  open,
+  target,
+  projectPath,
+  modelConfig,
+  onClose,
+  onSaved,
+  onOpenModelSettings,
+}: {
+  open: boolean;
+  target: CompilerTarget | null;
+  projectPath: string;
+  modelConfig: ModelConfig;
+  onClose: () => void;
+  onSaved: () => void;
+  onOpenModelSettings: () => void;
+}) {
+  const [partNumber, setPartNumber] = useState('');
+  const [lcscId, setLcscId] = useState('');
+  const [pdfUrl, setPdfUrl] = useState('');
+  const [localPdfBase64, setLocalPdfBase64] = useState('');
+  const [localPdfName, setLocalPdfName] = useState('');
+  const [sourceType, setSourceType] = useState<'lcsc' | 'url' | 'local-pdf' | 'manual'>('lcsc');
+
+  const [lookingUp, setLookingUp] = useState(false);
+  const [candidates, setCandidates] = useState<LookupCandidate[]>([]);
+  const [lookupWarnings, setLookupWarnings] = useState<string[]>([]);
+
+  const [compiling, setCompiling] = useState(false);
+  const [compileError, setCompileError] = useState('');
+  const [compileNotice, setCompileNotice] = useState('');
+  const [draft, setDraft] = useState<Record<string, unknown> | null>(null);
+  const [draftText, setDraftText] = useState('');
+  const [validation, setValidation] = useState<ValidationResult | null>(null);
+  const [quoteChecks, setQuoteChecks] = useState<QuoteCheck[]>([]);
+  const [pdfMeta, setPdfMeta] = useState<PdfMeta | null>(null);
+  const [repairedOnce, setRepairedOnce] = useState(false);
+
+  const [reviewTab, setReviewTab] = useState<'visual' | 'json'>('visual');
+  const [revalidating, setRevalidating] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveToGlobal, setSaveToGlobal] = useState(true);
+  const [exportToProject, setExportToProject] = useState(false);
+
+  const [previewingPdf, setPreviewingPdf] = useState(false);
+  const [previewSha256, setPreviewSha256] = useState('');
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewError, setPreviewError] = useState('');
+
+  const runLookup = async (pn: string, lcsc: string, existing?: string) => {
+    if (!pn.trim() && !lcsc.trim() && !existing?.trim()) return;
+    setLookingUp(true);
+    setLookupWarnings([]);
+    try {
+      const resp = await fetch(apiUrl('/api/datasheet/lookup'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          partNumber: pn.trim() || undefined,
+          lcscId: lcsc.trim() || undefined,
+          existingUrl: existing?.trim() || undefined,
+        }),
+      });
+      const data = await resp.json();
+      const list: LookupCandidate[] = data.candidates ?? [];
+      setCandidates(list);
+      setLookupWarnings(data.warnings ?? []);
+      const firstWithPdf = list.find((c) => c.datasheetUrl);
+      if (firstWithPdf?.datasheetUrl) {
+        setPdfUrl(firstWithPdf.datasheetUrl);
+        setSourceType(firstWithPdf.source === 'lceda-cli' ? 'lcsc' : 'url');
+      }
+    } catch {
+      setLookupWarnings(['自动查料请求失败，请直接贴入 PDF 链接或上传本地 PDF。']);
+    } finally {
+      setLookingUp(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    const pn = target?.partNumber ?? '';
+    const lcsc = target?.lcscId ?? '';
+    const existing = target?.datasheetUrl ?? '';
+    setPartNumber(pn);
+    setLcscId(lcsc);
+    setPdfUrl(existing);
+    setLocalPdfBase64('');
+    setLocalPdfName('');
+    setSourceType(existing ? 'url' : lcsc ? 'lcsc' : 'local-pdf');
+    setCandidates([]);
+    setLookupWarnings([]);
+    setCompileError('');
+    setDraft(null);
+    setDraftText('');
+    setValidation(null);
+    setQuoteChecks([]);
+    setPdfMeta(null);
+    setRepairedOnce(false);
+    setReviewTab('visual');
+    setPreviewingPdf(false);
+    setPreviewSha256('');
+    setPreviewOpen(false);
+    setPreviewError('');
+
+    if (pn || lcsc || existing) {
+      void runLookup(pn, lcsc, existing);
+    }
+  }, [open, target]);
+
+  if (!open) return null;
+
+  const handleLocalFile = (file: File | undefined) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setLocalPdfBase64(reader.result);
+        setLocalPdfName(file.name);
+        setSourceType('local-pdf');
+        setCompileError('');
+        setPreviewSha256('');
+        setPreviewOpen(false);
+        setPreviewError('');
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handlePreviewPdf = async (overrideUrl?: string) => {
+    const targetUrl = overrideUrl ?? (localPdfBase64 ? '' : pdfUrl.trim());
+    if (!overrideUrl && previewSha256 && !previewOpen) {
+      setPreviewOpen(true);
+      return;
+    }
+    if (!overrideUrl && pdfMeta?.sha256 && !previewOpen) {
+      setPreviewSha256(pdfMeta.sha256);
+      setPreviewOpen(true);
+      return;
+    }
+    if (!targetUrl && !localPdfBase64) return;
+    setPreviewingPdf(true);
+    setPreviewError('');
+    try {
+      const resp = await fetch(apiUrl('/api/datasheet/preview-pdf'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pdfUrl: targetUrl || undefined,
+          pdfBase64: targetUrl ? undefined : localPdfBase64 || undefined,
+          pdfFileName: localPdfName || (partNumber.trim() ? `${partNumber.trim()}.pdf` : undefined),
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        setPreviewError(data.error || 'PDF 加载失败');
+        return;
+      }
+      setPreviewSha256(data.sha256);
+      setPreviewOpen(true);
+    } catch (err) {
+      setPreviewError(err instanceof Error ? err.message : 'PDF 加载失败');
+    } finally {
+      setPreviewingPdf(false);
+    }
+  };
+
+  const handleCompile = async (mode: 'ai' | 'deterministic' = 'ai') => {
+    setCompiling(true);
+    setCompileError('');
+    setCompileNotice('');
+    try {
+      const invokeCompile = async (compileMode: 'ai' | 'deterministic') => {
+        const resp = await fetch(apiUrl('/api/datasheet/compile'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            projectPath,
+            designator: target?.designator,
+            partNumber: partNumber.trim() || 'CUSTOM-IC',
+            lcscId: lcscId.trim() || undefined,
+            pdfUrl: localPdfBase64 ? undefined : pdfUrl.trim() || undefined,
+            pdfBase64: localPdfBase64 || undefined,
+            pdfFileName: localPdfName || undefined,
+            mode: compileMode,
+            modelConfig,
+          }),
+        });
+        const data = await resp.json();
+        return { resp, data };
+      };
+
+      let activeMode = mode;
+      let { resp, data } = await invokeCompile(activeMode);
+
+      if (
+        !resp.ok &&
+        activeMode === 'ai' &&
+        /unauthorized|401|api key|鉴权/i.test(String(data?.error || ''))
+      ) {
+        const fallback = await invokeCompile('deterministic');
+        if (fallback.resp.ok) {
+          resp = fallback.resp;
+          data = fallback.data;
+          setCompileNotice(
+            `AI 模型鉴权未配置或失效（${data?.error || 'Unauthorized'}），已自动切换「免 AI 本地 PDF 提取」生成规则草案，请核对下方电压与引脚约束后保存。`,
+          );
+        } else {
+          setCompileError(data.error || '编译失败');
+          return;
+        }
+      }
+
+      if (!resp.ok) {
+        setCompileError(data.error || '编译失败');
+        return;
+      }
+      setDraft(data.draft);
+      setDraftText(JSON.stringify(data.draft, null, 2));
+      setValidation(data.validation);
+      setQuoteChecks(data.quoteChecks ?? []);
+      setPdfMeta(data.pdfMeta);
+      setRepairedOnce(Boolean(data.repairedOnce));
+    } catch (err) {
+      setCompileError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCompiling(false);
+    }
+  };
+
+  const handleRevalidateJson = async () => {
+    setRevalidating(true);
+    setCompileError('');
+    try {
+      const parsed = JSON.parse(draftText) as Record<string, unknown>;
+      const resp = await fetch(apiUrl('/api/datasheet/validate'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectPath, rawProfile: parsed }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        setCompileError(data.error || '校验失败');
+        return;
+      }
+      setDraft(parsed);
+      setValidation(data.validation);
+    } catch (err) {
+      setCompileError(err instanceof Error ? err.message : 'JSON 解析失败');
+    } finally {
+      setRevalidating(false);
+    }
+  };
+
+  const handleSave = async () => {
+    if (!draft) return;
+    let payloadProfile = draft;
+    if (reviewTab === 'json') {
+      try {
+        payloadProfile = JSON.parse(draftText) as Record<string, unknown>;
+      } catch {
+        setCompileError('JSON 格式有误，请修正后再保存。');
+        return;
+      }
+    }
+    setSaving(true);
+    setCompileError('');
+    try {
+      const resp = await fetch(apiUrl('/api/datasheet/save'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectPath,
+          rawProfile: payloadProfile,
+          pdfSha256: pdfMeta?.sha256,
+          pdfBase64: localPdfBase64 || undefined,
+          documentName: pdfMeta?.fileName || localPdfName || `${partNumber}.pdf`,
+          sourceType,
+          lcscId: lcscId.trim() || undefined,
+          saveToGlobal,
+          exportToProject,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        setCompileError(data.error || '保存失败');
+        return;
+      }
+      onSaved();
+      onClose();
+    } catch (err) {
+      setCompileError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="animate-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-md">
+      <div
+        className="liquid-glass-floating animate-modal-enter flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl"
+        style={{ boxShadow: 'var(--shadow-modal)' }}
+      >
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
+              <BookOpen className="h-4 w-4" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+                <span>新芯片原厂手册编译与入库</span>
+                {target?.designator && (
+                  <code className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--accent)]">
+                    {target.designator}
+                  </code>
+                )}
+              </div>
+              <div className="text-[11px] text-[var(--text-tertiary)]">
+                通过 lceda-pro CLI 查官方元件库 / 上传本地 PDF → 提取安全约束 → 本板真实引脚干跑验证 → 永久生效
+              </div>
+            </div>
+          </div>
+
+          <button
+            onClick={onClose}
+            className="fluent-press rounded-lg p-1.5 text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 space-y-4 overflow-y-auto p-5 text-xs">
+          {/* Chip Info + Lookup Row */}
+          <div className="grid grid-cols-12 gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3.5">
+            <div className="col-span-5">
+              <label className="mb-1 block font-medium text-[var(--text-secondary)]">芯片型号 (MPN)</label>
+              <input
+                type="text"
+                value={partNumber}
+                onChange={(e) => setPartNumber(e.target.value)}
+                placeholder="如 SY8089AAC / TJA1050T"
+                className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+              />
+            </div>
+            <div className="col-span-3">
+              <label className="mb-1 block font-medium text-[var(--text-secondary)]">立创编号 (LCSC)</label>
+              <input
+                type="text"
+                value={lcscId}
+                onChange={(e) => setLcscId(e.target.value)}
+                placeholder="可选，如 C78989"
+                className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+              />
+            </div>
+            <div className="col-span-4 flex items-end gap-2">
+              <button
+                onClick={() => void runLookup(partNumber, lcscId, target?.datasheetUrl)}
+                disabled={lookingUp || (!partNumber.trim() && !lcscId.trim())}
+                className="fluent-press inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-3 py-1.5 font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] hover:text-[var(--accent)] disabled:opacity-45"
+              >
+                {lookingUp ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Globe className="h-3.5 w-3.5 text-[var(--accent)]" />
+                )}
+                {lookingUp ? '搜索立创库...' : '自动查立创 PDF'}
+              </button>
+            </div>
+          </div>
+
+          {/* Lookup Candidates */}
+          {candidates.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="font-medium text-[var(--text-secondary)]">
+                lceda-pro CLI 官方元件库命中候选（点击填入 PDF 链接）：
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {candidates.map((c, idx) => {
+                  const selected = Boolean(c.datasheetUrl && c.datasheetUrl === pdfUrl && !localPdfBase64);
+                  return (
+                    <div
+                      key={`${c.lcscId || ''}-${c.partNumber}-${idx}`}
+                      onClick={() => {
+                        if (c.lcscId) setLcscId(c.lcscId);
+                        if (c.partNumber) setPartNumber(c.partNumber);
+                        if (c.datasheetUrl) {
+                          setPdfUrl(c.datasheetUrl);
+                          setLocalPdfBase64('');
+                          setLocalPdfName('');
+                          setPreviewSha256('');
+                          setPreviewOpen(false);
+                          setSourceType(c.source === 'lceda-cli' ? 'lcsc' : 'url');
+                        }
+                      }}
+                      className={`fluent-press cursor-pointer rounded-xl border p-2.5 text-left transition ${
+                        selected
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                          : 'border-[var(--border-subtle)] bg-[var(--surface-subtle)] hover:border-[var(--border-strong)]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-mono font-semibold text-[var(--text-primary)]">
+                          {c.partNumber}
+                        </span>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {c.datasheetUrl && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (c.lcscId) setLcscId(c.lcscId);
+                                if (c.partNumber) setPartNumber(c.partNumber);
+                                setPdfUrl(c.datasheetUrl!);
+                                setLocalPdfBase64('');
+                                setLocalPdfName('');
+                                setSourceType(c.source === 'lceda-cli' ? 'lcsc' : 'url');
+                                void handlePreviewPdf(c.datasheetUrl);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-full border border-[var(--accent-border)] bg-[var(--surface-card-solid)] px-2 py-0.5 text-[10px] font-medium text-[var(--accent)] hover:bg-[var(--accent)] hover:text-white"
+                            >
+                              <Eye className="h-2.5 w-2.5" />
+                              看 PDF
+                            </button>
+                          )}
+                          <span
+                            className={`rounded-full px-2 py-0.5 font-mono text-[10px] ${
+                              c.datasheetUrl
+                                ? 'bg-[var(--ok-soft)] text-[var(--ok)]'
+                                : 'bg-[var(--surface-card-solid)] text-[var(--text-tertiary)]'
+                            }`}
+                          >
+                            {c.datasheetUrl ? '有 PDF' : '无 PDF'}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[10px] text-[var(--text-tertiary)]">
+                        {c.lcscId && <span>{c.lcscId}</span>}
+                        {c.packageName && <span>· {c.packageName}</span>}
+                        {c.supplyVoltageText && <span className="text-[var(--accent)]">· {c.supplyVoltageText}</span>}
+                        {c.manufacturer && <span>· {c.manufacturer}</span>}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {lookupWarnings.length > 0 && (
+            <div className="rounded-xl border border-[var(--warn-border)] bg-[var(--warn-soft)] px-3 py-2 text-[11px] text-[var(--warn)]">
+              {lookupWarnings.join(' ')}
+            </div>
+          )}
+
+          {/* PDF Source Input: URL or Local Upload */}
+          <div className="grid grid-cols-12 gap-3">
+            <div className="col-span-8">
+              <label className="mb-1 block font-medium text-[var(--text-secondary)]">
+                原厂 PDF 直链（自动填入或手动粘贴）
+              </label>
+              <div className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-1.5 focus-within:border-[var(--accent)] focus-within:bg-[var(--surface-card-solid)]">
+                <Link2 className="h-3.5 w-3.5 shrink-0 text-[var(--text-tertiary)]" />
+                <input
+                  type="text"
+                  value={pdfUrl}
+                  onChange={(e) => {
+                    setPdfUrl(e.target.value);
+                    setLocalPdfBase64('');
+                    setLocalPdfName('');
+                    setPreviewSha256('');
+                    setPreviewOpen(false);
+                    setSourceType('url');
+                  }}
+                  placeholder="https://datasheet.lcsc.com/...pdf"
+                  className="w-full bg-transparent font-mono text-xs text-[var(--text-primary)] placeholder-[var(--text-tertiary)] outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="col-span-4">
+              <label className="mb-1 block font-medium text-[var(--text-secondary)]">
+                或选择本地 PDF 手册（最大 25MB）
+              </label>
+              <label className="fluent-press flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--surface-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)]">
+                <Upload className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">{localPdfName || '上传本地 .pdf'}</span>
+                <input
+                  type="file"
+                  accept=".pdf,application/pdf"
+                  onChange={(e) => handleLocalFile(e.target.files?.[0])}
+                  className="hidden"
+                />
+              </label>
+            </div>
+          </div>
+
+          {/* Compile Action Row */}
+          <div className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3.5 py-2.5">
+            <div className="flex items-center gap-2 text-[11px] text-[var(--text-secondary)]">
+              <Cpu className="h-3.5 w-3.5 text-[var(--accent)]" />
+              <span>编译模型：</span>
+              <button
+                onClick={onOpenModelSettings}
+                className="rounded-full border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--text-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+              >
+                {modelConfig.provider} / {modelConfig.model}
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (previewOpen) {
+                    setPreviewOpen(false);
+                  } else {
+                    void handlePreviewPdf();
+                  }
+                }}
+                disabled={previewingPdf || (!pdfUrl.trim() && !localPdfBase64 && !pdfMeta?.sha256)}
+                className="fluent-press inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] hover:text-[var(--accent)] disabled:opacity-45"
+              >
+                {previewingPdf ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Eye className="h-3.5 w-3.5 text-[var(--accent)]" />
+                )}
+                {previewingPdf ? '加载 PDF...' : previewOpen ? '收起 PDF' : '预览 PDF'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleCompile('deterministic')}
+                disabled={compiling || (!pdfUrl.trim() && !localPdfBase64)}
+                title="无需配置大模型 API Key，直接从 PDF 正文提取工作电压范围并生成可编辑规则"
+                className="fluent-press inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] hover:text-[var(--accent)] disabled:opacity-45"
+              >
+                <FileText className="h-3.5 w-3.5 text-[var(--accent)]" />
+                免 AI 提取模板
+              </button>
+
+              <button
+                onClick={() => void handleCompile('ai')}
+                disabled={compiling || (!pdfUrl.trim() && !localPdfBase64)}
+                className="fluent-press inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-[var(--accent-hover)] disabled:opacity-45"
+              >
+                {compiling ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5" />
+                )}
+                {compiling ? 'AI 阅读手册并干跑校验中...' : 'AI 提取规则并干跑验证'}
+              </button>
+            </div>
+          </div>
+
+          {previewError && (
+            <div className="flex items-start gap-2 rounded-xl border border-[var(--warn-border)] bg-[var(--warn-soft)] p-3 text-[var(--warn)]">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{previewError}</span>
+            </div>
+          )}
+
+          {previewOpen && previewSha256 && (
+            <div className="space-y-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-primary)]">
+                  <FileText className="h-3.5 w-3.5 text-[var(--accent)]" />
+                  <span>原厂 PDF 预览 · {localPdfName || partNumber || 'Datasheet'}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <a
+                    href={apiUrl(`/api/datasheet/pdf/${previewSha256}`)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--accent)]"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    新窗口打开
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewOpen(false)}
+                    className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  >
+                    收起
+                  </button>
+                </div>
+              </div>
+              <iframe
+                src={apiUrl(`/api/datasheet/pdf/${previewSha256}`)}
+                className="h-[420px] w-full rounded-xl border border-[var(--border-subtle)] bg-white"
+                title="Datasheet PDF Preview"
+              />
+            </div>
+          )}
+
+          {compileNotice && (
+            <div className="flex items-start justify-between gap-3 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] p-3 text-xs text-[var(--text-primary)]">
+              <div className="flex items-start gap-2">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" />
+                <span>{compileNotice}</span>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenModelSettings}
+                className="shrink-0 rounded-lg border border-[var(--accent-border)] bg-[var(--surface-card-solid)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent)] hover:brightness-110"
+              >
+                配置 AI 模型
+              </button>
+            </div>
+          )}
+
+          {compileError && (
+            <div className="flex items-start justify-between gap-3 rounded-xl border border-[var(--danger-border)] bg-[var(--danger-soft)] p-3 text-[var(--danger)]">
+              <div className="flex items-start gap-2">
+                <AlertOctagon className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>
+                  {/unauthorized|401/i.test(compileError)
+                    ? `模型鉴权失败（${compileError}）：请检查「${modelConfig.provider} / ${modelConfig.model}」的 API Key 是否有效或有权限；你也可以先点上方「预览 PDF / 看 PDF」直接阅读原厂手册。`
+                    : compileError}
+                </span>
+              </div>
+              {(/unauthorized|401|api key/i.test(compileError)) && (
+                <button
+                  type="button"
+                  onClick={onOpenModelSettings}
+                  className="shrink-0 rounded-lg border border-[var(--danger-border)] bg-[var(--surface-card-solid)] px-2.5 py-1 text-[11px] font-medium text-[var(--danger)] hover:brightness-110"
+                >
+                  打开模型设置
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Stage 2: Dry-Run Verification & Review */}
+          {draft && validation && (
+            <div className="animate-view-enter space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-4">
+              {/* PDF Meta + Status Banner */}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2.5">
+                <div className="flex items-center gap-2">
+                  <FileText className="h-4 w-4 text-[var(--accent)]" />
+                  <span className="font-semibold text-[var(--text-primary)]">
+                    {validation.profileId || partNumber}
+                  </span>
+                  {pdfMeta && (
+                    <span className="font-mono text-[10px] text-[var(--text-tertiary)]">
+                      {pdfMeta.totalPages} 页 · 抽取关键页 [{pdfMeta.selectedPages.join(', ')}] · SHA256{' '}
+                      {pdfMeta.sha256.slice(0, 10)}
+                    </span>
+                  )}
+                  {repairedOnce && (
+                    <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] text-[var(--accent)]">
+                      已自动自修复 1 次
+                    </span>
+                  )}
+                </div>
+
+                <div className="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] p-0.5">
+                  <button
+                    onClick={() => setReviewTab('visual')}
+                    className={`rounded-lg px-2.5 py-1 text-[11px] font-medium ${
+                      reviewTab === 'visual'
+                        ? 'bg-[var(--accent)] text-white'
+                        : 'text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    可视化核验
+                  </button>
+                  <button
+                    onClick={() => setReviewTab('json')}
+                    className={`rounded-lg px-2.5 py-1 text-[11px] font-medium ${
+                      reviewTab === 'json'
+                        ? 'bg-[var(--accent)] text-white'
+                        : 'text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    JSON 编辑
+                  </button>
+                </div>
+              </div>
+
+              {reviewTab === 'visual' ? (
+                <div className="space-y-3">
+                  {/* Errors & Warnings */}
+                  {validation.errors.length > 0 && (
+                    <div className="space-y-1 rounded-xl border border-[var(--danger-border)] bg-[var(--danger-soft)] p-3 text-[var(--danger)]">
+                      <div className="font-semibold">校验错误（需修正后才能入库）：</div>
+                      {validation.errors.map((e, i) => (
+                        <div key={i}>• {e}</div>
+                      ))}
+                    </div>
+                  )}
+
+                  {validation.warnings.length > 0 && (
+                    <div className="space-y-1 rounded-xl border border-[var(--warn-border)] bg-[var(--warn-soft)] p-3 text-[var(--warn)]">
+                      <div className="flex items-center gap-1 font-semibold">
+                        <AlertTriangle className="h-3.5 w-3.5" />
+                        <span>核验提示：</span>
+                      </div>
+                      {validation.warnings.map((w, i) => (
+                        <div key={i}>• {w}</div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Pin Rule Dry-Run Matches */}
+                  {validation.pinRuleMatches.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="font-semibold text-[var(--text-primary)]">
+                        本板真实引脚干跑命中结果：
+                      </div>
+                      {validation.pinRuleMatches.map((pm) => {
+                        const qc = quoteChecks.find((q) => q.ruleCode === pm.ruleCode);
+                        return (
+                          <div
+                            key={pm.ruleCode}
+                            className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] p-3"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2">
+                                <code className="font-mono font-semibold text-[var(--accent)]">
+                                  {pm.ruleCode}
+                                </code>
+                                <code className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px]">
+                                  /{pm.pinNameRegex}/
+                                </code>
+                              </div>
+                              {qc && (
+                                <span
+                                  className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                                    qc.verified
+                                      ? 'bg-[var(--ok-soft)] text-[var(--ok)]'
+                                      : 'bg-[var(--warn-soft)] text-[var(--warn)]'
+                                  }`}
+                                >
+                                  {qc.verified ? 'PDF 原文引证命中' : '请人工核对原文'}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="mt-1.5 font-mono text-[11px] text-[var(--text-secondary)]">
+                              {pm.matchedPins.length > 0
+                                ? `命中引脚：${pm.matchedPins
+                                    .map((p) => `${p.designator}.${p.pinName}(#${p.pinNumber})=${p.net}`)
+                                    .join(', ')}`
+                                : '未命中当前板卡任何真实引脚（可能需调整 pinNameRegex）'}
+                            </div>
+
+                            {qc?.sourceQuote && (
+                              <div className="mt-1.5 rounded-lg bg-[var(--surface-subtle)] px-2.5 py-1.5 text-[11px] text-[var(--text-secondary)]">
+                                <span className="font-semibold">{qc.sectionRef}: </span>“{qc.sourceQuote}”
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Dry-Run Preview Findings */}
+                  {validation.dryRunFindings.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="font-semibold text-[var(--text-primary)]">
+                        入库后预计新抓出的问题预览（{validation.dryRunFindings.length}）：
+                      </div>
+                      {validation.dryRunFindings.map((f, i) => (
+                        <div
+                          key={i}
+                          className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-3 py-2"
+                        >
+                          <span className="rounded bg-[var(--warn-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-[var(--warn)]">
+                            {f.severity}
+                          </span>
+                          <code className="font-mono text-[11px] text-[var(--accent)]">{f.ruleId}</code>
+                          <span className="truncate text-[var(--text-primary)]">{f.title}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <textarea
+                    value={draftText}
+                    onChange={(e) => setDraftText(e.target.value)}
+                    rows={14}
+                    className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] p-3 font-mono text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                  />
+                  <div className="flex justify-end">
+                    <button
+                      onClick={() => void handleRevalidateJson()}
+                      disabled={revalidating}
+                      className="fluent-press inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)]"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${revalidating ? 'animate-spin' : ''}`} />
+                      重新干跑校验
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-5 py-3">
+          <div className="flex flex-wrap items-center gap-4 text-xs text-[var(--text-secondary)]">
+            <label className="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={saveToGlobal}
+                onChange={(e) => setSaveToGlobal(e.target.checked)}
+                className="accent-[var(--accent)]"
+              />
+              <span>保存到全局「我的芯片库」（所有板子通用）</span>
+            </label>
+            {projectPath && (
+              <label className="inline-flex cursor-pointer items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={exportToProject}
+                  onChange={(e) => setExportToProject(e.target.checked)}
+                  className="accent-[var(--accent)]"
+                />
+                <span>同时导出到工程 datasheets/</span>
+              </label>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              onClick={onClose}
+              className="fluent-press rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-4 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
+            >
+              取消
+            </button>
+            <button
+              onClick={() => void handleSave()}
+              disabled={saving || !draft || !validation?.ok || (!saveToGlobal && !exportToProject)}
+              className="fluent-press inline-flex items-center gap-1.5 rounded-xl bg-[var(--ok)] px-4 py-1.5 text-xs font-semibold text-white shadow-xs hover:brightness-110 disabled:opacity-45"
+            >
+              {saving ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <ShieldCheck className="h-3.5 w-3.5" />
+              )}
+              {saving ? '入库中...' : '确认批准并永久生效'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

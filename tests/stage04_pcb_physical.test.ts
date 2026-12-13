@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import type {
+  PcbCopperAreaSummary,
+  PcbPadSummary,
+  PcbTraceSegment,
+  PcbViaRecord,
+  ProjectComponent,
+  ProjectSnapshot,
+} from '../src/collector/lcedaCollector.ts';
+import { runDeterministicAuditWithCoverage } from '../src/analyzer/rules.ts';
+import { clonePresetPolicy } from '../src/policy/boardPolicy.ts';
+
+const MM = 39.3701; // 1 mm in mil
+
+function makePcbSnapshot(
+  components: ProjectComponent[],
+  extras: Partial<ProjectSnapshot> = {},
+): ProjectSnapshot {
+  const netMap = new Map<string, ProjectSnapshot['nets'][number]['pins']>();
+  for (const c of components) {
+    for (const p of c.pins) {
+      if (!p.net) continue;
+      const list = netMap.get(p.net) ?? [];
+      list.push({
+        uniqueId: c.uniqueId,
+        designator: c.designator,
+        pinNumber: p.number,
+        pinName: p.name,
+      });
+      netMap.set(p.net, list);
+    }
+  }
+  return {
+    projectName: 'stage04-pcb-test',
+    capturedAt: '2026-12-12T00:00:00.000Z',
+    netlistSource: 'jlceda_netlist_v2',
+    components,
+    nets: Array.from(netMap.entries()).map(([name, pins]) => ({ name, pins })),
+    schDrcPassed: true,
+    schDrcStrictPassed: true,
+    schDrcDegraded: false,
+    schDrcItems: [],
+    pcbDrcState: 'passed',
+    pcbDrcItems: [],
+    pcbRouting: {
+      hasRouting: true,
+      copperLayerCount: 4,
+      totalTraceSegments: extras.pcbTraceSegments?.length ?? 1,
+      totalVias: extras.pcbVias?.length ?? 0,
+      unroutedRatlineCount: 0,
+      netTraces: [],
+      upchargeVias: [],
+      extremeVias: [],
+      annularRingVias: [],
+    },
+    ...extras,
+  };
+}
+
+test('Stage 04: DRC-pass board with power bottleneck (via & neck-down) vs clean parallel vias, respecting missing load honesty', () => {
+  const u1: ProjectComponent = {
+    uniqueId: 'u1',
+    designator: 'U1',
+    displayName: 'MOTOR_DRV',
+    partNumber: 'MOTOR_DRV',
+    pins: [
+      { number: '1', name: 'VIN', net: '+12V' },
+      { number: '2', name: 'GND', net: 'GND' },
+    ],
+  };
+
+  const segs: PcbTraceSegment[] = [
+    { id: 't1', net: '+12V', layer: 1, x1Mil: 0, y1Mil: 0, x2Mil: 10 * MM, y2Mil: 0, widthMil: 30 },
+    { id: 't2', net: '+12V', layer: 2, x1Mil: 10 * MM, y1Mil: 0, x2Mil: 20 * MM, y2Mil: 0, widthMil: 6 }, // abrupt neck-down
+  ];
+  const singleVia: PcbViaRecord[] = [
+    { id: 'v1', net: '+12V', xMil: 10 * MM, yMil: 0, holeDiameterMil: 0.25 * MM, diameterMil: 0.55 * MM },
+  ];
+
+  // With declared 2.5A load -> FAIL on single via bottleneck + RISK on neck-down
+  const policyWithLoad = clonePresetPolicy('power-industrial');
+  policyWithLoad.operatingConditions = {
+    pcbLayers: 4,
+    pcbCopperOz: 1,
+    componentLoads: { U1: { currentA: 2.5 } },
+  };
+  const failRes = runDeterministicAuditWithCoverage(
+    makePcbSnapshot([u1], { pcbTraceSegments: segs, pcbVias: singleVia }),
+    { stages: ['PCB'], policy: policyWithLoad },
+  );
+  const bottlenecks = failRes.findings.filter((f) => f.ruleId === 'PCB-POWER-BOTTLENECK');
+  assert.ok(bottlenecks.some((f) => f.conclusion === 'FAIL' && f.evidence.includes('2.50A')));
+  assert.ok(bottlenecks.some((f) => f.conclusion === 'RISK' && f.evidence.includes('缩窄')));
+
+  // Without declared load -> honest RISK (never fake FAIL)
+  const noLoadRes = runDeterministicAuditWithCoverage(
+    makePcbSnapshot([u1], { pcbTraceSegments: [segs[0], { ...segs[1], widthMil: 25 }], pcbVias: singleVia }),
+    { stages: ['PCB'] },
+  );
+  const noLoadBottleneck = noLoadRes.findings.find((f) => f.ruleId === 'PCB-POWER-BOTTLENECK');
+  assert.ok(noLoadBottleneck);
+  assert.equal(noLoadBottleneck.conclusion, 'RISK');
+  assert.ok(noLoadBottleneck.evidence.includes('负载电流'));
+
+  // Clean design: 4 parallel vias + uniform 30 mil width -> 0 bottleneck findings
+  const fourVias: PcbViaRecord[] = [0, 1, 2, 3].map((i) => ({
+    id: `v${i}`,
+    net: '+12V',
+    xMil: 10 * MM + i * 20,
+    yMil: 0,
+    holeDiameterMil: 0.3 * MM,
+    diameterMil: 0.6 * MM,
+  }));
+  const cleanRes = runDeterministicAuditWithCoverage(
+    makePcbSnapshot([u1], {
+      pcbTraceSegments: [segs[0], { ...segs[1], widthMil: 30 }],
+      pcbVias: fourVias,
+    }),
+    { stages: ['PCB'], policy: policyWithLoad },
+  );
+  assert.equal(cleanRes.findings.some((f) => f.ruleId === 'PCB-POWER-BOTTLENECK'), false);
+});
+
+test('Stage 04: Decoupling cap physical distance is rotation/mirror invariant and contrasts bad vs clean layout', () => {
+  const mcu: ProjectComponent = {
+    uniqueId: 'u1',
+    designator: 'U1',
+    displayName: 'STM32F103C8T6',
+    partNumber: 'STM32F103C8T6',
+    pins: [
+      { number: '1', name: 'VDD', net: '+3V3' },
+      { number: '2', name: 'VSS', net: 'GND' },
+    ],
+  };
+  const c1: ProjectComponent = {
+    uniqueId: 'c1',
+    designator: 'C1',
+    displayName: '100nF 0603',
+    partNumber: 'CL10B104KB8NNNC',
+    value: '100nF',
+    pins: [
+      { number: '1', name: '1', net: '+3V3' },
+      { number: '2', name: '2', net: 'GND' },
+    ],
+  };
+
+  // Far placement: 18 mm away -> RISK
+  const farPads: PcbPadSummary[] = [
+    { designator: 'U1', pinNumber: '1', net: '+3V3', layer: 1, xMil: 0, yMil: 0 },
+    { designator: 'U1', pinNumber: '2', net: 'GND', layer: 1, xMil: 2 * MM, yMil: 0 },
+    { designator: 'C1', pinNumber: '1', net: '+3V3', layer: 1, xMil: 18 * MM, yMil: 0 },
+    { designator: 'C1', pinNumber: '2', net: 'GND', layer: 1, xMil: 19 * MM, yMil: 0 },
+  ];
+  const farRes = runDeterministicAuditWithCoverage(makePcbSnapshot([mcu, c1], { pcbPads: farPads }), {
+    stages: ['PCB'],
+  });
+  assert.ok(farRes.findings.some((f) => f.ruleId === 'PCB-DECOUPLING-LOOP-DISTANCE'));
+
+  // Rotate 90° & mirror to bottom layer (layer 2): (x, y) -> (-y, x) — must produce identical finding!
+  const rotMirrorPads: PcbPadSummary[] = farPads.map((p) => ({
+    ...p,
+    layer: 2,
+    xMil: -p.yMil,
+    yMil: p.xMil,
+  }));
+  const rotRes = runDeterministicAuditWithCoverage(makePcbSnapshot([mcu, c1], { pcbPads: rotMirrorPads }), {
+    stages: ['PCB'],
+  });
+  assert.ok(rotRes.findings.some((f) => f.ruleId === 'PCB-DECOUPLING-LOOP-DISTANCE'));
+
+  // Clean placement: 3 mm away -> 0 findings
+  const nearPads: PcbPadSummary[] = [
+    { designator: 'U1', pinNumber: '1', net: '+3V3', layer: 1, xMil: 0, yMil: 0 },
+    { designator: 'U1', pinNumber: '2', net: 'GND', layer: 1, xMil: 2 * MM, yMil: 0 },
+    { designator: 'C1', pinNumber: '1', net: '+3V3', layer: 1, xMil: 3 * MM, yMil: 0 },
+    { designator: 'C1', pinNumber: '2', net: 'GND', layer: 1, xMil: 4 * MM, yMil: 0 },
+  ];
+  const nearRes = runDeterministicAuditWithCoverage(makePcbSnapshot([mcu, c1], { pcbPads: nearPads }), {
+    stages: ['PCB'],
+  });
+  assert.equal(nearRes.findings.some((f) => f.ruleId === 'PCB-DECOUPLING-LOOP-DISTANCE'), false);
+});
+
+test('Stage 04: High-speed return path checks layer-transition stitching via & reference plane split', () => {
+  const segs: PcbTraceSegment[] = [
+    { id: 's1', net: 'USB_DP', layer: 1, x1Mil: 0, y1Mil: 0, x2Mil: 10 * MM, y2Mil: 0, widthMil: 5 },
+    { id: 's2', net: 'USB_DP', layer: 2, x1Mil: 10 * MM, y1Mil: 0, x2Mil: 20 * MM, y2Mil: 0, widthMil: 5 },
+  ];
+  const sigVia: PcbViaRecord = {
+    id: 'sv1',
+    net: 'USB_DP',
+    xMil: 10 * MM,
+    yMil: 0,
+    holeDiameterMil: 0.2 * MM,
+    diameterMil: 0.45 * MM,
+  };
+  const farGndVia: PcbViaRecord = {
+    id: 'gv1',
+    net: 'GND',
+    xMil: 20 * MM,
+    yMil: 10 * MM,
+    holeDiameterMil: 0.3 * MM,
+    diameterMil: 0.6 * MM,
+  };
+
+  // No nearby GND stitching via -> RISK
+  const badViaRes = runDeterministicAuditWithCoverage(
+    makePcbSnapshot([], { pcbTraceSegments: segs, pcbVias: [sigVia, farGndVia] }),
+    { stages: ['PCB'] },
+  );
+  assert.ok(badViaRes.findings.some((f) => f.ruleId === 'PCB-HIGH-SPEED-RETURN-PATH'));
+
+  // Legal layer transition WITH GND stitching via 1.5 mm away -> 0 findings
+  const nearGndVia: PcbViaRecord = { ...farGndVia, xMil: 11.5 * MM, yMil: 0 };
+  const okViaRes = runDeterministicAuditWithCoverage(
+    makePcbSnapshot([], { pcbTraceSegments: segs, pcbVias: [sigVia, nearGndVia] }),
+    { stages: ['PCB'] },
+  );
+  assert.equal(okViaRes.findings.some((f) => f.ruleId === 'PCB-HIGH-SPEED-RETURN-PATH'), false);
+
+  // Reference plane split crossing on L1 over two disjoint L15 GND pours -> RISK
+  const splitSegs: PcbTraceSegment[] = [
+    { id: 's3', net: 'SPI_CLK', layer: 1, x1Mil: 0, y1Mil: 5 * MM, x2Mil: 12 * MM, y2Mil: 5 * MM, widthMil: 5 },
+  ];
+  const splitPours: PcbCopperAreaSummary[] = [
+    { id: 'g1', net: 'GND', layer: 15, bboxMil: { minX: -2 * MM, minY: 0, maxX: 4 * MM, maxY: 10 * MM } },
+    { id: 'g2', net: 'GND', layer: 15, bboxMil: { minX: 8 * MM, minY: 0, maxX: 14 * MM, maxY: 10 * MM } },
+  ];
+  const splitRes = runDeterministicAuditWithCoverage(
+    makePcbSnapshot([], { pcbTraceSegments: splitSegs, pcbCopperAreas: splitPours }),
+    { stages: ['PCB'] },
+  );
+  assert.ok(splitRes.findings.some((f) => f.ruleId === 'PCB-HIGH-SPEED-RETURN-PATH' && f.evidence.includes('跨分割')));
+});
+
+test('Stage 04: Switching noise proximity, isolation clearance (with UNKNOWN on undeclared HV), thermal vias, and footprint pin mismatch', () => {
+  const buck: ProjectComponent = {
+    uniqueId: 'u1',
+    designator: 'U1',
+    displayName: 'MP1584EN',
+    partNumber: 'MP1584EN',
+    pins: [
+      { number: '1', name: 'VIN', net: '+24V' },
+      { number: '2', name: 'GND', net: 'GND' },
+      { number: '3', name: 'SW', net: 'SW_NODE' },
+      { number: '9', name: 'EP', net: 'GND' },
+    ],
+  };
+
+  const segs: PcbTraceSegment[] = [
+    { id: 'sw1', net: 'SW_NODE', layer: 1, x1Mil: 0, y1Mil: 0, x2Mil: 10 * MM, y2Mil: 0, widthMil: 20 },
+    { id: 'fb1', net: 'FB_SENSE', layer: 1, x1Mil: 0, y1Mil: 0.7 * MM, x2Mil: 10 * MM, y2Mil: 0.7 * MM, widthMil: 6 },
+    // 220V AC trace only 0.5mm from GND -> FAIL
+    { id: 'hv1', net: 'AC_220V', layer: 1, x1Mil: 30 * MM, y1Mil: 0, x2Mil: 40 * MM, y2Mil: 0, widthMil: 20 },
+    { id: 'lv1', net: 'GND', layer: 1, x1Mil: 30 * MM, y1Mil: 0.8 * MM, x2Mil: 40 * MM, y2Mil: 0.8 * MM, widthMil: 10 },
+    // Undeclared HV_BUS voltage -> UNKNOWN
+    { id: 'hv2', net: 'HV_BUS', layer: 1, x1Mil: 50 * MM, y1Mil: 0, x2Mil: 55 * MM, y2Mil: 0, widthMil: 20 },
+  ];
+
+  // Missing pin #3 on PCB pads -> PCB-FOOTPRINT-PIN-MISMATCH; EP #9 has 0 thermal vias -> PCB-THERMAL-VIA-INSUFFICIENT
+  const pads: PcbPadSummary[] = [
+    { designator: 'U1', pinNumber: '1', net: '+24V', layer: 1, xMil: 0, yMil: 0 },
+    { designator: 'U1', pinNumber: '2', net: 'GND', layer: 1, xMil: 1 * MM, yMil: 0 },
+    { designator: 'U1', pinNumber: '9', net: 'GND', layer: 1, xMil: 0.5 * MM, yMil: 0.5 * MM, padWidthMil: 100, padHeightMil: 100 },
+  ];
+  const vias: PcbViaRecord[] = [
+    { id: 'v_far', net: 'GND', xMil: 20 * MM, yMil: 20 * MM, holeDiameterMil: 0.3 * MM, diameterMil: 0.6 * MM },
+  ];
+
+  const policy = clonePresetPolicy('power-industrial');
+  policy.operatingConditions = {
+    railVoltages: { AC_220V: { nom: 220 } },
+  };
+
+  const res = runDeterministicAuditWithCoverage(
+    makePcbSnapshot([buck], { pcbTraceSegments: segs, pcbPads: pads, pcbVias: vias }),
+    { stages: ['PCB'], policy },
+  );
+
+  assert.ok(res.findings.some((f) => f.ruleId === 'PCB-SWITCHING-NOISE-PROXIMITY'));
+  assert.ok(res.findings.some((f) => f.ruleId === 'PCB-ISOLATION-CLEARANCE' && f.conclusion === 'FAIL'));
+  assert.ok(res.findings.some((f) => f.ruleId === 'PCB-ISOLATION-CLEARANCE' && f.conclusion === 'UNKNOWN'));
+  assert.ok(res.findings.some((f) => f.ruleId === 'PCB-THERMAL-VIA-INSUFFICIENT'));
+  assert.ok(res.findings.some((f) => f.ruleId === 'PCB-FOOTPRINT-PIN-MISMATCH' && f.conclusion === 'FAIL'));
+});

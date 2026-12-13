@@ -1,0 +1,1661 @@
+import { useState, type RefObject } from 'react';
+import {
+  AlertOctagon,
+  AlertTriangle,
+  BookOpen,
+  Check,
+  CheckCircle2,
+  ChevronRight,
+  ChevronsDownUp,
+  Copy,
+  Download,
+  ExternalLink,
+  FileText,
+  FolderOpen,
+  Info,
+  Loader2,
+  MessageSquarePlus,
+  PartyPopper,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  Wrench,
+  X,
+  ZoomIn,
+} from 'lucide-react';
+import { apiUrl, isTauriEnv } from '../lib/api.ts';
+import { getSeverityDisplay, localizeFindingDisplay, useI18n } from '../lib/i18n.tsx';
+import { HeroWorkbench } from './HeroWorkbench.tsx';
+import { LiquidGlass } from './LiquidGlass.tsx';
+import { handleSpotlightMove } from './LiquidGlassFilters.tsx';
+import { OpticalScanLoader } from './OpticalScanLoader.tsx';
+import { buildAiPromptForFinding, findingFingerprint, safeExternalLink } from '../lib/workbenchStorage.ts';
+import {
+  DEFAULT_CUSTOM_POLICY,
+  type BoardPolicyModel,
+  type DatasheetCoverageSummary,
+  type ExampleItem,
+  type FabProfileItem,
+  type Finding,
+  type LcedaStatus,
+  type ReviewStage,
+  type ScanDiffSummary,
+  type ScanRecord,
+} from '../types/workbench.ts';
+
+export interface FindingsViewProps {
+  scan: ScanRecord | null;
+  scanning: boolean;
+  scanCancelled?: boolean;
+  scanError: string;
+  planning: boolean;
+  selectedStage?: 'ALL' | ReviewStage;
+  stageFilter?: 'all' | ReviewStage;
+  fabProfileId?: string;
+  fabProfiles?: FabProfileItem[];
+  lcedaStatus: LcedaStatus;
+  lcedaSaving: boolean;
+  lcedaError: string;
+  currentBoardName: string;
+  projectPath: string;
+  examples: ExampleItem[];
+  recentProjects: string[];
+  images: string[];
+  counts: { critical: number; high: number; medium: number; low: number; info: number };
+  filteredFindings: Finding[];
+  severityFilter: string;
+  searchQuery: string;
+  hideChecked: boolean;
+  checkedFingerprints: string[];
+  scanDiff: ScanDiffSummary | null;
+  expandedKeys: Record<string, boolean>;
+  focusedIndex: number;
+  hasApiKey: boolean;
+  aiReviewing: boolean;
+  aiReviewStats: { keptCount: number; droppedHallucinations: number; droppedDuplicates: number; warnings?: string[] } | null;
+  activePolicy: BoardPolicyModel | null;
+  customPolicy: BoardPolicyModel;
+  coverage: DatasheetCoverageSummary | null;
+  builtinCount: number;
+  resolvingGaps: boolean;
+  resolveGapsMsg: string;
+  lastScanReusedSnapshot?: boolean;
+  searchInputRef: RefObject<HTMLInputElement | null>;
+  onSelectedStageChange?: (stage: 'ALL' | ReviewStage) => void;
+  onStageFilterChange?: (stage: 'all' | ReviewStage) => void;
+  onFabProfileChange?: (fabProfileId: string) => void;
+  onCancelScan?: () => void;
+  onSeverityFilterChange: (sev: string) => void;
+  onSearchQueryChange: (q: string) => void;
+  onToggleHideChecked: () => void;
+  onToggleChecked: (fp: string) => void;
+  onClearChecked: () => void;
+  onToggleExpand: (key: string) => void;
+  onToggleExpandAll: (keys: string[]) => void;
+  onNotify: (msg: string) => void;
+  onCreatePlan: () => void;
+  onExportMarkdown: () => void;
+  onExportHtml: () => void;
+  onNativeBrowse: (pickDirectory: boolean) => void;
+  onOpenManualPath: () => void;
+  onTryDemo: () => void;
+  onSelectRecentProject: (path: string) => void;
+  onAskAi: (prompt: string) => void;
+  onWaiveFinding: (nextPolicy: BoardPolicyModel, persist?: boolean) => void;
+  onForceRescan?: () => void;
+  onOpenLightbox: (src: string) => void;
+  onBrowseLcedaBinary: () => void;
+  onSaveLcedaPath: (path: string) => void;
+  onRefreshLcedaStatus: () => void;
+  onAutoResolveGapsViaCli: () => void;
+  onRunAiReview: () => void;
+  onOpenModelSettings?: () => void;
+  onOpenFeedback?: (tab?: 'feedback' | 'export', finding?: Finding) => void;
+}
+
+export function FindingsView(props: FindingsViewProps) {
+  const {
+    scan,
+    scanning,
+    scanError,
+    planning,
+    lcedaStatus,
+    lcedaSaving,
+    lcedaError,
+    currentBoardName,
+    examples,
+    recentProjects,
+    images,
+    counts,
+    filteredFindings,
+    severityFilter,
+    searchQuery,
+    hideChecked,
+    checkedFingerprints,
+    scanDiff,
+    expandedKeys,
+    focusedIndex,
+    hasApiKey,
+    aiReviewing,
+    aiReviewStats,
+    activePolicy,
+    customPolicy,
+    coverage,
+    resolvingGaps,
+    resolveGapsMsg,
+    searchInputRef,
+  } = props;
+
+  const { locale, t } = useI18n();
+  const [waivingKey, setWaivingKey] = useState<string | null>(null);
+  const [waiveReason, setWaiveReason] = useState('');
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [showFixedList, setShowFixedList] = useState(false);
+  const [showWaiversList, setShowWaiversList] = useState(false);
+  const [showLowDrawer, setShowLowDrawer] = useState(false);
+  const [manualLcedaInputOpen, setManualLcedaInputOpen] = useState(false);
+  const [manualLcedaPath, setManualLcedaPath] = useState('');
+  const [pdfPreview, setPdfPreview] = useState<{ title: string; url: string } | null>(null);
+  const [loadingPdfKey, setLoadingPdfKey] = useState<string | null>(null);
+
+  const handleOpenFindingPdf = async (key: string, title: string, datasheetUrl: string) => {
+    setLoadingPdfKey(key);
+    try {
+      const resp = await fetch(apiUrl('/api/datasheet/preview-pdf'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pdfUrl: datasheetUrl }),
+      });
+      const data = await resp.json();
+      if (resp.ok && data.sha256) {
+        setPdfPreview({ title, url: apiUrl(`/api/datasheet/pdf/${data.sha256}`) });
+        return;
+      }
+    } catch {
+      // Fallback to opening original URL in new tab
+    } finally {
+      setLoadingPdfKey(null);
+    }
+    const safe = safeExternalLink(datasheetUrl);
+    if (safe) window.open(safe, '_blank', 'noopener,noreferrer');
+    else props.onNotify('已阻止不安全的规格书链接');
+  };
+
+  const submitWaiver = (f: Finding, customReason?: string) => {
+    const targetToken = f.designators[0] || f.nets[0] || f.ruleId;
+    if (!targetToken) return;
+    const raw = (customReason ?? waiveReason).trim();
+    const finalReason = raw.length >= 6 ? raw : raw ? `${raw}（工程师确认忽略）` : '工程师手动确认忽略';
+    const base = activePolicy ?? customPolicy;
+    const nextPolicy: BoardPolicyModel = {
+      ...DEFAULT_CUSTOM_POLICY,
+      ...base,
+      waivers: [
+        ...(Array.isArray(base.waivers) ? base.waivers : []),
+        {
+          ruleId: f.ruleId,
+          target: targetToken,
+          reason: finalReason,
+        },
+      ],
+    };
+    setWaivingKey(null);
+    setWaiveReason('');
+    props.onWaiveFinding(nextPolicy, true);
+    props.onNotify(`已忽略 ${targetToken}（${f.ruleId}），可在顶部「已忽略」随时恢复`);
+  };
+
+  const handleRestoreWaiver = (indexToRemove: number) => {
+    const base = activePolicy ?? customPolicy;
+    const currentWaivers = Array.isArray(base.waivers) ? base.waivers : [];
+    const removed = currentWaivers[indexToRemove];
+    const nextPolicy: BoardPolicyModel = {
+      ...DEFAULT_CUSTOM_POLICY,
+      ...base,
+      waivers: currentWaivers.filter((_, idx) => idx !== indexToRemove),
+    };
+    props.onWaiveFinding(nextPolicy, true);
+    if (removed) {
+      props.onNotify(`已恢复 ${removed.target}（${removed.ruleId}）并复扫`);
+    }
+  };
+
+  const handleRestoreAllWaivers = () => {
+    const base = activePolicy ?? customPolicy;
+    const nextPolicy: BoardPolicyModel = {
+      ...DEFAULT_CUSTOM_POLICY,
+      ...base,
+      waivers: [],
+    };
+    setShowWaiversList(false);
+    props.onWaiveFinding(nextPolicy, true);
+    props.onNotify('已恢复全部忽略项并重新扫描');
+  };
+
+  const handleLearnCleanBoard = () => {
+    const detFindings = visibleFindings.filter((f) => f.source !== 'ai-semantic');
+    if (detFindings.length === 0) return;
+    const base = activePolicy ?? customPolicy;
+    const existing = Array.isArray(base.waivers) ? [...base.waivers] : [];
+    const seen = new Set(existing.map((w) => `${w.ruleId.toUpperCase()}|${w.target.toUpperCase()}`));
+    let added = 0;
+    for (const f of detFindings) {
+      const targetToken = (f.designators[0] || f.nets[0] || f.ruleId).trim();
+      if (!targetToken) continue;
+      const dedupeKey = `${f.ruleId.toUpperCase()}|${targetToken.toUpperCase()}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      existing.push({
+        ruleId: f.ruleId,
+        target: targetToken,
+        reason: '已知正常验证板基线学习豁免',
+      });
+      added += 1;
+    }
+    if (added === 0) return;
+    const nextPolicy: BoardPolicyModel = {
+      ...DEFAULT_CUSTOM_POLICY,
+      ...base,
+      waivers: existing,
+    };
+    props.onWaiveFinding(nextPolicy, true);
+    props.onNotify(`已学习并持久化 ${added} 条本板基线豁免（可在顶部「已忽略」随时恢复）`);
+  };
+
+  const checkedSet = new Set(checkedFingerprints);
+  const totalFindings = scan?.findings.length ?? 0;
+  const checkedInCurrentScan = scan
+    ? scan.findings.filter((f) => checkedSet.has(findingFingerprint(f))).length
+    : 0;
+
+  const visibleFindings = hideChecked
+    ? filteredFindings.filter((f) => !checkedSet.has(findingFingerprint(f)))
+    : filteredFindings;
+  const activeWaivers = Array.isArray((activePolicy ?? customPolicy)?.waivers)
+    ? (activePolicy ?? customPolicy)!.waivers
+    : [];
+  const riskFindings =
+    severityFilter === 'all'
+      ? visibleFindings.filter((f) => f.severity === 'critical' || f.severity === 'high' || f.severity === 'medium')
+      : visibleFindings;
+  const lowNotices =
+    severityFilter === 'all'
+      ? visibleFindings.filter((f) => f.severity === 'low' || f.severity === 'info')
+      : [];
+
+  const handleCopyForExternalAi = async (key: string, f: Finding) => {
+    const promptText = buildAiPromptForFinding(f, currentBoardName);
+    try {
+      await navigator.clipboard.writeText(promptText);
+      setCopiedKey(key);
+      setTimeout(() => {
+        setCopiedKey((prev) => (prev === key ? null : prev));
+      }, 2200);
+    } catch {
+      // Fallback for restricted clipboard
+      const ta = document.createElement('textarea');
+      ta.value = promptText;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      setCopiedKey(key);
+      setTimeout(() => {
+        setCopiedKey((prev) => (prev === key ? null : prev));
+      }, 2200);
+    }
+    props.onNotify('已复制完整问题描述，去贴给 DeepSeek / 豆包 / ChatGPT 即可');
+  };
+
+  const handleCopyToken = async (token: string, tokenKind: 'designator' | 'net') => {
+    const kindLabel = tokenKind === 'designator' ? t('位号', 'Designator') : t('网络', 'Net');
+    try {
+      await navigator.clipboard.writeText(token);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = token;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    if (tokenKind === 'designator' && props.projectPath) {
+      try {
+        const resp = await fetch(apiUrl('/api/locate'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ projectPath: props.projectPath, designator: token }),
+        });
+        if (resp.ok) {
+          const data = (await resp.json()) as { located?: boolean; pageName?: string };
+          if (data.located) {
+            props.onNotify(
+              t(
+                `已在嘉立创 EDA 中选中并缩放定位器件 ${token}（器件级定位${data.pageName ? ` · ${data.pageName}` : ''}，同时已复制）`,
+                `Selected and zoomed to ${token} in EasyEDA Pro (component-level locate${data.pageName ? ` · ${data.pageName}` : ''}, copied)`,
+              ),
+            );
+            return;
+          }
+        }
+      } catch {
+        // fall through to clipboard notification
+      }
+    }
+    props.onNotify(
+      t(
+        `已复制 ${kindLabel} ${token}，切回嘉立创 Ctrl+F 即可定位`,
+        `Copied ${kindLabel} ${token} — press Ctrl+F in EasyEDA Pro to locate`,
+      ),
+    );
+  };
+
+  // Determine Tapeout Verdict Banner
+  const verdict = (() => {
+    if (!scan) return null;
+    if (counts.critical > 0) {
+      return {
+        tone: 'danger' as const,
+        icon: ShieldAlert,
+        title: t(
+          `暂不建议直接打样 · 发现 ${counts.critical} 处上电可能烧板的致命问题`,
+          `Hold Fabrication · ${counts.critical} Critical Power-On / Damage Issue(s) Found`,
+        ),
+        subtitle:
+          counts.high > 0
+            ? t(
+                `另有 ${counts.high} 处高危隐患与 ${counts.medium + counts.low} 项建议整改，请先回嘉立创修改后再复扫。`,
+                `Plus ${counts.high} high-risk and ${counts.medium + counts.low} medium/low finding(s). Fix in EasyEDA Pro and rescan before fabrication.`,
+              )
+            : t(
+                '请优先处理标红的致命烧板项，修改后重新导出 .epro2 拖进来复扫确认。',
+                'Resolve the red critical finding(s) first, then re-export .epro2 and rescan to verify.',
+              ),
+        cardClass: 'border-[var(--danger-border)] bg-[var(--danger-soft)]',
+        titleClass: 'text-[var(--danger)]',
+      };
+    }
+    if (counts.high > 0) {
+      return {
+        tone: 'warn' as const,
+        icon: AlertTriangle,
+        title: t(
+          `建议先核对改板 · 发现 ${counts.high} 处高危隐患（0 项致命烧板）`,
+          `Review Recommended · ${counts.high} High-Risk Finding(s) (0 Critical)`,
+        ),
+        subtitle: t(
+          '这些问题容易导致功能异常、通信失败或长期可靠性风险，建议逐条核对勾选后再打样。',
+          'These issues may cause functional failure, communication faults, or reliability risks. Review before fabrication.',
+        ),
+        cardClass: 'border-[var(--warn-border)] bg-[var(--warn-soft)]',
+        titleClass: 'text-[var(--warn)]',
+      };
+    }
+    if (scan.reviewStatus?.state === 'ISSUES_FOUND') {
+      return {
+        tone: 'warn' as const, icon: AlertTriangle,
+        title: t('发现检查失败或确认问题 · 需要核对', 'Confirmed Issues Found · Review Required'),
+        subtitle: t('请检查原生 ERC / DRC 与确定性规则结果，修正后复扫。', 'Inspect native ERC/DRC and deterministic rule findings, then rescan after fixing.'),
+        cardClass: 'border-[var(--warn-border)] bg-[var(--warn-soft)]', titleClass: 'text-[var(--warn)]',
+      };
+    }
+    if (!scan.reviewStatus || scan.reviewStatus.state === 'INCOMPLETE' || coverage?.gapCount) {
+      return {
+        tone: 'warn' as const, icon: AlertTriangle,
+        title: t('审查不完整 · 存在采集或证据缺口', 'Incomplete Review · Collection or Evidence Gaps'),
+        subtitle: t('请补全网表、规格书与工作条件，或重新完整扫描。未发现问题不等于安全。', 'Complete netlist, datasheet, or operating condition evidence and rescan. No findings does not prove safety.'),
+        cardClass: 'border-[var(--warn-border)] bg-[var(--warn-soft)]', titleClass: 'text-[var(--warn)]',
+      };
+    }
+    if (totalFindings > 0 || scan.reviewStatus.state === 'REVIEW_REQUIRED') {
+      return {
+        tone: 'info' as const,
+        icon: Info,
+        title: t(
+          `需要人工复核 · ${totalFindings} 项提示及 ${scan.reviewStatus.waivedCount} 项豁免`,
+          `Manual Review Required · ${totalFindings} Notice(s) & ${scan.reviewStatus.waivedCount} Waiver(s)`,
+        ),
+        subtitle: t(
+          '请核对提示、豁免和实际工作条件后，由工程人员决定是否打样。',
+          'Verify notices, waivers, and actual operating conditions before signing off for fabrication.',
+        ),
+        cardClass: 'border-[var(--accent-border)] bg-[var(--accent-soft)]',
+        titleClass: 'text-[var(--accent)]',
+      };
+    }
+    return {
+      tone: 'ok' as const,
+      icon: ShieldCheck,
+      title: t('已执行检查未发现已知问题', 'No Known Issues Found in Executed Checks'),
+      subtitle: t(
+        '此结果仅限已执行的检查，不构成打样许可或硬件安全认证。',
+        'Applies only to executed checks; does not constitute fabrication sign-off or safety certification.',
+      ),
+      cardClass: 'border-[var(--ok-border)] bg-[var(--ok-soft)]',
+      titleClass: 'text-[var(--ok)]',
+    };
+  })();
+
+  const progressPct = totalFindings > 0 ? Math.round((checkedInCurrentScan / totalFindings) * 100) : 100;
+
+  return (
+    <div className="@container flex min-h-0 flex-1 flex-col overflow-hidden">
+      {scan && verdict && (
+        <div className="animate-view-enter space-y-2.5 px-4 pt-4 pb-3 @lg:px-5">
+          {/* Tapeout Red/Yellow/Green Verdict HUD */}
+          <LiquidGlass
+            radius={22}
+            bezel={20}
+            refraction={18}
+            chromatic={2.5}
+            blur={20}
+            variant="floating"
+            onMouseMove={handleSpotlightMove}
+            className={`spotlight-card relative p-3.5 @lg:p-4 transition-colors ${verdict.cardClass}`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex min-w-[250px] flex-1 items-center gap-3.5">
+                {/* Precision Radial Integrity Ring */}
+                <div className="relative flex h-12 w-12 shrink-0 items-center justify-center">
+                  <svg viewBox="0 0 44 44" className="h-12 w-12 -rotate-90">
+                    <circle
+                      cx="22"
+                      cy="22"
+                      r="18"
+                      fill="none"
+                      stroke="var(--border-strong)"
+                      strokeWidth="3"
+                    />
+                    <circle
+                      cx="22"
+                      cy="22"
+                      r="18"
+                      fill="none"
+                      stroke={
+                        verdict.tone === 'danger'
+                          ? 'var(--danger)'
+                          : verdict.tone === 'warn'
+                            ? 'var(--warn)'
+                            : verdict.tone === 'ok'
+                              ? 'var(--ok)'
+                              : 'var(--accent)'
+                      }
+                      strokeWidth="3"
+                      strokeLinecap="round"
+                      strokeDasharray={113.1}
+                      strokeDashoffset={113.1 * (1 - Math.max(0.08, progressPct / 100))}
+                      className="transition-all duration-500"
+                    />
+                  </svg>
+                  <div className={`absolute inset-0 flex items-center justify-center ${verdict.titleClass}`}>
+                    <verdict.icon className="h-4 w-4" />
+                  </div>
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className={`text-sm font-bold leading-snug tracking-tight ${verdict.titleClass}`}>
+                    {verdict.title}
+                  </div>
+                  <p className="mt-0.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+                    {verdict.subtitle}
+                  </p>
+                  {scan.reviewStatus && (scan.reviewStatus.collectionIssues.length > 0 || scan.reviewStatus.evidenceGaps.length > 0 || scan.reviewStatus.waivedCount > 0) && (
+                    <details className="mt-2 text-xs text-[var(--text-secondary)]">
+                      <summary className="cursor-pointer">查看采集与证据缺口 · 豁免 {scan.reviewStatus.waivedCount} 项</summary>
+                      <p className="mt-1 break-all">采集：{scan.reviewStatus.collectionIssues.join(' · ') || '无已知缺口'}</p>
+                      <p className="mt-1 break-all">证据：{scan.reviewStatus.evidenceGaps.join(' · ') || '无已知缺口'}</p>
+                    </details>
+                  )}
+                </div>
+              </div>
+
+              {/* Compact Board Stats + Checklist Progress */}
+              <div className="flex shrink-0 flex-wrap items-center gap-2 text-[11px]">
+                <div className="whitespace-nowrap rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-3 py-1.5 font-mono tabular-nums">
+                  <span className="text-[var(--text-tertiary)]">{t('器件', 'Parts')} </span>
+                  <span className="font-semibold text-[var(--text-primary)]">
+                    {scan.snapshot?.components?.length ?? '—'}
+                  </span>
+                  <span className="mx-1.5 text-[var(--border-strong)]">·</span>
+                  <span className="text-[var(--text-tertiary)]">{t('网络', 'Nets')} </span>
+                  <span className="font-semibold text-[var(--text-primary)]">
+                    {scan.snapshot?.nets?.length ?? '—'}
+                  </span>
+                </div>
+
+                {totalFindings > 0 && (
+                  <div className="flex items-center gap-2 whitespace-nowrap rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-3 py-1.5 tabular-nums">
+                    <span className="text-[var(--text-secondary)]">{t('改板进度', 'Progress')}</span>
+                    <div className="h-1.5 w-14 overflow-hidden rounded-full bg-[var(--surface-subtle)]">
+                      <div
+                        className="h-full rounded-full bg-[var(--ok)] transition-all duration-300"
+                        style={{ width: `${progressPct}%` }}
+                      />
+                    </div>
+                    <span className="font-mono font-semibold text-[var(--text-primary)]">
+                      {checkedInCurrentScan}/{totalFindings}
+                    </span>
+                    {checkedInCurrentScan > 0 && (
+                      <button
+                        onClick={props.onClearChecked}
+                        title={t('清空本板勾选进度', 'Reset board checklist progress')}
+                        className="text-[10px] text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
+                      >
+                        {t('重置', 'Reset')}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* 4-Stage Full-Flow Pipeline & Unified 5-State Conclusion Strip */}
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2.5 text-[11px]">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-medium text-[var(--text-tertiary)]">{t('审查阶段', 'Stages')}:</span>
+                <button
+                  type="button"
+                  disabled={scanning}
+                  onClick={() => props.onSelectedStageChange?.('ALL')}
+                  className={`fluent-press rounded-lg border px-2 py-0.5 font-mono text-[10.5px] font-semibold transition-colors disabled:opacity-50 ${
+                    (props.selectedStage ?? 'ALL') === 'ALL'
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--surface-card-solid)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {t('全流程', 'ALL')}
+                </button>
+                {(['SCH', 'PCB', 'GBR', 'SYNC'] as const).map((st) => {
+                  const summary = scan.stageSummaries?.[st];
+                  const runState = summary?.runState ?? 'NOT_RUN';
+                  const conclusion = summary?.conclusion ?? 'UNKNOWN';
+                  const toneClass =
+                    runState === 'NOT_RUN' || runState === 'CANCELLED'
+                      ? 'border-[var(--border-subtle)] bg-[var(--surface-subtle)] text-[var(--text-tertiary)]'
+                      : conclusion === 'FAIL'
+                        ? 'border-[var(--danger-border)] bg-[var(--danger-soft)] text-[var(--danger)]'
+                        : conclusion === 'RISK' || conclusion === 'UNKNOWN' || runState === 'STALE'
+                          ? 'border-[var(--warn-border)] bg-[var(--warn-soft)] text-[var(--warn)]'
+                          : conclusion === 'PASS'
+                            ? 'border-[var(--ok-border)] bg-[var(--ok-soft)] text-[var(--ok)]'
+                            : 'border-[var(--border-subtle)] bg-[var(--surface-subtle)] text-[var(--text-secondary)]';
+                  const isActiveStage = props.selectedStage === st;
+                  const stateTag =
+                    runState === 'COMPLETED'
+                      ? conclusion
+                      : `${runState}`;
+                  return (
+                    <button
+                      key={st}
+                      type="button"
+                      disabled={scanning}
+                      onClick={() => props.onSelectedStageChange?.(st)}
+                      title={summary?.errorMessage || summary?.staleReason || summary?.coverageNote || summary?.reason || `${st}: ${runState} / ${conclusion}`}
+                      className={`fluent-press inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 font-mono text-[10.5px] transition-colors disabled:opacity-50 ${toneClass} ${
+                        isActiveStage ? 'ring-1 ring-[var(--accent)]' : ''
+                      }`}
+                    >
+                      <span className="font-bold">{st}</span>
+                      <span className="opacity-85">{stateTag}</span>
+                      {summary && (summary.findingsCount ?? summary.findingCount ?? 0) > 0 && (
+                        <span className="rounded bg-black/10 px-1 text-[9.5px] dark:bg-white/15">
+                          {summary.findingsCount ?? summary.findingCount}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {props.fabProfiles && props.fabProfiles.length > 0 && (
+                  <label className="inline-flex items-center gap-1.5 text-[10.5px] text-[var(--text-tertiary)]">
+                    <span>{t('工艺标准(可选)', 'Fab (Opt.)')}:</span>
+                    <select
+                      value={props.fabProfileId ?? ''}
+                      disabled={scanning}
+                      onChange={(e) => props.onFabProfileChange?.(e.target.value)}
+                      className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)] disabled:opacity-50"
+                    >
+                      <option value="">{t('不指定工艺', 'None')}</option>
+                      {props.fabProfiles.map((fp) => (
+                        <option key={fp.id} value={fp.id}>
+                          {fp.id} ({fp.version})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {scanning && props.onCancelScan && (
+                  <button
+                    type="button"
+                    onClick={props.onCancelScan}
+                    className="fluent-press inline-flex items-center gap-1 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2.5 py-0.5 text-[10.5px] font-semibold text-[var(--danger)] hover:brightness-105"
+                  >
+                    <X className="h-3 w-3" />
+                    {t('取消扫描', 'Cancel Scan')}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {scan.missingOperatingConditions && scan.missingOperatingConditions.length > 0 && (
+              <div className="mt-2 rounded-xl border border-[var(--warn-border)] bg-[var(--warn-soft)]/50 px-3 py-1.5 text-[11px] text-[var(--warn)]">
+                <span className="font-semibold">{t('缺失工况影响提示：', 'Missing operating conditions: ')}</span>
+                {scan.missingOperatingConditions.join('；')}
+              </div>
+            )}
+          </LiquidGlass>
+
+          {/* Rescan Diff Achievement Banner */}
+          {scanDiff && (
+            <div className="fluent-card rounded-2xl border border-[var(--ok-border)] bg-[var(--ok-soft)]/50 px-4 py-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <PartyPopper className="h-4 w-4 text-[var(--ok)]" />
+                  <span className="font-semibold text-[var(--text-primary)]">复扫对比：</span>
+                  <span className="rounded-full bg-[var(--ok-soft)] px-2 py-0.5 font-semibold text-[var(--ok)]">
+                    已修复 {scanDiff.fixed.length} 项
+                  </span>
+                  <span className="rounded-full bg-[var(--surface-card-solid)] px-2 py-0.5 text-[var(--text-secondary)]">
+                    剩余 {scanDiff.remaining.length} 项
+                  </span>
+                  {scanDiff.added.length > 0 && (
+                    <span className="rounded-full bg-[var(--warn-soft)] px-2 py-0.5 font-semibold text-[var(--warn)]">
+                      新增 {scanDiff.added.length} 项
+                    </span>
+                  )}
+                </div>
+
+                {scanDiff.fixed.length > 0 && (
+                  <button
+                    onClick={() => setShowFixedList((v) => !v)}
+                    className="text-[11px] font-medium text-[var(--ok)] hover:underline"
+                  >
+                    {showFixedList ? '收起已修复项' : '查看刚刚修掉的问题'}
+                  </button>
+                )}
+              </div>
+
+              {showFixedList && scanDiff.fixed.length > 0 && (
+                <div className="mt-2 space-y-1 border-t border-[var(--ok-border)] pt-2">
+                  {scanDiff.fixed.map((f, i) => (
+                    <div
+                      key={`${f.ruleId}-${i}`}
+                      className="flex items-center gap-2 text-[11px] text-[var(--text-secondary)]"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]" />
+                      <span className="line-through">{f.title}</span>
+                      {f.designators.length > 0 && (
+                        <span className="font-mono text-[10px] text-[var(--text-tertiary)]">
+                          ({f.designators.join(', ')})
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Uncovered IC CLI Auto-Resolve Banner (Zero API Key, Pure lceda-pro CLI) */}
+          {(() => {
+            const isCapGap = (g: { designator: string; pinCount: number; status?: string }) =>
+              g.status === 'CAPACITOR_MISSING_RATED_VOLTAGE_EVIDENCE' ||
+              g.status === 'RULE_REQUIRES_CAPACITOR_RATED_VOLTAGE' ||
+              (/^c(?:\d+|\?|_[a-z0-9_]+)$/i.test(g.designator) && g.pinCount === 2);
+            const icGaps = (coverage?.gaps ?? []).filter((g) => !isCapGap(g));
+            const capUnratedCount = (coverage?.gaps?.length ?? 0) - icGaps.length;
+            if (icGaps.length === 0) return null;
+            return (
+              <div className="fluent-card flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--accent-border)] bg-[var(--accent-soft)]/50 px-4 py-2.5 text-xs">
+                <div className="min-w-0 flex-1">
+                  <span className="font-semibold text-[var(--text-primary)]">
+                    发现 {icGaps.length} 颗未收录芯片：
+                  </span>
+                  <span className="font-mono text-[11px] text-[var(--accent)]">
+                    {icGaps
+                      .slice(0, 4)
+                      .map((g) => g.partNumber || g.designator)
+                      .join('、')}
+                    {icGaps.length > 4 ? ' 等' : ''}
+                  </span>
+                  {capUnratedCount > 0 && (
+                    <span className="ml-1.5 text-[11px] text-[var(--text-tertiary)]">
+                      （另有 {capUnratedCount} 颗电容未标耐压，可在「芯片手册库」查看）
+                    </span>
+                  )}
+                  {resolveGapsMsg && (
+                    <div className="mt-1 text-[11px] text-[var(--text-secondary)]">{resolveGapsMsg}</div>
+                  )}
+                </div>
+                <button
+                  onClick={props.onAutoResolveGapsViaCli}
+                  disabled={resolvingGaps}
+                  className="fluent-press inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 py-1.5 text-[11px] font-semibold text-white shadow-xs hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                >
+                  {resolvingGaps ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <BookOpen className="h-3.5 w-3.5" />
+                  )}
+                  {resolvingGaps ? '正在通过 lceda-pro CLI 查询...' : '通过 lceda-pro CLI 一键补全并复扫'}
+                </button>
+              </div>
+            );
+          })()}
+
+          {/* AI Semantic Review Result Notice */}
+          {aiReviewStats && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-500/25 bg-indigo-500/8 px-3.5 py-2 text-[11px] text-indigo-700 dark:text-indigo-300">
+              <span>
+                {aiReviewStats.warnings?.length ? 'AI 复核存在未完成范围' : 'AI 复核已返回'}：新增 <strong>{aiReviewStats.keptCount}</strong> 条建议人工核对项
+                {aiReviewStats.droppedHallucinations > 0
+                  ? `（${aiReviewStats.droppedHallucinations} 条未通过证据核验）`
+                  : ''}
+                {aiReviewStats.droppedDuplicates > 0
+                  ? ` · 去重 ${aiReviewStats.droppedDuplicates} 条`
+                  : ''}
+              </span>
+              <span className="font-mono text-[10px] opacity-80">仅作辅助参考 · 不代表工程通过</span>
+              {!!aiReviewStats.warnings?.length && <span className="w-full">{aiReviewStats.warnings.join("；")}</span>}
+            </div>
+          )}
+
+          {/* Filter + Search + Auto-Fix + Export Bar (clean 2-row layout) */}
+          <div className="space-y-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex items-center gap-0.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-1">
+                {(
+                  [
+                    { id: 'all', label: `${t('全部', 'All')} (${totalFindings})` },
+                    { id: 'critical', label: `${t('致命', 'Critical')} (${counts.critical})` },
+                    { id: 'high', label: `${t('高危', 'High')} (${counts.high})` },
+                    { id: 'medium', label: `${t('建议', 'Medium')} (${counts.medium})` },
+                    { id: 'low', label: `${t('提示', 'Low')} (${counts.low})` },
+                  ] as const
+                ).map((sev) => (
+                  <button
+                    key={sev.id}
+                    onClick={() => props.onSeverityFilterChange(sev.id)}
+                    className={`fluent-press rounded-lg px-2.5 py-1 text-[11px] font-medium ${
+                      severityFilter === sev.id
+                        ? 'bg-[var(--surface-card-solid)] font-semibold text-[var(--text-primary)] shadow-xs'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {sev.label}
+                  </button>
+                ))}
+              </div>
+
+              {props.onStageFilterChange && (
+                <div className="inline-flex items-center gap-0.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-1">
+                  {(
+                    [
+                      { id: 'all', label: t('全阶段', 'All Stages') },
+                      { id: 'SCH', label: 'SCH' },
+                      { id: 'PCB', label: 'PCB' },
+                      { id: 'GBR', label: 'GBR' },
+                      { id: 'SYNC', label: 'SYNC' },
+                    ] as const
+                  ).map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => props.onStageFilterChange?.(st.id)}
+                      className={`fluent-press rounded-lg px-2 py-1 font-mono text-[10.5px] font-medium ${
+                        (props.stageFilter ?? 'all') === st.id
+                          ? 'bg-[var(--surface-card-solid)] font-semibold text-[var(--accent)] shadow-xs'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {st.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {checkedInCurrentScan > 0 && (
+                <button
+                  onClick={props.onToggleHideChecked}
+                  className={`fluent-press rounded-xl border px-2.5 py-1 text-[11px] font-medium ${
+                    hideChecked
+                      ? 'border-[var(--ok-border)] bg-[var(--ok-soft)] text-[var(--ok)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--surface-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {hideChecked ? '已隐藏改好项' : '隐藏已改好'}
+                </button>
+              )}
+
+              {activeWaivers.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowWaiversList((v) => !v)}
+                  className={`fluent-press rounded-xl border px-2.5 py-1 text-[11px] font-medium ${
+                    showWaiversList
+                      ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--surface-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  已忽略 ({activeWaivers.length})
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-1 flex-wrap items-center justify-end gap-1.5">
+              <div className="flex min-w-[160px] max-w-[240px] flex-1 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-1.5 transition-colors focus-within:border-[var(--accent)]">
+                <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-tertiary)]" />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => props.onSearchQueryChange(e.target.value)}
+                  placeholder={t('搜位号/网络 (Ctrl+K)', 'Search ref/net (Ctrl+K)')}
+                  className="w-full bg-transparent text-xs text-[var(--text-primary)] placeholder-[var(--text-tertiary)] outline-none"
+                />
+                {searchQuery && (
+                  <button
+                    onClick={() => props.onSearchQueryChange('')}
+                    className="text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+
+              <button
+                onClick={() =>
+                  props.onToggleExpandAll(visibleFindings.map((f, idx) => `${f.ruleId}-${idx}`))
+                }
+                title={t('全部展开或收起告警详情', 'Expand or collapse all findings')}
+                className="fluent-press inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+              >
+                <ChevronsDownUp className="h-3.5 w-3.5" />
+                {t('展开/收起', 'Expand/Collapse')}
+              </button>
+            </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+
+              <button
+                onClick={props.onRunAiReview}
+                disabled={aiReviewing}
+                title={
+                  hasApiKey
+                    ? t('使用已配置大模型结合真实网表与手册摘要做二次拓扑复核（建议项需人工核对）', 'Run optional AI topology review with real netlist and datasheet evidence')
+                    : t('需先配置模型 Key 或本地 Ollama（点击打开设置）', 'Configure model API Key or local Ollama first')
+                }
+                className="fluent-press inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-3 py-1.5 text-[11px] font-semibold text-indigo-600 hover:bg-indigo-600 hover:text-white disabled:opacity-50 dark:text-indigo-300"
+              >
+                {aiReviewing ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5" />
+                )}
+                {aiReviewing ? t('AI 复核中...', 'AI Reviewing...') : t('AI 拓扑复核', 'AI Topology Review')}
+              </button>
+
+              <button
+                onClick={props.onCreatePlan}
+                disabled={planning}
+                className="fluent-press inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-1.5 text-[11px] font-semibold text-[var(--accent)] hover:bg-[var(--accent)] hover:text-white disabled:opacity-50"
+              >
+                {planning ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Wrench className="h-3.5 w-3.5" />
+                )}
+                {t('安全自动修复', 'Controlled Fix')}
+              </button>
+
+                {visibleFindings.some((f) => f.source !== 'ai-semantic') && (
+                  <button
+                    type="button"
+                    onClick={handleLearnCleanBoard}
+                    title={t('将该正常验证板当前剩余确定性告警一键学习为工程基线豁免并写入 ohmwatch.policy.json（可随时恢复）', 'Waive remaining deterministic findings as verified board baseline (reversible)')}
+                    className="fluent-press inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-[var(--ok-border)] bg-[var(--ok-soft)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--ok)] hover:brightness-105"
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    {t('本板正常 · 记住豁免', 'Mark Board Waived')}
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+
+              {props.onForceRescan && (
+                <button
+                  type="button"
+                  onClick={props.onForceRescan}
+                  title={
+                    props.lastScanReusedSnapshot
+                      ? t('当前为毫秒级热复算结果；点此强制重新调用 lceda-pro 完整采集原理图与 PCB DRC', 'Cached warm rescan; click to force full lceda-pro collection')
+                      : t('强制重新调用 lceda-pro 完整采集原理图与 PCB DRC', 'Force full lceda-pro schematic & PCB DRC collection')
+                  }
+                  className="fluent-press inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
+                >
+                  <RefreshCw className={`h-3 w-3 ${scanning ? 'animate-spin' : ''}`} />
+                  {props.lastScanReusedSnapshot ? t('完整重扫 (已热缓存)', 'Full Rescan (Cached)') : t('强制重扫', 'Force Rescan')}
+                </button>
+              )}
+
+              {props.onOpenFeedback && (
+                <button
+                  type="button"
+                  onClick={() => props.onOpenFeedback!('feedback')}
+                  title={t('板子实际出错的地方和工具说的不一样？或有漏报/误报？点此记录并脱敏提交改进', 'Report false positive, missed defect, or evidence correction')}
+                  className="fluent-press inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
+                >
+                  <MessageSquarePlus className="h-3.5 w-3.5" />
+                  {t('错漏反馈', 'Feedback')}
+                </button>
+              )}
+
+              <button
+                onClick={props.onExportMarkdown}
+                title={t('导出 Markdown 审查报告', 'Export Markdown report')}
+                className="fluent-press inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+              >
+                <Download className="h-3.5 w-3.5" />
+                .md
+              </button>
+
+              <button
+                onClick={props.onExportHtml}
+                title={t('导出单文件离线交互式网页报告（可直接发群或浏览器查看）', 'Export standalone interactive HTML report')}
+                className="fluent-press inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
+              >
+                <Download className="h-3.5 w-3.5" />
+                {t('网页 .html', 'HTML Report')}
+              </button>
+              </div>
+            </div>
+          </div>
+          {showWaiversList && activeWaivers.length > 0 && (
+            <div className="animate-view-enter space-y-1.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-[var(--text-primary)]">
+                  当前工程已忽略告警（{activeWaivers.length}）
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleRestoreAllWaivers}
+                    className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)] hover:border-[var(--accent-border)]"
+                  >
+                    全部恢复
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowWaiversList(false)}
+                    className="text-[11px] text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
+                  >
+                    收起
+                  </button>
+                </div>
+              </div>
+              <div className="space-y-1">
+                {activeWaivers.map((w, idx) => (
+                  <div
+                    key={`${w.ruleId}-${w.target}-${idx}`}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-3 py-1.5 text-[11px]"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <code className="font-mono font-semibold text-[var(--accent)]">{w.target}</code>
+                      <code className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+                        {w.ruleId}
+                      </code>
+                      <span className="text-[var(--text-secondary)]">{w.reason}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleRestoreWaiver(idx)}
+                      className="fluent-press rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
+                    >
+                      恢复并复扫
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Main Findings Scrollable Body */}
+      <div className={`flex-1 space-y-2.5 overflow-y-auto px-5 pb-5 ${!scan ? 'pt-5' : ''}`}>
+        {/* Friendly lceda-pro Detection & One-Click Locate Banner */}
+        {lcedaStatus.detected === false && (
+          <div className="animate-view-enter space-y-2.5 rounded-2xl border border-[var(--warn-border)] bg-[var(--warn-soft)] p-3.5 text-xs text-[var(--warn)]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <div>
+                  <div className="font-semibold">未自动找到本机嘉立创 EDA 专业版（lceda-pro）</div>
+                  <p className="mt-0.5 text-[11px] opacity-90">
+                    体检真实工程需要本机安装嘉立创 EDA 专业版 V4.1.70+。若你已安装在自定义目录，直接点右侧按钮定位 <code className="font-mono font-semibold">lceda-pro.exe</code> 即可永久生效。
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1.5">
+                {isTauriEnv() ? (
+                  <button
+                    onClick={props.onBrowseLcedaBinary}
+                    disabled={lcedaSaving}
+                    className="fluent-press inline-flex items-center gap-1 rounded-xl bg-[var(--surface-card-solid)] px-3 py-1.5 text-[11px] font-semibold text-[var(--accent)] shadow-2xs hover:brightness-105 disabled:opacity-50"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" />
+                    定位 lceda-pro.exe
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => setManualLcedaInputOpen((v) => !v)}
+                    className="fluent-press inline-flex items-center gap-1 rounded-xl bg-[var(--surface-card-solid)] px-3 py-1.5 text-[11px] font-semibold text-[var(--accent)] shadow-2xs"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" />
+                    手动填写路径
+                  </button>
+                )}
+                <button
+                  onClick={props.onRefreshLcedaStatus}
+                  title="重新探测本机嘉立创 EDA"
+                  className="fluent-press inline-flex items-center gap-1 rounded-xl border border-[var(--warn-border)] bg-[var(--surface-card-solid)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-primary)]"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  重测
+                </button>
+              </div>
+            </div>
+
+            {manualLcedaInputOpen && (
+              <div className="flex items-center gap-2 pt-1">
+                <input
+                  type="text"
+                  value={manualLcedaPath}
+                  onChange={(e) => setManualLcedaPath(e.target.value)}
+                  placeholder="例如：D:\JLCEDA-Pro\lceda-pro.exe 或安装目录"
+                  className="flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-3 py-1.5 font-mono text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                />
+                <button
+                  onClick={() => {
+                    if (manualLcedaPath.trim()) {
+                      props.onSaveLcedaPath(manualLcedaPath.trim());
+                    }
+                  }}
+                  disabled={lcedaSaving || !manualLcedaPath.trim()}
+                  className="fluent-press rounded-xl bg-[var(--accent)] px-3 py-1.5 text-[11px] font-semibold text-white disabled:opacity-50"
+                >
+                  保存路径
+                </button>
+              </div>
+            )}
+
+            {lcedaError && <div className="text-[11px] font-medium text-[var(--danger)]">{lcedaError}</div>}
+          </div>
+        )}
+
+        {scanning && !scan && (
+          <div className="space-y-2.5">
+            <OpticalScanLoader boardName={currentBoardName} />
+            {props.onCancelScan && (
+              <div className="flex justify-center">
+                <button
+                  type="button"
+                  onClick={props.onCancelScan}
+                  className="fluent-press inline-flex items-center gap-1.5 rounded-xl border border-[var(--danger-border)] bg-[var(--danger-soft)] px-4 py-1.5 text-xs font-semibold text-[var(--danger)] hover:brightness-105"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  {t('取消本次扫描', 'Cancel Scan')}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {props.scanCancelled && !scanning && (
+          <div className="animate-view-enter flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--warn-border)] bg-[var(--warn-soft)] p-3.5 text-xs text-[var(--warn)]">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>{t('本次扫描已取消（状态：CANCELLED），不会覆盖已有有效结果。', 'Scan cancelled (CANCELLED). Previous valid results were not overwritten.')}</span>
+            </div>
+            {props.onForceRescan && (
+              <button
+                type="button"
+                onClick={props.onForceRescan}
+                className="fluent-press rounded-xl border border-[var(--warn-border)] bg-[var(--surface-card-solid)] px-3 py-1 text-[11px] font-semibold text-[var(--text-primary)] hover:text-[var(--accent)]"
+              >
+                {t('重新扫描', 'Retry Scan')}
+              </button>
+            )}
+          </div>
+        )}
+
+        {scanError && (
+          <div className="animate-view-enter flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--danger-border)] bg-[var(--danger-soft)] p-3.5 text-xs text-[var(--danger)]">
+            <div className="flex items-center gap-2">
+              <AlertOctagon className="h-4 w-4 shrink-0" />
+              <span>{scanError}</span>
+            </div>
+            {props.onForceRescan && props.projectPath && (
+              <button
+                type="button"
+                onClick={props.onForceRescan}
+                className="fluent-press rounded-xl border border-[var(--danger-border)] bg-[var(--surface-card-solid)] px-3 py-1 text-[11px] font-semibold text-[var(--text-primary)] hover:text-[var(--accent)]"
+              >
+                {t('重试扫描', 'Retry')}
+              </button>
+            )}
+          </div>
+        )}
+
+        {!scan && !scanning && !scanError && !props.scanCancelled && (
+          <HeroWorkbench
+            examples={examples}
+            recentProjects={recentProjects}
+            onNativeBrowse={props.onNativeBrowse}
+            onOpenManualPath={props.onOpenManualPath}
+            onTryDemo={props.onTryDemo}
+            onSelectProjectPath={props.onSelectRecentProject}
+          />
+        )}
+
+        {scan && riskFindings.length === 0 && (
+          <div className="fluent-card flex flex-col items-center justify-center rounded-3xl py-12 text-center">
+            <CheckCircle2 className="mb-2 h-9 w-9 text-[var(--ok)]" />
+            <p className="text-sm font-semibold text-[var(--ok)]">
+              {searchQuery
+                ? '未匹配到相关告警'
+                : hideChecked && filteredFindings.length > 0
+                  ? '本筛选条件下的问题已标记核对；仍需复扫确认'
+                  : lowNotices.length > 0
+                    ? `当前筛选无风险告警；仍有 ${lowNotices.length} 条低危优化或覆盖提示`
+                    : '当前筛选条件下 0 项告警'}
+            </p>
+          </div>
+        )}
+
+        {riskFindings.map((f, idx) => {
+          const fp = findingFingerprint(f);
+          const key = `${f.ruleId}-${idx}`;
+          const expanded = Boolean(expandedKeys[key]);
+          const isChecked = checkedSet.has(fp);
+          const isFocused = focusedIndex === idx;
+          const sevMeta = getSeverityDisplay(f.severity, locale);
+          const localized = localizeFindingDisplay(f, locale);
+          const leftAccentClass =
+            f.severity === 'critical'
+              ? 'fluent-card-danger'
+              : f.severity === 'high'
+                ? 'fluent-card-warn'
+                : '';
+
+          return (
+            <div
+              key={key}
+              onMouseMove={handleSpotlightMove}
+              className={`fluent-card fluent-card-lift spotlight-card overflow-hidden rounded-2xl transition-all ${leftAccentClass} ${
+                isChecked ? 'opacity-65' : ''
+              } ${isFocused ? 'ring-2 ring-[var(--accent)]/60' : ''}`}
+            >
+              <div className="flex items-center gap-2 px-3.5 py-3">
+                {/* Repair Checklist Checkbox */}
+                <button
+                  type="button"
+                  onClick={() => props.onToggleChecked(fp)}
+                  title={isChecked ? t('取消「已改好」标记', 'Unmark as fixed') : t('标记为已在嘉立创改好', 'Mark as fixed in EasyEDA Pro')}
+                  className={`fluent-press flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                    isChecked
+                      ? 'border-[var(--ok)] bg-[var(--ok)] text-white'
+                      : 'border-[var(--border-strong)] bg-[var(--surface-card-solid)] text-transparent hover:border-[var(--accent)]'
+                  }`}
+                >
+                  <Check className="h-3 w-3" />
+                </button>
+
+                <button
+                  onClick={() => props.onToggleExpand(key)}
+                  className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                >
+                  <ChevronRight
+                    className={`h-3.5 w-3.5 shrink-0 text-[var(--text-tertiary)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                      expanded ? 'rotate-90 text-[var(--accent)]' : ''
+                    }`}
+                  />
+
+                  <span
+                    className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
+                      f.source === 'ai-semantic'
+                        ? 'border-indigo-500/30 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300'
+                        : sevMeta.badgeClass
+                    }`}
+                  >
+                    {f.source === 'ai-semantic' ? (
+                      <Sparkles className="h-2.5 w-2.5" />
+                    ) : f.severity === 'critical' ? (
+                      <AlertOctagon className="h-2.5 w-2.5" />
+                    ) : f.severity === 'high' ? (
+                      <AlertTriangle className="h-2.5 w-2.5" />
+                    ) : (
+                      <Info className="h-2.5 w-2.5" />
+                    )}
+                    {f.source === 'ai-semantic' ? t('AI 语义复核', 'AI Review') : sevMeta.label}
+                  </span>
+
+                  {f.stage && (
+                    <span className="shrink-0 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[var(--text-secondary)]">
+                      {f.stage}
+                    </span>
+                  )}
+
+                  {f.conclusion && (
+                    <span
+                      className={`shrink-0 rounded-md border px-1.5 py-0.5 font-mono text-[9.5px] font-semibold ${
+                        f.conclusion === 'FAIL'
+                          ? 'border-[var(--danger-border)] bg-[var(--danger-soft)] text-[var(--danger)]'
+                          : f.conclusion === 'RISK' || f.conclusion === 'UNKNOWN'
+                            ? 'border-[var(--warn-border)] bg-[var(--warn-soft)] text-[var(--warn)]'
+                            : 'border-[var(--border-subtle)] bg-[var(--surface-subtle)] text-[var(--text-tertiary)]'
+                      }`}
+                    >
+                      {f.conclusion}
+                    </span>
+                  )}
+
+                  <span
+                    className={`min-w-0 flex-1 truncate text-[13px] font-semibold text-[var(--text-primary)] ${
+                      isChecked ? 'line-through' : ''
+                    }`}
+                  >
+                    {localized.title}
+                  </span>
+
+                  <div className="hidden shrink-0 items-center gap-1 @2xl:flex">
+                    {f.designators.slice(0, 3).map((d) => (
+                      <span
+                        key={d}
+                        className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--text-primary)]"
+                      >
+                        {d}
+                      </span>
+                    ))}
+                    {f.nets.slice(0, 2).map((n) => (
+                      <span
+                        key={n}
+                        className="rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--accent)]"
+                      >
+                        {n}
+                      </span>
+                    ))}
+                  </div>
+                </button>
+              </div>
+
+              {/* Smooth Accordion Detail */}
+              <div className="accordion-grid" data-open={expanded ? 'true' : 'false'}>
+                <div className="accordion-inner">
+                  <div className="space-y-3 border-t border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-4 py-3.5 text-xs">
+                    {localized.evidence && (
+                      <div className="evidence-readout rounded-xl px-3.5 py-2.5">
+                        <div className="mb-1 flex items-center justify-between font-mono text-[9.5px] font-semibold tracking-wider text-[var(--accent)] uppercase">
+                          <span>{t('硬件检测证据 · EVIDENCE', 'HARDWARE EVIDENCE')}</span>
+                          <span className="text-[var(--text-tertiary)]">{f.ruleId}</span>
+                        </div>
+                        <p className="leading-relaxed text-[var(--text-primary)]">{localized.evidence}</p>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {f.designators.map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          onClick={() => void handleCopyToken(d, 'designator')}
+                          title={t(`点击定位或复制位号 ${d}`, `Click to locate in EasyEDA Pro or copy designator ${d}`)}
+                          className="hw-keycap fluent-press rounded-lg px-2.5 py-1 font-mono text-[11px] font-semibold text-[var(--text-primary)] hover:text-[var(--accent)]"
+                        >
+                          <span className="mr-1 text-[9.5px] font-normal text-[var(--text-tertiary)]">{t('位号', 'REF')}</span>
+                          {d}
+                        </button>
+                      ))}
+                      {f.nets.map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          onClick={() => void handleCopyToken(n, 'net')}
+                          title={t(`点击复制网络 ${n}，回嘉立创 Ctrl+F 搜索`, `Click to copy net ${n} for Ctrl+F in EasyEDA Pro`)}
+                          className="fluent-press rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 font-mono text-[11px] font-medium text-[var(--accent)] hover:brightness-110"
+                        >
+                          <span className="mr-1 text-[9.5px] opacity-70">{t('网络', 'NET')}</span>
+                          {n}
+                        </button>
+                      ))}
+                      <code className="ml-auto rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-tertiary)]">
+                        {f.ruleId}
+                      </code>
+                    </div>
+
+                    {localized.suggestion && (
+                      <div className="rounded-xl border border-[var(--ok-border)] bg-[var(--ok-soft)] px-3 py-2 text-[var(--ok)]">
+                        <span className="font-semibold">{t('怎么改：', 'How to fix: ')}</span>
+                        {localized.suggestion}
+                      </div>
+                    )}
+
+                    <details className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3 py-2 text-[11px] text-[var(--text-secondary)]">
+                      <summary className="cursor-pointer font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+                        {t('专业证据与来源详情（阶段 / 结论 / 来源 / 坐标）', 'Technical Evidence & Provenance (Stage / Conclusion / Source / Coordinates)')}
+                      </summary>
+                      <div className="mt-2 grid grid-cols-1 gap-1.5 font-mono text-[10.5px] sm:grid-cols-2">
+                        <div>
+                          <span className="text-[var(--text-tertiary)]">{t('阶段: ', 'Stage: ')}</span>
+                          <span className="text-[var(--text-primary)]">{f.stage ?? 'SCH'}</span>
+                        </div>
+                        <div>
+                          <span className="text-[var(--text-tertiary)]">{t('五态结论: ', 'Conclusion: ')}</span>
+                          <span className="text-[var(--text-primary)]">{f.conclusion ?? (f.severity === 'critical' || f.severity === 'high' ? 'FAIL' : 'RISK')}</span>
+                        </div>
+                        <div>
+                          <span className="text-[var(--text-tertiary)]">{t('权威度/来源: ', 'Authority/Source: ')}</span>
+                          <span className="text-[var(--text-primary)]">{f.authority ?? f.source ?? 'deterministic'}</span>
+                        </div>
+                        <div>
+                          <span className="text-[var(--text-tertiary)]">{t('自动修复支持: ', 'Auto-Fixable: ')}</span>
+                          <span className="text-[var(--text-primary)]">{f.autoFixable ? t('支持（需审批）', 'Yes (Approval Required)') : t('人工修改', 'Manual Fix')}</span>
+                        </div>
+                        {f.factSources && f.factSources.length > 0 && (
+                          <div className="sm:col-span-2">
+                            <span className="text-[var(--text-tertiary)]">{t('证据来源: ', 'Fact Sources: ')}</span>
+                            <span className="text-[var(--text-primary)]">{f.factSources.join(', ')}</span>
+                          </div>
+                        )}
+                        {f.pcbRegion && (
+                          <div className="sm:col-span-2">
+                            <span className="text-[var(--text-tertiary)]">{t('PCB 坐标/区域: ', 'PCB Region/Coords: ')}</span>
+                            <span className="text-[var(--text-primary)]">
+                              {typeof f.pcbRegion === 'string'
+                                ? f.pcbRegion
+                                : `(${f.pcbRegion.x.toFixed(2)}, ${f.pcbRegion.y.toFixed(2)}) mm${f.pcbRegion.layer ? ` · ${f.pcbRegion.layer}` : ''}`}
+                            </span>
+                          </div>
+                        )}
+                        {f.gerberLayers && f.gerberLayers.length > 0 && (
+                          <div className="sm:col-span-2">
+                            <span className="text-[var(--text-tertiary)]">{t('涉及 Gerber 层: ', 'Gerber Layers: ')}</span>
+                            <span className="text-[var(--text-primary)]">{f.gerberLayers.join(', ')}</span>
+                          </div>
+                        )}
+                      </div>
+                    </details>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      {f.datasheetUrl ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleOpenFindingPdf(
+                              key,
+                              `${f.designators[0] || f.ruleId} ${t('原厂芯片手册', 'Datasheet')}`,
+                              f.datasheetUrl!,
+                            )
+                          }
+                          disabled={loadingPdfKey === key}
+                          className="inline-flex items-center gap-1 font-medium text-[var(--accent)] hover:underline disabled:opacity-60"
+                        >
+                          {loadingPdfKey === key ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <BookOpen className="h-3.5 w-3.5" />
+                          )}
+                          {loadingPdfKey === key ? t('正在加载 PDF...', 'Loading PDF...') : t('查看原厂芯片手册 PDF', 'View Datasheet PDF')}
+                        </button>
+                      ) : (
+                        <span />
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="inline-flex items-center overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)]">
+                          <button
+                            type="button"
+                            onClick={() => submitWaiver(f, t('工程师手动确认忽略', 'Manually waived by engineer'))}
+                            title={t('直接忽略此告警并自动复扫（无需输入理由，可随时恢复）', 'Waive this finding and rescan (reversible)')}
+                            className="fluent-press px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+                          >
+                            {t('一键忽略', 'Waive')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setWaivingKey((prev) => (prev === key ? null : key));
+                              setWaiveReason('');
+                            }}
+                            title={t('填写或选择忽略理由', 'Add waiver reason')}
+                            className="fluent-press border-l border-[var(--border-subtle)] px-2 py-1.5 text-[10px] text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--accent)]"
+                          >
+                            {t('理由', 'Reason')}
+                          </button>
+                        </div>
+
+                        {props.onOpenFeedback && (
+                          <button
+                            type="button"
+                            onClick={() => props.onOpenFeedback!('feedback', f)}
+                            title={t('如果这条是误报，或板子真实原因和告警说的不一样，点此记录脱敏纠偏反馈', 'Report false positive or evidence mismatch')}
+                            className="fluent-press inline-flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
+                          >
+                            <MessageSquarePlus className="h-3 w-3" />
+                            {t('纠偏', 'Report')}
+                          </button>
+                        )}
+
+                        <button
+                          onClick={() => void handleCopyForExternalAi(key, f)}
+                          title={t('复制完整位号、网络与手册证据，可直接粘贴给网页版 DeepSeek / 豆包 / ChatGPT', 'Copy designators, nets & evidence for external AI tools')}
+                          className="fluent-press inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
+                        >
+                          {copiedKey === key ? (
+                            <>
+                              <Check className="h-3 w-3 text-[var(--ok)]" />
+                              <span className="text-[var(--ok)]">{t('已复制，去贴给 DeepSeek / 豆包', 'Copied for external AI')}</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3 w-3" />
+                              {t('复制给外部 AI', 'Copy for AI')}
+                            </>
+                          )}
+                        </button>
+
+                        <button
+                          onClick={() => {
+                            if (!hasApiKey && props.onOpenModelSettings) {
+                              props.onOpenModelSettings();
+                              props.onNotify(t('请先配置模型 API Key 或本地 Ollama，再使用内置 AI 改板导师', 'Configure an API Key or local Ollama first to use built-in AI Mentor'));
+                              return;
+                            }
+                            props.onAskAi(
+                              `请作为「嘉立创改板导师」深入分析告警 [${f.ruleId}]「${f.title}」（涉事器件：${f.designators.join(', ') || '无'}；网络：${f.nets.join(', ') || '无'}）。请说明失效机理，并给出在嘉立创 EDA 原理图里一步步修改的操作（如需要加电阻/电容/二极管，请推荐具体参数、常用封装与立创基础库选型建议）。`,
+                            );
+                          }}
+                          title={hasApiKey ? t('调用内置 AI 改板导师给出具体料号与连线改法', 'Ask built-in AI Mentor for step-by-step fix guidance') : t('点此可配置本地/云端 AI 模型，或使用左侧「复制给外部 AI」免配 Key', 'Configure a cloud/local model or use Copy for AI')}
+                          className="liquid-cta-primary fluent-press inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[11px] font-semibold text-white"
+                        >
+                          <Sparkles className="h-3 w-3" />
+                          {hasApiKey ? t('AI 改板导师', 'AI Mentor') : t('内置 AI 导师', 'AI Mentor')}
+                        </button>
+                      </div>
+                    </div>
+
+                    {waivingKey === key && (
+                      <div className="mt-2 space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] p-2.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] text-[var(--text-tertiary)]">快捷理由（可选）：</span>
+                          {['已确认电路无误', '引脚支持耐压容忍', '外部已接上拉', '刻意悬空无需处理', '可接受工艺费用'].map(
+                            (preset) => (
+                              <button
+                                key={preset}
+                                type="button"
+                                onClick={() => submitWaiver(f, preset)}
+                                className="fluent-press rounded-full border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
+                              >
+                                {preset}
+                              </button>
+                            ),
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            value={waiveReason}
+                            onChange={(e) => setWaiveReason(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                submitWaiver(f);
+                              }
+                            }}
+                            placeholder="忽略理由可留空直接点右侧忽略，或按回车提交..."
+                            className="flex-1 rounded-lg bg-[var(--surface-subtle)] px-2.5 py-1 text-[11px] text-[var(--text-primary)] placeholder-[var(--text-tertiary)] outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => submitWaiver(f)}
+                            className="fluent-press rounded-lg bg-[var(--accent)] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[var(--accent-hover)]"
+                          >
+                            一键忽略并复扫
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+
+        {lowNotices.length > 0 && (
+          <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3 text-xs">
+            <button
+              type="button"
+              onClick={() => setShowLowDrawer((v) => !v)}
+              className="flex w-full items-center justify-between text-left font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              <span className="flex items-center gap-2">
+                <Info className="h-3.5 w-3.5 text-[var(--accent)]" />
+                <span>优化建议与覆盖提示（{lowNotices.length} 项低危/信息，如 SMT 扩展库换料费、未知网名覆盖声明）</span>
+              </span>
+              <span className="text-[11px] text-[var(--accent)]">
+                {showLowDrawer ? '收起' : '展开查看'}
+              </span>
+            </button>
+            {showLowDrawer && (
+              <div className="mt-2.5 space-y-2">
+                {lowNotices.map((f, idx) => (
+                  <div
+                    key={`low-${f.ruleId}-${idx}`}
+                    className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] p-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-[var(--text-primary)]">{f.title}</span>
+                      <div className="flex items-center gap-1.5">
+                        <code className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-tertiary)]">
+                          {f.ruleId}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => submitWaiver(f, '已了解提示，忽略显示')}
+                          className="rounded-lg border border-[var(--border-subtle)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        >
+                          一键忽略
+                        </button>
+                      </div>
+                    </div>
+                    {f.evidence && (
+                      <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                        {f.evidence}
+                      </p>
+                    )}
+                    {f.suggestion && (
+                      <p className="mt-1 text-[11px] text-[var(--ok)]">建议：{f.suggestion}</p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {images.length > 0 && (
+          <div className="pt-2">
+            <div className="mb-2 text-xs font-semibold text-[var(--text-secondary)]">
+              {t(`工程图纸预览（${images.length}）`, `Schematic & Board Preview (${images.length})`)}
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              {images.map((imgPath) => {
+                const src = apiUrl(`/api/image?path=${encodeURIComponent(imgPath)}`);
+                return (
+                  <button
+                    key={imgPath}
+                    onClick={() => props.onOpenLightbox(src)}
+                    className="fluent-card fluent-card-lift group relative overflow-hidden rounded-2xl p-2"
+                  >
+                    <img
+                      src={src}
+                      alt={imgPath}
+                      className="h-36 w-full rounded-xl bg-[var(--surface-subtle)] object-contain transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-[1.02]"
+                    />
+                    <div className="absolute right-3 bottom-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card-solid)]/90 p-1.5 text-[var(--text-secondary)] opacity-0 shadow-xs transition group-hover:opacity-100">
+                      <ZoomIn className="h-3.5 w-3.5" />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {pdfPreview && (
+          <div className="animate-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-md">
+            <div
+              className="animate-modal-enter flex h-[88vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--surface-card-solid)]"
+              style={{ boxShadow: 'var(--shadow-modal)' }}
+            >
+              <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
+                <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+                  <FileText className="h-4 w-4 text-[var(--accent)]" />
+                  <span className="truncate">{pdfPreview.title}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <a
+                    href={pdfPreview.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-1 text-xs text-[var(--text-secondary)] hover:text-[var(--accent)]"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    新窗口打开
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setPdfPreview(null)}
+                    className="fluent-press rounded-lg p-1.5 text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+              <iframe src={pdfPreview.url} className="w-full flex-1 bg-white" title={pdfPreview.title} />
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -1,8 +1,8 @@
 {
   "summary": {
     "caseId": "case3-buck-power",
-    "scanId": "scan_mxei2z3f_12afef3e61db",
-    "durationMs": 9849,
+    "scanId": "scan_mxkkeudi_776e76908557",
+    "durationMs": 8865,
     "sourceHashBefore": "c5c43baaababe45ffd73a07b824726f1ffec8512a1098c217f20977d73afcec4",
     "sourceHashAfter": "c5c43baaababe45ffd73a07b824726f1ffec8512a1098c217f20977d73afcec4",
     "sourceUnchanged": true,
@@ -28,7 +28,9 @@
       "ruleId": "DERATE-CAP-VOLTAGE",
       "category": "derating",
       "severity": "critical",
-      "title": "电容耐压裕量不足（DC-Bias 容值衰减或击穿风险）",
+      "authority": "L0",
+      "conclusion": "FAIL",
+      "title": "电容额定耐压低于工作电压（过压击穿风险）",
       "designators": [
         "C1"
       ],
@@ -39,10 +41,16 @@
         "12V",
         "GND"
       ],
-      "evidence": "电容 C1 标称耐压 10V，两端实际电势差 12V（12V ↔ GND），低于 1.5x 工程降额要求（需 >= 18.0V）。",
+      "evidence": "电容 C1 标称耐压 10V 低于两端实际电势差 12V（12V ↔ GND），存在明确过压击穿风险。",
       "suggestion": "建议结合纹波与瞬态尖峰更换为耐压 >= 24V 的 X5R/X7R 电容。",
       "autoFixable": false,
       "reviewStatus": "CONFIRMED",
+      "ruleVersion": "1.1.0",
+      "stage": "SCH",
+      "lifecycle": "ACTIVE",
+      "factSources": [
+        "eda_direct"
+      ],
       "fingerprint": "DERATE-CAP-VOLTAGE|derating|gge2|12V,GND",
       "findingId": "fnd_8cc3430877"
     },
@@ -65,6 +73,14 @@
       "suggestion": "请立即核查原理图连线与阻值选型：电流采样电阻应串联在负载/电源支路中（切勿并联在电源与地之间），0Ω 跳线不得跨接不同电势电源轨与地。",
       "autoFixable": false,
       "reviewStatus": "CONFIRMED",
+      "ruleVersion": "1.0.0",
+      "stage": "SCH",
+      "authority": "L0",
+      "conclusion": "FAIL",
+      "lifecycle": "ACTIVE",
+      "factSources": [
+        "eda_direct"
+      ],
       "fingerprint": "ELEC-POWER-RAIL-SHORT-RESISTOR|electrical|gge4|3V3,GND",
       "findingId": "fnd_bc594ebcda"
     },
@@ -86,8 +102,48 @@
       "evidence": "检测到 1 颗常规阻容属于 JLCPCB Extended Part（R1=C7463372），SMT 贴片将产生额外换料费（每款约 ¥15~20）。",
       "suggestion": "建议替换为同参数同封装的立创基础库（Basic Part）料号以显著降低打样贴片成本。",
       "autoFixable": false,
+      "ruleVersion": "1.0.0",
+      "stage": "SCH",
+      "authority": "L4",
+      "conclusion": "RISK",
+      "lifecycle": "ACTIVE",
+      "factSources": [
+        "eda_direct"
+      ],
       "fingerprint": "DFM-JLCPCB-SMT-EXTENDED|dfm|gge4|",
       "findingId": "fnd_af9afa869b"
+    },
+    {
+      "ruleId": "DS-LDO-THERMAL-DISSIPATION",
+      "category": "derating",
+      "severity": "medium",
+      "authority": "L2",
+      "conclusion": "RISK",
+      "factSources": [
+        "eda_direct",
+        "manufacturer_verified",
+        "conditional_inference"
+      ],
+      "title": "规格书热降额预警：线性稳压器压差较高（ΔV=8.7V）存在热耗散风险",
+      "designators": [
+        "U1"
+      ],
+      "componentIds": [
+        "gge1"
+      ],
+      "nets": [
+        "12V"
+      ],
+      "evidence": "[AMS1117 Datasheet §Thermal Considerations (SOT-223 RθJA≈90°C/W)] U1(AMS1117-3.3) 输入 12V、输出 3.3V，压差 8.7V；按简化线性稳压模型 P≈(Vin-Vout)*Iout，假设负载电流 Iout=150mA 且典型热阻 RθJA≈90°C/W 时，估算功耗约 1.30W、估算温升约 +117°C（基于工况假设的理论估算，实际温升取决于真实负载电流与 PCB 敷铜面积）。",
+      "suggestion": "请结合真实负载电流与铜皮散热面积复核温升；若持续电流较大，建议改用同步降压 DC-DC 或增加散热过孔阵。",
+      "datasheetUrl": "https://item.szlcsc.com/datasheet/AMS1117-3.3/6652.html",
+      "autoFixable": false,
+      "reviewStatus": "REVIEW_REQUIRED",
+      "ruleVersion": "1.1.0",
+      "stage": "SCH",
+      "lifecycle": "ACTIVE",
+      "fingerprint": "DS-LDO-THERMAL-DISSIPATION|derating|gge1|12V",
+      "findingId": "fnd_10499db358"
     },
     {
       "ruleId": "DFM-PCB-DRC-VIOLATION",
@@ -112,30 +168,16 @@
       "aggregate": {
         "total": 6
       },
+      "ruleVersion": "1.0.0",
+      "stage": "PCB",
+      "authority": "L1",
+      "conclusion": "FAIL",
+      "lifecycle": "ACTIVE",
+      "factSources": [
+        "eda_direct"
+      ],
       "fingerprint": "DFM-PCB-DRC-VIOLATION|dfm||",
-      "findingId": "fnd_aa9e9c87bd"
-    },
-    {
-      "ruleId": "DS-LDO-THERMAL-DISSIPATION",
-      "category": "derating",
-      "severity": "medium",
-      "title": "规格书热降额预警：线性稳压器压差较高（ΔV=8.7V）存在热耗散风险",
-      "designators": [
-        "U1"
-      ],
-      "componentIds": [
-        "gge1"
-      ],
-      "nets": [
-        "12V"
-      ],
-      "evidence": "[AMS1117 Datasheet §Thermal Considerations (SOT-223 RθJA≈90°C/W)] U1(AMS1117-3.3) 输入 12V、输出 3.3V，压差 8.7V；按简化线性稳压模型 P≈(Vin-Vout)*Iout，假设负载电流 Iout=150mA 且典型热阻 RθJA≈90°C/W 时，估算功耗约 1.30W、估算温升约 +117°C（基于工况假设的理论估算，实际温升取决于真实负载电流与 PCB 敷铜面积）。",
-      "suggestion": "请结合真实负载电流与铜皮散热面积复核温升；若持续电流较大，建议改用同步降压 DC-DC 或增加散热过孔阵。",
-      "datasheetUrl": "https://item.szlcsc.com/datasheet/AMS1117-3.3/6652.html",
-      "autoFixable": false,
-      "reviewStatus": "REVIEW_REQUIRED",
-      "fingerprint": "DS-LDO-THERMAL-DISSIPATION|derating|gge1|12V",
-      "findingId": "fnd_595aad3d05"
+      "findingId": "fnd_88236a129d"
     }
   ]
 }

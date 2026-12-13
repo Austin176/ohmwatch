@@ -2637,7 +2637,7 @@ test('2C-C1-02 (Conditions A4-A9): has_scan_id, has_candidate_findings, and expl
           provenance: Object.freeze({
             configuredModel: 'mock-model',
             responseModel: 'mock-model',
-            promptVersion: '2026-12-c2b-v1',
+            promptVersion: '2026-12-c2b-v2',
             promptHash: 'sha256:0000000000000000000000000000000000000000000000000000000000000000',
             durationMs: 12,
           }),

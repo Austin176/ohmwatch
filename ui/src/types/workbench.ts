@@ -1,0 +1,396 @@
+export interface ModelConfig {
+  provider: string;
+  protocol: 'openai-compatible' | 'gemini' | 'anthropic';
+  model: string;
+  apiKey: string;
+  baseUrl: string;
+  envKey?: string;
+}
+
+export type NavTab =
+  | 'dashboard'
+  | 'projects'
+  | 'schematic'
+  | 'pcb'
+  | 'gerber'
+  | 'fullflow'
+  | 'findings'
+  | 'gaps'
+  | 'policy'
+  | 'history';
+
+export interface ExampleItem {
+  label: string;
+  path: string;
+  group: string;
+}
+
+export interface PresetItem {
+  id: string;
+  name: string;
+  desc: string;
+}
+
+export type ReviewStage = 'SCH' | 'PCB' | 'GBR' | 'SYNC';
+export type UnifiedConclusion = 'PASS' | 'FAIL' | 'RISK' | 'UNKNOWN' | 'NOT_APPLICABLE';
+export type StageRunState = 'NOT_RUN' | 'RUNNING' | 'COMPLETED' | 'CANCELLED' | 'STALE' | 'UNSUPPORTED';
+
+export interface StageExecutionSummary {
+  stage: ReviewStage;
+  runState: StageRunState;
+  conclusion: UnifiedConclusion;
+  findingsCount?: number;
+  findingCount?: number;
+  coverageNote?: string;
+  staleReason?: string;
+  errorMessage?: string;
+  reason?: string;
+}
+
+export interface AuditProvenance {
+  parserVersion: string;
+  fabProfileId?: string;
+  fabProfileVersion?: string;
+  gerberExportTrust?: 'verified_export_chain' | 'external_unverified_import' | 'not_applicable';
+  verifiedGraphicsMatch?: boolean | null;
+  provenanceNote?: string;
+}
+
+export interface OverallReleaseVerdict {
+  status: 'MEETS_CURRENT_REVIEW_CRITERIA' | 'BLOCKED' | 'INCOMPLETE';
+  message: string;
+  blockingStages: ReviewStage[];
+  unverifiedStages: ReviewStage[];
+  guaranteesFabricationSuccess: false;
+}
+
+export interface FabProfileItem {
+  id: string;
+  name: string;
+  version: string;
+}
+
+export interface Finding {
+  ruleId: string;
+  severity: 'critical' | 'high' | 'medium' | 'low' | 'info';
+  category?: string;
+  stage?: ReviewStage;
+  conclusion?: UnifiedConclusion;
+  authority?: string;
+  factSources?: string[];
+  pcbRegion?: string | { x: number; y: number; layer?: string };
+  gerberLayers?: string[];
+  autoFixable?: boolean;
+  title: string;
+  evidence?: string;
+  suggestion?: string;
+  designators: string[];
+  nets: string[];
+  datasheetUrl?: string;
+  source?: 'deterministic' | 'ai-semantic';
+}
+
+export interface ScanRecord {
+  scanId: string;
+  projectId: string;
+  projectPath: string;
+  sourceHash: string;
+  createdAt: string;
+  findings: Finding[];
+  stages?: ReviewStage[];
+  fabProfileId?: string;
+  stageSummaries?: Record<ReviewStage, StageExecutionSummary>;
+  provenance?: AuditProvenance;
+  overallReleaseVerdict?: OverallReleaseVerdict;
+  missingOperatingConditions?: string[];
+  reviewStatus?: {
+    state: 'ISSUES_FOUND' | 'INCOMPLETE' | 'REVIEW_REQUIRED' | 'NO_KNOWN_FINDINGS';
+    collectionIssues: string[];
+    evidenceGaps: string[];
+    findingsCount: number;
+    waivedCount: number;
+  };
+  snapshot?: {
+    projectName?: string;
+    boardName?: string;
+    components?: Array<{
+      uniqueId?: string;
+      designator: string;
+      partNumber?: string;
+      displayName?: string;
+      footprint?: string;
+      value?: string;
+      partClass?: string;
+      supplyVoltage?: string;
+      ratedVoltage?: string;
+      datasheetUrl?: string;
+      pins?: Array<{ number: string; name: string; net: string }>;
+    }>;
+    nets?: Array<{
+      name: string;
+      pins?: Array<{ designator: string; pinNumber: string; pinName: string }>;
+    }>;
+    netlistSource?: string;
+    schDocumentState?: 'available' | 'not_available' | 'unknown';
+    schRouting?: {
+      totalWireSegments?: number;
+      danglingWireEndpoints?: Array<{ pageIndex: number; net?: string; x: number; y: number }>;
+      detachedNetLabels?: Array<{ pageIndex: number; net: string; designator?: string }>;
+    };
+    pcbDrcState?: string;
+    pcbStackup?: {
+      layerCount: number;
+      boardThicknessMm?: number;
+      copperWeightOz?: number;
+      layers?: Array<{ id: number; name: string; type: string; thicknessUm?: number; copperOz?: number }>;
+    };
+    pcbRouting?: {
+      hasRouting?: boolean;
+      copperLayerCount?: number;
+      totalTraceSegments?: number;
+      totalVias?: number;
+      unroutedRatlineCount?: number;
+      netTraces?: Array<{ net: string; segmentCount: number; totalLengthMil: number; minWidthMil: number }>;
+    };
+    pcbTraceSegments?: Array<{ id?: string; net: string; layer: number; x1Mil: number; y1Mil: number; x2Mil: number; y2Mil: number; widthMil: number }>;
+    pcbVias?: Array<{ id?: string; net: string; xMil: number; yMil: number; holeDiameterMil: number; diameterMil: number }>;
+    pcbPads?: Array<{ id?: string; designator: string; pinNumber: string; net: string; layer: number; xMil: number; yMil: number; drillMil?: number; padWidthMil?: number; padHeightMil?: number }>;
+    pcbComponents?: Array<{ designator: string; footprint?: string; layer: number; xMil: number; yMil: number; rotationDeg?: number }>;
+    pcbCopperAreas?: Array<{ id?: string; net: string; layer: number; areaMm2?: number; bboxMil?: { minX: number; minY: number; maxX: number; maxY: number } }>;
+    pcbBoardOutlineMil?: { minX: number; minY: number; maxX: number; maxY: number };
+    gerberData?: {
+      sourceDir?: string;
+      parsed?: boolean;
+      fabProfileId?: string;
+      unsupportedReason?: string;
+      files?: Array<{ path: string; layerRole: string; sha256: string; format: string }>;
+      packageData?: {
+        copperLayerCount?: number;
+        sourceKind?: string;
+        sourceSha256?: string;
+        jobFile?: { layerCount?: number; boardThicknessMm?: number; sizeMm?: { x: number; y: number } };
+        files?: Array<{
+          relativePath: string;
+          sha256: string;
+          byteLength: number;
+          format: string;
+          role: string;
+          innerLayerIndex?: number;
+          roleSource?: string;
+          gerber?: {
+            units?: 'mm' | 'in';
+            polarity?: string;
+            bbox?: { minX: number; minY: number; maxX: number; maxY: number };
+            segments?: Array<{ x1: number; y1: number; x2: number; y2: number; widthMm?: number }>;
+            flashes?: Array<{ x: number; y: number; widthMm?: number; heightMm?: number }>;
+            regions?: Array<{ points: Array<{ x: number; y: number }> }>;
+            unsupportedFeatures?: string[];
+          };
+          excellon?: {
+            units?: 'mm' | 'in';
+            hits?: Array<{ x: number; y: number; diameterMm?: number }>;
+            slots?: Array<{ x1: number; y1: number; x2: number; y2: number; diameterMm?: number }>;
+          };
+        }>;
+      };
+    };
+  };
+}
+
+export interface ScanDiffSummary {
+  fixed: Finding[];
+  remaining: Finding[];
+  added: Finding[];
+  previousScanAt: string;
+}
+
+export interface LcedaStatus {
+  detected: boolean | null;
+  binaryPath: string | null;
+  source: 'env' | 'saved' | 'auto' | 'path' | 'none' | null;
+}
+
+export interface DatasheetCoverageItem {
+  designator: string;
+  partNumber: string;
+  lcscId?: string;
+  datasheetUrl?: string;
+  value: string;
+  footprint: string;
+  pinCount: number;
+  pinNames?: string[];
+  requirement: string;
+  status: string;
+  matchedProfileId: string | null;
+  trustLevel: string | null;
+  reason?: string;
+}
+
+export interface UserLibraryEntry {
+  profile: {
+    profileId: string;
+    partNumberRegex: string;
+    summary?: string;
+    lcscIds?: string[];
+    documentSha256?: string;
+  };
+  rawProfile: Record<string, unknown>;
+  fileName: string;
+  savedAt: string;
+  sourceType: string;
+  documentName?: string;
+  documentSha256?: string;
+  lcscId?: string;
+}
+
+export interface DatasheetCoverageSummary {
+  totalComponents: number;
+  coveredCount: number;
+  gapCount: number;
+  gaps: DatasheetCoverageItem[];
+  covered: DatasheetCoverageItem[];
+}
+
+export interface RunRecordSummary {
+  runId: string;
+  planId: string;
+  projectId: string;
+  state: string;
+  actorId?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  isolatedContainerDir?: string;
+  publishedOutputDir?: string;
+  exportedEpro2Path?: string;
+}
+
+export interface BoardPolicyModel {
+  schemaVersion: 1;
+  preset?: string;
+  description?: string;
+  rules: {
+    capDeratingFactor: number;
+    i2cPullupPolicy: 'required' | 'external-on-host';
+    smtExtendedCheck: boolean;
+    usbcRoleOverride: 'auto' | 'sink' | 'source' | 'drp';
+  };
+  autofix: {
+    allowedKinds: string[];
+    preferredPackage: 'auto' | '0402' | '0603' | '0805';
+    i2cPullupValue: '4.7k' | '2.2k';
+    placementMode: 'hybrid' | 'safe-zone-only';
+  };
+  waivers: Array<{ ruleId: string; target: string; reason: string }>;
+}
+
+export interface BoardProfileData {
+  recommendedPreset: string;
+  reasons: string[];
+  signals: {
+    activeIcCount: number;
+    hasMcuOrDsp: boolean;
+    hasI2c: boolean;
+    hasUsbC: boolean;
+    maxVoltage: number | null;
+    dominantPackage: string;
+    componentCount: number;
+  };
+  suggestedPolicy: BoardPolicyModel;
+}
+
+export const DEFAULT_CUSTOM_POLICY: BoardPolicyModel = {
+  schemaVersion: 1,
+  description: '自定义全板型审查策略',
+  rules: {
+    capDeratingFactor: 1.5,
+    i2cPullupPolicy: 'required',
+    smtExtendedCheck: true,
+    usbcRoleOverride: 'auto',
+  },
+  autofix: {
+    allowedKinds: ['assign_designator', 'ground_exposed_pad', 'attach_pin_passive', 'add_i2c_pullup'],
+    preferredPackage: 'auto',
+    i2cPullupValue: '4.7k',
+    placementMode: 'hybrid',
+  },
+  waivers: [],
+};
+
+export const DEFAULT_MODEL_CONFIG: ModelConfig = {
+  provider: 'deepseek',
+  protocol: 'openai-compatible',
+  model: 'deepseek-flash',
+  apiKey: '',
+  baseUrl: 'https://api.deepseek.com/v1',
+  envKey: 'DEEPSEEK_API_KEY',
+};
+
+export const SEVERITY_META: Record<
+  Finding['severity'],
+  { label: string; shortLabel: string; badgeClass: string; order: number }
+> = {
+  critical: {
+    label: '致命烧板',
+    shortLabel: '致命',
+    badgeClass: 'border-[var(--danger-border)] bg-[var(--danger-soft)] text-[var(--danger)]',
+    order: 0,
+  },
+  high: {
+    label: '高危隐患',
+    shortLabel: '高危',
+    badgeClass: 'border-[var(--warn-border)] bg-[var(--warn-soft)] text-[var(--warn)]',
+    order: 1,
+  },
+  medium: {
+    label: '建议整改',
+    shortLabel: '中危',
+    badgeClass: 'border-[var(--border-strong)] bg-[var(--surface-subtle)] text-[var(--text-primary)]',
+    order: 2,
+  },
+  low: {
+    label: '优化提示',
+    shortLabel: '提示',
+    badgeClass: 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]',
+    order: 3,
+  },
+  info: {
+    label: '信息说明',
+    shortLabel: '信息',
+    badgeClass: 'border-[var(--border-subtle)] bg-[var(--surface-subtle)] text-[var(--text-secondary)]',
+    order: 4,
+  },
+};
+
+export interface ExemptPartEntry {
+  partNumber: string;
+  category: string;
+  note?: string;
+  addedAt: string;
+}
+
+export type UserFeedbackKind =
+  | 'false_positive'
+  | 'false_negative'
+  | 'unsupported_component'
+  | 'unsupported_topology'
+  | 'incorrect_evidence'
+  | 'incorrect_autofix'
+  | 'crash'
+  | 'feature_request'
+  | 'wrong_diagnosis'
+  | 'missed_bug'
+  | 'rule_idea';
+
+export interface UserFeedbackEntry {
+  id: string;
+  kind: UserFeedbackKind;
+  createdAt: string;
+  boardHint?: string;
+  ruleId?: string;
+  partNumbers?: string[];
+  footprints?: string[];
+  pinNames?: string[];
+  toolClaimed?: string;
+  actualIssue: string;
+  resolutionOrEvidence?: string;
+}

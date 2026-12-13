@@ -616,7 +616,7 @@ test('Phase 2B Final Patch P1-1: Agent scan({}) cannot fall back to live EDA ses
   const root = mkdtempSync(join(tmpdir(), 'ohmwatch-p2b-p1-1-'));
   try {
     const projA = makeFixture(root, 'proj-a-auth');
-    const projB = makeFixture(root, 'proj-b-live');
+    makeFixture(root, 'proj-b-live');
     const store = new WorkflowStore(join(root, 'ws', 'state'));
 
     const scannedDirs: string[] = [];
