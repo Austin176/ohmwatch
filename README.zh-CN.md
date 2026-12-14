@@ -262,8 +262,8 @@ node src/index.ts datasheet gaps --project ./my_board.epro2
 
 | 安装包类型 | 格式 | 大小 | 直链下载（`releases` 分支） |
 |---|---|---:|---|
-| **Windows MSI 安装包（推荐）** | `.msi` | 41.70 MiB | [下载 `OhmWatch_1.0.0_x64_en-US.msi`](https://github.com/Austin176/ohmwatch/raw/releases/v1.0.0/windows-x64/OhmWatch_1.0.0_x64_en-US.msi) |
-| **绿色免安装便携版** | `.zip` | 41.59 MiB | [下载 `OhmWatch-Portable.zip`](https://github.com/Austin176/ohmwatch/raw/releases/v1.0.0/windows-x64/OhmWatch-Portable.zip) |
+| **Windows MSI 安装包（推荐）** | `.msi` | 42.63 MiB | [下载 `OhmWatch_1.0.0_x64_en-US.msi`](https://github.com/Austin176/ohmwatch/raw/releases/v1.0.0/windows-x64/OhmWatch_1.0.0_x64_en-US.msi) |
+| **绿色免安装便携版** | `.zip` | 42.52 MiB | [下载 `OhmWatch-Portable.zip`](https://github.com/Austin176/ohmwatch/raw/releases/v1.0.0/windows-x64/OhmWatch-Portable.zip) |
 | **旧版 NSIS 安装程序** | NSIS `.exe` | 28.68 MiB | [下载 `OhmWatch-Setup.exe`](https://github.com/Austin176/ohmwatch/raw/releases/v1.0.0/windows-x64/OhmWatch-Setup.exe) |
 
 - 校验和与发布说明：[`SHA256SUMS.txt`](https://github.com/Austin176/ohmwatch/blob/releases/v1.0.0/windows-x64/SHA256SUMS.txt) · [`RELEASE_NOTES.md`](https://github.com/Austin176/ohmwatch/blob/releases/v1.0.0/RELEASE_NOTES.md) · [浏览 `releases/v1.0.0`](https://github.com/Austin176/ohmwatch/tree/releases/v1.0.0)
