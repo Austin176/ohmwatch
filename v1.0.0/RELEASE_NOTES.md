@@ -3,17 +3,15 @@
 - **Version**: `v1.0.0`
 - **License**: `AGPL-3.0-only`
 - **Platform**: Windows x64
+- **Signed**: `false`
 
 ## Highlights
 - Three-stage hardware engineering review (**SCH -> PCB -> Gerber/CAM**) plus cross-stage **SYNC** (`SCH<->PCB`, `PCB<->GBR`).
-- Deterministic rules first with explicit `PASS / FAIL / UNKNOWN` separation; negative-polarity Gerber layers (`%LPC*%`) and incomplete inputs stay `UNKNOWN` rather than falsely passing.
-- Controlled isolated fix & re-scan verification loop (original project files remain SHA-256 unchanged).
-- Bundled desktop backend (`ohmwatch-server.mjs` + embedded Node runtime) with CLI and 9-tool MCP stdio server.
+- Full-flow tutorial sample (`STM32F103 MiniDev Rev1 -> Rev2`) with real SCH + PCB + Gerber ZIPs, actionable fix instructions, and side-by-side comparison.
+- Windows AV heuristic hygiene: removed `rundll32.exe` external opener, disabled server JS minification, added full Windows PE/MSI publisher metadata, switched default installer to WiX MSI.
 
 ## Windows x64 Artifacts (`windows-x64/`)
-- `OhmWatch-Setup.exe` (28.68 MiB) — SHA-256: `AA0FFC780727AC4DAFE9F94A865137FECC6D7006AC0EDB46C274F94CD380525E`
-- `OhmWatch_1.0.0_x64_en-US.msi` (41.70 MiB) — SHA-256: `C997C81578BA4E666150D42D1E34401B6DFBA1575F8EDC19C7433E50818016B9`
-- `OhmWatch-Portable.zip` (41.59 MiB) — SHA-256: `C282DC7089D9F1D0D59CD95C3DC84AD58B32BB7580508C2C644BBEC8A81BAC0F`
+- `OhmWatch_1.0.0_x64_en-US.msi` (42.63 MiB, signed=`false`) — SHA-256: `68F04D76F4FA3FA03B6781A7DECA6ABB8074D703CF54B2F1F70AEB47CFED7FEE`
+- `OhmWatch-Portable.zip` (42.52 MiB, signed=`false`) — SHA-256: `160AB9DA5D5E1C9B021599E7864EBEF6FA391BF7C5A67C3922A7D01A58D7B2FB`
 
-## Notes
-- These installers are unsigned local release builds; Windows SmartScreen may display a prompt on first launch.
+- These local artifacts are unsigned. Run `.github/workflows/release-windows.yml` with SignPath Foundation / Azure Trusted Signing / OV-EV PFX secrets to publish signed builds without SmartScreen warnings.
