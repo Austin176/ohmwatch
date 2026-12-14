@@ -21,7 +21,12 @@ export function canonicalFindingConclusion(f: Finding): 'FAIL' | 'RISK' | 'UNKNO
  */
 export function classifyFindingTier(f: Finding): FindingDisplayTier {
   if (isAiInferredFinding(f)) return 'ai_inferred';
-  if (canonicalFindingConclusion(f) === 'FAIL') return 'hard_fail';
+  // A red severity alone is not a closed proof. Only deterministic FAILs
+  // with a low-level authority or a completed SYNC/GBR evidence chain belong
+  // in the hard-failure bucket. Everything else remains review/advisory UI.
+  const hasClosedEvidence = Boolean(f.evidence?.trim()) && Boolean(f.factSources?.length);
+  const hardAuthority = f.authority === 'L0' || f.authority === 'L1' || f.stage === 'SYNC' || f.stage === 'GBR';
+  if (canonicalFindingConclusion(f) === 'FAIL' && hasClosedEvidence && hardAuthority) return 'hard_fail';
   return 'advisory_notice';
 }
 

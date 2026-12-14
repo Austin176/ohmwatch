@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
 import { lstatSync, realpathSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { resolve, win32 } from 'node:path';
 import { isSameOrInside, isUncPath, sameCanonicalPath, stripWinLocalVerbatimPrefix } from '../../src/security/pathGuard.ts';
 import { dirname, extname, isAbsolute } from 'node:path';
 
@@ -102,14 +102,19 @@ export function safePublicHttpsOpenCommand(
   }
 }
 
-function cleanLocalTargetPath(targetPath: string): string | null {
+function cleanLocalTargetPath(targetPath: string, platform = process.platform): string | null {
   if (typeof targetPath !== 'string') return null;
   const trimmed = targetPath.trim();
   if (!trimmed || /[\0\r\n"]/.test(trimmed)) return null;
-  if (isUncPath(trimmed)) return null;
-  const stripped = stripWinLocalVerbatimPrefix(trimmed);
+  // Normalize a local-drive verbatim prefix independently of the host OS.
+  // The command builder accepts an explicit platform for cross-platform tests
+  // and desktop handoff, so relying on process.platform here rejects valid
+  // Windows paths when exercised from Linux CI.
+  const localVerbatim = /^\\\\\?\\([a-zA-Z]:[\\/].*)$/.exec(trimmed);
+  const stripped = localVerbatim?.[1] ?? stripWinLocalVerbatimPrefix(trimmed);
+  if (isUncPath(stripped)) return null;
   if (!stripped || /[\0\r\n"]/.test(stripped) || isUncPath(stripped)) return null;
-  return resolve(stripped);
+  return platform === 'win32' ? win32.resolve(stripped) : resolve(stripped);
 }
 
 /** Structured OS command to reveal a file or open a directory in the native file manager. */
@@ -118,7 +123,7 @@ export function buildFileManagerOpenCommand(
   isFile: boolean,
   platform = process.platform,
 ): { executable: string; args: string[]; windowsVerbatimArguments?: boolean } | null {
-  const resolved = cleanLocalTargetPath(targetPath);
+  const resolved = cleanLocalTargetPath(targetPath, platform);
   if (!resolved) return null;
   if (platform === 'win32') {
     return {
@@ -138,7 +143,7 @@ export function buildDefaultAppOpenCommand(
   targetPath: string,
   platform = process.platform,
 ): { executable: string; args: string[]; windowsVerbatimArguments?: boolean } | null {
-  const resolved = cleanLocalTargetPath(targetPath);
+  const resolved = cleanLocalTargetPath(targetPath, platform);
   if (!resolved) return null;
   if (platform === 'win32') {
     return {

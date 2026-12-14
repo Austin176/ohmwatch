@@ -693,6 +693,17 @@ export function FindingsView(props: FindingsViewProps) {
                 {scan.missingOperatingConditions.join('；')}
               </div>
             )}
+            {((scan.snapshot?.uncertainDesignators?.length ?? 0) > 0 || (scan.snapshot?.offlineCoverageWarnings?.length ?? 0) > 0) && (
+              <div className="mt-2 rounded-xl border border-[var(--warn-border)] bg-[var(--warn-soft)]/50 px-3 py-1.5 text-[11px] text-[var(--warn)]">
+                <span className="font-semibold">{t('解析证据不足，已主动避免猜测：', 'Evidence gaps detected, so guessing was disabled: ')}</span>
+                {scan.snapshot?.uncertainDesignators?.length ? (
+                  <span>{t('以下器件的部分规则未执行：', 'Some rules were withheld for: ')}{scan.snapshot.uncertainDesignators.join('、')}。</span>
+                ) : null}
+                {scan.snapshot?.offlineCoverageWarnings?.length ? (
+                  <span className="ml-1">{scan.snapshot.offlineCoverageWarnings.slice(0, 3).join('；')}</span>
+                ) : null}
+              </div>
+            )}
           </LiquidGlass>
 
           {/* Rescan Diff Achievement Banner */}

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, resolve, win32 } from 'node:path';
 import test from 'node:test';
 import {
   buildDefaultAppOpenCommand,
@@ -22,11 +22,11 @@ test('buildFileManagerOpenCommand handles Windows spaces, Chinese names, and ver
   assert.ok(fileCmd);
   assert.equal(fileCmd.executable, 'explorer.exe');
   assert.equal(fileCmd.windowsVerbatimArguments, true);
-  assert.deepEqual(fileCmd.args, [`/select,"${resolve('C:\\Users\\张三\\My Exports\\rev1_fixed.epro2')}"`]);
+  assert.deepEqual(fileCmd.args, [`/select,"${win32.resolve('C:\\Users\\张三\\My Exports\\rev1_fixed.epro2')}"`]);
 
   const dirCmd = buildFileManagerOpenCommand('C:\\Users\\张三\\My Exports', false, 'win32');
   assert.ok(dirCmd);
-  assert.deepEqual(dirCmd.args, [`"${resolve('C:\\Users\\张三\\My Exports')}"`]);
+  assert.deepEqual(dirCmd.args, [`"${win32.resolve('C:\\Users\\张三\\My Exports')}"`]);
   assert.equal(dirCmd.windowsVerbatimArguments, true);
 
   assert.deepEqual(buildFileManagerOpenCommand('/tmp/a b/file.epro2', true, 'darwin'), {
