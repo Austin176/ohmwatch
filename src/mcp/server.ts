@@ -11,6 +11,100 @@ interface JsonRpcRequest {
   params?: Record<string, unknown>;
 }
 
+interface McpPromptDefinition {
+  name: string;
+  description: string;
+  arguments: Array<{ name: string; description: string; required: boolean }>;
+}
+
+export const MCP_PROMPT_DEFINITIONS: readonly McpPromptDefinition[] = Object.freeze([
+  {
+    name: 'ohmwatch_audit_board',
+    description:
+      'Run a 6-step evidence-grounded hardware audit (SCH/PCB/Gerber/SYNC + unknown rail derivation + PDF datasheet gap check + lie-detector verification) on an EasyEDA Pro project.',
+    arguments: [
+      { name: 'projectPath', description: 'Path to the .eprj3, .epro, or .epro2 project.', required: true },
+      { name: 'gerberPath', description: 'Optional path to a Gerber ZIP or directory.', required: false },
+    ],
+  },
+  {
+    name: 'ohmwatch_debug_symptom',
+    description:
+      'Interactive hardware bring-up & fault-tree diagnosis using OhmWatch netlist, power-tree, subcircuit, and math tools.',
+    arguments: [
+      { name: 'projectPath', description: 'Path to the .eprj3, .epro, or .epro2 project.', required: true },
+      { name: 'symptom', description: 'Observed bench symptom (e.g. "3V3 drops to 1.8V and U2 gets hot").', required: true },
+    ],
+  },
+  {
+    name: 'ohmwatch_compile_datasheet',
+    description:
+      'Discover uncovered active ICs and compile a quote-grounded DatasheetConstraintProfile JSON draft from an official PDF datasheet.',
+    arguments: [
+      { name: 'projectPath', description: 'Path to the .eprj3, .epro, or .epro2 project.', required: true },
+      { name: 'partNumber', description: 'Optional specific IC part number to prioritize.', required: false },
+    ],
+  },
+]);
+
+function renderMcpPrompt(name: string, rawArgs: Record<string, unknown>): { description: string; text: string } | { error: string } {
+  const def = MCP_PROMPT_DEFINITIONS.find((p) => p.name === name);
+  if (!def) return { error: `Unknown prompt: ${name}` };
+
+  const args: Record<string, string> = {};
+  for (const spec of def.arguments) {
+    const val = typeof rawArgs[spec.name] === 'string' ? (rawArgs[spec.name] as string).trim() : '';
+    if (spec.required && !val) return { error: `Missing required prompt argument "${spec.name}" for ${name}` };
+    if (val) args[spec.name] = val;
+  }
+
+  switch (name) {
+    case 'ohmwatch_audit_board': {
+      const gerberLine = args.gerberPath ? ` and gerberPath: "${args.gerberPath}"` : '';
+      return {
+        description: def.description,
+        text: [
+          `Use OhmWatch MCP tools in strictly read-only mode to audit "${args.projectPath}"${gerberLine}. Do NOT modify source files.`,
+          'Follow the 6-step SOP:',
+          '1. Call `ohmwatch_scan` to capture baseline findings, `reviewStatus`, `stageSummaries`, `coverage.unknownRailNets`, and `uncoveredIcs`.',
+          '2. For unknown power rails, trace feedback dividers via `ohmwatch_query_circuit(queryType="subcircuit"|"power_tree")`, compute voltages via `ohmwatch_compute_math`, and optionally propose policy via `ohmwatch_policy_tool`.',
+          '3. Call `ohmwatch_datasheet_gaps`; never fabricate specs from memory—read official PDFs and dry-run drafts via `ohmwatch_validate_datasheet_draft(strictQuotes=true)`.',
+          '4. Deep-dive key subsystems via `ohmwatch_query_circuit` and (when helpful) `ohmwatch_export_visual`.',
+          '5. Run an adversarial counter-check (0Ω star ground, internal crystal caps, push-pull unused outputs, DNP parts) and pass EVERY new candidate through `ohmwatch_verify_candidates` (drop `REJECTED`, separate `SUPPORTED_RISK` from `HYPOTHESIS`).',
+          '6. Highlight key parts in EasyEDA Pro via `ohmwatch_locate` and propose Tier-1 repairs only via `ohmwatch_plan_fix` for human approval.',
+        ].join('\n'),
+      };
+    }
+    case 'ohmwatch_debug_symptom':
+      return {
+        description: def.description,
+        text: [
+          `Diagnose the hardware bring-up symptom "${args.symptom}" on "${args.projectPath}" using OhmWatch MCP tools (read-only).`,
+          '1. Call `ohmwatch_scan` on the project to gather confirmed defects and `scanId`.',
+          '2. Inspect power rails and suspect modules with `ohmwatch_query_circuit` (`power_tree`, `subcircuit`, `component`, `net`).',
+          '3. Use `ohmwatch_compute_math` to verify divider voltages, LDO thermal rise, MOSFET conduction loss, and capacitor derating.',
+          '4. Rank hypotheses strictly by evidence and propose the highest-information-gain multimeter/oscilloscope test points first.',
+        ].join('\n'),
+      };
+    case 'ohmwatch_compile_datasheet': {
+      const targetPart = args.partNumber ? ` prioritizing "${args.partNumber}"` : '';
+      return {
+        description: def.description,
+        text: [
+          `Find uncovered active ICs on "${args.projectPath}"${targetPart} and compile a grounded OhmWatch DatasheetConstraintProfile JSON draft.`,
+          '1. Call `ohmwatch_scan` then `ohmwatch_datasheet_gaps(scanId)`.',
+          '2. Read the real official manufacturer PDF datasheet (never invent voltage limits, capacitor minimums, or pin directions from memory).',
+          '3. Compile JSON with exact `sectionRef` and verbatim `sourceQuote` aligned to real board pins.',
+          '4. Validate with `ohmwatch_validate_datasheet_draft(draftJson, scanId, strictQuotes=true)`.',
+          '5. Present the dry-run summary and the exact interactive `node src/index.ts datasheet approve ...` command for the human to run.',
+        ].join('\n'),
+      };
+    }
+    default:
+      return { error: `Unknown prompt: ${name}` };
+  }
+}
+
 const SUPPORTED_MCP_PROTOCOLS = new Set(['2024-11-05', '2025-03-26', '2025-06-18']);
 const IGNORED_NOTIFICATIONS = new Set(['notifications/initialized', 'notifications/cancelled']);
 
@@ -34,7 +128,7 @@ export async function handleMcpRequest(
       const requested = typeof req.params?.protocolVersion === 'string' ? req.params.protocolVersion.trim() : '';
       return ok(req.id, {
         protocolVersion: SUPPORTED_MCP_PROTOCOLS.has(requested) ? requested : '2024-11-05',
-        capabilities: { tools: {} },
+        capabilities: { tools: {}, prompts: {} },
         serverInfo: { name: 'ohmwatch', version: toolVersion },
       });
     }
@@ -45,6 +139,22 @@ export async function handleMcpRequest(
       const outcome = await dispatchMcpTool(name, req.params?.arguments, { store: wfStore, ...ctxOverrides });
       if (!outcome.ok) return toolErr(req.id, outcome.error?.message || `Tool call failed: ${name}`);
       return ok(req.id, { content: [{ type: 'text', text: JSON.stringify(outcome.output, null, 2) }] });
+    }
+    if (req.method === 'prompts/list') return ok(req.id, { prompts: MCP_PROMPT_DEFINITIONS });
+    if (req.method === 'prompts/get') {
+      const name = typeof req.params?.name === 'string' ? req.params.name.trim() : '';
+      const rawArgs =
+        req.params?.arguments && typeof req.params.arguments === 'object' && !Array.isArray(req.params.arguments)
+          ? (req.params.arguments as Record<string, unknown>)
+          : {};
+      const rendered = renderMcpPrompt(name, rawArgs);
+      if ('error' in rendered) {
+        return { jsonrpc: '2.0', id: req.id, error: { code: -32602, message: rendered.error } };
+      }
+      return ok(req.id, {
+        description: rendered.description,
+        messages: [{ role: 'user', content: { type: 'text', text: rendered.text } }],
+      });
     }
     return { jsonrpc: '2.0', id: req.id, error: { code: -32601, message: `Method not found: ${req.method}` } };
   } catch (err) {

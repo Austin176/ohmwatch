@@ -213,6 +213,55 @@ export function buildAiPromptForFinding(f: Finding, boardName: string): string {
   return lines.join('\n');
 }
 
+export function buildMcpHandoffPrompt(params: {
+  scan: ScanRecord;
+  projectPath?: string;
+  presetName: string;
+  lang: 'zh' | 'en';
+  uncoveredIcs?: Array<{ designator: string; partNumber: string }>;
+}): string {
+  const { scan, projectPath, presetName, lang, uncoveredIcs = [] } = params;
+  const counts = { critical: 0, high: 0, medium: 0, low: 0 };
+  for (const f of scan.findings) {
+    if (f.severity in counts) counts[f.severity as keyof typeof counts] += 1;
+  }
+  const gapSummary = uncoveredIcs.slice(0, 8).map((g) => `${g.designator}(${g.partNumber || '?'})`).join(', ');
+  const targetRef = projectPath?.trim() || scan.projectPath || scan.projectId;
+  const sha = (scan.sourceHash || '').slice(0, 16);
+
+  if (lang === 'en') {
+    return [
+      `Use OhmWatch MCP tools in read-only mode to perform a deep hardware audit of this EasyEDA Pro project (do NOT modify source files):`,
+      `- **Project**: \`${targetRef}\``,
+      `- **Scan ID**: \`${scan.scanId}\` (SHA-256: \`${sha}\`, preset: \`${presetName}\`)`,
+      `- **Baseline findings**: ${scan.findings.length} (Critical ${counts.critical} / High ${counts.high} / Medium ${counts.medium} / Low ${counts.low})`,
+      ...(gapSummary ? [`- **Uncovered ICs**: ${gapSummary}`] : []),
+      ``,
+      `Suggested MCP workflow:`,
+      `1. Call \`ohmwatch_query_circuit\` (\`overview\`, \`power_tree\`, \`subcircuit\`, \`pcb_geometry\`, \`gerber\`) to inspect key subsystems.`,
+      `2. Call \`ohmwatch_datasheet_gaps\` and read official PDFs before proposing any spec limits (then verify drafts via \`ohmwatch_validate_datasheet_draft\`).`,
+      `3. Call \`ohmwatch_export_visual\` if visual schematic inspection helps, and run \`ohmwatch_compute_math\` for exact divider/thermal/derating checks.`,
+      `4. Validate ALL new candidate findings via \`ohmwatch_verify_candidates\` (separate \`VERIFIED\`/\`SUPPORTED_RISK\` from \`HYPOTHESIS\`, drop \`REJECTED\`).`,
+      `5. Highlight key parts in EasyEDA Pro via \`ohmwatch_locate\` and propose Tier-1 fixes only via \`ohmwatch_plan_fix\`.`,
+    ].join('\n');
+  }
+
+  return [
+    `请使用 OhmWatch MCP 工具（只读模式，严禁修改源工程）对以下嘉立创 EDA 工程做深度硬件审查与排查：`,
+    `- **工程路径**: \`${targetRef}\``,
+    `- **Scan ID**: \`${scan.scanId}\`（SHA-256: \`${sha}\`，策略: \`${presetName}\`）`,
+    `- **当前确定性基线**: 共 ${scan.findings.length} 项（致命 ${counts.critical} / 高危 ${counts.high} / 建议 ${counts.medium} / 提示 ${counts.low}）`,
+    ...(gapSummary ? [`- **未收录关键芯片**: ${gapSummary}`] : []),
+    ``,
+    `建议调用步骤：`,
+    `1. 调用 \`ohmwatch_query_circuit\`（\`overview\` / \`power_tree\` / \`subcircuit\` / \`pcb_geometry\` / \`gerber\`）排查跨子系统暗雷。`,
+    `2. 调用 \`ohmwatch_datasheet_gaps\`；涉及未收录芯片请先查真实原厂 PDF（严禁凭记忆猜参数），用 \`ohmwatch_validate_datasheet_draft\` 干跑校验。`,
+    `3. 如需看图检查原理图/端口/环路，调用 \`ohmwatch_export_visual\`；所有数值推导请走 \`ohmwatch_compute_math\`。`,
+    `4. 所有新增 AI 候选结论必须过 \`ohmwatch_verify_candidates\` 测谎仪，严格区分 \`VERIFIED\`/\`SUPPORTED_RISK\` 与 \`HYPOTHESIS\`，丢弃 \`REJECTED\`。`,
+    `5. 可用 \`ohmwatch_locate\` 在嘉立创 EDA 中高亮定位问题器件；如需自动修复请只调用 \`ohmwatch_plan_fix\`，审批交给我本人执行。`,
+  ].join('\n');
+}
+
 export function reviewStatusLabel(scan: ScanRecord): string {
   const labels = { ISSUES_FOUND: '发现问题', INCOMPLETE: '审查不完整', REVIEW_REQUIRED: '需要人工复核', NO_KNOWN_FINDINGS: '已执行检查未发现已知问题' };
   return scan.reviewStatus ? labels[scan.reviewStatus.state] : '历史记录缺少审查状态，请复扫';

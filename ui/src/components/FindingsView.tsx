@@ -31,7 +31,7 @@ import { HeroWorkbench } from './HeroWorkbench.tsx';
 import { LiquidGlass } from './LiquidGlass.tsx';
 import { handleSpotlightMove } from './LiquidGlassFilters.tsx';
 import { OpticalScanLoader } from './OpticalScanLoader.tsx';
-import { buildAiPromptForFinding, findingFingerprint, safeExternalLink } from '../lib/workbenchStorage.ts';
+import { buildAiPromptForFinding, buildMcpHandoffPrompt, findingFingerprint, safeExternalLink } from '../lib/workbenchStorage.ts';
 import {
   DEFAULT_CUSTOM_POLICY,
   type BoardPolicyModel,
@@ -306,7 +306,42 @@ export function FindingsView(props: FindingsViewProps) {
         setCopiedKey((prev) => (prev === key ? null : prev));
       }, 2200);
     }
-    props.onNotify('已复制完整问题描述，去贴给 DeepSeek / 豆包 / ChatGPT 即可');
+    props.onNotify(
+      t(
+        '已复制完整问题描述，去贴给强 AI / DeepSeek / ChatGPT 即可',
+        'Copied full issue context — paste into your AI assistant',
+      ),
+    );
+  };
+
+  const handleCopyMcpHandoff = async () => {
+    if (!scan) return;
+    const uncoveredIcs = (coverage?.gaps ?? [])
+      .filter((g) => !(/^c(?:\d+|\?|_[a-z0-9_]+)$/i.test(g.designator) && g.pinCount === 2))
+      .map((g) => ({ designator: g.designator, partNumber: g.partNumber || '' }));
+    const promptText = buildMcpHandoffPrompt({
+      scan,
+      projectPath: props.projectPath,
+      presetName: activePolicy?.preset || 'default',
+      lang: locale === 'en' ? 'en' : 'zh',
+      uncoveredIcs,
+    });
+    try {
+      await navigator.clipboard.writeText(promptText);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = promptText;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    props.onNotify(
+      t(
+        '已复制 MCP 深度审查指令（含 scanId 与工程路径），直接发给 Antigravity / Claude Code / Codex 即可',
+        'Copied MCP handoff prompt (with scanId & project path) — paste into Antigravity / Claude Code / Codex',
+      ),
+    );
   };
 
   const handleCopyToken = async (token: string, tokenKind: 'designator' | 'net') => {
@@ -884,6 +919,19 @@ export function FindingsView(props: FindingsViewProps) {
               <div className="flex flex-wrap items-center gap-1.5">
 
               <button
+                type="button"
+                onClick={handleCopyMcpHandoff}
+                title={t(
+                  '复制含 scanId、工程路径与 MCP 审查指令的提示词，直接发给 Antigravity / Claude Code / Codex 等强 AI 深度排查',
+                  'Copy structured MCP handoff prompt with scanId & project path for Antigravity / Claude Code / Codex',
+                )}
+                className="fluent-press inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-600 hover:text-white dark:text-emerald-300"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                {t('发给强 AI (MCP)', 'Hand off to AI (MCP)')}
+              </button>
+
+              <button
                 onClick={props.onRunAiReview}
                 disabled={aiReviewing}
                 title={
@@ -1163,6 +1211,7 @@ export function FindingsView(props: FindingsViewProps) {
             onOpenManualPath={props.onOpenManualPath}
             onTryDemo={props.onTryDemo}
             onSelectProjectPath={props.onSelectRecentProject}
+            onNotify={props.onNotify}
           />
         )}
 

@@ -15,6 +15,7 @@ import { assertKnownFlags, getArgValue, getBoundedIntegerArg } from './cli/args.
 import { listSessions, resolveLcedaBinary, runLcedaCommand, selectInteractiveSession } from './cli/lceda.ts';
 import { collectSnapshotFromProject, isEproArchivePath, isSupportedArchivePath } from './collector/eproImporter.ts';
 import { collectProjectSnapshot, type ProjectSnapshot } from './collector/lcedaCollector.ts';
+import { BUILTIN_DATASHEET_PROFILES } from './datasheet/builtinProfiles.ts';
 import { findUncoveredActiveIcs, renderDatasheetExtractionPrompt, validateDatasheetDraft } from './datasheet/draftValidator.ts';
 import type { ScanMode } from './datasheet/dynamicPipeline.ts';
 import {
@@ -410,7 +411,7 @@ async function cmdDatasheet(args: string[]): Promise<void> {
     const gaps = findUncoveredActiveIcs(loaded.snapshot, { projectRootDir: loaded.projectRootDir });
     if (rest.includes('--json')) { printJson({ project: loaded.snapshot.projectName, uncoveredCount: gaps.length, gaps }); return; }
     console.log(`[OhmWatch] Project: ${loaded.snapshot.projectName} | Uncovered Active ICs: ${gaps.length}`);
-    if (!gaps.length) { console.log('  所有主动 IC 均已被内置 27 款或已审批规格书覆盖。'); return; }
+    if (!gaps.length) { console.log(`  所有主动 IC 均已被内置 ${BUILTIN_DATASHEET_PROFILES.length} 款或已审批规格书覆盖。`); return; }
     for (const g of gaps) console.log(`\n- ${g.designator} | ${g.partNumber} (${g.footprint ?? '-'}, ${g.pinCount} pins)\n  Suggested File: ${g.suggestedFileName}\n  --- 复制给 AI 客户端（附带原厂 PDF 手册）---\n${renderDatasheetExtractionPrompt(g)}`);
     return;
   }
@@ -636,6 +637,34 @@ async function cmdUi(args: string[]): Promise<void> {
   await new Promise<void>((r) => child.on('exit', () => r()));
 }
 
+async function cmdMcp(args: string[]): Promise<void> {
+  if (args.includes('--help') || args.includes('-h')) {
+    console.log([
+      'Usage:',
+      '  node src/index.ts mcp                 Start standard stdio MCP server (17 read-only/plan-only tools)',
+      '  node src/index.ts mcp --print-config  Print ready-to-paste mcpServers JSON snippet for AI clients',
+      '',
+      'Security:',
+      '  Exposes read-only inspection, math, datasheet validation, policy, evidence verification, locate, visual export,',
+      '  and plan-only tools. Never exposes approve, apply, fix, or shell tools.',
+    ].join('\n'));
+    return;
+  }
+  if (args.includes('--print-config')) {
+    const entryPath = resolve(process.argv[1] || join(process.cwd(), 'src/index.ts'));
+    printJson({
+      mcpServers: {
+        ohmwatch: {
+          command: 'node',
+          args: [entryPath, 'mcp'],
+        },
+      },
+    });
+    return;
+  }
+  await startMcpStdioServer(TOOL_VERSION);
+}
+
 function printUsage(): void {
   console.log([
     'Usage:',
@@ -651,7 +680,7 @@ function printUsage(): void {
     '  node src/index.ts verify --run <RUN_ID> [--json]',
     '  node src/index.ts cleanup [--json]',
     '  node src/index.ts agent --project <dir_or_eprj3> --task "<review task>" [--json]',
-    '  node src/index.ts mcp',
+    '  node src/index.ts mcp [--print-config]',
     '  node src/index.ts corpus --dir <folder> [--limit 20] [--out <report.md>] [--json]',
     '  node src/index.ts ui [--desktop] [--no-open]',
     '  node src/index.ts --help | --version',
@@ -667,7 +696,7 @@ async function main(): Promise<void> {
     plan: cmdPlan, approve: cmdApprove, datasheet: cmdDatasheet, knowledge: cmdKnowledge,
     apply: cmdApply, verify: cmdVerify, cleanup: cmdCleanup, fix: cmdFix,
     bench: () => { throw new Error('安全限制 [LEGACY_LLM_PATH_DISABLED]：旧版 bench CLI 直接真实模型网络出口已停用，防止绕过 ControlledLLMGateway 策略、预算与审计。'); },
-    corpus: cmdCorpus, mcp: () => startMcpStdioServer(TOOL_VERSION), ui: cmdUi,
+    corpus: cmdCorpus, mcp: cmdMcp, ui: cmdUi,
   };
   const handler = handlers[cmd];
   if (!handler) { printUsage(); throw new Error(`未知命令："${cmd}"。请使用 --help 查看可用命令。`); }

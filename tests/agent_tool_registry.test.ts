@@ -120,15 +120,23 @@ test('Phase 1 Exposure Boundary: Agent vs MCP expose independent tool sets and b
       'verify',
     ]);
     assert.deepEqual(mcpNames, [
+      'ohmwatch_compute_math',
+      'ohmwatch_datasheet_gaps',
       'ohmwatch_design_brief',
       'ohmwatch_doctor',
       'ohmwatch_explain',
+      'ohmwatch_export_visual',
       'ohmwatch_get_plan',
+      'ohmwatch_locate',
       'ohmwatch_plan_fix',
+      'ohmwatch_policy_tool',
+      'ohmwatch_query_circuit',
       'ohmwatch_report',
       'ohmwatch_scan',
+      'ohmwatch_validate_datasheet_draft',
       'ohmwatch_validate_findings',
       'ohmwatch_verify',
+      'ohmwatch_verify_candidates',
     ]);
 
     // Neither channel may expose shell / exec / approve / apply / fix
@@ -333,7 +341,7 @@ test('Phase 1 MCP live-session regression: ohmwatch_scan without projectPath pre
     const valTool = tools.find((t) => t.name === 'ohmwatch_validate_findings');
     assert.ok(valTool);
     assert.equal(valTool.inputSchema.additionalProperties, false);
-    assert.equal(DEFAULT_TOOL_REGISTRY.listDescriptors().length, 11);
+    assert.equal(DEFAULT_TOOL_REGISTRY.listDescriptors().length, 19);
   } finally {
     rmSync(stateDir, { recursive: true, force: true });
   }

@@ -664,3 +664,31 @@
 ::-webkit-scrollbar-thumb:hover {
   background: var(--scroll-thumb-hover);
 }
+
+@keyframes ohm-flow-dash {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes ohm-fault-pulse {
+  0%, 100% {
+    stroke-opacity: 0.95;
+    filter: drop-shadow(0 0 2px rgba(255, 77, 79, 0.45));
+  }
+  50% {
+    stroke-opacity: 0.55;
+    filter: drop-shadow(0 0 6px rgba(255, 77, 79, 0.85));
+  }
+}
+
+.ohm-flow-dash {
+  animation: ohm-flow-dash 1.2s linear infinite;
+}
+
+.ohm-fault-pulse {
+  animation: ohm-flow-dash 0.7s linear infinite, ohm-fault-pulse 1.6s ease-in-out infinite;
+}

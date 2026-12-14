@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
-import { ArrowRight, Cpu, FolderOpen, ShieldCheck, Sparkles, Upload, Zap } from 'lucide-react';
-import { isTauriEnv } from '../lib/api.ts';
+import React, { useEffect, useState } from 'react';
+import { ArrowRight, Bot, Copy, Cpu, FolderOpen, ShieldCheck, Sparkles, Upload, Zap } from 'lucide-react';
+import { apiUrl, isTauriEnv } from '../lib/api.ts';
 import { useI18n } from '../lib/i18n.tsx';
 import type { ExampleItem } from '../types/workbench.ts';
 import { LiquidGlass } from './LiquidGlass.tsx';
@@ -13,7 +13,17 @@ interface HeroWorkbenchProps {
   onOpenManualPath: () => void;
   onTryDemo: () => void;
   onSelectProjectPath: (path: string) => void;
+  onNotify?: (msg: string) => void;
 }
+
+const FALLBACK_MCP_CONFIG = {
+  mcpServers: {
+    ohmwatch: {
+      command: 'node',
+      args: ['<path-to-ohmwatch>/src/index.ts', 'mcp'],
+    },
+  },
+};
 
 export function HeroWorkbench({
   examples,
@@ -22,9 +32,67 @@ export function HeroWorkbench({
   onOpenManualPath,
   onTryDemo,
   onSelectProjectPath,
+  onNotify,
 }: HeroWorkbenchProps) {
   const { t } = useI18n();
   const [tilt, setTilt] = useState({ rx: 4, ry: -6 });
+  const [mcpConfigJson, setMcpConfigJson] = useState<string>(() => JSON.stringify(FALLBACK_MCP_CONFIG, null, 2));
+  const [mcpToolCount, setMcpToolCount] = useState<number>(17);
+
+  useEffect(() => {
+    let active = true;
+    fetch(apiUrl('/api/health'))
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        if (data.mcpConfig) setMcpConfigJson(JSON.stringify(data.mcpConfig, null, 2));
+        if (typeof data.mcpToolCount === 'number' && data.mcpToolCount > 0) setMcpToolCount(data.mcpToolCount);
+      })
+      .catch(() => {
+        // Keep safe fallback config snippet when health probe is unavailable
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const copyText = async (text: string, msg: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    onNotify?.(msg);
+  };
+
+  const handleCopyMcpConfig = () => {
+    void copyText(
+      mcpConfigJson,
+      t(
+        '已复制 MCP 配置 JSON，粘贴到 Antigravity / Claude Code / Codex / Cursor 即可接入',
+        'Copied MCP config JSON — paste into Antigravity / Claude Code / Codex / Cursor',
+      ),
+    );
+  };
+
+  const handleCopyAiStarterPrompt = () => {
+    const prompt = t(
+      '请用 OhmWatch MCP 工具以只读模式审查我的电路板（不要修改源工程）：先运行 ohmwatch_scan 拿到基线与盲区，用 ohmwatch_datasheet_gaps 检查未收录芯片并查阅真实原厂 PDF（严禁猜参数），最后所有新增结论必须过 ohmwatch_verify_candidates 测谎仪后输出整改清单。',
+      'Use OhmWatch MCP tools in read-only mode to audit my EasyEDA Pro board (do NOT modify source files): start with ohmwatch_scan for baseline & blindspots, check ohmwatch_datasheet_gaps against official PDFs (never guess specs), and verify every new finding with ohmwatch_verify_candidates before reporting.',
+    );
+    void copyText(
+      prompt,
+      t(
+        '已复制给强 AI 的开场审查指令，直接发给你的 AI 助手并附上工程路径即可',
+        'Copied starter AI audit prompt — paste it to your AI agent with your project path',
+      ),
+    );
+  };
 
   const handleStageMove = (e: React.MouseEvent<HTMLDivElement>) => {
     handleSpotlightMove(e);
@@ -288,6 +356,71 @@ export function HeroWorkbench({
           </div>
         </div>
       </LiquidGlass>
+
+      {/* Two Clear Workflows: Offline Desktop Scan vs Strong AI (MCP) */}
+      <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2">
+        <div
+          onMouseMove={handleSpotlightMove}
+          className="fluent-card spotlight-card flex flex-col justify-between gap-2.5 rounded-2xl px-4 py-3.5"
+        >
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+              <ShieldCheck className="h-4 w-4 shrink-0 text-[var(--ok)]" />
+              <span>{t('桌面离线直扫 · 零配置', 'Offline Desktop Scan · Zero Setup')}</span>
+            </div>
+            <p className="text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+              {t(
+                '1. 拖入 .epro2 / .eprj3 / Gerber → 2. 10 秒检出跨压、反接、降额与 DRC 隐患 → 3. 点位号直达嘉立创高亮定位。',
+                '1. Drop .epro2 / .eprj3 / Gerber → 2. Catch overvoltage, polarity, derating & DRC faults → 3. Click refs to locate in EasyEDA Pro.',
+              )}
+            </p>
+          </div>
+          <div className="font-mono text-[10px] text-[var(--text-tertiary)]">
+            {t('100% 本地运行 · 无需 API Key · 源工程零改动', '100% Local · No API Key · Zero Source Mutation')}
+          </div>
+        </div>
+
+        <div
+          onMouseMove={handleSpotlightMove}
+          className="fluent-card spotlight-card flex flex-col justify-between gap-2.5 rounded-2xl border border-indigo-500/20 px-4 py-3.5"
+        >
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+                <Bot className="h-4 w-4 shrink-0 text-indigo-500 dark:text-indigo-400" />
+                <span>{t(`用强 AI 对话审板 · MCP ${mcpToolCount} 工具`, `Drive via Strong AI · ${mcpToolCount} MCP Tools`)}</span>
+              </div>
+              <span className="rounded-md bg-indigo-500/10 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-indigo-600 dark:text-indigo-300">
+                MCP
+              </span>
+            </div>
+            <p className="text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+              {t(
+                '把 OhmWatch 接入 Antigravity / Claude Code / Codex / Cursor（Neon / 6.3 Astra），直接一句话完成深审、查手册与反证过滤。',
+                'Plug into Antigravity, Claude Code, Codex, or Cursor (Neon / 6.3 Astra) to audit, check datasheets, and filter hallucinations in one prompt.',
+              )}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleCopyMcpConfig}
+              className="fluent-press inline-flex items-center gap-1.5 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-1 text-[11px] font-semibold text-indigo-600 hover:bg-indigo-600 hover:text-white dark:text-indigo-300"
+            >
+              <Copy className="h-3 w-3" />
+              <span>{t('复制 MCP 配置', 'Copy MCP Config')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleCopyAiStarterPrompt}
+              className="fluent-press inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
+            >
+              <Sparkles className="h-3 w-3 text-[var(--accent)]" />
+              <span>{t('复制给 AI 的开场指令', 'Copy AI Starter Prompt')}</span>
+            </button>
+          </div>
+        </div>
+      </div>
 
       {/* Interactive Built-in Demo Board Showcase Deck */}
       {examples.length > 0 && (

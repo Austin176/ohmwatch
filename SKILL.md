@@ -1,81 +1,112 @@
 ---
 name: ohmwatch
 description: >-
-  Evidence-anchored cross-datasheet electrical safety, JLCPCB DFM/DRC audit, and human-approved
-  isolated designator repair Agent for EasyEDA Pro (嘉立创EDA专业版 V4.1.70+) and .eprj3 projects.
-license: MIT
+  Evidence-anchored cross-datasheet electrical safety, PCB physical, Gerber/CAM, and JLCPCB DFM/DRC
+  audit toolkit with human-approved isolated repair for EasyEDA Pro (嘉立创EDA专业版 V4.1.70+) projects.
+license: AGPL-3.0-only
 compatibility: Node.js >= 22.18, EasyEDA Pro V4.1.70+
 ---
 
-# OhmWatch Skill (嘉立创EDA 跨手册电气安全审查与受控审批修复)
+# OhmWatch Skill (Frontier-AI Hardware Audit Toolkit & MCP Server)
+
+OhmWatch is designed to be **driven by strong external AI agents** (Antigravity, Claude Code, Codex, Cursor, Gemini 4 Neon, 6.3 Astra, etc.). Instead of re-implementing weak LLM loops internally, OhmWatch provides the **deterministic physics engine, topology query tools, datasheet draft validator, objective evidence lie-detector, schematic visual exporter, EasyEDA locator, and safe repair planner**.
 
 ## When to Use
 
-Trigger this skill when the user asks to:
-- Generate a **Pre-Design Hardware Guardrail Brief** (`ohmwatch brief` / MCP `ohmwatch_design_brief`) from verified chip datasheet profiles, board-type presets, and JLCPCB process baselines *before* drawing a schematic or PCB;
-- Run a zero-side-effect headless audit on a 嘉立创EDA (`.eprj3` / `.epro2`) schematic/PCB/Gerber for electrical safety, explicit voltage ranges, cross-voltage-domain conflicts, capacitor derating/polarity, Type-C/USB VBUS & ESD/I2C/LED/power-protection-order/stackup/datasheet constraints, or JLCPCB DFM/DRC issues;
-- Generate a frozen deterministic `FixPlan` for independent human approval and isolated-copy verification;
-- Run read-only MCP queries or multi-model evidence-grounded benchmarks.
+Trigger this skill whenever the user asks to:
+- Audit a 嘉立创EDA (`.eprj3`, `.epro`, `.epro2`) schematic/PCB or Gerber `.zip` for electrical safety, cross-voltage domains, capacitor derating/polarity, protocol pull-ups/ESD, datasheet pin constraints, PCB physical layout, or JLCPCB DFM/CAM issues;
+- Generate a **Pre-Design Hardware Guardrail Brief** (`ohmwatch_design_brief`) before drawing a board;
+- Close uncovered IC datasheet gaps outside the **78 verified built-in chips** by reading an official PDF datasheet and validating a grounded JSON draft;
+- Interactively diagnose bring-up/hardware symptoms using real netlist, power-tree, and deterministic electrical math tools;
+- Locate flagged components directly in an open EasyEDA Pro editor (`ohmwatch_locate`) or generate a frozen Tier-1 `FixPlan` (`ohmwatch_plan_fix`) for human approval.
+
+## Frontier-AI Hardware Audit SOP (6 Steps)
+
+Follow this exact workflow when reviewing a board with OhmWatch MCP tools:
+
+1. **Deterministic Baseline & Blindspots (`ohmwatch_scan`)**
+   - Call `ohmwatch_scan` with `projectPath` (supports `.eprj3`, `.epro`, `.epro2`, or Gerber dir/file). Attach `gerberPath` (and `fabProfileId: "jlcpcb-fr4"`) when available, and optionally pass `stages: ["SCH", "PCB", "GBR", "SYNC"]` or `scanMode: "dynamic"`.
+   - Record `scanId`, `reviewStatus`, `stageSummaries`, `coverage.unknownRailNets`, and `uncoveredIcs`.
+   - Never treat zero deterministic findings as proof of hardware safety when `coverage` reports blindspots or `INCOMPLETE`.
+
+2. **Resolve Unknown Power Rails & Board Policy (`ohmwatch_query_circuit` + `ohmwatch_compute_math` + `ohmwatch_policy_tool`)**
+   - If `unknownRailNets` is non-empty (e.g. `VDD`, `VSYS`, `VBAT`), inspect the regulator feedback divider via `ohmwatch_query_circuit(queryType="subcircuit"|"power_tree")` and compute exact rail voltages via `ohmwatch_compute_math(formula="buck_fb_vout"|"voltage_divider")`.
+   - Optionally call `ohmwatch_policy_tool(action="propose", scanId)` to suggest a board preset (`mcu-mainboard`, `sensor-breakout`, `power-industrial`, `compact-fc`, `hand-solder-proto`) and validate custom policies with `action="validate"`.
+
+3. **Close Uncovered IC Gaps Using Real Official PDFs (`ohmwatch_datasheet_gaps` + `ohmwatch_validate_datasheet_draft`)**
+   - Call `ohmwatch_datasheet_gaps(scanId)` to list active ICs outside the 78 verified built-in profiles.
+   - **HARD RULE:** NEVER fabricate voltage limits, capacitor minimums, or pin directions from memory. Read the real official manufacturer PDF datasheet first.
+   - Compile a `DatasheetConstraintProfile` JSON draft with exact `sectionRef` and verbatim `sourceQuote`, then call `ohmwatch_validate_datasheet_draft(draftJson, scanId, strictQuotes=true)` to dry-run against real board pins.
+   - Hand the validated draft to the user for interactive human approval (`node src/index.ts datasheet approve --project <path> --profile <profileId> --document <official.pdf>`).
+
+4. **Deep System-Level Investigation (`ohmwatch_query_circuit` + `ohmwatch_export_visual`)**
+   - Use `ohmwatch_query_circuit` (`overview`, `component`, `net`, `power_tree`, `subcircuit`, `pcb_geometry`, `gerber`, `minimal_repro`, `device_identity`, `lcsc_lookup`) to check cross-subsystem defects that fixed rules miss: partial power-down backfeed, inductive flyback absence, op-amp common-mode/feedback risks, MOSFET gate-drive/bootstrap issues, power sequencing, and USB/CAN/RS-485 protection.
+   - For multimodal visual review (hot-loop layout, schematic readability, net-port orientation, overlapping labels), call `ohmwatch_export_visual(scanId)` and inspect the returned schematic PNGs directly.
+
+5. **Mandatory Adversarial Counter-Check & Lie-Detector Gate (`ohmwatch_verify_candidates`)**
+   - Before reporting ANY AI-discovered risk, challenge yourself against legal hardware idioms:
+     - Is a `0Ω` resistor bridging `AGND↔GND` a valid single-point star ground?
+     - Does the crystal oscillator IC integrate internal load capacitors (e.g. `SL2.1A`)?
+     - Is an unconnected pin an unused push-pull output (e.g. `CH340N RTS#`) rather than a floating input?
+     - Is a `TS_BIAS` divider or DNP option intentional per the official datasheet?
+   - Pass all remaining candidate findings through **`ohmwatch_verify_candidates(scanId, candidates)`** (and `ohmwatch_validate_findings` if L1–L4 schema formatting is needed). Report `VERIFIED` / `SUPPORTED_RISK` separately from `HYPOTHESIS`, and clearly drop `REJECTED` items.
+
+6. **Locate & Propose Safe Repairs (`ohmwatch_locate` + `ohmwatch_plan_fix`)**
+   - Highlight key findings inside the user's open EasyEDA Pro window via `ohmwatch_locate(designator, scanId)`.
+   - For eligible Tier-1 fixes (`assign_designator`, `ground_exposed_pad`, `attach_pin_passive`, `add_i2c_pullup`), call `ohmwatch_plan_fix(scanId)` to produce a frozen `FixPlan`.
+   - Always let the human execute `approve` → `apply` → `verify` in their own interactive terminal.
 
 ## Safety Policy
 
-- **Never** modify a user's `.eprj3` project in-place (`--in-place` and `--out-project` are disabled).
+- **Never** modify a user's `.eprj3` / `.epro2` project in-place (`--in-place` and `--out-project` are disabled).
 - **Never** bypass human approval: legacy `ohmwatch fix` and MCP `ohmwatch_fix` return `MIGRATION_REQUIRED`.
-- MCP server is read-only / plan-only and never exposes `approve`.
-- All electrical, protocol, thermal, and PCB DRC issues are advice-only (`autoFixable: false`).
+- MCP server is strictly read-only / plan-only and permanently excludes `approve`, `apply`, `fix`, `shell`, and `exec`.
+- Unverified AI findings never enter auto-fix (`autoFixable: false`).
 
-## What AI Actually Does in OhmWatch (Three Official Roles)
+## Verified MCP Tool Catalog (17 Read-Only / Plan-Only Tools)
 
-1. **External AI Agent calls OhmWatch (Skill / MCP)**: Claude Code, Codex, or Antigravity invokes `ohmwatch scan` / `plan` as a deterministic, zero-hallucination hardware safety verifier and controlled fixer.
-2. **AI Datasheet Compiler (PDF → `datasheets/<chip>.json`)**: When `scan` or `datasheet gaps` reports an uncovered IC outside the 27 builtin chips, the AI reads the **real official PDF datasheet**, compiles a grounded `datasheets/<chip>.json` draft with `sectionRef` + verbatim `sourceQuote`, runs `datasheet validate --strict-quotes --project <path>` for a real-board pin dry-run, and hands it to the engineer for one-time `datasheet approve` (SHA-256 PDF binding).
-3. **AI Board Policy Strategist (`ohmwatch.policy.json`)**: Different boards have different valid rules and auto-fix preferences (e.g. sensor breakouts omit on-board I2C pull-ups, 24V industrial boards need `2.0x` cap derating, hand-solder boards skip SMT extended warnings, compact FCs prefer `0402` + `2.2kΩ` 400kHz I2C). Run `policy init --project <path>` to profile the board, tailor `ohmwatch.policy.json` from the user's intent, and run `policy validate --file ohmwatch.policy.json` (hard fatal safety floor rules can NEVER be globally disabled; scoped per-device/per-net `waivers` require an explicit `reason` and are always disclosed in reports).
+Start stdio MCP server: `node src/index.ts mcp` (or print ready-to-paste config: `node src/index.ts mcp --print-config`).
 
-## PDF → Datasheet Rule Compilation Protocol
+| Tool | Purpose |
+|---|---|
+| `ohmwatch_doctor` | Detect `lceda-pro` binary and list active EasyEDA Pro sessions. |
+| `ohmwatch_scan` | Run deterministic `SCH/PCB/GBR/SYNC` audit (`.eprj3`/`.epro`/`.epro2`/Gerber ZIP or active GUI session) with `coverage`, `reviewStatus`, and `uncoveredIcs`. |
+| `ohmwatch_explain` | Retrieve full evidence and remediation guidance for a `findingId`. |
+| `ohmwatch_query_circuit` | Zero-rescan query over persisted scan: `overview`, `component`, `net`, `power_tree`, `subcircuit`, `pcb_geometry`, `gerber`, `minimal_repro`, `device_identity`, `lcsc_lookup`. |
+| `ohmwatch_compute_math` | Exact deterministic engineering math: `voltage_divider`, `buck_fb_vout`, `ldo_thermal`, `mosfet_conduction`, `i2c_pullup`, `led_resistor`, `cap_derating`. |
+| `ohmwatch_datasheet_gaps` | List active ICs outside the 78 verified built-in / project-approved profiles. |
+| `ohmwatch_validate_datasheet_draft` | Validate an AI-compiled datasheet JSON draft with real-board pin dry-run & `--strict-quotes`. |
+| `ohmwatch_policy_tool` | List presets (`presets`), propose `ohmwatch.policy.json` + `unknownRailNets` (`propose`), or validate policy JSON (`validate`). |
+| `ohmwatch_verify_candidates` | Objective topology / PCB / Gerber / datasheet-spec / duplicate verifier (`VERIFIED` / `SUPPORTED_RISK` / `HYPOTHESIS` / `REJECTED`). |
+| `ohmwatch_validate_findings` | Strict L1–L4 schema & anchor validator against a persisted `scanId`. |
+| `ohmwatch_locate` | Select and zoom to a component designator inside an active EasyEDA Pro session. |
+| `ohmwatch_export_visual` | Export isolated read-only schematic page PNGs for multimodal visual inspection. |
+| `ohmwatch_design_brief` | Generate a deterministic pre-design hardware guardrail brief before drawing. |
+| `ohmwatch_plan_fix` | Generate a frozen deterministic Tier-1 `FixPlan` awaiting human approval. |
+| `ohmwatch_get_plan` | Inspect a frozen `FixPlan` and its approval status. |
+| `ohmwatch_verify` | Retrieve independent verification result for a `runId`. |
+| `ohmwatch_report` | Retrieve summary report for a persisted `runId`. |
 
-When asked to add rules for an uncovered IC on a board:
-1. Run `node src/index.ts datasheet gaps --project <path>` to get the exact part number and real pin names on the board.
-2. Read the user's **official PDF datasheet** (never invent limits or pin names from memory).
-3. Write `datasheets/<chip>.json` with `profileId`, `partNumberRegex`, `summary`, `voltageConstraints`, optional `epConnection`, and `pinRules` — **every rule MUST carry `sectionRef` and verbatim `sourceQuote` from the PDF**.
-4. Run `node src/index.ts datasheet validate --file datasheets/<chip>.json --project <path> --strict-quotes` and verify every `pinRule` matches real pins on the board (0 unmatched rules).
-5. Ask the user to review the dry-run summary and run `node src/index.ts datasheet approve --project <path> --profile <profileId> --document <real.pdf>` in their interactive terminal.
-
-## Commands
-
-Run from the `ohmwatch` repository root (zero `npm install` required on Node >= 22.18):
+## Quick CLI Commands
 
 ```bash
-# 1. Check EasyEDA Pro CLI binary, bridge version & active sessions
-node src/index.ts doctor
+# Print ready-to-paste MCP config snippet for Antigravity / Claude Code / Codex / Cursor
+node src/index.ts mcp --print-config
 
-# 1.5 Pre-design guardrail brief (100% read-only; verified chip constraints + policy + fab baseline)
-node src/index.ts brief --chips STM32F103C8T6,CH340C,AMS1117-3.3 --preset mcu-mainboard --interfaces usb-c,i2c --layers 4 [--out brief.md] [--json]
-
-# 2. Read-only headless .eprj3 / .epro2 audit (100% zero mutation on source files)
-node src/index.ts scan --project <path/to/project_dir_or_epro2> [--out-md report.md] [--out report.json] [--json]
-
-# 2.5 Profile board type and generate/validate ohmwatch.policy.json (5 presets + waivers + autofix knobs)
-node src/index.ts policy presets
-node src/index.ts policy init --project <path/to/project_or_epro2> [--preset sensor-breakout] [--out ohmwatch.policy.json]
-node src/index.ts policy validate --file ohmwatch.policy.json
-
-# 3. Discover uncovered ICs & validate AI-extracted datasheet drafts with real-board pin dry-run
-node src/index.ts datasheet gaps --project <path/to/project_or_epro2>
-node src/index.ts datasheet validate --file datasheets/<chip>.json --project <path/to/project_or_epro2> --strict-quotes
-node src/index.ts datasheet approve --project <path/to/project> --profile <profileId> --document <official.pdf>
-
-# 4. Controlled Tier-1 schematic repair workflow (isolated copy + official CLI SCH_Source* + independent verify)
-node src/index.ts plan --project <path/to/project> [--kinds assign_designator,ground_exposed_pad,attach_pin_passive,add_i2c_pullup] [--exclude op_2] [--pkg 0603]
-node src/index.ts approve --plan <PLAN_ID>     # Interactive human terminal confirmation required (no -y)
-node src/index.ts apply --plan <PLAN_ID> [--export-epro2] [--export-png]
-node src/index.ts verify --run <RUN_ID>
-
-# 5. Start read-only standard stdio MCP server (exposes ohmwatch_design_brief, ohmwatch_scan, ohmwatch_doctor, etc.)
+# Start stdio MCP server
 node src/index.ts mcp
+
+# Environment check & read-only CLI scan
+node src/index.ts doctor
+node src/index.ts scan --project <path_or_epro2> [--gerber <gerbers.zip>] [--stage ALL] [--fab jlcpcb-fr4]
+
+# Human-only interactive approvals (never exposed to MCP)
+node src/index.ts approve --plan <PLAN_ID>
+node src/index.ts apply --plan <PLAN_ID> [--export-epro2] [--export-png]
+node src/index.ts datasheet approve --project <path> --profile <profileId> --document <official.pdf>
 ```
 
-## Verified CLI Capabilities & Explicit Non-Existent Command Boundary
+## Verified `lceda-pro` CLI Boundary
 
-To prevent hallucinated commands when driving OhmWatch or EasyEDA Pro CLI:
-- **Valid `lceda-pro` CLI subcommands**: `doctor`, `open`, `session list|close|abort`, `invoke`, `functions`, `doc api|external|format`, `format validate`, `mode query|switch`, `activate`, `stop`.
-- **Non-existent `lceda-pro` subcommands (NEVER invent)**: `lceda-pro project create`, `lceda-pro pcb route`, `lceda-pro export gerber`, `lceda-pro drc`. All editor actions run through `lceda-pro invoke --session <sid> --ext-uuid eda --code-file <script.js>` after verifying real signatures via `lceda-pro doc api`.
-- **Valid OhmWatch read-only MCP tools**: `ohmwatch_doctor`, `ohmwatch_design_brief`, `ohmwatch_scan`, `ohmwatch_explain`, `ohmwatch_plan_fix`, `ohmwatch_get_plan`, `ohmwatch_verify`, `ohmwatch_validate_findings`, `ohmwatch_report` (`approve`, `apply`, and `fix` are permanently excluded from MCP).
+- **Valid subcommands**: `doctor`, `open`, `session list|close|abort`, `invoke`, `functions`, `doc api|external|format`, `format validate`, `mode query|switch`, `activate`, `stop`.
+- **Non-existent (NEVER invent)**: `lceda-pro project create`, `lceda-pro pcb route`, `lceda-pro export gerber`, `lceda-pro drc`.

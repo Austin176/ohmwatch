@@ -26,10 +26,12 @@ import {
   Sun,
   Upload,
   X,
+  Zap,
 } from 'lucide-react';
 import { CommandPalette } from './components/workspace/CommandPalette.tsx';
 import { DashboardView } from './components/workspace/DashboardView.tsx';
 import { FullFlowAuditView } from './components/workspace/FullFlowAuditView.tsx';
+import { PowerOnLabView } from './components/workspace/PowerOnLabView.tsx';
 import { StageWorkbenchView, type RightRailTab } from './components/workspace/StageWorkbenchView.tsx';
 import { StageStatePill } from './components/workspace/StatusBadge.tsx';
 import { TutorialFlowBanner, type TutorialComparisonState } from './components/workspace/TutorialFlowBanner.tsx';
@@ -97,6 +99,7 @@ import {
   type Finding,
   type LcedaStatus,
   type NavTab,
+  type PowerOnSimulationModel,
   type PresetItem,
   type ReviewStage,
   type RunRecordSummary,
@@ -114,7 +117,7 @@ export function App() {
   const [selectedFinding, setSelectedFinding] = useState<Finding | null>(null);
   const [rightRailOpen, setRightRailOpen] = useState(true);
   const [rightRailTab, setRightRailTab] = useState<RightRailTab>('issues');
-  const [lastWorkbenchStage, setLastWorkbenchStage] = useState<'schematic' | 'pcb' | 'gerber' | 'fullflow'>('schematic');
+  const [lastWorkbenchStage, setLastWorkbenchStage] = useState<'schematic' | 'pcb' | 'gerber' | 'fullflow' | 'poweron'>('schematic');
   const [locateRequest, setLocateRequest] = useState<{
     designator?: string;
     net?: string;
@@ -140,7 +143,7 @@ export function App() {
   }, [copilotOpen, rightRailTab, copilotEverOpened]);
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   useEffect(() => {
-    if (activeTab === 'schematic' || activeTab === 'pcb' || activeTab === 'gerber' || activeTab === 'fullflow') {
+    if (activeTab === 'schematic' || activeTab === 'pcb' || activeTab === 'gerber' || activeTab === 'fullflow' || activeTab === 'poweron') {
       setLastWorkbenchStage(activeTab);
     }
   }, [activeTab]);
@@ -164,6 +167,7 @@ export function App() {
   const scanEpochRef = useRef(0);
   const scanAbortRef = useRef<AbortController | null>(null);
   const [scan, setScan] = useState<ScanRecord | null>(null);
+  const [powerOnModel, setPowerOnModel] = useState<PowerOnSimulationModel | null>(null);
   const [scanDiff, setScanDiff] = useState<ScanDiffSummary | null>(null);
   const [checkedFingerprints, setCheckedFingerprints] = useState<string[]>([]);
   const [hideChecked, setHideChecked] = useState(false);
@@ -416,6 +420,7 @@ export function App() {
         saveScanSnapshotForDiff(boardKey, nextScan);
 
         setScan(nextScan);
+        setPowerOnModel(data.powerOnModel ?? null);
         setAiFindings([]);
         setAiReviewStats(null);
         setScanDiff(diff);
@@ -1153,7 +1158,7 @@ export function App() {
     ? (activePolicy ?? customPolicy)!.waivers
     : [];
   const isWorkbenchTab = activeTab === 'schematic' || activeTab === 'pcb' || activeTab === 'gerber';
-  const isStageOrFlowTab = isWorkbenchTab || activeTab === 'fullflow';
+  const isStageOrFlowTab = isWorkbenchTab || activeTab === 'fullflow' || activeTab === 'poweron';
   const cycleTheme = () => {
     setThemePref((prev) => (prev === 'light' ? 'dark' : prev === 'dark' ? 'system' : 'light'));
   };
@@ -1360,6 +1365,7 @@ export function App() {
                 { id: 'pcb' as NavTab, label: 'PCB', sum: scan?.stageSummaries?.PCB, icon: Layers },
                 { id: 'gerber' as NavTab, label: 'Gerber', sum: scan?.stageSummaries?.GBR, icon: FileCode2 },
                 { id: 'fullflow' as NavTab, label: t('全流程', 'Full Flow'), sum: scan?.stageSummaries?.SYNC, icon: GitBranch },
+                { id: 'poweron' as NavTab, label: t('虚拟上电', 'Power-On'), sum: undefined, icon: Zap },
               ]).map((s) => {
                 const Icon = s.icon;
                 const active = activeTab === s.id;
@@ -1376,13 +1382,26 @@ export function App() {
                   >
                     <Icon className={`h-3 w-3 ${active ? 'text-[var(--accent)]' : 'text-[var(--text-tertiary)]'}`} />
                     <span>{s.label}</span>
-                    {scan && (
+                    {scan && s.id !== 'poweron' && (
                       <StageStatePill
                         runState={s.sum?.runState}
                         conclusion={s.sum?.conclusion}
                         isRunning={scanning}
                         locale={locale}
                         compact
+                      />
+                    )}
+                    {s.id === 'poweron' && powerOnModel && (
+                      <span
+                        className={`h-2 w-2 rounded-full ${
+                          powerOnModel.boardSummary.overallVerdict === 'DAMAGE_RISK'
+                            ? 'bg-[#FF4D4F]'
+                            : powerOnModel.boardSummary.overallVerdict === 'INSTABILITY_RISK'
+                              ? 'bg-[#FA8C16]'
+                              : powerOnModel.boardSummary.overallVerdict === 'NOMINAL'
+                                ? 'bg-[#10B981]'
+                                : 'bg-slate-400'
+                        }`}
                       />
                     )}
                   </button>
@@ -1713,7 +1732,7 @@ export function App() {
 
         {/* Main Content Viewport */}
         <section className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-main)]">
-          {(isWorkbenchTab || activeTab === 'findings' || activeTab === 'fullflow') && (
+          {(isWorkbenchTab || activeTab === 'findings' || activeTab === 'fullflow' || activeTab === 'poweron') && (
             <TutorialFlowBanner
               activeExample={activeExample}
               pairedFixedExample={pairedFixedExample}
@@ -1782,6 +1801,27 @@ export function App() {
                   handleImportProject();
                 }
               }}
+            />
+          )}
+
+          {activeTab === 'poweron' && (
+            <PowerOnLabView
+              locale={locale}
+              projectPath={projectPath}
+              scan={scan}
+              scanning={scanning}
+              powerOnModel={powerOnModel}
+              onUpdatePowerOnModel={setPowerOnModel}
+              onLocateInEda={(des) => void handleLocateInEda(des)}
+              onJumpToFinding={(f) => {
+                setSelectedFinding(f);
+                setActiveTab(f.stage === 'PCB' ? 'pcb' : f.stage === 'GBR' ? 'gerber' : 'schematic');
+              }}
+              onAskAi={(prompt) => askAi(prompt)}
+              onStartScan={() => {
+                if (projectPath.trim()) void runScan(projectPath);
+              }}
+              onImportProject={handleImportProject}
             />
           )}
 

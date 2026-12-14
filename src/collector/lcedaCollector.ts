@@ -62,6 +62,19 @@ export interface PcbComponentPlacement {
 export interface PcbPadSummary {
   id?: string; designator: string; pinNumber: string; net: string; layer: number;
   xMil: number; yMil: number; drillMil?: number; padWidthMil?: number; padHeightMil?: number;
+  shape?: 'rect' | 'ellipse' | 'oval' | 'polygon';
+  rotationDeg?: number;
+  slotLengthMil?: number;
+  isMountingHole?: boolean;
+}
+export type PcbVectorPath =
+  | { kind: 'polyline'; points: Array<{ xMil: number; yMil: number }>; closed?: boolean; widthMil?: number }
+  | { kind: 'rect'; xMil: number; yMil: number; widthMil: number; heightMil: number; rotationDeg?: number; cornerRadiusMil?: number; widthMilEdge?: number }
+  | { kind: 'circle'; cxMil: number; cyMil: number; radiusMil: number; widthMil?: number };
+export interface PcbSilkscreenPath {
+  layer: number;
+  designator?: string;
+  path: PcbVectorPath;
 }
 export interface GerberFileEntry { path: string; layerRole: string; sha256: string; format: 'rs274x' | 'excellon' | 'unknown' }
 export interface GerberDataSummary {
@@ -80,6 +93,8 @@ export interface ProjectSnapshot {
   pcbRouting?: PcbRoutingSummary; pcbStackup?: PcbStackupInfo; pcbCopperAreas?: PcbCopperAreaSummary[];
   pcbPads?: PcbPadSummary[]; pcbTraceSegments?: PcbTraceSegment[]; pcbVias?: PcbViaRecord[];
   pcbComponents?: PcbComponentPlacement[]; pcbBoardOutlineMil?: { minX: number; minY: number; maxX: number; maxY: number };
+  pcbOutlinePaths?: PcbVectorPath[]; pcbSilkscreenPaths?: PcbSilkscreenPath[];
+  offlineCoverageWarnings?: string[];
   schRouting?: SchRoutingSummary; gerberData?: GerberDataSummary; sourceProvenance?: SnapshotSourceProvenance;
   coverage?: { boardsTotal: number; boardsScanned: number; pagesTotal: number; pagesScanned: number };
   unannotatedFromSource?: string[];

@@ -1,12 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { buildCircuitContext } from '../analyzer/circuitContext.ts';
+import { computeI2cPullupBounds, computeLedSeriesResistor } from '../analyzer/netParsers.ts';
+import type { ReviewStage } from '../analyzer/ruleContract.ts';
 import { runDeterministicAuditWithCoverage, type AuditCoverage } from '../analyzer/rules.ts';
+import { buildDeterministicBoardUnderstanding } from '../ai/boardIntent.ts';
+import { verifyAiCandidateFinding } from '../ai/findingVerifier.ts';
+import { HardwareAnalysisToolset } from '../ai/hardwareTools.ts';
+import type { AiCandidateFinding, AiReviewStage, VerifiedAiFinding } from '../ai/reviewTypes.ts';
 import { executePlanFix } from '../application/planFix.ts';
-import { executeScan } from '../application/scan.ts';
+import { executeScan, isStandaloneGerberTarget } from '../application/scan.ts';
 import { listSessions, resolveLcedaBinary } from '../cli/lceda.ts';
+import { locateComponentInLceda } from '../cli/locate.ts';
 import { resolveEprj3Target } from '../collector/eprj3Loader.ts';
 import { collectProjectSnapshot, type ProjectComponent, type ProjectSnapshot } from '../collector/lcedaCollector.ts';
+import { exportProjectSchematicPngs } from '../collector/visualExporter.ts';
+import { BUILTIN_DATASHEET_PROFILES } from '../datasheet/builtinProfiles.ts';
+import { findUncoveredActiveIcs, validateDatasheetDraft } from '../datasheet/draftValidator.ts';
+import { getVerifiedDynamicProfiles } from '../datasheet/dynamicCache.ts';
 import {
   classifyComponentDatasheetCoverage,
   DATASHEET_COVERAGE_POLICY_VERSION,
@@ -20,9 +32,17 @@ import {
 } from '../datasheet/specs.ts';
 import { deduplicateSemanticFindings } from '../evidence/deduplicator.ts';
 import { MAX_FINDINGS_PER_RESPONSE } from '../evidence/schema.ts';
-import { validateSemanticCandidates } from '../evidence/validator.ts';
+import { containsPromptInjection, validateSemanticCandidates } from '../evidence/validator.ts';
 import type { ToolDefinition } from '../llm/provider.ts';
-import { ALL_BOARD_PRESETS, isBoardPresetName, type BoardPresetName } from '../policy/boardPolicy.ts';
+import {
+  ALL_BOARD_PRESETS,
+  BUILTIN_BOARD_PRESETS,
+  clonePresetPolicy,
+  isBoardPresetName,
+  profileBoardFromSnapshot,
+  validateBoardPolicy,
+  type BoardPresetName,
+} from '../policy/boardPolicy.ts';
 import { buildDesignBrief, renderDesignBriefMarkdown } from '../policy/designBrief.ts';
 import { WorkflowStore, type ScanRecord } from '../security/approval.ts';
 import { assertNoSymlinksRecursive, isSameOrInside, resolveTrustedProjectPath, sameCanonicalPath } from '../security/pathGuard.ts';
@@ -534,6 +554,44 @@ function makeTool(spec: {
   };
 }
 
+function buildMcpToolset(
+  scan: ScanRecord,
+  ctx: ToolExecutionContext,
+  opts?: { offlineOnly?: boolean },
+) {
+  let projectTrusted: DatasheetConstraintProfile[] = [];
+  try {
+    projectTrusted = loadProjectDatasheetProfilesWithTrust({
+      projectRootDir: scan.projectPath,
+      projectId: scan.projectId,
+      store: ctx.store,
+      allowedRoots: ctx.allowedRoots,
+    }).trustedProfiles;
+  } catch {
+    projectTrusted = [];
+  }
+  const trustedProfiles: DatasheetConstraintProfile[] = [
+    ...BUILTIN_DATASHEET_PROFILES,
+    ...projectTrusted,
+    ...getVerifiedDynamicProfiles(),
+  ];
+  const circuitContext = buildCircuitContext(scan.snapshot, trustedProfiles);
+  const toolset = new HardwareAnalysisToolset({
+    snapshot: scan.snapshot,
+    circuitContext,
+    trustedProfiles,
+    maxToolCalls: 20,
+    offlineOnly: opts?.offlineOnly ?? true,
+  });
+  return { trustedProfiles, circuitContext, toolset };
+}
+
+function getScanForMcp(scanId: string, ctx: ToolExecutionContext): ScanRecord {
+  const scan = ctx.store.getScan(scanId.trim());
+  if (!scan) throw new Error(`Scan not found: ${scanId}`);
+  return scan;
+}
+
 const PROJECT_PATH_PROP: ToolJsonSchemaProperty = { type: 'string', description: 'Path to a trusted .eprj3 directory or manifest file.' };
 
 const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
@@ -549,26 +607,72 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
   }),
   makeTool({
     name: 'scan', exposure: 'both', permissions: ['read:project', 'read:eda_session'],
-    description: 'Run OhmWatch deterministic electrical safety, cross-datasheet pin/thermal constraints, and JLCPCB DFM/DRC audit on a trusted .eprj3 project directory (read-only) or active EasyEDA session (MCP only).',
+    description: 'Run OhmWatch deterministic electrical safety, cross-datasheet pin/thermal constraints, Gerber/CAM, and JLCPCB DFM/DRC audit on a trusted .eprj3/.epro/.epro2 project or Gerber package (read-only) or active EasyEDA session (MCP only).',
     inputSchema: schemaObj({ projectPath: PROJECT_PATH_PROP }, ['projectPath']),
     agentInputSchema: schemaObj({ projectPath: PROJECT_PATH_PROP }, ['projectPath']),
-    mcpInputSchema: schemaObj({ projectPath: { type: 'string', description: 'Optional path to a trusted .eprj3 directory or manifest file. Omit to scan active GUI session.' } }),
+    mcpInputSchema: schemaObj({
+      projectPath: { type: 'string', description: 'Optional path to a trusted .eprj3, .epro, .epro2, or Gerber dir/file. Omit to scan active GUI session or standalone gerberPath.' },
+      gerberPath: { type: 'string', description: 'Optional Gerber ZIP or directory to attach for GBR/SYNC stages, or standalone Gerber scan if projectPath is omitted.' },
+      stages: { type: 'array', description: 'Optional review stages subset (SCH, PCB, GBR, SYNC).', minItems: 1, maxItems: 4, items: { type: 'string', enum: ['SCH', 'PCB', 'GBR', 'SYNC'] } },
+      fabProfileId: { type: 'string', description: 'Optional fabrication process profile ID (e.g. "jlcpcb-fr4").' },
+      presetName: { type: 'string', description: `Optional board-type policy preset (${ALL_BOARD_PRESETS.join(', ')}).`, enum: [...ALL_BOARD_PRESETS] },
+      policyPath: { type: 'string', description: 'Optional explicit path to ohmwatch.policy.json.' },
+      scanMode: { type: 'string', description: 'Scan mode: "quick" (offline deterministic, default) or "dynamic" (with unknown-IC lookup).', enum: ['quick', 'dynamic'] },
+      forceRescan: { type: 'boolean', description: 'Set true to bypass snapshot cache and recollect.' },
+    }),
     executionSemantics: { retrySafety: 'IDEMPOTENCY_KEY_REQUIRED', businessSideEffect: 'writes_scan_record', auditSideEffect: 'appends_audit_log' },
     executionHandler: async (args, ctx) => {
       const projectPath = trimString(args.projectPath);
+      const gerberPath = ctx.channel === 'mcp' ? trimString(args.gerberPath) : '';
       if (ctx.channel === 'agent') {
         if (!trimString(ctx.authorizedProjectId) || !trimString(ctx.authorizedProjectPath)) {
           throw new Error('Policy error [POLICY_VIOLATION]: AUTHORIZATION_REQUIRED — Agent scan requires trusted authorizedProjectId and authorizedProjectPath (fail-closed).');
         }
         if (!projectPath) throw new Error('Policy error [POLICY_VIOLATION]: Agent scan requires an explicit non-empty projectPath; live-session fallback is forbidden on the Agent channel.');
       }
-      if (projectPath) {
-        assertAuthorizedScanTarget(projectPath, ctx);
-        const scan = await executeScan({ projectPath, store: ctx.store, allowedRoots: ctx.allowedRoots, snapshotProvider: ctx.snapshotProvider });
+      if (projectPath || gerberPath) {
+        if (projectPath) assertAuthorizedScanTarget(projectPath, ctx);
+        const targetPath = projectPath || gerberPath;
+        const stages = ctx.channel === 'mcp' && Array.isArray(args.stages) ? (args.stages as ReviewStage[]) : undefined;
+        const fabProfileId = ctx.channel === 'mcp' ? trimString(args.fabProfileId) || undefined : undefined;
+        const presetRaw = ctx.channel === 'mcp' ? trimString(args.presetName) : '';
+        const presetName = presetRaw && isBoardPresetName(presetRaw) ? presetRaw : undefined;
+        const policyPath = ctx.channel === 'mcp' ? trimString(args.policyPath) || undefined : undefined;
+        const scanModeRaw = ctx.channel === 'mcp' ? trimString(args.scanMode) : '';
+        const scanMode = scanModeRaw === 'dynamic' || scanModeRaw === 'quick' ? scanModeRaw : undefined;
+        const forceRescan = ctx.channel === 'mcp' ? args.forceRescan === true : undefined;
+
+        const scan = await executeScan({
+          projectPath: targetPath,
+          ...(projectPath && gerberPath ? { gerberPath } : {}),
+          store: ctx.store,
+          allowedRoots: ctx.allowedRoots,
+          snapshotProvider: ctx.snapshotProvider,
+          ...(stages ? { stages } : {}),
+          ...(fabProfileId ? { fabProfileId } : {}),
+          ...(presetName ? { presetName } : {}),
+          ...(policyPath ? { policyPath } : {}),
+          ...(scanMode ? { scanMode } : {}),
+          ...(forceRescan ? { forceRescan } : {}),
+        });
         const output = ctx.channel === 'agent'
           ? { scanId: scan.scanId, projectId: scan.projectId, sourceHash: scan.sourceHash, findingCount: scan.findings.length, findings: scan.findings.map(({ findingId, ruleId, severity, title, autoFixable }) => ({ findingId, ruleId, severity, title, autoFixable })) }
-          : { scanId: scan.scanId, projectId: scan.projectId, sourceHash: scan.sourceHash, componentCount: scan.snapshot.components.length, netCount: scan.snapshot.nets.length, pcbDrcState: scan.snapshot.pcbDrcState, findingCount: scan.findings.length, findings: scan.findings };
-        return { scanId: scan.scanId, output, auditSummary: { mode: 'eprj3', findingCount: scan.findings.length } };
+          : {
+              scanId: scan.scanId,
+              projectId: scan.projectId,
+              sourceHash: scan.sourceHash,
+              componentCount: scan.snapshot.components.length,
+              netCount: scan.snapshot.nets.length,
+              pcbDrcState: scan.snapshot.pcbDrcState,
+              findingCount: scan.findings.length,
+              findings: scan.findings,
+              reviewStatus: scan.reviewStatus,
+              stageSummaries: scan.stageSummaries,
+              coverage: scan.coverage,
+              missingOperatingConditions: scan.missingOperatingConditions ?? [],
+              uncoveredIcs: findUncoveredActiveIcs(scan.snapshot, { projectRootDir: scan.projectPath }),
+            };
+        return { scanId: scan.scanId, output, auditSummary: { mode: projectPath ? 'eprj3' : 'gerber', findingCount: scan.findings.length } };
       }
       const alive = await (ctx.listSessionsFn ?? listSessions)(true);
       if (alive.length === 0) throw new Error('No active EasyEDA session found; pass projectPath for headless .eprj3 scan.');
@@ -768,6 +872,542 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
       const run = ctx.store.getRun(runId);
       if (!run) throw new Error(`Run not found: ${runId}`);
       return { output: run, auditSummary: { runId: run.runId, state: run.state } };
+    },
+  }),
+  makeTool({
+    name: 'query_circuit', exposure: 'mcp', permissions: ['read:state'],
+    description: 'Query persisted scan netlist, board overview, component pins/facts, power tree, local N-hop subcircuit, PCB geometry, Gerber CAM summary, device identity, minimal repro snapshot, or LCSC catalog (zero rescan).',
+    inputSchema: schemaObj({
+      scanId: { type: 'string', description: 'Persisted scanId returned by ohmwatch_scan.' },
+      queryType: {
+        type: 'string',
+        description: 'Kind of read-only hardware query to execute.',
+        enum: ['overview', 'component', 'net', 'power_tree', 'subcircuit', 'pcb_geometry', 'gerber', 'minimal_repro', 'device_identity', 'lcsc_lookup'],
+      },
+      designator: { type: 'string', description: 'Component designator (for component, subcircuit, pcb_geometry, device_identity).' },
+      net: { type: 'string', description: 'Net name (for net, subcircuit, pcb_geometry).' },
+      hops: { type: 'number', description: 'Hop count (1..2) for subcircuit query.' },
+      designators: { type: 'array', description: 'List of designators for minimal_repro query.', maxItems: 24, items: { type: 'string' } },
+      partNumber: { type: 'string', description: 'Part number for lcsc_lookup query.' },
+      lcscId: { type: 'string', description: 'LCSC C-code for lcsc_lookup query.' },
+      allowNetwork: { type: 'boolean', description: 'Allow live network lookup for lcsc_lookup (default false).' },
+    }, ['scanId', 'queryType']),
+    executionHandler: async (args, ctx) => {
+      const scan = getScanForMcp(String(args.scanId), ctx);
+      const queryType = String(args.queryType).trim();
+      const { circuitContext, toolset } = buildMcpToolset(scan, ctx, {
+        offlineOnly: queryType === 'lcsc_lookup' ? args.allowNetwork !== true : true,
+      });
+
+      const unwrap = (res: { ok: boolean; data?: unknown; error?: string }) => {
+        if (!res.ok) throw new Error(res.error || `query_circuit(${queryType}) failed`);
+        return res.data;
+      };
+
+      let output: unknown;
+      switch (queryType) {
+        case 'overview':
+          output = {
+            scanId: scan.scanId,
+            projectId: scan.projectId,
+            boardUnderstanding: buildDeterministicBoardUnderstanding(scan.snapshot, circuitContext),
+            componentCount: scan.snapshot.components.length,
+            netCount: scan.snapshot.nets.length,
+            components: scan.snapshot.components.slice(0, 80).map((c) => ({
+              designator: c.designator,
+              partNumber: c.partNumber,
+              ...(c.value ? { value: c.value } : {}),
+              ...(c.footprint ? { footprint: c.footprint } : {}),
+              pinCount: c.pins.length,
+            })),
+            componentsTruncated: scan.snapshot.components.length > 80,
+            nets: scan.snapshot.nets.slice(0, 120).map((n) => ({ name: n.name, pinCount: n.pins.length })),
+            netsTruncated: scan.snapshot.nets.length > 120,
+          };
+          break;
+        case 'component': {
+          const des = trimString(args.designator);
+          if (!des) throw new Error('Invalid argument "designator": required for queryType="component".');
+          const component = unwrap(await toolset.invoke('query_component', { designator: des }));
+          const verifiedFacts = unwrap(await toolset.invoke('query_verified_facts', { designator: des }));
+          output = { component, verifiedFacts };
+          break;
+        }
+        case 'net': {
+          const netName = trimString(args.net);
+          if (!netName) throw new Error('Invalid argument "net": required for queryType="net".');
+          output = unwrap(await toolset.invoke('query_pin_and_net', { net: netName }));
+          break;
+        }
+        case 'power_tree':
+          output = unwrap(await toolset.invoke('query_power_tree', {}));
+          break;
+        case 'subcircuit': {
+          const des = trimString(args.designator);
+          const netName = trimString(args.net);
+          if (!des && !netName) throw new Error('Invalid argument: provide "designator" or "net" for queryType="subcircuit".');
+          output = unwrap(await toolset.invoke('query_local_subcircuit', {
+            ...(des ? { designator: des } : {}),
+            ...(netName ? { net: netName } : {}),
+            ...(typeof args.hops === 'number' ? { hops: args.hops } : {}),
+          }));
+          break;
+        }
+        case 'pcb_geometry':
+          output = unwrap(await toolset.invoke('query_pcb_geometry', {
+            ...(trimString(args.designator) ? { designator: trimString(args.designator) } : {}),
+            ...(trimString(args.net) ? { net: trimString(args.net) } : {}),
+          }));
+          break;
+        case 'gerber':
+          output = unwrap(await toolset.invoke('query_gerber_manufacturing', {}));
+          break;
+        case 'minimal_repro': {
+          const desList = Array.isArray(args.designators) ? args.designators : [];
+          if (desList.length === 0) throw new Error('Invalid argument "designators": provide at least one designator for queryType="minimal_repro".');
+          output = unwrap(await toolset.invoke('build_minimal_repro_circuit', { designators: desList }));
+          break;
+        }
+        case 'device_identity': {
+          const des = trimString(args.designator);
+          if (!des) throw new Error('Invalid argument "designator": required for queryType="device_identity".');
+          output = unwrap(await toolset.invoke('query_device_identity', { designator: des }));
+          break;
+        }
+        case 'lcsc_lookup': {
+          const pn = trimString(args.partNumber);
+          const lcsc = trimString(args.lcscId);
+          if (!pn && !lcsc) throw new Error('Invalid argument: provide "partNumber" or "lcscId" for queryType="lcsc_lookup".');
+          output = unwrap(await toolset.invoke('lookup_lcsc_device', {
+            ...(pn ? { partNumber: pn } : {}),
+            ...(lcsc ? { lcscId: lcsc } : {}),
+          }));
+          break;
+        }
+        default:
+          throw new Error(`Invalid argument "queryType": unsupported value "${queryType}".`);
+      }
+      return { scanId: scan.scanId, output, auditSummary: { queryType } };
+    },
+  }),
+  makeTool({
+    name: 'compute_math', exposure: 'mcp', permissions: ['read:state'],
+    description: 'Run deterministic electrical engineering formulas (voltage divider, buck feedback Vout, LDO thermal Tj, MOSFET conduction loss, I2C pull-up bounds, LED series resistor, capacitor derating).',
+    inputSchema: schemaObj({
+      formula: {
+        type: 'string',
+        description: 'Formula identifier to compute.',
+        enum: ['voltage_divider', 'buck_fb_vout', 'ldo_thermal', 'mosfet_conduction', 'i2c_pullup', 'led_resistor', 'cap_derating'],
+      },
+      vinV: { type: 'number', description: 'Input voltage (V).' },
+      vrefV: { type: 'number', description: 'Feedback reference voltage (V) for buck_fb_vout.' },
+      voutV: { type: 'number', description: 'Output voltage (V) for ldo_thermal.' },
+      rTopOhms: { type: 'number', description: 'Top resistor value (Ohm).' },
+      rBotOhms: { type: 'number', description: 'Bottom resistor value (Ohm).' },
+      loadA: { type: 'number', description: 'Load current (A).' },
+      ambientC: { type: 'number', description: 'Ambient temperature (°C, default 25).' },
+      rThetaJaCPerW: { type: 'number', description: 'Thermal resistance RθJA (°C/W).' },
+      rdsOnOhm: { type: 'number', description: 'MOSFET RDS(on) (Ohm).' },
+      vddV: { type: 'number', description: 'I2C pull-up rail voltage (V, default 3.3).' },
+      busCapPf: { type: 'number', description: 'I2C bus capacitance (pF, default 100).' },
+      fastMode: { type: 'boolean', description: 'Use I2C 400kHz fast mode bounds when true.' },
+      vccV: { type: 'number', description: 'LED drive voltage (V, default 5).' },
+      vfV: { type: 'number', description: 'LED forward voltage (V, default 2.0).' },
+      targetMa: { type: 'number', description: 'Target LED current (mA, default 10).' },
+      ratedV: { type: 'number', description: 'Capacitor rated voltage (V) for cap_derating.' },
+      appliedV: { type: 'number', description: 'Applied DC voltage across capacitor (V) for cap_derating.' },
+      deratingFactor: { type: 'number', description: 'Required derating factor (default 1.5).' },
+    }, ['formula']),
+    executionHandler: async (args) => {
+      const formula = String(args.formula).trim();
+      const reqNum = (key: string): number => {
+        const v = Number(args[key]);
+        if (!Number.isFinite(v)) throw new Error(`Invalid argument "${key}": expected a finite number for ${formula}.`);
+        return v;
+      };
+      let output: unknown;
+      switch (formula) {
+        case 'voltage_divider': {
+          const vin = reqNum('vinV');
+          const rTop = reqNum('rTopOhms');
+          const rBot = reqNum('rBotOhms');
+          if (!(rTop > 0 && rBot > 0)) throw new Error('Invalid argument: rTopOhms and rBotOhms must be positive.');
+          output = {
+            voutV: Number(((vin * rBot) / (rTop + rBot)).toFixed(4)),
+            currentMa: Number(((vin / (rTop + rBot)) * 1000).toFixed(4)),
+          };
+          break;
+        }
+        case 'buck_fb_vout': {
+          const vref = reqNum('vrefV');
+          const rTop = reqNum('rTopOhms');
+          const rBot = reqNum('rBotOhms');
+          if (!(vref > 0 && rTop >= 0 && rBot > 0)) throw new Error('Invalid argument: vrefV > 0, rTopOhms >= 0, and rBotOhms > 0 required.');
+          const vout = vref * (1 + rTop / rBot);
+          output = {
+            voutV: Number(vout.toFixed(4)),
+            currentMa: Number(((vout / (rTop + rBot)) * 1000).toFixed(4)),
+          };
+          break;
+        }
+        case 'ldo_thermal': {
+          const vin = reqNum('vinV');
+          const vout = reqNum('voutV');
+          const loadA = reqNum('loadA');
+          const rThetaJa = reqNum('rThetaJaCPerW');
+          const ambientC = typeof args.ambientC === 'number' && Number.isFinite(args.ambientC) ? args.ambientC : 25;
+          const pdW = Math.max(0, (vin - vout) * loadA);
+          output = { pdW: Number(pdW.toFixed(4)), tjC: Number((ambientC + pdW * rThetaJa).toFixed(2)), ambientC };
+          break;
+        }
+        case 'mosfet_conduction': {
+          const loadA = reqNum('loadA');
+          const rdsOn = reqNum('rdsOnOhm');
+          const ambientC = typeof args.ambientC === 'number' && Number.isFinite(args.ambientC) ? args.ambientC : 25;
+          const rThetaJa = typeof args.rThetaJaCPerW === 'number' && Number.isFinite(args.rThetaJaCPerW) ? args.rThetaJaCPerW : 62;
+          const pdW = loadA * loadA * rdsOn;
+          output = { pdW: Number(pdW.toFixed(4)), tjC: Number((ambientC + pdW * rThetaJa).toFixed(2)), ambientC, rThetaJaCPerW: rThetaJa };
+          break;
+        }
+        case 'i2c_pullup':
+          output = computeI2cPullupBounds({
+            vPullup: typeof args.vddV === 'number' ? args.vddV : 3.3,
+            cbPf: typeof args.busCapPf === 'number' ? args.busCapPf : 100,
+            mode: args.fastMode ? 'fast' : 'standard',
+          });
+          break;
+        case 'led_resistor': {
+          const vf = typeof args.vfV === 'number' ? args.vfV : 2.0;
+          output = computeLedSeriesResistor({
+            vDrive: typeof args.vccV === 'number' ? args.vccV : 5,
+            vfMin: vf,
+            vfMax: vf,
+            targetCurrentMa: typeof args.targetMa === 'number' ? args.targetMa : 10,
+          });
+          break;
+        }
+        case 'cap_derating': {
+          const ratedV = reqNum('ratedV');
+          const appliedV = reqNum('appliedV');
+          const requiredFactor = typeof args.deratingFactor === 'number' && Number.isFinite(args.deratingFactor) && args.deratingFactor > 0 ? args.deratingFactor : 1.5;
+          if (!(ratedV > 0 && appliedV >= 0)) throw new Error('Invalid argument: ratedV > 0 and appliedV >= 0 required.');
+          const recommendedMinRatedV = appliedV * requiredFactor;
+          const actualRatio = appliedV > 0 ? Number((ratedV / appliedV).toFixed(3)) : null;
+          output = {
+            ratedV,
+            appliedV,
+            requiredFactor,
+            actualRatio,
+            recommendedMinRatedV: Number(recommendedMinRatedV.toFixed(3)),
+            compliant: ratedV >= recommendedMinRatedV,
+          };
+          break;
+        }
+        default:
+          throw new Error(`Invalid argument "formula": unsupported formula "${formula}".`);
+      }
+      return { output, auditSummary: { formula } };
+    },
+  }),
+  makeTool({
+    name: 'datasheet_gaps', exposure: 'mcp', permissions: ['read:state'],
+    description: 'List active ICs from a persisted scanId that are not yet covered by built-in or project-approved datasheet profiles.',
+    inputSchema: schemaObj({
+      scanId: { type: 'string', description: 'Persisted scanId returned by ohmwatch_scan.' },
+    }, ['scanId']),
+    executionHandler: async (args, ctx) => {
+      const scan = getScanForMcp(String(args.scanId), ctx);
+      const gaps = findUncoveredActiveIcs(scan.snapshot, { projectRootDir: scan.projectPath });
+      return {
+        scanId: scan.scanId,
+        output: {
+          scanId: scan.scanId,
+          projectId: scan.projectId,
+          builtinChipCount: BUILTIN_DATASHEET_PROFILES.length,
+          uncoveredCount: gaps.length,
+          gaps,
+        },
+        auditSummary: { uncoveredCount: gaps.length },
+      };
+    },
+  }),
+  makeTool({
+    name: 'validate_datasheet_draft', exposure: 'mcp', permissions: ['read:state'],
+    description: 'Validate an AI-compiled DatasheetConstraintProfile JSON draft (with optional real-board pin dry-run against a persisted scanId and strict verbatim quote checks).',
+    inputSchema: schemaObj({
+      draftJson: { type: 'string', description: 'JSON string of a DatasheetConstraintProfile draft compiled from an official PDF datasheet.' },
+      scanId: { type: 'string', description: 'Optional persisted scanId to dry-run pin rules against real board pins.' },
+      strictQuotes: { type: 'boolean', description: 'Enforce sectionRef and verbatim sourceQuote presence on pinRules (default true).' },
+    }, ['draftJson']),
+    executionHandler: async (args, ctx) => {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(String(args.draftJson));
+      } catch (err) {
+        throw new Error(`Invalid argument: draftJson is not valid JSON (${err instanceof Error ? err.message : String(err)}).`);
+      }
+      const scanId = trimString(args.scanId);
+      const scan = scanId ? getScanForMcp(scanId, ctx) : undefined;
+      const result = validateDatasheetDraft({
+        rawProfile: parsed,
+        snapshot: scan?.snapshot,
+        strictQuotes: args.strictQuotes !== false,
+      });
+      const profileId = result.profileId ?? '<profileId>';
+      const projectHint = scan?.projectPath ?? '<project_path>';
+      return {
+        ...(scan ? { scanId: scan.scanId } : {}),
+        output: {
+          ...result,
+          nextHumanStep: `Review the dry-run summary, save the JSON under <project>/datasheets/, and run interactively: node src/index.ts datasheet approve --project "${projectHint}" --profile "${profileId}" --document "<official.pdf>"`,
+        },
+        auditSummary: { ok: result.ok, errorCount: result.errors.length, profileId: result.profileId ?? null },
+      };
+    },
+  }),
+  makeTool({
+    name: 'policy_tool', exposure: 'mcp', permissions: ['read:state'],
+    description: 'List built-in board policy presets, propose an ohmwatch.policy.json from a persisted scanId (including unknownRailNets), or validate a policy JSON.',
+    inputSchema: schemaObj({
+      action: { type: 'string', description: 'Policy operation to run.', enum: ['presets', 'propose', 'validate'] },
+      scanId: { type: 'string', description: 'Persisted scanId (required when action="propose").' },
+      presetName: { type: 'string', description: `Optional preset override (${ALL_BOARD_PRESETS.join(', ')}).`, enum: [...ALL_BOARD_PRESETS] },
+      policyJson: { type: 'string', description: 'JSON string of ohmwatch.policy.json (required when action="validate").' },
+    }, ['action']),
+    executionHandler: async (args, ctx) => {
+      const action = String(args.action).trim();
+      if (action === 'presets') {
+        return { output: { presets: BUILTIN_BOARD_PRESETS }, auditSummary: { action } };
+      }
+      if (action === 'propose') {
+        const scanId = trimString(args.scanId);
+        if (!scanId) throw new Error('Invalid argument: scanId is required when action="propose".');
+        const scan = getScanForMcp(scanId, ctx);
+        const profile = profileBoardFromSnapshot(scan.snapshot);
+        const presetRaw = trimString(args.presetName);
+        const chosenPreset: BoardPresetName = presetRaw && isBoardPresetName(presetRaw) ? presetRaw : profile.recommendedPreset;
+        const proposedPolicy = clonePresetPolicy(chosenPreset);
+        const { coverage } = runDeterministicAuditWithCoverage(scan.snapshot);
+        return {
+          scanId: scan.scanId,
+          output: {
+            scanId: scan.scanId,
+            suggestedPreset: profile.recommendedPreset,
+            chosenPreset,
+            profile,
+            proposedPolicy,
+            unknownRailNets: coverage.unknownRailNets,
+            note: 'Read-only proposal. Save as ohmwatch.policy.json after user confirmation.',
+          },
+          auditSummary: { action, chosenPreset, unknownRailCount: coverage.unknownRailNets.length },
+        };
+      }
+      if (action === 'validate') {
+        const policyJson = trimString(args.policyJson);
+        if (!policyJson) throw new Error('Invalid argument: policyJson is required when action="validate".');
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(policyJson);
+        } catch (err) {
+          throw new Error(`Invalid argument: policyJson is not valid JSON (${err instanceof Error ? err.message : String(err)}).`);
+        }
+        const checked = validateBoardPolicy(parsed);
+        return { output: checked, auditSummary: { action, ok: checked.ok, errorCount: checked.errors.length } };
+      }
+      throw new Error(`Invalid argument "action": unsupported value "${action}".`);
+    },
+  }),
+  makeTool({
+    name: 'verify_candidates', exposure: 'mcp', permissions: ['read:state', 'validate:findings'],
+    description: 'Run the objective OhmWatch evidence & counter-evidence verifier (topology, PCB geometry, Gerber layers, datasheet spec limits, duplicate detection) on candidate findings proposed by an external AI.',
+    inputSchema: schemaObj({
+      scanId: { type: 'string', description: 'Persisted scanId returned by ohmwatch_scan.' },
+      candidates: {
+        type: 'array',
+        description: `Candidate findings (0..${MAX_FINDINGS_PER_RESPONSE}) to verify objectively against the persisted snapshot.`,
+        minItems: 0,
+        maxItems: MAX_FINDINGS_PER_RESPONSE,
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['title', 'evidence', 'designators'],
+          properties: {
+            id: { type: 'string' },
+            ruleId: { type: 'string' },
+            stage: { type: 'string', enum: ['SCH', 'PCB', 'GBR'] },
+            category: { type: 'string', enum: ['electrical', 'protocol', 'derating', 'dfm', 'topology', 'power_integrity'] },
+            severity: { type: 'string', enum: ['critical', 'high', 'medium', 'low'] },
+            title: { type: 'string' },
+            designators: { type: 'array', minItems: 0, items: { type: 'string' } },
+            pins: { type: 'array', items: { type: 'string' } },
+            nets: { type: 'array', items: { type: 'string' } },
+            pcbRegion: { type: 'string' },
+            gerberLayers: { type: 'array', items: { type: 'string' } },
+            claimedSpecValue: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['designator', 'parameter', 'valueV'],
+              properties: {
+                designator: { type: 'string' },
+                parameter: { type: 'string', enum: ['abs_max_v', 'operating_v_max', 'operating_v_min'] },
+                valueV: { type: 'number' },
+              },
+            },
+            discoveryReason: { type: 'string' },
+            triggerCondition: { type: 'string' },
+            knownFacts: { type: 'array', items: { type: 'string' } },
+            missingFacts: { type: 'array', items: { type: 'string' } },
+            evidence: { type: 'string' },
+            legalAlternatives: { type: 'array', items: { type: 'string' } },
+            impact: { type: 'string' },
+            recommendedVerification: { type: 'string' },
+            objectiveCheckKind: {
+              type: 'string',
+              enum: ['inductive_flyback_absence', 'partial_power_backfeed', 'floating_critical_pin', 'pcb_geometry_recheck', 'gerber_manufacturing_recheck', 'custom_unverified'],
+            },
+          },
+        },
+      },
+    }, ['scanId', 'candidates']),
+    executionHandler: async (args, ctx) => {
+      const scan = getScanForMcp(String(args.scanId), ctx);
+      const rawCandidates = args.candidates as Array<Record<string, unknown>>;
+      const { trustedProfiles, circuitContext } = buildMcpToolset(scan, ctx);
+      const results: VerifiedAiFinding[] = [];
+      const seenKeys = new Set<string>();
+      const strArr = (v: unknown): string[] => (Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean) : []);
+
+      for (let i = 0; i < rawCandidates.length; i++) {
+        const obj = rawCandidates[i]!;
+        const stage = typeof obj.stage === 'string' && (obj.stage === 'SCH' || obj.stage === 'PCB' || obj.stage === 'GBR')
+          ? (obj.stage as AiReviewStage)
+          : undefined;
+        const candidate: AiCandidateFinding = {
+          id: typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : `mcp_cand_${i + 1}`,
+          ...(typeof obj.ruleId === 'string' && obj.ruleId.trim() ? { ruleId: obj.ruleId.trim() } : {}),
+          ...(stage ? { stage } : {}),
+          category: (typeof obj.category === 'string' ? obj.category : 'electrical') as AiCandidateFinding['category'],
+          severity: (typeof obj.severity === 'string' ? obj.severity : 'medium') as AiCandidateFinding['severity'],
+          title: String(obj.title ?? '').trim(),
+          designators: strArr(obj.designators),
+          ...(Array.isArray(obj.pins) ? { pins: strArr(obj.pins) } : {}),
+          nets: strArr(obj.nets),
+          ...(typeof obj.pcbRegion === 'string' && obj.pcbRegion.trim() ? { pcbRegion: obj.pcbRegion.trim() } : {}),
+          ...(Array.isArray(obj.gerberLayers) ? { gerberLayers: strArr(obj.gerberLayers) } : {}),
+          ...(obj.claimedSpecValue && typeof obj.claimedSpecValue === 'object'
+            ? { claimedSpecValue: obj.claimedSpecValue as AiCandidateFinding['claimedSpecValue'] }
+            : {}),
+          discoveryReason: String(obj.discoveryReason ?? '').trim(),
+          triggerCondition: String(obj.triggerCondition ?? '').trim(),
+          knownFacts: strArr(obj.knownFacts),
+          missingFacts: strArr(obj.missingFacts),
+          evidence: String(obj.evidence ?? '').trim(),
+          legalAlternatives: strArr(obj.legalAlternatives),
+          impact: String(obj.impact ?? '').trim(),
+          recommendedVerification: String(obj.recommendedVerification ?? '').trim(),
+          optionalFixes: [],
+          ...(typeof obj.objectiveCheckKind === 'string'
+            ? { objectiveCheckKind: obj.objectiveCheckKind as AiCandidateFinding['objectiveCheckKind'] }
+            : {}),
+        };
+        if (containsPromptInjection(`${candidate.title}\n${candidate.evidence}\n${candidate.discoveryReason}`)) {
+          results.push({
+            ...candidate,
+            stage: stage ?? 'SCH',
+            autoFixable: false,
+            verificationStatus: 'REJECTED',
+            verificationBasis: ['BLOCKED_PROMPT_INJECTION'],
+            rejectionReasons: ['PROMPT_INJECTION_DETECTED'],
+            sourceEngine: 'ai_independent_review',
+            toolEvidenceUsed: [],
+          });
+          continue;
+        }
+        const verified = verifyAiCandidateFinding({
+          candidate,
+          snapshot: scan.snapshot,
+          circuitContext,
+          trustedProfiles,
+          existingDeterministicFindings: scan.findings,
+          stage,
+        });
+        const dedupeKey = `${verified.stage}|${verified.designators.slice().sort().join(',')}|${verified.nets.slice().sort().join(',')}|${verified.title.trim().toLowerCase()}`;
+        if (verified.verificationStatus !== 'REJECTED' && seenKeys.has(dedupeKey)) {
+          results.push({ ...verified, verificationStatus: 'REJECTED', rejectionReasons: ['DUPLICATE_AI_CANDIDATE'] });
+        } else {
+          if (verified.verificationStatus !== 'REJECTED') seenKeys.add(dedupeKey);
+          results.push(verified);
+        }
+      }
+
+      const byStatus = (s: VerifiedAiFinding['verificationStatus']) => results.filter((r) => r.verificationStatus === s);
+      const verified = byStatus('VERIFIED');
+      const supportedRisks = byStatus('SUPPORTED_RISK');
+      const hypotheses = byStatus('HYPOTHESIS');
+      const rejected = byStatus('REJECTED');
+      const summary = {
+        rawCount: results.length,
+        verifiedCount: verified.length,
+        supportedRiskCount: supportedRisks.length,
+        hypothesisCount: hypotheses.length,
+        rejectedCount: rejected.length,
+      };
+      return {
+        scanId: scan.scanId,
+        output: { scanId: scan.scanId, summary, verified, supportedRisks, hypotheses, rejected },
+        auditSummary: summary,
+      };
+    },
+  }),
+  makeTool({
+    name: 'locate', exposure: 'mcp', permissions: ['read:eda_session'],
+    description: 'Select and zoom to a component designator inside an active EasyEDA Pro (嘉立创EDA专业版) editor session.',
+    inputSchema: schemaObj({
+      designator: { type: 'string', description: 'Component designator to locate (e.g. "U1", "C3").' },
+      projectPath: { type: 'string', description: 'Optional project path to match the target EasyEDA session.' },
+      scanId: { type: 'string', description: 'Optional persisted scanId to resolve projectPath from.' },
+    }, ['designator']),
+    executionHandler: async (args, ctx) => {
+      const designator = String(args.designator).trim();
+      const explicitPath = trimString(args.projectPath);
+      const scanId = trimString(args.scanId);
+      const resolvedPath = explicitPath || (scanId ? getScanForMcp(scanId, ctx).projectPath : undefined);
+      const result = await (ctx.locateComponentFn ?? locateComponentInLceda)({
+        projectPath: resolvedPath,
+        designator,
+      });
+      return { ...(scanId ? { scanId } : {}), output: result, auditSummary: { designator, located: result.located } };
+    },
+  }),
+  makeTool({
+    name: 'export_visual', exposure: 'mcp', permissions: ['read:project', 'read:eda_session'],
+    description: 'Export schematic page PNG images from an isolated read-only copy of a trusted project so multimodal AI clients can visually inspect the circuit.',
+    inputSchema: schemaObj({
+      projectPath: { type: 'string', description: 'Optional path to a trusted .eprj3, .epro, or .epro2 project.' },
+      scanId: { type: 'string', description: 'Optional persisted scanId to resolve projectPath from.' },
+      width: { type: 'number', description: 'Optional PNG width in pixels (800..3200, default 2000).' },
+      maxPages: { type: 'number', description: 'Optional max schematic pages to export (1..12, default 6).' },
+    }),
+    executionHandler: async (args, ctx) => {
+      const explicitPath = trimString(args.projectPath);
+      const scanId = trimString(args.scanId);
+      const targetPath = explicitPath || (scanId ? getScanForMcp(scanId, ctx).projectPath : '');
+      if (!targetPath) throw new Error('Invalid argument: provide at least one of "projectPath" or "scanId".');
+      if (isStandaloneGerberTarget(targetPath)) {
+        throw new Error('Invalid argument: standalone Gerber packages have no schematic pages to export via ohmwatch_export_visual.');
+      }
+      assertAuthorizedScanTarget(targetPath, ctx);
+      const result = await (ctx.exportVisualFn ?? exportProjectSchematicPngs)({
+        projectPath: targetPath,
+        ...(typeof args.width === 'number' ? { width: args.width } : {}),
+        ...(typeof args.maxPages === 'number' ? { maxPages: args.maxPages } : {}),
+        allowedRoots: ctx.allowedRoots,
+      });
+      return {
+        ...(scanId ? { scanId } : {}),
+        output: result,
+        auditSummary: { exportedCount: result.exportedPngPaths.length },
+      };
     },
   }),
 ];

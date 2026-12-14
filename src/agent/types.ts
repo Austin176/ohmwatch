@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { LcedaSession } from '../cli/lceda.ts';
+import type { locateComponentInLceda } from '../cli/locate.ts';
 import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
+import type { exportProjectSchematicPngs } from '../collector/visualExporter.ts';
 import type { WorkflowStore } from '../security/approval.ts';
 
 export type ToolExposure = 'agent' | 'mcp' | 'both';
@@ -115,6 +117,8 @@ export interface ToolExecutionContext {
   listSessionsFn?: (onlyAlive?: boolean) => Promise<LcedaSession[]>;
   collectLiveSnapshotFn?: (sessionId: string) => Promise<ProjectSnapshot>;
   resolveLcedaBinaryFn?: () => string;
+  locateComponentFn?: typeof locateComponentInLceda;
+  exportVisualFn?: typeof exportProjectSchematicPngs;
 }
 
 export interface ToolHandlerResult {

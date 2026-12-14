@@ -14,6 +14,7 @@ export type NavTab =
   | 'pcb'
   | 'gerber'
   | 'fullflow'
+  | 'poweron'
   | 'findings'
   | 'gaps'
   | 'policy'
@@ -401,4 +402,232 @@ export interface UserFeedbackEntry {
   toolClaimed?: string;
   actualIssue: string;
   resolutionOrEvidence?: string;
+}
+
+export type PowerOnPhaseIndex = 0 | 1 | 2 | 3;
+
+export interface PowerOnThermalEstimate {
+  model: 'ldo_linear' | 'dcdc_efficiency' | 'mosfet_conduction' | 'resistor_ohmic' | 'rail_short' | 'manual_override' | 'unknown';
+  powerW: number | null;
+  ratedPowerW?: number;
+  deltaTC: number | null;
+  tjC: number | null;
+  rThetaJaCPerW?: number;
+  vinV?: number;
+  voutV?: number;
+  assumedCurrentA?: number;
+  resistanceOhms?: number;
+  thermalStatus: 'cool' | 'warm' | 'hot' | 'critical' | 'unknown';
+  formula: string;
+  assumption: string;
+  sectionRef?: string;
+}
+
+export interface PowerOnRailNode {
+  id: string;
+  net: string;
+  voltageV: number | null;
+  minV?: number;
+  maxV?: number;
+  source: string;
+  basis: string;
+  role: 'input' | 'regulated' | 'unknown';
+  status: 'nominal' | 'overstressed' | 'shorted' | 'unpowered_cc' | 'unknown';
+  vbusBlocked?: boolean;
+  downstreamCompCount: number;
+  healthyPassiveGroup?: {
+    count: number;
+    capacitors: number;
+    resistors: number;
+    others: number;
+    designators: string[];
+  };
+  healthyHeaderGroup?: {
+    count: number;
+    designators: string[];
+  };
+}
+
+export interface PowerOnComponentNode {
+  id: string;
+  designator: string;
+  uniqueId?: string;
+  partNumber: string;
+  displayName: string;
+  footprint?: string;
+  category:
+    | 'source'
+    | 'bridge'
+    | 'regulator'
+    | 'ic'
+    | 'mosfet'
+    | 'header'
+    | 'led'
+    | 'diode'
+    | 'capacitor'
+    | 'resistor'
+    | 'other';
+  tier: 0 | 1 | 2 | 3;
+  primaryRail: string | null;
+  connectedRails: string[];
+  supplyV: number | null;
+  absMaxV?: number;
+  opMinV?: number;
+  opMaxV?: number;
+  profileId?: string;
+  severity: 'critical' | 'high' | 'medium' | 'low' | 'ok';
+  faultIds: string[];
+  pcbPos?: { xMil: number; yMil: number; layer: number; rotationDeg?: number };
+  thermal?: PowerOnThermalEstimate;
+}
+
+export interface PowerOnEdge {
+  id: string;
+  kind:
+    | 'power_flow'
+    | 'fault_overvoltage'
+    | 'fault_backpower_esd'
+    | 'fault_short'
+    | 'fault_overcurrent'
+    | 'fault_instability'
+    | 'fault_startup';
+  fromId: string;
+  toId: string;
+  net: string;
+  voltageV?: number | null;
+  deltaV?: number;
+  phase: PowerOnPhaseIndex;
+  severity: 'critical' | 'high' | 'medium' | 'ok';
+  label: string;
+  mechanism: string;
+  findingRuleId?: string;
+}
+
+export interface PowerOnFaultEvent {
+  id: string;
+  phase: PowerOnPhaseIndex;
+  timestampLabel: string;
+  severity: 'critical' | 'high' | 'medium' | 'low';
+  ruleId: string;
+  title: string;
+  pathologySummary: string;
+  formula?: string;
+  assumption?: string;
+  evidence: string;
+  suggestion: string;
+  datasheetUrl?: string;
+  designators: string[];
+  nets: string[];
+  affectedNodeIds: string[];
+}
+
+export type PcbVectorPath =
+  | { kind: 'polyline'; points: Array<{ xMil: number; yMil: number }>; closed?: boolean; widthMil?: number }
+  | { kind: 'rect'; xMil: number; yMil: number; widthMil: number; heightMil: number; rotationDeg?: number; cornerRadiusMil?: number; widthMilEdge?: number }
+  | { kind: 'circle'; cxMil: number; cyMil: number; radiusMil: number; widthMil?: number };
+
+export interface PcbSilkscreenPath {
+  layer: number;
+  designator?: string;
+  path: PcbVectorPath;
+}
+
+export interface PowerOnPcbGeometry {
+  outlineMil: { minX: number; minY: number; maxX: number; maxY: number };
+  outlinePaths?: PcbVectorPath[];
+  mountingHoles?: Array<{ xMil: number; yMil: number; radiusMil: number }>;
+  pads?: Array<{
+    designator: string;
+    pinNumber: string;
+    net: string;
+    layer: number;
+    xMil: number;
+    yMil: number;
+    widthMil: number;
+    heightMil: number;
+    drillMil?: number;
+    shape: 'rect' | 'ellipse' | 'oval' | 'polygon';
+    rotationDeg?: number;
+    kind: 'power' | 'fault' | 'signal' | 'hole';
+  }>;
+  silkscreenPaths?: PcbSilkscreenPath[];
+  hasBottomComponents?: boolean;
+  geometrySource?: 'epcb2_exact' | 'component_fallback';
+  components: Array<{
+    designator: string;
+    partNumber: string;
+    footprint?: string;
+    pinCount?: number;
+    layer: number;
+    xMil: number;
+    yMil: number;
+    rotationDeg?: number;
+    category: PowerOnComponentNode['category'];
+    severity: PowerOnComponentNode['severity'];
+    tjC: number | null;
+    powerW: number | null;
+    thermalStatus: PowerOnThermalEstimate['thermalStatus'];
+    primaryRail: string | null;
+  }>;
+  traces: Array<{
+    net: string;
+    layer: number;
+    x1Mil: number;
+    y1Mil: number;
+    x2Mil: number;
+    y2Mil: number;
+    widthMil: number;
+    kind: 'power' | 'fault' | 'signal';
+  }>;
+  vias: Array<{
+    net: string;
+    xMil: number;
+    yMil: number;
+    diameterMil: number;
+    kind: 'power' | 'fault' | 'signal';
+  }>;
+}
+
+export interface PowerOnPhaseSummary {
+  index: PowerOnPhaseIndex;
+  timestampLabel: string;
+  labelZh: string;
+  labelEn: string;
+  status: 'PASS' | 'WARN' | 'FAIL' | 'UNKNOWN';
+  eventIds: string[];
+}
+
+export interface PowerOnSimulationModel {
+  schemaVersion: 1;
+  boardSummary: {
+    projectName: string;
+    boardName?: string;
+    hasSchematic: boolean;
+    hasPcbGeometry: boolean;
+    pcbUnavailableReason?: string;
+    componentCount: number;
+    netCount: number;
+    overallVerdict: 'DAMAGE_RISK' | 'INSTABILITY_RISK' | 'INCOMPLETE_DATA' | 'NOMINAL';
+    worstTjC: number | null;
+    worstThermalDesignator?: string;
+    totalEstimatedPowerW: number;
+    criticalCount: number;
+    highCount: number;
+    mediumCount: number;
+    unknownRailCount: number;
+    vbusBlockedByMissingCc: boolean;
+  };
+  conditions: {
+    ambientTempC: number;
+    loadScale: number;
+    railVoltageOverrides: Record<string, number>;
+    forceVbusSupply: boolean;
+    componentPowerOverridesW?: Record<string, { powerW: number; rThetaJaCPerW?: number }>;
+  };
+  phases: PowerOnPhaseSummary[];
+  rails: PowerOnRailNode[];
+  nodes: PowerOnComponentNode[];
+  edges: PowerOnEdge[];
+  events: PowerOnFaultEvent[];
+  pcbGeometry?: PowerOnPcbGeometry;
 }

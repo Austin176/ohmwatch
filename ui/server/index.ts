@@ -15,6 +15,7 @@ import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { z } from 'zod';
 
+import { MCP_TOOL_DEFINITIONS } from '../../src/agent/toolRegistry.ts';
 import { executeScan, isStandaloneGerberTarget } from '../../src/application/scan.ts';
 import { collectOfflineSnapshotFromProject } from '../../src/collector/offlineEdaParser.ts';
 import { BUILTIN_FAB_PROFILES } from '../../src/gerber/processProfile.ts';
@@ -24,6 +25,8 @@ import { createOpenAiCompatibleProvider } from '../../src/llm/providerFactory.ts
 import { redactLlmSecrets } from '../../src/llm/providerErrors.ts';
 import { computeDirectoryHash, computeFileHash } from '../../src/security/integrity.ts';
 import { stripWinLocalVerbatimPrefix } from '../../src/security/pathGuard.ts';
+import { runDeterministicAuditWithCoverage, type AuditFinding } from '../../src/analyzer/rules.ts';
+import { buildPowerOnSimulation, type PowerOnSimOptions } from '../../src/analyzer/powerOnSimulator.ts';
 import {
   buildSemanticPrompt,
   extractJsonObject,
@@ -33,7 +36,8 @@ import { validateSemanticCandidates } from '../../src/evidence/validator.ts';
 import { deduplicateSemanticFindings } from '../../src/evidence/deduplicator.ts';
 import { executePlanFix } from '../../src/application/planFix.ts';
 import { executeApplyFix } from '../../src/application/applyFix.ts';
-import { detectLcedaBinaryInfo, invokeCode, listSessions, setSavedLcedaBinary, toPosixPath } from '../../src/cli/lceda.ts';
+import { detectLcedaBinaryInfo, setSavedLcedaBinary } from '../../src/cli/lceda.ts';
+import { locateComponentInLceda } from '../../src/cli/locate.ts';
 import {
   recordHumanApproval,
   WorkflowStore,
@@ -553,6 +557,69 @@ function findProjectImages(projectPath: string): string[] {
   return images.slice(0, 8);
 }
 
+function computePowerOnForScan(
+  scan: ScanRecord,
+  policy: BoardPolicy | undefined,
+  options: PowerOnSimOptions = {},
+) {
+  const projectRootDir = existsSync(scan.projectPath) && statSync(scan.projectPath).isDirectory()
+    ? scan.projectPath
+    : dirname(scan.projectPath);
+  const loaded = loadProjectDatasheetProfilesWithTrust({ projectRootDir, store });
+  const userProfiles = getUserDatasheetProfiles();
+  const baseIds = new Set(loaded.trustedProfiles.map((p) => p.profileId));
+  const extraUserProfiles = userProfiles.filter((p) => !baseIds.has(p.profileId));
+  const trustedProfiles = [...loaded.trustedProfiles, ...extraUserProfiles];
+
+  const overrideEntries = Object.entries(options.railVoltageOverrides ?? {}).filter(
+    ([k, v]) => k.trim() && typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 200,
+  );
+  let effectivePolicy = policy;
+  let effectiveFindings: AuditFinding[] = scan.findings;
+
+  if (overrideEntries.length > 0) {
+    const railVoltages: Record<string, { nom: number; min?: number; max?: number }> = {
+      ...(policy?.operatingConditions?.railVoltages ?? {}),
+    };
+    for (const [net, val] of overrideEntries) {
+      railVoltages[net.trim()] = { nom: val, min: val, max: val };
+    }
+    effectivePolicy = {
+      schemaVersion: 1,
+      rules: policy?.rules ?? {
+        capDeratingFactor: 1.5,
+        i2cPullupPolicy: 'required',
+        smtExtendedCheck: true,
+        usbcRoleOverride: 'auto',
+      },
+      autofix: policy?.autofix ?? {
+        allowedKinds: ['assign_designator', 'ground_exposed_pad', 'attach_pin_passive', 'add_i2c_pullup'],
+        preferredPackage: 'auto',
+        i2cPullupValue: '4.7k',
+        placementMode: 'hybrid',
+      },
+      waivers: policy?.waivers ?? [],
+      ...(policy?.preset ? { preset: policy.preset } : {}),
+      ...(policy?.description ? { description: policy.description } : {}),
+      operatingConditions: {
+        ...(policy?.operatingConditions ?? {}),
+        railVoltages,
+      },
+    };
+    const reAudit = runDeterministicAuditWithCoverage(scan.snapshot, {
+      projectRootDir,
+      store,
+      policy: effectivePolicy,
+      extraTrustedProfiles: userProfiles,
+      stages: scan.stages,
+      fabProfileId: scan.fabProfileId,
+    });
+    effectiveFindings = reAudit.findings;
+  }
+
+  return buildPowerOnSimulation(scan.snapshot, effectiveFindings, trustedProfiles, effectivePolicy, options);
+}
+
 function computeDatasheetCoverage(scan: ScanRecord) {
   const projectRootDir = statSync(scan.projectPath).isDirectory()
     ? scan.projectPath
@@ -957,6 +1024,15 @@ const server = createServer(async (req, res) => {
         lcedaBinarySource: lcedaInfo.source,
         builtinChipCount: BUILTIN_DATASHEET_PROFILES.length,
         userChipCount: listUserDatasheetEntries().length,
+        mcpToolCount: MCP_TOOL_DEFINITIONS.length,
+        mcpConfig: {
+          mcpServers: {
+            ohmwatch: {
+              command: 'node',
+              args: [join(REPO_ROOT, 'src', 'index.ts'), 'mcp'],
+            },
+          },
+        },
       });
     }
 
@@ -1544,82 +1620,12 @@ const server = createServer(async (req, res) => {
       if (!designator && !net) {
         throw new HttpInputError(400, '请提供需要定位的器件位号（designator）或网络名（net）。');
       }
-      const targetNorm = body.projectPath?.trim() ? toPosixPath(resolve(body.projectPath.trim())).toLowerCase() : '';
-      let sessions: Awaited<ReturnType<typeof listSessions>> = [];
-      try {
-        sessions = await listSessions(true);
-      } catch {
-        return sendJson(res, 200, { located: false, reason: 'lceda_unavailable' });
-      }
-      const matched = sessions.find((s) => {
-        if (!s.path || !targetNorm) return false;
-        const sNorm = toPosixPath(resolve(s.path)).toLowerCase();
-        return sNorm === targetNorm || sNorm.startsWith(targetNorm + '/') || targetNorm.startsWith(sNorm + '/');
+      const result = await locateComponentInLceda({
+        projectPath: body.projectPath,
+        designator,
+        net,
       });
-      if (!matched) {
-        return sendJson(res, 200, { located: false, reason: 'no_matching_session' });
-      }
-      if (designator) {
-        const script = `
-          const targetDes = ${JSON.stringify(designator)};
-          let boards = [];
-          for (let attempt = 0; attempt < 15; attempt++) {
-            boards = (await eda.dmt_Board.getAllBoardsInfo().catch(() => [])) || [];
-            if (boards.length > 0) break;
-            await new Promise((r) => setTimeout(r, 350));
-          }
-          const pages = [];
-          for (const b of boards) {
-            if (!b?.schematic?.uuid) continue;
-            const info = await eda.dmt_Schematic.getSchematicInfo(b.schematic.uuid).catch(() => null);
-            for (const pg of info?.page || []) {
-              if (pg?.uuid && !pages.some((p) => p.uuid === pg.uuid)) pages.push(pg);
-            }
-          }
-          const locateOnActivePage = async (pageName, tabId) => {
-            const comps = (await eda.sch_PrimitiveComponent.getAll().catch(() => [])) || [];
-            const hit = comps.find((c) => String(c.getState_Designator?.() || '').trim() === targetDes);
-            if (!hit) return null;
-            const pid = hit.getState_PrimitiveId?.();
-            if (!pid) return null;
-            try { eda.sch_SelectControl.clearSelected(); } catch {}
-            const selected = await eda.sch_SelectControl.doSelectPrimitives([pid]).catch(() => false);
-            if (selected && tabId) {
-              await eda.dmt_EditorControl.zoomToSelectedPrimitives(tabId).catch(() => false);
-            }
-            return { located: Boolean(selected), level: 'component', designator: targetDes, pageName };
-          };
-          if (pages.length > 0) {
-            for (const pg of pages) {
-              const tabId = await eda.dmt_EditorControl.openDocument(pg.uuid).catch(() => null);
-              if (tabId && eda.dmt_EditorControl.waitForDocumentReady) {
-                await eda.dmt_EditorControl.waitForDocumentReady(tabId).catch(() => false);
-              }
-              const res = await locateOnActivePage(pg.name || pg.uuid, tabId);
-              if (res) return res;
-            }
-          } else {
-            const res = await locateOnActivePage('active', undefined);
-            if (res) return res;
-          }
-          return { located: false, reason: 'component_not_found' };
-        `;
-        try {
-          const result = await invokeCode<{ located: boolean; level?: string; designator?: string; pageName?: string; reason?: string }>(
-            matched.sessionId,
-            script,
-            20_000,
-          );
-          return sendJson(res, 200, { ...result, sessionId: matched.sessionId });
-        } catch (err) {
-          return sendJson(res, 200, {
-            located: false,
-            reason: 'invoke_error',
-            message: err instanceof Error ? err.message : String(err),
-          });
-        }
-      }
-      return sendJson(res, 200, { located: false, reason: 'net_copy_only' });
+      return sendJson(res, 200, result);
     }
 
     if (req.method === 'POST' && url.pathname === '/api/scan') {
@@ -1805,6 +1811,7 @@ const server = createServer(async (req, res) => {
           );
 
           latestPoliciesByProject.set(projectCacheKey, activePolicy);
+          const powerOnModel = computePowerOnForScan(scan, activePolicy);
           return {
             scan,
             images,
@@ -1812,6 +1819,7 @@ const server = createServer(async (req, res) => {
             boardProfile,
             appliedPolicySource,
             activePolicy,
+            powerOnModel,
             reusedSnapshot: canReuseSnapshot,
             standaloneGerber,
           };
@@ -1833,6 +1841,38 @@ const server = createServer(async (req, res) => {
       } finally {
         req.off('close', onClientClose);
       }
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/power-on/simulate') {
+      const body = await readJsonBody<{
+        projectPath?: string;
+        ambientTempC?: number;
+        loadScale?: number;
+        railVoltageOverrides?: Record<string, number>;
+        forceVbusSupply?: boolean;
+        componentPowerOverridesW?: Record<string, { powerW: number; rThetaJaCPerW?: number }>;
+      }>(req);
+      const scanKey = body.projectPath?.trim() ? getProjectCacheKey(body.projectPath) : '';
+      const scan = scanKey ? latestScansByProject.get(scanKey) : undefined;
+      if (!scan) {
+        return sendJson(res, 404, { error: '请先执行扫描后再运行虚拟上电仿真。' });
+      }
+      const policy = latestPoliciesByProject.get(scanKey);
+      const simOptions: PowerOnSimOptions = {
+        ambientTempC: typeof body.ambientTempC === 'number' && Number.isFinite(body.ambientTempC) ? body.ambientTempC : 25,
+        loadScale: typeof body.loadScale === 'number' && Number.isFinite(body.loadScale) ? body.loadScale : 1,
+        forceVbusSupply: Boolean(body.forceVbusSupply),
+        railVoltageOverrides:
+          body.railVoltageOverrides && typeof body.railVoltageOverrides === 'object'
+            ? body.railVoltageOverrides
+            : {},
+        componentPowerOverridesW:
+          body.componentPowerOverridesW && typeof body.componentPowerOverridesW === 'object'
+            ? body.componentPowerOverridesW
+            : {},
+      };
+      const powerOnModel = computePowerOnForScan(scan, policy, simOptions);
+      return sendJson(res, 200, { powerOnModel });
     }
 
     if (req.method === 'POST' && url.pathname === '/api/report') {
