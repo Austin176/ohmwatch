@@ -19,6 +19,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { apiUrl } from '../../lib/api.ts';
+import { openExternalUrl } from '../../lib/desktopActions.ts';
 import type { UiLocale } from '../../lib/i18n.tsx';
 import type {
   Finding,
@@ -894,6 +895,10 @@ export function PowerOnLabView({
                       href={selectedEntity.data.datasheetUrl}
                       target="_blank"
                       rel="noreferrer"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        void openExternalUrl(selectedEntity.data!.datasheetUrl!);
+                      }}
                       className="inline-flex items-center justify-center gap-1 text-[10.5px] text-[var(--accent)] hover:underline"
                     >
                       <ExternalLink className="h-3 w-3" />

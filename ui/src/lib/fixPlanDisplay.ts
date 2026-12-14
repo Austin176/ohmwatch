@@ -127,21 +127,32 @@ export function describeFixOperation(op: FixPlanOperation): DescribedFixOperatio
 
 export function summarizeVerifyResult(vr: FixPlanVerifyResult | undefined | null): {
   passed: boolean;
+  status?: 'PASS' | 'FAIL' | 'INCOMPLETE';
   resolvedCount?: number;
   newCount?: number;
   regressionCount?: number;
   beforeCount?: number;
   afterCount?: number;
   pcbSyncNote?: string;
+  regressions: string[];
+  newFindings: string[];
+  limitations: string[];
 } {
   const passed = vr?.status === 'PASS' || vr?.passed === true;
+  const regressions = Array.isArray(vr?.regressions) ? vr.regressions : [];
+  const newFindings = Array.isArray(vr?.newFindings) ? vr.newFindings : [];
+  const limitations = Array.isArray(vr?.limitations) ? vr.limitations : [];
   return {
     passed,
+    status: vr?.status,
     resolvedCount: Array.isArray(vr?.resolved) ? vr.resolved.length : undefined,
     newCount: Array.isArray(vr?.newFindings) ? vr.newFindings.length : undefined,
     regressionCount: Array.isArray(vr?.regressions) ? vr.regressions.length : undefined,
     beforeCount: typeof vr?.beforeFindingCount === 'number' ? vr.beforeFindingCount : undefined,
     afterCount: typeof vr?.afterFindingCount === 'number' ? vr.afterFindingCount : undefined,
     pcbSyncNote: typeof vr?.pcbSyncNote === 'string' && vr.pcbSyncNote.trim() ? vr.pcbSyncNote.trim() : undefined,
+    regressions,
+    newFindings,
+    limitations,
   };
 }

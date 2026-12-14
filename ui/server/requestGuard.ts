@@ -2,7 +2,8 @@
 import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
 import { lstatSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { isSameOrInside, sameCanonicalPath } from '../../src/security/pathGuard.ts';
+import { isSameOrInside, isUncPath, sameCanonicalPath, stripWinLocalVerbatimPrefix } from '../../src/security/pathGuard.ts';
+import { dirname, extname, isAbsolute } from 'node:path';
 
 export class HttpInputError extends Error {
   readonly status: number;
@@ -66,4 +67,151 @@ export function githubOpenCommand(raw: string, platform = process.platform): { e
     if (platform === 'win32') return { executable: 'explorer.exe', args: [url.href] };
     return { executable: platform === 'darwin' ? 'open' : 'xdg-open', args: [url.href] };
   } catch { return null; }
+}
+
+function isPrivateOrLocalHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local')) return true;
+  if (h === '::1' || h === '::' || h.startsWith('fe80:') || h.startsWith('fc') || h.startsWith('fd') || h.startsWith('::ffff:')) {
+    return true;
+  }
+  const m = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (m) {
+    const a = Number(m[1]), b = Number(m[2]);
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+  }
+  return false;
+}
+
+/** Open a public HTTPS link (GitHub, official datasheets) via a structured OS opener, never a shell. */
+export function safePublicHttpsOpenCommand(
+  raw: string,
+  platform = process.platform,
+): { executable: string; args: string[] } | null {
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'https:' || url.username || url.password || url.port) return null;
+    if (isPrivateOrLocalHost(url.hostname)) return null;
+    if (platform === 'win32') return { executable: 'explorer.exe', args: [url.href] };
+    return { executable: platform === 'darwin' ? 'open' : 'xdg-open', args: [url.href] };
+  } catch {
+    return null;
+  }
+}
+
+function cleanLocalTargetPath(targetPath: string): string | null {
+  if (typeof targetPath !== 'string') return null;
+  const trimmed = targetPath.trim();
+  if (!trimmed || /[\0\r\n"]/.test(trimmed)) return null;
+  if (isUncPath(trimmed)) return null;
+  const stripped = stripWinLocalVerbatimPrefix(trimmed);
+  if (!stripped || /[\0\r\n"]/.test(stripped) || isUncPath(stripped)) return null;
+  return resolve(stripped);
+}
+
+/** Structured OS command to reveal a file or open a directory in the native file manager. */
+export function buildFileManagerOpenCommand(
+  targetPath: string,
+  isFile: boolean,
+  platform = process.platform,
+): { executable: string; args: string[]; windowsVerbatimArguments?: boolean } | null {
+  const resolved = cleanLocalTargetPath(targetPath);
+  if (!resolved) return null;
+  if (platform === 'win32') {
+    return {
+      executable: 'explorer.exe',
+      args: [isFile ? `/select,"${resolved}"` : `"${resolved}"`],
+      windowsVerbatimArguments: true,
+    };
+  }
+  if (platform === 'darwin') {
+    return { executable: 'open', args: isFile ? ['-R', resolved] : [resolved] };
+  }
+  return { executable: 'xdg-open', args: [isFile ? dirname(resolved) : resolved] };
+}
+
+/** Structured OS command to open a local file (e.g. PDF or MSI installer) in its default system app. */
+export function buildDefaultAppOpenCommand(
+  targetPath: string,
+  platform = process.platform,
+): { executable: string; args: string[]; windowsVerbatimArguments?: boolean } | null {
+  const resolved = cleanLocalTargetPath(targetPath);
+  if (!resolved) return null;
+  if (platform === 'win32') {
+    return {
+      executable: 'explorer.exe',
+      args: [`"${resolved}"`],
+      windowsVerbatimArguments: true,
+    };
+  }
+  if (platform === 'darwin') return { executable: 'open', args: [resolved] };
+  return { executable: 'xdg-open', args: [resolved] };
+}
+
+/** Validate a user-chosen local "Save As" destination path before writing. */
+export function isSafeLocalWritePath(
+  rawPath: string,
+  allowedExts: readonly string[],
+): { ok: true; resolved: string } | { ok: false; error: string } {
+  const cleaned = cleanLocalTargetPath(rawPath);
+  if (!cleaned) return { ok: false, error: '目标保存路径无效或包含非法字符' };
+  if (!isAbsolute(rawPath.trim())) return { ok: false, error: '保存路径必须为绝对路径' };
+  const ext = extname(cleaned).toLowerCase();
+  const normalizedAllowed = new Set(allowedExts.map((e) => e.toLowerCase()));
+  if (!normalizedAllowed.has(ext)) {
+    return { ok: false, error: `不支持的保存文件扩展名：${ext || '(无)'}` };
+  }
+  const parent = dirname(cleaned);
+  try {
+    const pst = lstatSync(parent);
+    if (pst.isSymbolicLink() || !pst.isDirectory()) {
+      return { ok: false, error: '目标保存目录无效或为符号链接' };
+    }
+  } catch {
+    return { ok: false, error: '目标保存目录不存在' };
+  }
+  try {
+    const tst = lstatSync(cleaned);
+    if (tst.isSymbolicLink() || !tst.isFile()) {
+      return { ok: false, error: '目标位置不是可覆盖的普通文件' };
+    }
+  } catch {
+    // Target does not exist yet — safe to create.
+  }
+  return { ok: true, resolved: cleaned };
+}
+
+/** Compare two semantic versions like "v1.0.1" and "1.0.0". Returns >0 if a > b, <0 if a < b, 0 if equal. */
+export function compareSemver(a: string, b: string): number {
+  const parse = (raw: string): [number, number, number] => {
+    const clean = raw.trim().replace(/^v/i, '').split('-')[0] ?? '0.0.0';
+    const parts = clean.split('.').map((p) => {
+      const n = Number.parseInt(p, 10);
+      return Number.isFinite(n) && n >= 0 ? n : 0;
+    });
+    return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0];
+  };
+  const [a0, a1, a2] = parse(a);
+  const [b0, b1, b2] = parse(b);
+  if (a0 !== b0) return a0 - b0;
+  if (a1 !== b1) return a1 - b1;
+  return a2 - b2;
+}
+
+/** Parse a SHA256SUMS.txt payload into a lowercase filename -> lowercase sha256 map. */
+export function parseSha256Sums(text: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const m = line.match(/^([a-fA-F0-9]{64})\s+\*?(.+)$/);
+    if (!m) continue;
+    const hash = m[1]!.toLowerCase();
+    const file = m[2]!.trim().replace(/^.*[\\/]/, '').toLowerCase();
+    if (file) out.set(file, hash);
+  }
+  return out;
 }

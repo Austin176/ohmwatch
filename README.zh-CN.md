@@ -262,12 +262,12 @@ node src/index.ts datasheet gaps --project ./my_board.epro2
 
 | 安装包类型 | 格式 | 大小 | 直链下载（`releases` 分支） |
 |---|---|---:|---|
-| **Windows MSI 安装包（推荐）** | `.msi` | 42.63 MiB | [下载 `OhmWatch_1.0.0_x64_en-US.msi`](https://github.com/Austin176/ohmwatch/raw/releases/v1.0.0/windows-x64/OhmWatch_1.0.0_x64_en-US.msi) |
-| **绿色免安装便携版** | `.zip` | 42.52 MiB | [下载 `OhmWatch-Portable.zip`](https://github.com/Austin176/ohmwatch/raw/releases/v1.0.0/windows-x64/OhmWatch-Portable.zip) |
+| **Windows MSI 安装包（推荐）** | `.msi` | 42.65 MiB | [下载 `OhmWatch_1.0.0_x64_en-US.msi`](https://github.com/Austin176/ohmwatch/raw/releases/v1.0.0/windows-x64/OhmWatch_1.0.0_x64_en-US.msi) |
+| **绿色免安装便携版** | `.zip` | 42.55 MiB | [下载 `OhmWatch-Portable.zip`](https://github.com/Austin176/ohmwatch/raw/releases/v1.0.0/windows-x64/OhmWatch-Portable.zip) |
 | **旧版 NSIS 安装程序** | NSIS `.exe` | 28.68 MiB | [下载 `OhmWatch-Setup.exe`](https://github.com/Austin176/ohmwatch/raw/releases/v1.0.0/windows-x64/OhmWatch-Setup.exe) |
 
 - 校验和与发布说明：[`SHA256SUMS.txt`](https://github.com/Austin176/ohmwatch/blob/releases/v1.0.0/windows-x64/SHA256SUMS.txt) · [`RELEASE_NOTES.md`](https://github.com/Austin176/ohmwatch/blob/releases/v1.0.0/RELEASE_NOTES.md) · [浏览 `releases/v1.0.0`](https://github.com/Austin176/ohmwatch/tree/releases/v1.0.0)
-- **说明**：推荐优先下载 **MSI 安装包**或绿色便携版（默认构建已移除易误报的未签名 NSIS 引导器，并接入 SignPath / Azure / PFX 自动签名流程，详见 [Windows 代码签名与杀毒误报治理指南](docs/WINDOWS_CODE_SIGNING_AND_AV.md) 与 [代码签名策略](CODE_SIGNING_POLICY.md)）。实时采集 `.eprj3`/`.epro2` 工程需本机安装嘉立创 EDA 专业版（`lceda-pro` V4.1.70+）；纯 Gerber ZIP 审查无需安装 EDA。
+- **说明**：当前社区版本暂未购置商业代码签名（`signed=false`），Windows 首次运行若弹出 SmartScreen「Windows 已保护你的电脑」，点击 **「更多信息」→「仍要运行」** 即可（也可先核对 `SHA256SUMS.txt`）；开发者亦可直接源码执行 `npm ci && npm run ui` 零拦截启动（详见 [Windows 代码签名与杀毒误报治理指南](docs/WINDOWS_CODE_SIGNING_AND_AV.md)）。`.epro` / `.epro2` / `.eprj3` / Gerber 均支持离线直扫，本机装有嘉立创 EDA 专业版（`lceda-pro` V4.1.70+）时支持官方实时网表与 DRC 增强。
 
 ---
 
@@ -298,7 +298,7 @@ node src/index.ts datasheet gaps --project ./my_board.epro2
 
 | 验证维度 | 范围与实测结果 | 详细证据 |
 |---|---|---|
-| **离线自动化回归（当前工作树）** | **`660 / 660` 单元与回归测试全通过**（`0` 失败），核心与 UI `typecheck`、Vite 与桌面服务端打包、版本元数据校验全部通过 | `npm test` / `npm run release:check` |
+| **离线自动化回归（当前工作树）** | **`669 / 669` 单元与回归测试全通过**（`0` 失败），核心与 UI `typecheck`、Vite 与桌面服务端打包、版本元数据校验全部通过 | `npm test` / `npm run release:check` |
 | **真机无头 EDA 集成** | `npm run test:integration` 通过（`case1`/`case2`/`case3` 扫描 + `case2` 受控修复幂等闭环，源工程 SHA-256 零改动） | [`evidence/stage-f/manifest.json`](evidence/stage-f/manifest.json) |
 | **独立真实开源工程评测** | **18 块独立开源工程**（6 块 `dev_validation` + 12 块未见 `blind_test`，含 4 套真实 Gerber ZIP）+ **5 组完整（+1 组部分）公开 issue/errata 修复前后对照**；**32 条独立确认真实缺陷**（已核验子集 `29 TP / 3 FN / 0 FP`，召回率 90.6%；未逐条核验告警严格归为 `unconfirmed alerts`，绝不计入 TP/FP） | [`docs/BENCHMARK.md`](docs/BENCHMARK.md) · [`docs/BLIND_BENCHMARK_PROTOCOL.md`](docs/BLIND_BENCHMARK_PROTOCOL.md) |
 | **受控双引擎 AI 压测** | `ext-02-usbhub`（干净基线：4 条 AI 假设被确定性核验器 100% 拦截，`0` 误报泄漏）、`ext-01-mppt-charger`（独立发现 `U6 ILIM OPEN` 升为 `SUPPORTED_RISK`）、`esp32-h2-zigbee.epro2`（61 器件，`18,669` tokens，`$0.011418`，`35.0s`） | [`docs/RELEASE_ACCEPTANCE.md`](docs/RELEASE_ACCEPTANCE.md) |

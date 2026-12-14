@@ -408,4 +408,41 @@ describe('Stage 06: Cross-Stage Consistency & Provenance', () => {
     assert.equal(invFab.isAnyStale, true);
     assert.ok(invFab.reasons.GBR.includes('PROCESS_SPEC_CHANGED'));
   });
+
+  it('tolerates compatible footprint aliases (UUID, metric/imperial, SOT-25/TSOT-23-5) and non-polarized 2-pin pad swaps', () => {
+    const snap = makeBaseConsistentSnapshot();
+    snap.components.push(
+      {
+        uniqueId: 'c1',
+        designator: 'C1',
+        partNumber: '100nF',
+        displayName: '100nF',
+        footprint: '0603',
+        pins: [
+          { number: '1', name: '1', net: 'SIG_A' },
+          { number: '2', name: '2', net: 'GND' },
+        ],
+      },
+      {
+        uniqueId: 'u2',
+        designator: 'U2',
+        partNumber: 'TEST_REG',
+        displayName: 'TEST_REG',
+        footprint: 'SOT-25',
+        pins: [{ number: '1', name: 'GND', net: 'GND' }],
+      },
+    );
+    snap.pcbComponents!.push(
+      { designator: 'C1', footprint: 'CAP-SMD_L1.6-W0.8', layer: 1, xMil: 220, yMil: 220 },
+      { designator: 'U2', footprint: 'TSOT-23-5_L2.9-W1.6-P0.95', layer: 1, xMil: 260, yMil: 260 },
+    );
+    // Swap C1 pins 1 <-> 2 on PCB (electrically identical for MLCC)
+    snap.pcbPads!.push(
+      { designator: 'C1', pinNumber: '1', net: 'GND', layer: 1, xMil: 215, yMil: 220 },
+      { designator: 'C1', pinNumber: '2', net: 'SIG_A', layer: 1, xMil: 225, yMil: 220 },
+      { designator: 'U2', pinNumber: '1', net: 'GND', layer: 1, xMil: 260, yMil: 260 },
+    );
+    const res = runDeterministicAuditWithCoverage(snap, { stages: ['SYNC'] });
+    assert.equal(res.findings.length, 0, `Unexpected SYNC false positives: ${JSON.stringify(res.findings)}`);
+  });
 });

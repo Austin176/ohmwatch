@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiUrl } from '../lib/api.ts';
+import { fetchPdfBlobUrl, openDatasheetPdfExternal } from '../lib/desktopActions.ts';
 import type { ModelConfig } from './ModelSettingsModal.tsx';
 
 export interface CompilerTarget {
@@ -119,8 +120,37 @@ export function DatasheetCompilerModal({
 
   const [previewingPdf, setPreviewingPdf] = useState(false);
   const [previewSha256, setPreviewSha256] = useState('');
+  const [previewBlobUrl, setPreviewBlobUrl] = useState('');
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewError, setPreviewError] = useState('');
+
+  useEffect(() => {
+    if (!previewOpen || !previewSha256) {
+      setPreviewBlobUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return '';
+      });
+      return;
+    }
+    let active = true;
+    void fetchPdfBlobUrl(previewSha256)
+      .then((blobUrl) => {
+        if (!active) {
+          URL.revokeObjectURL(blobUrl);
+          return;
+        }
+        setPreviewBlobUrl((prev) => {
+          if (prev) URL.revokeObjectURL(prev);
+          return blobUrl;
+        });
+      })
+      .catch((err) => {
+        if (active) setPreviewError(err instanceof Error ? err.message : 'PDF 加载失败');
+      });
+    return () => {
+      active = false;
+    };
+  }, [previewOpen, previewSha256]);
 
   const runLookup = async (pn: string, lcsc: string, existing?: string) => {
     if (!pn.trim() && !lcsc.trim() && !existing?.trim()) return;
@@ -646,15 +676,18 @@ export function DatasheetCompilerModal({
                   <span>原厂 PDF 预览 · {localPdfName || partNumber || 'Datasheet'}</span>
                 </div>
                 <div className="flex items-center gap-2">
-                  <a
-                    href={apiUrl(`/api/datasheet/pdf/${previewSha256}`)}
-                    target="_blank"
-                    rel="noreferrer"
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void openDatasheetPdfExternal(previewSha256).then((res) => {
+                        if (!res.ok && res.error) setPreviewError(res.error);
+                      });
+                    }}
                     className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--accent)]"
                   >
                     <ExternalLink className="h-3 w-3" />
-                    新窗口打开
-                  </a>
+                    在系统 PDF 应用打开
+                  </button>
                   <button
                     type="button"
                     onClick={() => setPreviewOpen(false)}
@@ -664,11 +697,17 @@ export function DatasheetCompilerModal({
                   </button>
                 </div>
               </div>
-              <iframe
-                src={apiUrl(`/api/datasheet/pdf/${previewSha256}`)}
-                className="h-[420px] w-full rounded-xl border border-[var(--border-subtle)] bg-white"
-                title="Datasheet PDF Preview"
-              />
+              {previewBlobUrl ? (
+                <iframe
+                  src={previewBlobUrl}
+                  className="h-[420px] w-full rounded-xl border border-[var(--border-subtle)] bg-white"
+                  title="Datasheet PDF Preview"
+                />
+              ) : (
+                <div className="flex h-[200px] items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] text-xs text-[var(--text-tertiary)]">
+                  正在加载 PDF 预览...
+                </div>
+              )}
             </div>
           )}
 

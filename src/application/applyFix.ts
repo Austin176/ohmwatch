@@ -33,7 +33,7 @@ export const defaultLcedaDesignatorExecutor: DesignatorExecutor = async (params)
 
 export interface ExecuteApplyFixOptions {
   planId: string; store?: WorkflowStore; allowedRoots?: string[]; workspaceRootDir?: string; now?: Date;
-  exportEpro2?: boolean; exportPng?: boolean; executor?: DesignatorExecutor;
+  exportEpro2?: boolean; exportPng?: boolean; gerberPath?: string; executor?: DesignatorExecutor;
   snapshotProvider?: (rootDir: string) => Promise<ProjectSnapshot>;
 }
 
@@ -87,7 +87,8 @@ export async function executeApplyFix(options: ExecuteApplyFixOptions): Promise<
     try {
       verifyResult = await executeVerify({
         plan, beforeScan, repairedProjectDir: isolated.rootDir, store,
-        allowedRoots: options.allowedRoots, stagingBaseDir: verifyStageRoot, snapshotProvider: options.snapshotProvider,
+        allowedRoots: options.allowedRoots, stagingBaseDir: verifyStageRoot, gerberPath: options.gerberPath,
+        snapshotProvider: options.snapshotProvider,
       });
     } finally { rmSync(verifyStageRoot, { recursive: true, force: true }); }
     run.verifyResult = verifyResult;

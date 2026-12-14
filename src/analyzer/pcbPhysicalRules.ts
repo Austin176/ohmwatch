@@ -129,8 +129,10 @@ export function runPcbPhysicalRules(
   for (const p of pads) if (p.designator) groupInto(padsByDes, p.designator, p);
 
   // 1. PCB-FOOTPRINT-PIN-MISMATCH
+  const uncertainDesSet = new Set((snapshot.uncertainDesignators ?? []).map((d) => d.trim().toUpperCase()));
   if (pads.length > 0 && snapshot.netlistSource !== 'canvas_fallback') {
     for (const comp of snapshot.components) {
+      if (snapshot.netlistSource !== 'jlceda_netlist_v2' && uncertainDesSet.has(comp.designator.trim().toUpperCase())) continue;
       const compPads = padsByDes.get(comp.designator);
       if (!compPads?.length) continue;
       const padPinNums = new Set(compPads.map((p) => (p.pinNumber ?? '').trim().toUpperCase()));

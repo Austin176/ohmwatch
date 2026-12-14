@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { openExternalUrl } from '../lib/desktopActions.ts';
 import { safeExternalLink } from '../lib/workbenchStorage.ts';
 
 function renderInline(text: string): ReactNode[] {
@@ -38,6 +39,10 @@ function renderInline(text: string): ReactNode[] {
             href={href}
             target="_blank"
             rel="noopener noreferrer"
+            onClick={(e) => {
+              e.preventDefault();
+              void openExternalUrl(href);
+            }}
             className="text-[var(--accent)] underline decoration-[var(--accent)]/40 underline-offset-2 hover:decoration-[var(--accent)]"
           >
             {m[1]}

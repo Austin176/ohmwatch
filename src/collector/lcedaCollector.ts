@@ -95,6 +95,8 @@ export interface ProjectSnapshot {
   pcbComponents?: PcbComponentPlacement[]; pcbBoardOutlineMil?: { minX: number; minY: number; maxX: number; maxY: number };
   pcbOutlinePaths?: PcbVectorPath[]; pcbSilkscreenPaths?: PcbSilkscreenPath[];
   offlineCoverageWarnings?: string[];
+  uncertainDesignators?: string[];
+  uncertainPinKeys?: string[];
   schRouting?: SchRoutingSummary; gerberData?: GerberDataSummary; sourceProvenance?: SnapshotSourceProvenance;
   coverage?: { boardsTotal: number; boardsScanned: number; pagesTotal: number; pagesScanned: number };
   unannotatedFromSource?: string[];

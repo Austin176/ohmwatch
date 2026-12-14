@@ -2,6 +2,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, extname, join, resolve } from 'node:path';
 import { parseEpro2SchematicRecordStream, readZipEntry, zipEntries, type Epro2SchematicParseResult } from './epro2Schema.ts';
+import { parseEpro1Archive } from './epro1Parser.ts';
 import { scanUnannotatedComponentsFromEsch2, type UnannotatedSourceComponent } from './eprj3Loader.ts';
 import type {
   PcbComponentPlacement, PcbCopperAreaSummary, PcbNetTraceSummary, PcbPadSummary,
@@ -289,7 +290,7 @@ export function parsePcbRecordStream(text: string): ParsedPcbData {
     }
 
     if (curDocType === 'FOOTPRINT' && curFp) {
-      if (type === 'ATTR' && str(body.key) === 'Name' && !curFp.name) {
+      if (type === 'ATTR' && (str(body.key) === 'Name' || str(body.key) === 'Footprint') && !curFp.name) {
         const val = str(body.value);
         if (val) curFp.name = val;
       } else if (type === 'PAD') {
@@ -508,16 +509,21 @@ function buildPcbRoutingSummary(pcb: ParsedPcbData): ProjectSnapshot['pcbRouting
 
 function mergeSchematicResults(results: Epro2SchematicParseResult[]): Epro2SchematicParseResult {
   const components: ProjectComponent[] = [], netMap = new Map<string, ProjectNet['pins']>(), warnings: string[] = [];
+  const uncertainDes = new Set<string>(), uncertainPins = new Set<string>();
   let pageCount = 0, totalWireSegments = 0, malformedRecordCount = 0;
   for (const r of results) {
     pageCount += r.pageCount; totalWireSegments += r.totalWireSegments; malformedRecordCount += r.malformedRecordCount;
     warnings.push(...r.warnings); components.push(...r.components);
+    for (const d of r.uncertainDesignators ?? []) uncertainDes.add(d);
+    for (const k of r.uncertainPinKeys ?? []) uncertainPins.add(k);
     for (const n of r.nets) { const cur = netMap.get(n.name) ?? []; cur.push(...n.pins); netMap.set(n.name, cur); }
   }
   return {
     archiveRecognized: results.some((r) => r.archiveRecognized), schematicAvailable: pageCount > 0, pageCount, components,
     nets: [...netMap.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([name, pins]) => ({ name, pins })),
     totalWireSegments, malformedRecordCount, warnings,
+    ...(uncertainDes.size ? { uncertainDesignators: [...uncertainDes] } : {}),
+    ...(uncertainPins.size ? { uncertainPinKeys: [...uncertainPins] } : {}),
   };
 }
 
@@ -569,6 +575,7 @@ export function collectOfflineSnapshotFromProject(inputPath: string): ProjectSna
     else if (ext === '.epro2' || ext === '.epro' || ext === '.zip') {
       sourceFormat = 'epro2';
       const buf = readFileSync(abs);
+      const v1Entries: Array<{ name: string; text: string }> = [];
       for (const ent of zipEntries(buf)) {
         const lower = ent.name.toLowerCase();
         if (lower.endsWith('.eprj3') || lower.endsWith('project2.json')) {
@@ -578,7 +585,9 @@ export function collectOfflineSnapshotFromProject(inputPath: string): ProjectSna
           schResults.push(parseEpro2SchematicRecordStream(text)); pcbResults.push(parsePcbRecordStream(text));
         } else if (lower.endsWith('.esch2')) schResults.push(parseEpro2SchematicRecordStream(readZipEntry(buf, ent).toString('utf8')));
         else if (lower.endsWith('.epcb2')) pcbResults.push(parsePcbRecordStream(readZipEntry(buf, ent).toString('utf8')));
-        else if (lower.endsWith('.epro2') || lower.endsWith('.epro')) {
+        else if (lower === 'project.json' || lower.endsWith('/project.json') || lower.endsWith('.esym') || lower.endsWith('.efoo') || lower.endsWith('.esch') || lower.endsWith('.epcb')) {
+          v1Entries.push({ name: ent.name, text: readZipEntry(buf, ent).toString('utf8') });
+        } else if (lower.endsWith('.epro2') || lower.endsWith('.epro')) {
           const innerBuf = readZipEntry(buf, ent);
           for (const ie of zipEntries(innerBuf)) {
             if (ie.name.toLowerCase().endsWith('.epru')) {
@@ -586,6 +595,37 @@ export function collectOfflineSnapshotFromProject(inputPath: string): ProjectSna
               schResults.push(parseEpro2SchematicRecordStream(text)); pcbResults.push(parsePcbRecordStream(text));
             }
           }
+        }
+      }
+      if (schResults.length === 0 && pcbResults.length === 0 && v1Entries.length > 0) {
+        const v1 = parseEpro1Archive(v1Entries, tessellateEasyEdaPath);
+        if (v1.projectName) projectName = v1.projectName;
+        schResults.push({
+          archiveRecognized: true,
+          schematicAvailable: v1.schematicAvailable,
+          pageCount: v1.pageCount,
+          components: v1.components,
+          nets: v1.nets,
+          totalWireSegments: v1.totalWireSegments,
+          malformedRecordCount: 0,
+          warnings: v1.warnings,
+          uncertainDesignators: v1.uncertainDesignators,
+          uncertainPinKeys: v1.uncertainPinKeys,
+        });
+        if (v1.pcbBoardCount > 0 || v1.pcbComponents.length > 0 || v1.pads.length > 0) {
+          pcbResults.push({
+            boardCount: Math.max(1, v1.pcbBoardCount),
+            traceSegments: v1.traceSegments,
+            vias: v1.vias,
+            pads: v1.pads,
+            copperAreas: v1.copperAreas,
+            components: v1.pcbComponents,
+            copperLayerIds: v1.copperLayerIds,
+            outlinePaths: v1.outlinePaths,
+            silkscreenPaths: v1.silkscreenPaths,
+            boardOutlineMil: computeOutlineBounds(v1.outlinePaths),
+            warnings: [],
+          });
         }
       }
     } else throw new Error(`离线解析暂不支持该文件格式: ${basename(abs)}`);
@@ -613,6 +653,8 @@ export function collectOfflineSnapshotFromProject(inputPath: string): ProjectSna
     ...(pcb.outlinePaths.length ? { pcbOutlinePaths: pcb.outlinePaths } : {}),
     ...(pcb.silkscreenPaths.length ? { pcbSilkscreenPaths: pcb.silkscreenPaths } : {}),
     ...(offlineCoverageWarnings.length ? { offlineCoverageWarnings } : {}),
+    ...(sch.uncertainDesignators?.length ? { uncertainDesignators: sch.uncertainDesignators } : {}),
+    ...(sch.uncertainPinKeys?.length ? { uncertainPinKeys: sch.uncertainPinKeys } : {}),
     schRouting: { totalWireSegments: sch.totalWireSegments, danglingWireEndpoints: [], detachedNetLabels: [] },
     unannotatedFromSource: unannotatedComponents.map((c) => `${c.designator}[${c.partId}]`),
     unannotatedSourceComponents: unannotatedComponents,

@@ -1,6 +1,7 @@
-import { useState } from 'react';
-import { BookOpen, CheckCircle2, Download, ExternalLink, Eye, FileText, Globe, Loader2, PackageCheck, Plus, Search, Sparkles, Trash2, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { BookOpen, CheckCircle2, Download, ExternalLink, Eye, FileText, FolderOpen, Globe, Loader2, PackageCheck, Plus, Search, Sparkles, Trash2, X } from 'lucide-react';
 import { apiUrl } from '../lib/api.ts';
+import { fetchPdfBlobUrl, openDatasheetPdfExternal } from '../lib/desktopActions.ts';
 import type { CompilerTarget } from './DatasheetCompilerModal.tsx';
 import { LiquidGlass } from './LiquidGlass.tsx';
 import { handleSpotlightMove } from './LiquidGlassFilters.tsx';
@@ -34,13 +35,34 @@ export interface DatasheetLibraryViewProps {
   onExportProfileJson: (entry: UserLibraryEntry) => void;
   onDeleteUserChip: (profileId: string) => void;
   onOpenContributionExport?: () => void;
+  onOpenPath?: (path: string) => void;
+  onNotify?: (msg: string, tone?: 'ok' | 'error') => void;
 }
 
 export function DatasheetLibraryView(props: DatasheetLibraryViewProps) {
   const { builtinCount, coverage, gapsSubTab, userLibrary, userLibraryDir } = props;
-  const [pdfPreview, setPdfPreview] = useState<{ title: string; url: string } | null>(null);
+  const [pdfPreview, setPdfPreview] = useState<{ title: string; sha256: string; blobUrl: string } | null>(null);
   const [loadingGapPdf, setLoadingGapPdf] = useState<string | null>(null);
   const [pdfError, setPdfError] = useState('');
+
+  useEffect(() => {
+    return () => {
+      if (pdfPreview?.blobUrl) URL.revokeObjectURL(pdfPreview.blobUrl);
+    };
+  }, [pdfPreview]);
+
+  const showLocalPdfPreview = async (title: string, sha256: string) => {
+    setPdfError('');
+    try {
+      const blobUrl = await fetchPdfBlobUrl(sha256);
+      setPdfPreview((prev) => {
+        if (prev?.blobUrl) URL.revokeObjectURL(prev.blobUrl);
+        return { title, sha256, blobUrl };
+      });
+    } catch (err) {
+      setPdfError(err instanceof Error ? err.message : 'PDF 加载失败');
+    }
+  };
   const [quickQuery, setQuickQuery] = useState('');
   const [quickSearching, setQuickSearching] = useState(false);
   const [quickHits, setQuickHits] = useState<QuickLookupHit[] | null>(null);
@@ -86,7 +108,7 @@ export function DatasheetLibraryView(props: DatasheetLibraryViewProps) {
         setPdfError(data.error || 'PDF 加载失败');
         return;
       }
-      setPdfPreview({ title, url: apiUrl(`/api/datasheet/pdf/${data.sha256}`) });
+      await showLocalPdfPreview(title, data.sha256);
     } catch (err) {
       setPdfError(err instanceof Error ? err.message : 'PDF 加载失败');
     } finally {
@@ -295,9 +317,21 @@ export function DatasheetLibraryView(props: DatasheetLibraryViewProps) {
             </button>
           )}
           {userLibraryDir && (
-            <span className="font-mono text-[10px] text-[var(--text-tertiary)]">
-              全局库：{userLibraryDir}
-            </span>
+            <div className="inline-flex items-center gap-1.5 font-mono text-[10px] text-[var(--text-tertiary)]">
+              <span className="max-w-[260px] truncate" title={userLibraryDir}>
+                全局库：{userLibraryDir}
+              </span>
+              {props.onOpenPath && (
+                <button
+                  type="button"
+                  onClick={() => props.onOpenPath!(userLibraryDir)}
+                  className="fluent-press inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-2 py-0.5 font-sans text-[10px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
+                >
+                  <FolderOpen className="h-3 w-3" />
+                  打开目录
+                </button>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -622,10 +656,10 @@ export function DatasheetLibraryView(props: DatasheetLibraryViewProps) {
                     {entry.documentSha256 && (
                       <button
                         onClick={() =>
-                          setPdfPreview({
-                            title: entry.documentName || entry.profile.profileId,
-                            url: apiUrl(`/api/datasheet/pdf/${entry.documentSha256}`),
-                          })
+                          void showLocalPdfPreview(
+                            entry.documentName || entry.profile.profileId,
+                            entry.documentSha256!,
+                          )
                         }
                         className="fluent-press inline-flex items-center gap-1 rounded-xl border border-[var(--accent-border)] bg-[var(--surface-card-solid)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--accent)] hover:bg-[var(--accent-soft)]"
                       >
@@ -700,16 +734,20 @@ export function DatasheetLibraryView(props: DatasheetLibraryViewProps) {
                 <span className="truncate">{pdfPreview.title}</span>
               </div>
               <div className="flex items-center gap-2">
-                <a
-                  href={pdfPreview.url}
-                  target="_blank"
-                  rel="noreferrer"
+                <button
+                  type="button"
+                  onClick={() => {
+                    void openDatasheetPdfExternal(pdfPreview.sha256).then((res) => {
+                      if (!res.ok && res.error) props.onNotify?.(res.error, 'error');
+                    });
+                  }}
                   className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-1 text-xs text-[var(--text-secondary)] hover:text-[var(--accent)]"
                 >
                   <ExternalLink className="h-3.5 w-3.5" />
-                  新窗口打开
-                </a>
+                  在系统 PDF 应用打开
+                </button>
                 <button
+                  type="button"
                   onClick={() => setPdfPreview(null)}
                   className="fluent-press rounded-lg p-1.5 text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
                 >
@@ -718,7 +756,7 @@ export function DatasheetLibraryView(props: DatasheetLibraryViewProps) {
               </div>
             </div>
             <iframe
-              src={pdfPreview.url}
+              src={pdfPreview.blobUrl}
               className="w-full flex-1 bg-white"
               title={pdfPreview.title}
             />

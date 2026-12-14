@@ -22,6 +22,7 @@ import {
   Settings,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Square,
   Sun,
   Upload,
@@ -68,7 +69,12 @@ const ContributionFeedbackModal = lazy(() =>
     default: m.ContributionFeedbackModal,
   })),
 );
+const UpdateModal = lazy(() =>
+  import('./components/UpdateModal.tsx').then((m) => ({ default: m.UpdateModal })),
+);
+import type { UpdateCheckInfo } from './components/UpdateModal.tsx';
 import { apiUrl, isTauriEnv } from './lib/api.ts';
+import { openPathInFolder, saveExportedEpro2, saveTextDocument } from './lib/desktopActions.ts';
 import { useI18n } from './lib/i18n.tsx';
 import {
   buildInteractiveHtmlReport,
@@ -204,6 +210,27 @@ export function App() {
   const [focusedIndex, setFocusedIndex] = useState<number>(-1);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [toastAction, setToastAction] = useState<{ label: string; onClick: () => void } | null>(null);
+  const [toastTone, setToastTone] = useState<'ok' | 'error'>('ok');
+  const [appVersion, setAppVersion] = useState<string>('1.0.0');
+  const [runtimeMode, setRuntimeMode] = useState<'installed' | 'portable' | 'dev'>('dev');
+  const [autoCheckUpdates, setAutoCheckUpdates] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('ohmwatch_auto_check_updates') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const [dismissedUpdateVer, setDismissedUpdateVer] = useState<string>(() => {
+    try {
+      return localStorage.getItem('ohmwatch_dismissed_update_version') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckInfo | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateStatusMsg, setUpdateStatusMsg] = useState('');
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [lightboxImg, setLightboxImg] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -215,15 +242,20 @@ export function App() {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  const showToast = useCallback((msg: string, action?: { label: string; onClick: () => void }) => {
-    setToastMsg(msg);
-    setToastAction(action ?? null);
-    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => {
-      setToastMsg(null);
-      setToastAction(null);
-    }, action ? 5500 : 2600);
-  }, []);
+  const showToast = useCallback(
+    (msg: string, action?: { label: string; onClick: () => void }, tone: 'ok' | 'error' = 'ok') => {
+      setToastMsg(msg);
+      setToastAction(action ?? null);
+      setToastTone(tone);
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = window.setTimeout(() => {
+        setToastMsg(null);
+        setToastAction(null);
+        setToastTone('ok');
+      }, tone === 'error' ? 5000 : action ? 5500 : 2600);
+    },
+    [],
+  );
 
   const hasApiKey = Boolean(
     modelConfig.apiKey.trim() ||
@@ -294,6 +326,12 @@ export function App() {
       if (!healthResp.ok) return false;
       const healthData = await healthResp.json();
       setEngineStatus('online');
+      if (typeof healthData.version === 'string' && healthData.version.trim()) {
+        setAppVersion(healthData.version.trim());
+      }
+      if (healthData.runtimeMode === 'installed' || healthData.runtimeMode === 'portable' || healthData.runtimeMode === 'dev') {
+        setRuntimeMode(healthData.runtimeMode);
+      }
       setLcedaStatus({
         detected: typeof healthData.lcedaCliDetected === 'boolean' ? healthData.lcedaCliDetected : null,
         binaryPath: healthData.lcedaBinaryPath ?? null,
@@ -510,18 +548,87 @@ export function App() {
     }
   }, [handleSaveLcedaPath]);
 
-  const handleOpenPath = useCallback(async (targetPath: string) => {
-    if (!targetPath) return;
+  const checkForUpdates = useCallback(
+    async (silent = false) => {
+      setCheckingUpdate(true);
+      try {
+        const resp = await fetch(apiUrl('/api/update/check'));
+        const data = (await resp.json()) as UpdateCheckInfo;
+        setUpdateInfo(data);
+        if (!data.ok) {
+          if (!silent) {
+            setUpdateStatusMsg(data.offline ? '当前离线或网络超时，已跳过检查' : data.error || '检查更新失败');
+          }
+          return;
+        }
+        if (data.hasUpdate && data.latestVersion) {
+          setUpdateStatusMsg(`发现新版本 v${data.latestVersion}（当前 v${data.currentVersion}）`);
+          if (!silent) setUpdateModalOpen(true);
+        } else {
+          setUpdateStatusMsg(`当前已是最新版本 v${data.currentVersion}`);
+          if (!silent) showToast(`当前已是最新版本 v${data.currentVersion}`);
+        }
+      } catch {
+        if (!silent) setUpdateStatusMsg('检查更新失败，请检查网络连接');
+      } finally {
+        setCheckingUpdate(false);
+      }
+    },
+    [showToast],
+  );
+
+  useEffect(() => {
+    if (engineStatus !== 'online' || !autoCheckUpdates) return;
+    const timer = window.setTimeout(() => {
+      void checkForUpdates(true);
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [engineStatus, autoCheckUpdates, checkForUpdates]);
+
+  const handleToggleAutoCheckUpdates = useCallback((enabled: boolean) => {
+    setAutoCheckUpdates(enabled);
     try {
-      await fetch(apiUrl('/api/open-path'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: targetPath }),
-      });
+      localStorage.setItem('ohmwatch_auto_check_updates', enabled ? '1' : '0');
     } catch {
       // ignore
     }
   }, []);
+
+  const handleDismissUpdateVersion = useCallback((ver: string) => {
+    setDismissedUpdateVer(ver);
+    try {
+      localStorage.setItem('ohmwatch_dismissed_update_version', ver);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleOpenPath = useCallback(
+    async (targetPath: string) => {
+      const res = await openPathInFolder(targetPath);
+      if (!res.ok) {
+        showToast(res.error || '无法在文件夹中打开该路径', undefined, 'error');
+      }
+    },
+    [showToast],
+  );
+
+  const handleDownloadExport = useCallback(
+    async (sourcePath: string) => {
+      const res = await saveExportedEpro2(sourcePath);
+      if (res.cancelled) return;
+      if (!res.ok) {
+        showToast(res.error || '导出 .epro2 失败', undefined, 'error');
+        return;
+      }
+      const saved = res.savedPath;
+      showToast(
+        saved ? `已保存修好的 .epro2：${saved.split(/[/\\]/).pop()}` : '已开始下载修好的 .epro2',
+        saved ? { label: '在文件夹中查看', onClick: () => void handleOpenPath(saved) } : undefined,
+      );
+    },
+    [handleOpenPath, showToast],
+  );
 
   const handleAutoResolveGapsViaCli = useCallback(async () => {
     if (!projectPath.trim()) return;
@@ -651,28 +758,35 @@ export function App() {
       // Fallback to local report builder if server is unreachable
     }
     if (!md) md = buildMarkdownReport(scan, label);
-    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    a.click();
-    URL.revokeObjectURL(url);
-    showToast(`已导出全流程 Markdown 报告：${a.download}`);
+    const res = await saveTextDocument(md, filename, 'md', 'text/markdown;charset=utf-8');
+    if (res.cancelled) return;
+    if (!res.ok) {
+      showToast(res.error || '导出 Markdown 报告失败', undefined, 'error');
+      return;
+    }
+    const saved = res.savedPath;
+    showToast(
+      `已导出全流程 Markdown 报告：${filename}`,
+      saved ? { label: '在文件夹中查看', onClick: () => void handleOpenPath(saved) } : undefined,
+    );
   };
 
-  const handleExportHtml = () => {
+  const handleExportHtml = async () => {
     if (!scan) return;
     const label = policyMode === 'auto' ? `auto (${boardProfile?.recommendedPreset ?? 'adaptive'})` : 'custom';
     const html = buildInteractiveHtmlReport(scan, label);
-    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${scan.projectId || 'ohmwatch'}-report.html`;
-    a.click();
-    URL.revokeObjectURL(url);
-    showToast(`已导出网页报告：${a.download}`);
+    const filename = `${scan.projectId || 'ohmwatch'}-report.html`;
+    const res = await saveTextDocument(html, filename, 'html', 'text/html;charset=utf-8');
+    if (res.cancelled) return;
+    if (!res.ok) {
+      showToast(res.error || '导出网页报告失败', undefined, 'error');
+      return;
+    }
+    const saved = res.savedPath;
+    showToast(
+      `已导出网页报告：${filename}`,
+      saved ? { label: '在文件夹中查看', onClick: () => void handleOpenPath(saved) } : undefined,
+    );
   };
 
   const handleApplyTemplateToCustom = async (presetId: string) => {
@@ -779,16 +893,24 @@ export function App() {
     }
   };
 
-  const handleExportProfileJson = (entry: UserLibraryEntry) => {
-    const blob = new Blob([JSON.stringify(entry.rawProfile, null, 2)], {
-      type: 'application/json;charset=utf-8',
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = entry.fileName || `${entry.profile.profileId}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+  const handleExportProfileJson = async (entry: UserLibraryEntry) => {
+    const filename = entry.fileName || `${entry.profile.profileId}.json`;
+    const res = await saveTextDocument(
+      JSON.stringify(entry.rawProfile, null, 2),
+      filename,
+      'json',
+      'application/json;charset=utf-8',
+    );
+    if (res.cancelled) return;
+    if (!res.ok) {
+      showToast(res.error || '导出芯片档案 JSON 失败', undefined, 'error');
+      return;
+    }
+    const saved = res.savedPath;
+    showToast(
+      `已导出芯片档案：${filename}`,
+      saved ? { label: '在文件夹中查看', onClick: () => void handleOpenPath(saved) } : undefined,
+    );
   };
 
   useEffect(() => {
@@ -1492,6 +1614,18 @@ export function App() {
           )}
 
           <div className="ml-0.5 flex items-center gap-0.5 border-l border-[var(--border-subtle)] pl-1.5">
+            {updateInfo?.hasUpdate &&
+              updateInfo.latestVersion &&
+              updateInfo.latestVersion !== dismissedUpdateVer && (
+                <button
+                  type="button"
+                  onClick={() => setUpdateModalOpen(true)}
+                  className="mr-1 inline-flex h-7 items-center gap-1 rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 text-[10.5px] font-semibold text-[var(--accent)] hover:brightness-105"
+                >
+                  <Sparkles className="h-3 w-3" />
+                  <span>新版本 v{updateInfo.latestVersion}</span>
+                </button>
+              )}
             <button
               type="button"
               onClick={() => setCommandOpen(true)}
@@ -1968,7 +2102,7 @@ export function App() {
               onNotify={showToast}
               onCreatePlan={() => void handleCreatePlan()}
               onExportMarkdown={() => void handleExportMarkdown()}
-              onExportHtml={handleExportHtml}
+              onExportHtml={() => void handleExportHtml()}
               onNativeBrowse={(dir) => void handleNativeBrowse(dir)}
               onOpenManualPath={() => {
                 setOpenMenu(true);
@@ -2074,8 +2208,10 @@ export function App() {
                   }
                 }}
                 onAskAi={askAi}
-                onExportProfileJson={handleExportProfileJson}
+                onExportProfileJson={(entry) => void handleExportProfileJson(entry)}
                 onDeleteUserChip={(id) => void handleDeleteUserChip(id)}
+                onOpenPath={(p) => void handleOpenPath(p)}
+                onNotify={(msg, tone) => showToast(msg, undefined, tone)}
                 onOpenContributionExport={() => {
                   setFeedbackInitialTab('export');
                   setFeedbackPrefill(null);
@@ -2111,13 +2247,26 @@ export function App() {
                 onBrowseLcedaBinary={() => void handleBrowseLcedaBinary()}
                 onSaveLcedaPath={(p) => void handleSaveLcedaPath(p)}
                 onRefreshLcedaStatus={() => void refreshHealth()}
+                appVersion={appVersion}
+                runtimeMode={runtimeMode}
+                autoCheckUpdates={autoCheckUpdates}
+                checkingUpdate={checkingUpdate}
+                updateInfo={updateInfo}
+                updateStatusMsg={updateStatusMsg}
+                onToggleAutoCheckUpdates={handleToggleAutoCheckUpdates}
+                onCheckForUpdates={() => void checkForUpdates(false)}
+                onOpenUpdateModal={() => setUpdateModalOpen(true)}
               />
             </Suspense>
           )}
 
           {activeTab === 'history' && (
             <Suspense fallback={null}>
-              <RepairHistoryView runs={runs} onOpenPath={(p) => void handleOpenPath(p)} />
+              <RepairHistoryView
+                runs={runs}
+                onOpenPath={(p) => void handleOpenPath(p)}
+                onDownloadExport={(p) => void handleDownloadExport(p)}
+              />
             </Suspense>
           )}
         </section>
@@ -2163,6 +2312,7 @@ export function App() {
           <img
             src={lightboxImg}
             alt="Schematic Zoom"
+            crossOrigin="anonymous"
             onClick={(e) => e.stopPropagation()}
             className="animate-modal-enter max-h-[90vh] max-w-[92vw] rounded-2xl border border-white/20 bg-white object-contain shadow-2xl"
           />
@@ -2176,6 +2326,7 @@ export function App() {
             pairedFixedExample={pairedFixedExample}
             onClose={() => setActivePlan(null)}
             onOpenPath={(p) => void handleOpenPath(p)}
+            onDownloadExport={(p) => void handleDownloadExport(p)}
             onInspectRepairedBoard={handleInspectRepairedBoard}
             onApplied={() => {
               if (activeTab === 'history') {
@@ -2241,6 +2392,20 @@ export function App() {
               }
             }}
             onNotify={showToast}
+            onOpenPath={(p) => void handleOpenPath(p)}
+          />
+        </Suspense>
+      )}
+
+      {updateModalOpen && (
+        <Suspense fallback={null}>
+          <UpdateModal
+            open={updateModalOpen}
+            info={updateInfo}
+            onClose={() => setUpdateModalOpen(false)}
+            onDismissVersion={handleDismissUpdateVersion}
+            onOpenPath={(p) => void handleOpenPath(p)}
+            onNotify={(msg, tone) => showToast(msg, undefined, tone)}
           />
         </Suspense>
       )}
@@ -2277,10 +2442,20 @@ export function App() {
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
-      {/* Global Floating Toast with optional Undo action */}
+      {/* Global Floating Toast with optional Undo / Open Folder action */}
       {toastMsg && (
-        <div className="fixed right-4 bottom-10 z-50 flex items-center gap-2.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-panel)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] shadow-lg">
-          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]" />
+        <div
+          className={`fixed right-4 bottom-10 z-50 flex items-center gap-2.5 rounded-lg border px-3.5 py-2 text-xs font-medium shadow-lg ${
+            toastTone === 'error'
+              ? 'border-[var(--danger-border)] bg-[var(--bg-panel)] text-[var(--danger)]'
+              : 'border-[var(--border-strong)] bg-[var(--bg-panel)] text-[var(--text-primary)]'
+          }`}
+        >
+          {toastTone === 'error' ? (
+            <AlertOctagon className="h-3.5 w-3.5 shrink-0 text-[var(--danger)]" />
+          ) : (
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]" />
+          )}
           <span>{toastMsg}</span>
           {toastAction && (
             <button

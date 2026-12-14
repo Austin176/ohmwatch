@@ -1,0 +1,43 @@
+import type { Finding } from '../types/workbench.ts';
+
+export type FindingDisplayTier = 'hard_fail' | 'ai_inferred' | 'advisory_notice';
+
+export function isAiInferredFinding(f: Finding): boolean {
+  return f.source === 'ai-semantic' || f.ruleId.startsWith('AI-');
+}
+
+export function canonicalFindingConclusion(f: Finding): 'FAIL' | 'RISK' | 'UNKNOWN' | 'PASS' | 'NA' {
+  const c = (f.conclusion ?? (f.severity === 'critical' || f.severity === 'high' ? 'FAIL' : 'RISK')).toUpperCase();
+  if (c === 'NOT_APPLICABLE' || c === 'N/A') return 'NA';
+  if (c === 'PASS' || c === 'FAIL' || c === 'RISK' || c === 'UNKNOWN') return c;
+  return 'UNKNOWN';
+}
+
+/**
+ * Classifies findings into 3 strict display tiers:
+ * - hard_fail: Deterministic L0/L1/SYNC/GBR FAIL with closed evidence chain
+ * - ai_inferred: AI semantic inference (always tagged "AI 推断 · 需人工确认", isolated from deterministic FAILs)
+ * - advisory_notice: Geometric/DFM advisories (RISK) and coverage/blindspot notices (UNKNOWN/PASS/NA)
+ */
+export function classifyFindingTier(f: Finding): FindingDisplayTier {
+  if (isAiInferredFinding(f)) return 'ai_inferred';
+  if (canonicalFindingConclusion(f) === 'FAIL') return 'hard_fail';
+  return 'advisory_notice';
+}
+
+export function partitionFindingsByTier(findings: Finding[]): {
+  hardFails: Finding[];
+  aiInferred: Finding[];
+  advisoriesAndNotices: Finding[];
+} {
+  const hardFails: Finding[] = [];
+  const aiInferred: Finding[] = [];
+  const advisoriesAndNotices: Finding[] = [];
+  for (const f of findings) {
+    const tier = classifyFindingTier(f);
+    if (tier === 'hard_fail') hardFails.push(f);
+    else if (tier === 'ai_inferred') aiInferred.push(f);
+    else advisoriesAndNotices.push(f);
+  }
+  return { hardFails, aiInferred, advisoriesAndNotices };
+}

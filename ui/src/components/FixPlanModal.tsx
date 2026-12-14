@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   AlertOctagon,
+  AlertTriangle,
   CheckCircle2,
   ClipboardList,
   Download,
@@ -41,6 +42,7 @@ export function FixPlanModal({
   onClose,
   onApplied,
   onOpenPath,
+  onDownloadExport,
   onInspectRepairedBoard,
 }: {
   plan: FixPlanData | null;
@@ -48,6 +50,7 @@ export function FixPlanModal({
   onClose: () => void;
   onApplied: () => void;
   onOpenPath?: (path: string) => void;
+  onDownloadExport?: (sourcePath: string) => void | Promise<void>;
   onInspectRepairedBoard?: (
     repairedPath: string,
     meta: { kind: 'autofix' | 'reference'; label: string },
@@ -58,9 +61,17 @@ export function FixPlanModal({
   const [message, setMessage] = useState('');
   const [runInfo, setRunInfo] = useState<{
     runId?: string;
+    state?: string;
     isolatedContainerDir?: string;
     publishedOutputDir?: string;
     exportedEpro2Path?: string;
+    openablePath?: string | null;
+    artifactsAvailable?: {
+      exportedEpro2: boolean;
+      publishedOutputDir: boolean;
+      isolatedContainerDir: boolean;
+    };
+    errorMessage?: string;
     passed?: boolean;
     resolvedCount?: number;
     newCount?: number;
@@ -68,6 +79,9 @@ export function FixPlanModal({
     beforeCount?: number;
     afterCount?: number;
     pcbSyncNote?: string;
+    regressions?: string[];
+    newFindings?: string[];
+    limitations?: string[];
   } | null>(null);
 
   if (!plan) return null;
@@ -94,19 +108,32 @@ export function FixPlanModal({
         return;
       }
       setStatus('approved');
+      const runState: string = data.run?.state ?? '';
       const vrSummary = summarizeVerifyResult(data.run?.verifyResult);
+      const succeeded = runState === 'SUCCEEDED' && vrSummary.passed;
       setRunInfo({
         runId: data.run?.runId,
+        state: runState,
         isolatedContainerDir: data.run?.isolatedContainerDir,
         publishedOutputDir: data.run?.publishedOutputDir,
         exportedEpro2Path: data.run?.exportedEpro2Path,
+        openablePath: data.run?.openablePath ?? null,
+        artifactsAvailable: data.run?.artifactsAvailable,
+        errorMessage: data.run?.errorMessage,
         ...vrSummary,
+        passed: succeeded,
       });
-      setMessage(
-        vrSummary.passed
-          ? '已在隔离副本完成修复并通过复扫验证！原工程 100% 零改动。'
-          : '已在隔离副本应用修改，请查看复扫细节或直接打开产物对比。',
-      );
+      if (succeeded) {
+        setMessage('已在隔离副本完成修复并通过复扫验证！原工程 100% 零改动。');
+      } else if (runState === 'VERIFY_INCOMPLETE') {
+        setMessage('隔离修复已执行，但复扫验证未完整完成；隔离副本已按安全策略回收，源工程 100% 零改动。');
+      } else if (runState === 'TIMED_OUT') {
+        setMessage('隔离修复执行超时，临时隔离目录已保留以便排查；源工程 100% 零改动。');
+      } else if (runState === 'ROLLED_BACK') {
+        setMessage('隔离修复执行异常并已安全回滚，隔离副本已清理；源工程 100% 零改动。');
+      } else {
+        setMessage('复扫未通过（检测到未预期的回归或新增告警），隔离副本已按安全策略回收；源工程 100% 零改动。');
+      }
       onApplied();
     } catch (err) {
       setStatus('error');
@@ -114,7 +141,25 @@ export function FixPlanModal({
     }
   };
 
-  const inspectableAutofixPath = runInfo?.publishedOutputDir || runInfo?.exportedEpro2Path;
+  const isRunSucceeded = Boolean(runInfo?.passed && runInfo?.state === 'SUCCEEDED');
+  const exportAvailable = Boolean(
+    runInfo?.exportedEpro2Path && runInfo?.artifactsAvailable?.exportedEpro2 !== false,
+  );
+  const publishedAvailable = Boolean(
+    runInfo?.publishedOutputDir && runInfo?.artifactsAvailable?.publishedOutputDir !== false,
+  );
+  const inspectableAutofixPath = publishedAvailable
+    ? runInfo?.publishedOutputDir
+    : exportAvailable
+      ? runInfo?.exportedEpro2Path
+      : undefined;
+  const openableRunPath =
+    runInfo?.openablePath ??
+    (exportAvailable
+      ? runInfo?.exportedEpro2Path
+      : publishedAvailable
+        ? runInfo?.publishedOutputDir
+        : null);
 
   return (
     <div className="animate-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 backdrop-blur-md">
@@ -273,23 +318,75 @@ export function FixPlanModal({
           )}
 
           {status === 'approved' && (
-            <div className="space-y-2.5 rounded-xl border border-[var(--ok-border)] bg-[var(--ok-soft)] p-3.5 text-[var(--ok)]">
+            <div
+              className={`space-y-2.5 rounded-xl border p-3.5 ${
+                isRunSucceeded
+                  ? 'border-[var(--ok-border)] bg-[var(--ok-soft)] text-[var(--ok)]'
+                  : runInfo?.state === 'VERIFY_INCOMPLETE' || runInfo?.state === 'TIMED_OUT'
+                    ? 'border-[var(--warn-border)] bg-[var(--warn-soft)] text-[var(--warn)]'
+                    : 'border-[var(--danger-border)] bg-[var(--danger-soft)] text-[var(--danger)]'
+              }`}
+            >
               <div className="flex items-center gap-2 font-semibold">
-                <CheckCircle2 className="h-4 w-4" />
+                {isRunSucceeded ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                ) : runInfo?.state === 'VERIFY_INCOMPLETE' || runInfo?.state === 'TIMED_OUT' ? (
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                ) : (
+                  <AlertOctagon className="h-4 w-4 shrink-0" />
+                )}
                 <span>{message}</span>
               </div>
               {runInfo?.runId && (
                 <div className="font-mono text-[11px]">
                   记录编号: {runInfo.runId.slice(0, 14)}
                   {typeof runInfo.resolvedCount === 'number'
-                    ? ` · 已消除 ${runInfo.resolvedCount} 项告警 · 新增回归 ${runInfo.regressionCount ?? 0} 项`
+                    ? ` · 已消除 ${runInfo.resolvedCount} 项告警 · 新增 ${runInfo.newCount ?? 0} 项 · 回归 ${runInfo.regressionCount ?? 0} 项`
                     : typeof runInfo.beforeCount === 'number' && typeof runInfo.afterCount === 'number'
                       ? ` · 告警变化: ${runInfo.beforeCount} → ${runInfo.afterCount}`
                       : ''}
                 </div>
               )}
+              {runInfo?.errorMessage && (
+                <div className="rounded-lg bg-black/10 px-2.5 py-1.5 font-mono text-[10.5px] leading-relaxed">
+                  {runInfo.errorMessage}
+                </div>
+              )}
               {runInfo?.pcbSyncNote && (
                 <div className="text-[11px] opacity-90">{runInfo.pcbSyncNote}</div>
+              )}
+
+              {!isRunSucceeded && (runInfo?.regressions?.length ?? 0) > 0 && (
+                <div className="space-y-1 rounded-lg bg-black/10 p-2.5 font-mono text-[10.5px]">
+                  <div className="font-sans font-semibold">复扫回归明细：</div>
+                  {runInfo!.regressions!.slice(0, 8).map((item, idx) => (
+                    <div key={idx} className="break-all">• {item}</div>
+                  ))}
+                  {runInfo!.regressions!.length > 8 && (
+                    <div>... 另有 {runInfo!.regressions!.length - 8} 项</div>
+                  )}
+                </div>
+              )}
+
+              {!isRunSucceeded && (runInfo?.newFindings?.length ?? 0) > 0 && (
+                <div className="space-y-1 rounded-lg bg-black/10 p-2.5 font-mono text-[10.5px]">
+                  <div className="font-sans font-semibold">复扫新增告警：</div>
+                  {runInfo!.newFindings!.slice(0, 8).map((item, idx) => (
+                    <div key={idx} className="break-all">• {item}</div>
+                  ))}
+                  {runInfo!.newFindings!.length > 8 && (
+                    <div>... 另有 {runInfo!.newFindings!.length - 8} 项</div>
+                  )}
+                </div>
+              )}
+
+              {(runInfo?.limitations?.length ?? 0) > 0 && (
+                <div className="space-y-1 rounded-lg bg-black/10 p-2.5 text-[10.5px] opacity-90">
+                  <div className="font-semibold">验证说明：</div>
+                  {runInfo!.limitations!.slice(0, 6).map((item, idx) => (
+                    <div key={idx} className="break-all">• {item}</div>
+                  ))}
+                </div>
               )}
 
               <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -310,37 +407,29 @@ export function FixPlanModal({
                   </button>
                 )}
 
-                {runInfo?.exportedEpro2Path && (
-                  <a
-                    href={apiUrl(
-                      `/api/download-export?path=${encodeURIComponent(runInfo.exportedEpro2Path)}`,
-                    )}
+                {exportAvailable && runInfo?.exportedEpro2Path && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onDownloadExport) void onDownloadExport(runInfo.exportedEpro2Path!);
+                    }}
                     className="fluent-press inline-flex items-center gap-1.5 rounded-xl bg-[var(--ok)] px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs hover:brightness-110"
                   >
                     <Download className="h-3.5 w-3.5" />
                     下载修好的 .epro2（导入嘉立创）
-                  </a>
+                  </button>
                 )}
 
-                {onOpenPath &&
-                  (runInfo?.exportedEpro2Path ||
-                    runInfo?.publishedOutputDir ||
-                    runInfo?.isolatedContainerDir) && (
-                    <button
-                      onClick={() =>
-                        onOpenPath(
-                          runInfo.exportedEpro2Path ||
-                            runInfo.publishedOutputDir ||
-                            runInfo.isolatedContainerDir ||
-                            '',
-                        )
-                      }
-                      className="fluent-press inline-flex items-center gap-1.5 rounded-xl border border-[var(--ok-border)] bg-[var(--surface-card-solid)] px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:brightness-105"
-                    >
-                      <FolderOpen className="h-3.5 w-3.5" />
-                      在文件夹中查看
-                    </button>
-                  )}
+                {onOpenPath && openableRunPath && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenPath(openableRunPath)}
+                    className="fluent-press inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--surface-card-solid)] px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:brightness-105"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" />
+                    在文件夹中查看
+                  </button>
+                )}
               </div>
             </div>
           )}

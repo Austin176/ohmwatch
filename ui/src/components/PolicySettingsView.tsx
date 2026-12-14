@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { CheckCircle2, FolderOpen, RefreshCw, AlertTriangle } from 'lucide-react';
+import { CheckCircle2, FolderOpen, Loader2, RefreshCw, AlertTriangle, Sparkles } from 'lucide-react';
 import { isTauriEnv } from '../lib/api.ts';
+import type { UpdateCheckInfo } from './UpdateModal.tsx';
 import { LiquidGlass } from './LiquidGlass.tsx';
 import { handleSpotlightMove } from './LiquidGlassFilters.tsx';
 import {
@@ -32,6 +33,15 @@ export interface PolicySettingsViewProps {
   onBrowseLcedaBinary: () => void;
   onSaveLcedaPath: (path: string) => void;
   onRefreshLcedaStatus: () => void;
+  appVersion?: string;
+  runtimeMode?: 'installed' | 'portable' | 'dev';
+  autoCheckUpdates?: boolean;
+  checkingUpdate?: boolean;
+  updateInfo?: UpdateCheckInfo | null;
+  updateStatusMsg?: string;
+  onToggleAutoCheckUpdates?: (enabled: boolean) => void;
+  onCheckForUpdates?: () => void;
+  onOpenUpdateModal?: () => void;
 }
 
 export function PolicySettingsView(props: PolicySettingsViewProps) {
@@ -55,6 +65,67 @@ export function PolicySettingsView(props: PolicySettingsViewProps) {
 
   return (
     <div className="flex-1 space-y-4 overflow-y-auto p-5 text-xs">
+      {/* App Version & Update Check Card */}
+      <div className="fluent-card flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <Sparkles className="h-4 w-4 text-[var(--accent)]" />
+            <span className="font-semibold text-[var(--text-primary)]">
+              软件版本与安全更新
+            </span>
+            <span className="rounded-md bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--text-secondary)]">
+              v{props.appVersion || '1.0.0'} ·{' '}
+              {props.runtimeMode === 'portable'
+                ? '便携版'
+                : props.runtimeMode === 'installed'
+                  ? '安装版'
+                  : '开发版'}
+            </span>
+          </div>
+          <div className="text-[11px] text-[var(--text-tertiary)]">
+            {props.updateStatusMsg ||
+              '仅检查 GitHub Release 版本号与 SHA-256，不上传任何工程或本机数据；升级不会丢失芯片库与修复历史。'}
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {props.onToggleAutoCheckUpdates && (
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)]">
+              <input
+                type="checkbox"
+                checked={props.autoCheckUpdates !== false}
+                onChange={(e) => props.onToggleAutoCheckUpdates!(e.target.checked)}
+                className="h-3.5 w-3.5 accent-[var(--accent)]"
+              />
+              启动时静默检查
+            </label>
+          )}
+          {props.updateInfo?.hasUpdate && props.onOpenUpdateModal && (
+            <button
+              type="button"
+              onClick={props.onOpenUpdateModal}
+              className="fluent-press inline-flex items-center gap-1 rounded-xl bg-[var(--accent)] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[var(--accent-hover)]"
+            >
+              升级到 v{props.updateInfo.latestVersion}
+            </button>
+          )}
+          {props.onCheckForUpdates && (
+            <button
+              type="button"
+              disabled={props.checkingUpdate}
+              onClick={props.onCheckForUpdates}
+              className="fluent-press inline-flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50"
+            >
+              {props.checkingUpdate ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <RefreshCw className="h-3 w-3" />
+              )}
+              {props.checkingUpdate ? '检查中...' : '检查更新'}
+            </button>
+          )}
+        </div>
+      </div>
+
       {/* EasyEDA Pro CLI Path Management Card */}
       <div className="fluent-card space-y-2.5 rounded-2xl p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">

@@ -271,6 +271,13 @@ export interface RunRecordSummary {
   isolatedContainerDir?: string;
   publishedOutputDir?: string;
   exportedEpro2Path?: string;
+  openablePath?: string | null;
+  errorMessage?: string;
+  artifactsAvailable?: {
+    exportedEpro2: boolean;
+    publishedOutputDir: boolean;
+    isolatedContainerDir: boolean;
+  };
 }
 
 export interface BoardPolicyModel {

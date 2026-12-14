@@ -46,6 +46,9 @@ export function runPassiveAndDfmRules(ctx: PassiveAndDfmContext): void {
   const { snapshot, netlistAvailable, netToComponents, findings, policy, circuitContext, bumpSkipped, includeSch = true, includePcb = true } = ctx;
   const resolveVoltage = (net: string): number | null => (circuitContext ? circuitContext.resolveNetVoltage(net) : parseVoltageFromNetName(net));
   const resolvePotential = (net: string): number | null => (circuitContext ? circuitContext.resolveNetPotential(net) : parsePotentialFromNetName(net));
+  const uncertainDesSet = new Set((snapshot.uncertainDesignators ?? []).map((d) => d.trim().toUpperCase()));
+  const isUncertainComp = (c: ProjectComponent): boolean =>
+    snapshot.netlistSource !== 'jlceda_netlist_v2' && uncertainDesSet.has(c.designator.trim().toUpperCase());
 
   if (includeSch) {
     // Rule 5: ELEC-LED-CURRENT-LIMIT
@@ -87,6 +90,7 @@ export function runPassiveAndDfmRules(ctx: PassiveAndDfmContext): void {
       const isolated: ProjectComponent[] = [];
       const positiveSwitchNodes = new Map<string, string>();
       for (const c of snapshot.components) {
+        if (isUncertainComp(c)) continue;
         if (!isMechanicalOrMountingPart(c) && c.pins.length > 0 && c.pins.every((p) => !p.net)) isolated.push(c);
         if (isIcOrActive(c) && c.pins.some((p) => Boolean(p.net) && /^(vin|in|vbus|vbat|vcc|vdd|boot|bst|btst)$/i.test(p.name))) {
           for (const p of c.pins) if (p.net && /^(sw|ph|lx|phase|sw\d+)$/i.test(p.name)) positiveSwitchNodes.set(p.net, `${formatCompLabel(c)}.${p.name}(#${p.number})`);
@@ -104,6 +108,7 @@ export function runPassiveAndDfmRules(ctx: PassiveAndDfmContext): void {
       }
 
       for (const c of snapshot.components) {
+        if (isUncertainComp(c)) continue;
         // 8b: Single-ended open 2-pin passive
         if (isTwoPinPassiveForOpenCheck(c)) {
           const conn = c.pins.filter((p) => Boolean(p.net));

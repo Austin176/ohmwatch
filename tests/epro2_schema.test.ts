@@ -129,3 +129,112 @@ test('distinguishes a valid PCB-only .epro2 document from an unreadable schemati
   assert.equal(parsed.pageCount, 0);
   assert.equal(parsed.warnings.length, 0);
 });
+
+test('resolves pin numbers when ATTR precedes PIN, NetFlag Name attrs, and implicit unlabeled wire nets while preserving real dangling pins', () => {
+  const stream = [
+    record({ type: 'DOCHEAD', id: 'sym-cap' }, { docType: 'SYMBOL', uuid: 'sym-cap' }),
+    record({ type: 'META', id: 'meta-cap' }, { docType: 2 }),
+    record({ type: 'ATTR', id: 'a1' }, { parentId: 'e1', key: 'Pin Number', value: '1' }),
+    record({ type: 'ATTR', id: 'a2' }, { parentId: 'e1', key: 'Pin Name', value: '1' }),
+    record({ type: 'PIN', id: 'e1' }, { partId: '0.1u.1', x: -20, y: 0 }),
+    record({ type: 'ATTR', id: 'a3' }, { parentId: 'e7', key: 'Pin Number', value: '2' }),
+    record({ type: 'ATTR', id: 'a4' }, { parentId: 'e7', key: 'Pin Name', value: '2' }),
+    record({ type: 'PIN', id: 'e7' }, { partId: '0.1u.1', x: 20, y: 0 }),
+    record({ type: 'DOCHEAD', id: 'sym-gnd' }, { docType: 'SYMBOL', uuid: 'sym-gnd' }),
+    record({ type: 'META', id: 'meta-gnd' }, { docType: 18 }),
+    record({ type: 'PIN', id: 'g1' }, { partId: '1', x: 0, y: 0 }),
+    record({ type: 'DOCHEAD', id: 'sch-1' }, { docType: 'SCH_PAGE', uuid: 'p-1' }),
+    // C19 at (100, 100): pin 1 at (80, 100), pin 2 at (120, 100)
+    record({ type: 'COMPONENT', id: 'c19' }, { partId: '0.1u.1', x: 100, y: 100, rotation: 0 }),
+    record({ type: 'ATTR', id: 'c19-des' }, { parentId: 'c19', key: 'Designator', value: 'C19' }),
+    record({ type: 'ATTR', id: 'c19-sym' }, { parentId: 'c19', key: 'Symbol', value: 'sym-cap' }),
+    // R59 at (40, 100): pin 1 at (20, 100) [dangling stub], pin 2 at (60, 100) [connects to C19 pin 1 via unlabeled wire]
+    record({ type: 'COMPONENT', id: 'r59' }, { partId: '0.1u.1', x: 40, y: 100, rotation: 0 }),
+    record({ type: 'ATTR', id: 'r59-des' }, { parentId: 'r59', key: 'Designator', value: 'R59' }),
+    record({ type: 'ATTR', id: 'r59-sym' }, { parentId: 'r59', key: 'Symbol', value: 'sym-cap' }),
+    // GND netflag directly on C19 pin 2 (120, 100) using Name attribute (no Global Net Name)
+    record({ type: 'COMPONENT', id: 'gnd-1' }, { partId: '1', x: 120, y: 100, rotation: 0 }),
+    record({ type: 'ATTR', id: 'gnd-sym' }, { parentId: 'gnd-1', key: 'Symbol', value: 'sym-gnd' }),
+    record({ type: 'ATTR', id: 'gnd-name' }, { parentId: 'gnd-1', key: 'Name', value: 'GND' }),
+    // Unlabeled wire connecting R59.2 (60, 100) to C19.1 (80, 100)
+    record({ type: 'WIRE', id: 'w-conn' }, { zIndex: 1 }),
+    record({ type: 'LINE', id: 'l-conn' }, { lineGroup: 'w-conn', startX: 60, startY: 100, endX: 80, endY: 100 }),
+    // Dangling unlabeled wire stub on R59.1 (20, 100) -> (10, 100)
+    record({ type: 'WIRE', id: 'w-open' }, { zIndex: 2 }),
+    record({ type: 'LINE', id: 'l-open' }, { lineGroup: 'w-open', startX: 20, startY: 100, endX: 10, endY: 100 }),
+  ].join('\n');
+
+  const parsed = parseEpro2SchematicRecordStream(stream);
+  const c19 = parsed.components.find((c) => c.designator === 'C19');
+  const r59 = parsed.components.find((c) => c.designator === 'R59');
+  assert.ok(c19 && r59);
+  assert.deepEqual(c19.pins.map((p) => p.number), ['1', '2']);
+  assert.equal(c19.pins[1]?.net, 'GND');
+  assert.ok(c19.pins[0]?.net.startsWith('$N_P1_'));
+  assert.equal(r59.pins[1]?.net, c19.pins[0]?.net);
+  // Dangling unlabeled wire touching only R59.1 must remain unconnected ('')
+  assert.equal(r59.pins[0]?.net, '');
+});
+
+test('handles Y-down rotation sign, flags conflicting wire labels as uncertain instead of open, and parses .epro V1 records', async () => {
+  const { parseEpro1Archive } = await import('../src/collector/epro1Parser.ts');
+  const { tessellateEasyEdaPath } = await import('../src/collector/offlineEdaParser.ts');
+
+  // Y-down 90-deg component (no yAxisDirection:"up") with pin (-20, 0) rotated -> (0, +20), plus conflicting net labels on wire
+  const yDownStream = [
+    record({ type: 'DOCHEAD', id: 'sym-q' }, { docType: 'SYMBOL', uuid: 'sym-q' }),
+    record({ type: 'ATTR', id: 'qa1' }, { parentId: 'p1', key: 'Pin Number', value: '1' }),
+    record({ type: 'PIN', id: 'p1' }, { x: -20, y: 0 }),
+    record({ type: 'ATTR', id: 'qa2' }, { parentId: 'p2', key: 'Pin Number', value: '2' }),
+    record({ type: 'PIN', id: 'p2' }, { x: 20, y: 0 }),
+    record({ type: 'DOCHEAD', id: 'sch-yd' }, { docType: 'SCH_PAGE', uuid: 'p-yd' }),
+    record({ type: 'COMPONENT', id: 'c-yd' }, { partId: 'RES.1', x: 100, y: 100, rotation: 90 }),
+    record({ type: 'ATTR', id: 'c-yd-d' }, { parentId: 'c-yd', key: 'Designator', value: 'R1' }),
+    record({ type: 'ATTR', id: 'c-yd-s' }, { parentId: 'c-yd', key: 'Symbol', value: 'sym-q' }),
+    record({ type: 'WIRE', id: 'w-a' }, { zIndex: 1 }),
+    record({ type: 'LINE', id: 'l-a' }, { lineGroup: 'w-a', startX: 100, startY: 120, endX: 140, endY: 120 }),
+    record({ type: 'ATTR', id: 'w-a-n' }, { parentId: 'w-a', key: 'NET', value: 'NET_A' }),
+    record({ type: 'WIRE', id: 'w-b' }, { zIndex: 2 }),
+    record({ type: 'LINE', id: 'l-b' }, { lineGroup: 'w-b', startX: 100, startY: 80, endX: 140, endY: 80 }),
+    record({ type: 'ATTR', id: 'w-b-n1' }, { parentId: 'w-b', key: 'NET', value: 'NET_B1' }),
+    record({ type: 'ATTR', id: 'w-b-n2' }, { parentId: 'w-b', key: 'NET', value: 'NET_B2' }),
+  ].join('\n');
+
+  const yDownParsed = parseEpro2SchematicRecordStream(yDownStream);
+  const r1 = yDownParsed.components.find((c) => c.designator === 'R1');
+  assert.ok(r1);
+  assert.equal(r1.pins[0]?.net, 'NET_A');
+  assert.ok(yDownParsed.uncertainDesignators?.includes('R1'));
+
+  const v1 = parseEpro1Archive(
+    [
+      { name: 'project.json', text: JSON.stringify({ schematics: { s1: { name: 'V1Board' } } }) },
+      {
+        name: 'SYMBOL/sym1.esym',
+        text: [
+          '["DOCTYPE","SYMBOL","1.1"]',
+          '["HEAD",{"symbolType":2}]',
+          '["PIN","e1",1,null,-20,0,10,0,null,0,0,1]',
+          '["ATTR","e2","e1","NUMBER","1",false,true,0,0,0,"st1",0]',
+          '["PIN","e3",1,null,20,0,10,180,null,0,0,1]',
+          '["ATTR","e4","e3","NUMBER","2",false,true,0,0,0,"st1",0]',
+        ].join('\n'),
+      },
+      {
+        name: 'SHEET/s1/1.esch',
+        text: [
+          '["DOCTYPE","SCH","1.1"]',
+          '["COMPONENT","c1","RES.1",100,100,0,0,{"Designator":"R10","Symbol":"sym1","Manufacturer Part":"10k"},0]',
+          '["WIRE","w1",[[80,100,40,100]],"st1",0]',
+          '["ATTR","a1","w1","NET","VCC_5V",false,true,60,100,0,"st1",0]',
+          '["WIRE","w2",[[120,100,160,100]],"st1",0]',
+          '["ATTR","a2","w2","NET","GND",false,true,140,100,0,"st1",0]',
+        ].join('\n'),
+      },
+    ],
+    tessellateEasyEdaPath,
+  );
+  assert.equal(v1.projectName, 'V1Board');
+  assert.equal(v1.components.length, 1);
+  assert.deepEqual(v1.components[0]?.pins.map((p) => p.net), ['VCC_5V', 'GND']);
+});

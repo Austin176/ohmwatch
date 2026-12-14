@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiUrl } from '../lib/api.ts';
+import { openExternalUrl, saveTextDocument } from '../lib/desktopActions.ts';
 import { useI18n } from '../lib/i18n.tsx';
 import type {
   ExemptPartEntry,
@@ -43,6 +44,7 @@ export function ContributionFeedbackModal({
   onSavedFeedback,
   onDeleteFeedback,
   onNotify,
+  onOpenPath,
 }: {
   open: boolean;
   initialTab?: 'feedback' | 'export';
@@ -56,7 +58,8 @@ export function ContributionFeedbackModal({
   onClose: () => void;
   onSavedFeedback: () => Promise<void> | void;
   onDeleteFeedback: (id: string) => Promise<void> | void;
-  onNotify: (msg: string) => void;
+  onNotify: (msg: string, action?: { label: string; onClick: () => void }, tone?: 'ok' | 'error') => void;
+  onOpenPath?: (path: string) => void;
 }) {
   const { t } = useI18n();
   const [tab, setTab] = useState<'feedback' | 'export'>(initialTab);
@@ -198,16 +201,25 @@ export function ContributionFeedbackModal({
     }
   };
 
-  const handleDownloadJson = () => {
+  const handleDownloadJson = async () => {
     if (!bundlePreview) return;
-    const blob = new Blob([JSON.stringify(bundlePreview.bundle, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = bundlePreview.filename;
-    a.click();
-    URL.revokeObjectURL(url);
-    onNotify(`已下载脱敏贡献包：${bundlePreview.filename}`);
+    const res = await saveTextDocument(
+      JSON.stringify(bundlePreview.bundle, null, 2),
+      bundlePreview.filename,
+      'json',
+      'application/json',
+    );
+    if (res.cancelled) return;
+    if (!res.ok) {
+      onNotify(res.error || '保存贡献包失败', undefined, 'error');
+      return;
+    }
+    const saved = res.savedPath;
+    onNotify(
+      `已保存脱敏贡献包：${bundlePreview.filename}`,
+      saved && onOpenPath ? { label: '在文件夹中查看', onClick: () => onOpenPath(saved) } : undefined,
+      'ok',
+    );
   };
 
   const handleCopyMarkdown = async () => {
@@ -238,20 +250,12 @@ export function ContributionFeedbackModal({
         ? `${bundlePreview.markdown.slice(0, 1600)}\n\n...(完整脱敏贡献包已自动复制到剪贴板，请在此处 Ctrl+V 粘贴完整内容或上传导出的 JSON 文件)...`
         : bundlePreview.markdown;
     const url = `https://github.com/Austin176/ohmwatch/issues/new?title=${title}&body=${encodeURIComponent(shortBody)}`;
-    try {
-      const resp = await fetch(apiUrl('/api/open-external'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url }),
-      });
-      if (resp.ok) {
-        onNotify('已在系统浏览器打开 GitHub 提交页，完整内容已复制到剪贴板');
-        return;
-      }
-    } catch {
-      // fallback to window.open below
+    const res = await openExternalUrl(url);
+    if (res.ok) {
+      onNotify('已在系统浏览器打开 GitHub 提交页，完整内容已复制到剪贴板');
+    } else {
+      onNotify(res.error || '打开系统浏览器失败', undefined, 'error');
     }
-    window.open(url, '_blank', 'noopener,noreferrer');
   };
 
   const toggleInSet = (set: Set<string>, setter: (next: Set<string>) => void, key: string) => {

@@ -1,17 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { inflateRawSync } from 'node:zlib';
 import type { ProjectComponent, ProjectNet } from './lcedaCollector.ts';
+import {
+  NET_MARKER_SYMBOL_DOCTYPES,
+  NON_COMPONENT_SYMBOL_DOCTYPES,
+  solvePageSchematicNets,
+} from './schematicNetSolver.ts';
 
 const MAX_EPRO2_ARCHIVE_BYTES = 128 * 1024 * 1024;
 const MAX_EPRU_ENTRY_BYTES = 64 * 1024 * 1024;
-const SCHEMATIC_POINT_TOLERANCE = 2;
+const HEX_UUID_RE = /^[0-9a-f]{16,32}$/i;
 
 interface ZipEntry { name: string; method: number; compressedSize: number; uncompressedSize: number; localHeaderOffset: number }
 interface Epro2Record { docType: string; pageIndex: number; type: string; id: string; body: Record<string, unknown> }
-interface MutablePin { id: string; x: number; y: number; number: string; name: string }
+interface MutablePin { id: string; partId: string; x: number; y: number; number: string; name: string }
+interface MutableSymbol { docType: number | null; pins: Map<string, MutablePin>; attrs: Array<{ parentId: string; key: string; value: string }> }
 interface MutableComponent { id: string; pageIndex: number; body: Record<string, unknown>; attrs: Map<string, string> }
 interface MutableWire { id: string; pageIndex: number; segments: Array<{ startX: number; startY: number; endX: number; endY: number }>; netNames: Set<string> }
 interface ParsedPage {
+  yAxisUp: boolean;
   components: MutableComponent[]; wires: MutableWire[];
   lines: Array<{ lineGroup: string; startX: number; startY: number; endX: number; endY: number }>;
   attributes: Array<{ parentId: string; key: string; value: string }>;
@@ -21,6 +28,8 @@ export interface Epro2SchematicParseResult {
   archiveRecognized: boolean; schematicAvailable: boolean; pageCount: number;
   components: ProjectComponent[]; nets: ProjectNet[];
   totalWireSegments: number; malformedRecordCount: number; warnings: string[];
+  uncertainDesignators?: string[];
+  uncertainPinKeys?: string[];
 }
 
 const asRecord = (v: unknown): Record<string, unknown> | null =>
@@ -104,40 +113,51 @@ function parseRecords(text: string): { records: Epro2Record[]; pageCount: number
   return { records, pageCount, malformed };
 }
 
-function pointToSegmentDistance(pt: { x: number; y: number }, seg: { startX: number; startY: number; endX: number; endY: number }): number {
-  const dx = seg.endX - seg.startX, dy = seg.endY - seg.startY, len2 = dx * dx + dy * dy;
-  if (len2 <= 1e-12) return Math.hypot(pt.x - seg.startX, pt.y - seg.startY);
-  const t = Math.max(0, Math.min(1, ((pt.x - seg.startX) * dx + (pt.y - seg.startY) * dy) / len2));
-  return Math.hypot(pt.x - (seg.startX + t * dx), pt.y - (seg.startY + t * dy));
-}
-
-function transformPin(component: MutableComponent, pin: MutablePin): { x: number; y: number } | null {
+function transformPin(component: MutableComponent, pin: MutablePin, pageYAxisUp: boolean): { x: number; y: number } | null {
   const x0 = numberValue(component.body.x), y0 = numberValue(component.body.y);
   if (x0 === null || y0 === null) return null;
   const x = (component.body.isMirror === true || component.body.mirrored === true) ? -pin.x : pin.x, y = pin.y;
-  const rad = ((numberValue(component.body.rotation ?? component.body.angle) ?? 0) * Math.PI) / 180;
+  const yUp = textValue(component.body.yAxisDirection).toLowerCase() === 'up' || pageYAxisUp;
+  const rotSign = yUp ? 1 : -1;
+  const rad = (rotSign * (numberValue(component.body.rotation ?? component.body.angle) ?? 0) * Math.PI) / 180;
   return { x: x0 + x * Math.cos(rad) - y * Math.sin(rad), y: y0 + x * Math.sin(rad) + y * Math.cos(rad) };
 }
 
 export function parseEpro2SchematicRecordStream(text: string): Epro2SchematicParseResult {
   const parsed = parseRecords(text);
-  const symbols = new Map<string, Map<string, MutablePin>>();
+  const symbols = new Map<string, MutableSymbol>();
   const devices = new Map<string, Map<string, string>>();
+  const footprintNames = new Map<string, string>();
   const pages = new Map<number, ParsedPage>();
-  let curSym = '', curDev = '';
+  let curSym = '', curDev = '', curFp = '';
 
   for (const r of parsed.records) {
-    if (r.type === 'DOCHEAD' && r.docType === 'SYMBOL') { curSym = textValue(r.body.uuid); if (curSym) symbols.set(curSym, new Map()); continue; }
-    if (r.type === 'DOCHEAD' && r.docType === 'DEVICE') { curDev = textValue(r.body.uuid); if (curDev) devices.set(curDev, new Map()); continue; }
+    if (r.type === 'DOCHEAD' && r.docType === 'SYMBOL') {
+      curSym = textValue(r.body.uuid); curFp = ''; curDev = '';
+      if (curSym) symbols.set(curSym, { docType: null, pins: new Map(), attrs: [] });
+      continue;
+    }
+    if (r.type === 'DOCHEAD' && r.docType === 'DEVICE') { curDev = textValue(r.body.uuid); curSym = ''; curFp = ''; if (curDev) devices.set(curDev, new Map()); continue; }
+    if (r.type === 'DOCHEAD' && r.docType === 'FOOTPRINT') { curFp = textValue(r.body.uuid); curSym = ''; curDev = ''; continue; }
+    if (r.docType === 'FOOTPRINT' && curFp) {
+      if (r.type === 'ATTR' && textValue(r.body.key) === 'Name' && !footprintNames.has(curFp)) {
+        const val = textValue(r.body.value);
+        if (val) footprintNames.set(curFp, val);
+      }
+      continue;
+    }
     if (r.docType === 'SYMBOL' && curSym) {
-      const pins = symbols.get(curSym);
-      if (!pins) continue;
-      if (r.type === 'PIN') {
+      const sym = symbols.get(curSym);
+      if (!sym) continue;
+      if (r.type === 'META') {
+        const dt = numberValue(r.body.docType);
+        if (dt !== null) sym.docType = dt;
+      } else if (r.type === 'PIN') {
         const x = numberValue(r.body.x), y = numberValue(r.body.y);
-        if (x !== null && y !== null) pins.set(r.id, { id: r.id, x, y, number: '', name: '' });
+        if (x !== null && y !== null) sym.pins.set(r.id, { id: r.id, partId: textValue(r.body.partId), x, y, number: '', name: '' });
       } else if (r.type === 'ATTR') {
-        const pin = pins.get(textValue(r.body.parentId)), k = textValue(r.body.key).toLowerCase(), v = textValue(r.body.value);
-        if (pin && v) { if (k === 'pin number' || k === 'number') pin.number = v; if (k === 'pin name' || k === 'name') pin.name = v; }
+        const parentId = textValue(r.body.parentId), key = textValue(r.body.key).toLowerCase(), value = textValue(r.body.value);
+        if (parentId && key && value) sym.attrs.push({ parentId, key, value });
       }
       continue;
     }
@@ -150,9 +170,12 @@ export function parseEpro2SchematicRecordStream(text: string): Epro2SchematicPar
     }
     if (r.docType !== 'SCH_PAGE' || r.pageIndex < 1) continue;
     let page = pages.get(r.pageIndex);
-    if (!page) { page = { components: [], wires: [], lines: [], attributes: [] }; pages.set(r.pageIndex, page); }
-    if (r.type === 'COMPONENT') page.components.push({ id: r.id, pageIndex: r.pageIndex, body: r.body, attrs: new Map() });
-    else if (r.type === 'WIRE') page.wires.push({ id: r.id, pageIndex: r.pageIndex, segments: [], netNames: new Set() });
+    if (!page) { page = { yAxisUp: false, components: [], wires: [], lines: [], attributes: [] }; pages.set(r.pageIndex, page); }
+    if (r.type === 'CANVAS' && textValue(r.body.yAxisDirection).toLowerCase() === 'up') page.yAxisUp = true;
+    else if (r.type === 'COMPONENT') {
+      if (textValue(r.body.yAxisDirection).toLowerCase() === 'up') page.yAxisUp = true;
+      page.components.push({ id: r.id, pageIndex: r.pageIndex, body: r.body, attrs: new Map() });
+    } else if (r.type === 'WIRE') page.wires.push({ id: r.id, pageIndex: r.pageIndex, segments: [], netNames: new Set() });
     else if (r.type === 'LINE') {
       const lg = textValue(r.body.lineGroup), sx = numberValue(r.body.startX), sy = numberValue(r.body.startY), ex = numberValue(r.body.endX), ey = numberValue(r.body.endY);
       if (lg && sx !== null && sy !== null && ex !== null && ey !== null) page.lines.push({ lineGroup: lg, startX: sx, startY: sy, endX: ex, endY: ey });
@@ -162,10 +185,20 @@ export function parseEpro2SchematicRecordStream(text: string): Epro2SchematicPar
     }
   }
 
+  for (const sym of symbols.values()) {
+    for (const a of sym.attrs) {
+      const pin = sym.pins.get(a.parentId);
+      if (!pin) continue;
+      if (a.key === 'pin number' || a.key === 'number') pin.number = a.value;
+      if (a.key === 'pin name' || a.key === 'name') pin.name = a.value;
+    }
+  }
+
   const warnings: string[] = [], netPinMap = new Map<string, ProjectNet['pins']>(), outputComponents: ProjectComponent[] = [];
+  const uncertainDesignators = new Set<string>(), uncertainPinKeys = new Set<string>();
   let totalWireSegments = 0, conflictingNetLabelCount = 0, missingSymbolCount = 0;
 
-  for (const page of pages.values()) {
+  for (const [pageIndex, page] of pages.entries()) {
     const compById = new Map(page.components.map((c) => [c.id, c])), wireById = new Map(page.wires.map((w) => [w.id, w]));
     for (const a of page.attributes) {
       compById.get(a.parentId)?.attrs.set(a.key, a.value);
@@ -173,60 +206,100 @@ export function parseEpro2SchematicRecordStream(text: string): Epro2SchematicPar
       if (wire && a.key.toUpperCase() === 'NET' && a.value) wire.netNames.add(a.value);
     }
     for (const l of page.lines) wireById.get(l.lineGroup)?.segments.push({ startX: l.startX, startY: l.startY, endX: l.endX, endY: l.endY });
-    totalWireSegments += page.wires.reduce((s, w) => s + w.segments.length, 0);
 
-    const parents = page.wires.map((_, i) => i);
-    const findRoot = (i: number): number => {
-      let r = i; while (parents[r] !== r) r = parents[r]!;
-      while (parents[i] !== i) { const n = parents[i]!; parents[i] = r; i = n; }
-      return r;
-    };
-    const touches = (pt: { x: number; y: number }, w: MutableWire) =>
-      w.segments.some((seg) => pointToSegmentDistance(pt, seg) <= SCHEMATIC_POINT_TOLERANCE);
-    const wiresTouch = (a: MutableWire, b: MutableWire) =>
-      a.segments.some((s) => touches({ x: s.startX, y: s.startY }, b) || touches({ x: s.endX, y: s.endY }, b));
+    const netMarkers: Array<{ label: string; points: Array<{ x: number; y: number }> }> = [];
+    const compEntries: Array<{
+      component: MutableComponent;
+      designator: string;
+      sym: MutableSymbol | undefined;
+      reuseBlock: string;
+      pinStartIdx: number;
+      pins: Array<{ pin: MutablePin; pos: { x: number; y: number } | null }>;
+    }> = [];
+    const solverPins: Array<{ designator: string; pinNumber: string; pos: { x: number; y: number } | null; missingSymbol: boolean }> = [];
 
-    for (let i = 0; i < page.wires.length; i++) {
-      for (let j = i + 1; j < page.wires.length; j++) {
-        if (wiresTouch(page.wires[i]!, page.wires[j]!) || wiresTouch(page.wires[j]!, page.wires[i]!)) {
-          const ra = findRoot(i), rb = findRoot(j);
-          if (ra !== rb) parents[rb] = ra;
+    for (const c of page.components) {
+      const sym = symbols.get(c.attrs.get('Symbol') ?? '');
+      const isNetMarker = Boolean((sym?.docType !== null && sym?.docType !== undefined && NET_MARKER_SYMBOL_DOCTYPES.has(sym.docType)) || c.attrs.has('Global Net Name'));
+      if (isNetMarker) {
+        const label = c.attrs.get('Global Net Name') || c.attrs.get('Name') || '';
+        const x = numberValue(c.body.x), y = numberValue(c.body.y);
+        if (label && x !== null && y !== null) {
+          const pts: Array<{ x: number; y: number }> = [];
+          if (sym && sym.pins.size > 0) {
+            for (const p of sym.pins.values()) {
+              const tp = transformPin(c, p, page.yAxisUp);
+              if (tp) pts.push(tp);
+            }
+          }
+          if (pts.length === 0) pts.push({ x, y });
+          netMarkers.push({ label, points: pts });
         }
+        continue;
       }
-    }
 
-    const labelsByRoot = new Map<number, Set<string>>();
-    const addLabel = (root: number, label: string) => {
-      const s = labelsByRoot.get(root) ?? new Set<string>(); s.add(label); labelsByRoot.set(root, s);
-    };
-    page.wires.forEach((w, i) => { for (const lbl of w.netNames) addLabel(findRoot(i), lbl); });
-    for (const c of page.components) {
-      const label = c.attrs.get('Global Net Name') ?? '', x = numberValue(c.body.x), y = numberValue(c.body.y);
-      if (label && x !== null && y !== null) page.wires.forEach((w, i) => { if (touches({ x, y }, w)) addLabel(findRoot(i), label); });
-    }
-    if ([...labelsByRoot.values()].some((s) => s.size > 1)) conflictingNetLabelCount++;
-
-    const resolvePinNet = (pt: { x: number; y: number }): string => {
-      const labels = new Set<string>();
-      page.wires.forEach((w, i) => { if (touches(pt, w)) for (const l of labelsByRoot.get(findRoot(i)) ?? []) labels.add(l); });
-      return labels.size === 1 ? [...labels][0]! : '';
-    };
-
-    for (const c of page.components) {
       const designator = c.attrs.get('Designator') ?? '';
       if (!designator) continue;
-      const symbolPins = symbols.get(c.attrs.get('Symbol') ?? '');
-      if (!symbolPins) missingSymbolCount++;
+      if (sym?.docType !== null && sym?.docType !== undefined && NON_COMPONENT_SYMBOL_DOCTYPES.has(sym.docType)) continue;
+      if (!sym) missingSymbolCount++;
+
+      const allPins = [...(sym?.pins.values() ?? [])];
+      const compPartId = textValue(c.body.partId);
+      const partMatchedPins = compPartId ? allPins.filter((p) => p.partId === compPartId) : [];
+      const selectedPins = partMatchedPins.length > 0 ? partMatchedPins : allPins;
+      const pinStartIdx = solverPins.length;
+      const resolvedPins = selectedPins.map((pin) => {
+        const pos = transformPin(c, pin, page.yAxisUp);
+        solverPins.push({
+          designator,
+          pinNumber: pin.number || pin.name || pin.id,
+          pos,
+          missingSymbol: !sym,
+        });
+        return { pin, pos };
+      });
+      compEntries.push({
+        component: c,
+        designator,
+        sym,
+        reuseBlock: c.attrs.get('Reuse Block') ?? '',
+        pinStartIdx,
+        pins: resolvedPins,
+      });
+    }
+
+    const solved = solvePageSchematicNets(pageIndex, page.wires, netMarkers, solverPins);
+    totalWireSegments += solved.totalWireSegments;
+    conflictingNetLabelCount += solved.conflictingNetLabelCount;
+    for (const pIdx of solved.uncertainPinIndices) {
+      const sp = solverPins[pIdx]!;
+      uncertainDesignators.add(sp.designator.trim().toUpperCase());
+      uncertainPinKeys.add(`${sp.designator.trim().toUpperCase()}.${sp.pinNumber.trim().toUpperCase()}`);
+    }
+
+    for (const entry of compEntries) {
+      const c = entry.component;
+      const designator = entry.designator;
+      if (!entry.sym || entry.reuseBlock) uncertainDesignators.add(designator.trim().toUpperCase());
       const d = devices.get(c.attrs.get('Device') ?? '') ?? new Map<string, string>();
       const partNumber = d.get('Manufacturer Part') || c.attrs.get('Manufacturer Part') || textValue(c.body.partId).replace(/\.\d+$/, '') || c.attrs.get('Name') || designator;
       const displayName = d.get('LCSC Part Name') ?? d.get('Name') ?? c.attrs.get('Name') ?? partNumber;
       const bomTxt = (d.get('Add into BOM') ?? c.attrs.get('Add into BOM') ?? 'yes').toLowerCase();
       const uniqueId = c.attrs.get('Unique ID') || c.id;
-      const pins = [...(symbolPins?.values() ?? [])].map((pin) => {
-        const pos = transformPin(c, pin);
-        return { number: pin.number || pin.name || pin.id, name: pin.name || pin.number || pin.id, net: pos ? resolvePinNet(pos) : '' };
-      });
-      const fp = c.attrs.get('Footprint') || d.get('Supplier Footprint') || d.get('Footprint');
+      const pins = entry.pins.map(({ pin }, idx) => ({
+        number: pin.number || pin.name || pin.id,
+        name: pin.name || pin.number || pin.id,
+        net: solved.pinNets[entry.pinStartIdx + idx] ?? '',
+      }));
+      const rawCompFp = c.attrs.get('Footprint') ?? '';
+      const resolvedFpFromUuid = HEX_UUID_RE.test(rawCompFp) ? footprintNames.get(rawCompFp) : undefined;
+      const fp =
+        (!HEX_UUID_RE.test(rawCompFp) && rawCompFp) ||
+        d.get('Supplier Footprint') ||
+        d.get('Footprint Name') ||
+        d.get('Footprint') ||
+        resolvedFpFromUuid ||
+        rawCompFp;
       const val = d.get('Value') || c.attrs.get('Value');
       const rv = d.get('Voltage Rating') || d.get('Rated Voltage') || d.get('Voltage - Rated');
       const ds = d.get('Datasheet'), sp = d.get('Supplier Part');
@@ -263,6 +336,8 @@ export function parseEpro2SchematicRecordStream(text: string): Epro2SchematicPar
     components: outputComponents,
     nets: [...netPinMap.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([name, pins]) => ({ name, pins })),
     totalWireSegments, malformedRecordCount: parsed.malformed, warnings,
+    ...(uncertainDesignators.size ? { uncertainDesignators: [...uncertainDesignators] } : {}),
+    ...(uncertainPinKeys.size ? { uncertainPinKeys: [...uncertainPinKeys] } : {}),
   };
 }
 
@@ -274,6 +349,7 @@ export function parseEpro2SchematicArchive(buffer: Buffer): Epro2SchematicParseR
   const combined: Epro2SchematicParseResult = {
     archiveRecognized: true, schematicAvailable: false, pageCount: 0, components: [], nets: [], totalWireSegments: 0, malformedRecordCount: 0, warnings: [],
   };
+  const uncertainDes = new Set<string>(), uncertainPins = new Set<string>();
   for (const entry of epruEntries) {
     const p = parseEpro2SchematicRecordStream(readZipEntry(buffer, entry).toString('utf8'));
     combined.schematicAvailable ||= p.schematicAvailable;
@@ -282,11 +358,15 @@ export function parseEpro2SchematicArchive(buffer: Buffer): Epro2SchematicParseR
     combined.totalWireSegments += p.totalWireSegments;
     combined.malformedRecordCount += p.malformedRecordCount;
     combined.warnings.push(...p.warnings);
+    for (const d of p.uncertainDesignators ?? []) uncertainDes.add(d);
+    for (const k of p.uncertainPinKeys ?? []) uncertainPins.add(k);
     for (const net of p.nets) {
       const existing = combined.nets.find((c) => c.name === net.name);
       if (existing) existing.pins.push(...net.pins);
       else combined.nets.push({ name: net.name, pins: [...net.pins] });
     }
   }
+  if (uncertainDes.size) combined.uncertainDesignators = [...uncertainDes];
+  if (uncertainPins.size) combined.uncertainPinKeys = [...uncertainPins];
   return combined;
 }

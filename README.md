@@ -262,12 +262,12 @@ Pre-built **Windows x64** desktop packages bundle the standalone UI, audit engin
 
 | Package | Format | Size | Direct Download (`releases` branch) |
 |---|---|---:|---|
-| **Windows MSI Installer (Recommended)** | `.msi` | 42.63 MiB | [Download `OhmWatch_1.0.0_x64_en-US.msi`](https://github.com/Austin176/ohmwatch/raw/releases/v1.0.0/windows-x64/OhmWatch_1.0.0_x64_en-US.msi) |
-| **Portable Archive** | `.zip` | 42.52 MiB | [Download `OhmWatch-Portable.zip`](https://github.com/Austin176/ohmwatch/raw/releases/v1.0.0/windows-x64/OhmWatch-Portable.zip) |
+| **Windows MSI Installer (Recommended)** | `.msi` | 42.65 MiB | [Download `OhmWatch_1.0.0_x64_en-US.msi`](https://github.com/Austin176/ohmwatch/raw/releases/v1.0.0/windows-x64/OhmWatch_1.0.0_x64_en-US.msi) |
+| **Portable Archive** | `.zip` | 42.55 MiB | [Download `OhmWatch-Portable.zip`](https://github.com/Austin176/ohmwatch/raw/releases/v1.0.0/windows-x64/OhmWatch-Portable.zip) |
 | **Legacy NSIS Installer** | NSIS `.exe` | 28.68 MiB | [Download `OhmWatch-Setup.exe`](https://github.com/Austin176/ohmwatch/raw/releases/v1.0.0/windows-x64/OhmWatch-Setup.exe) |
 
 - Checksums & Release Notes: [`SHA256SUMS.txt`](https://github.com/Austin176/ohmwatch/blob/releases/v1.0.0/windows-x64/SHA256SUMS.txt) · [`RELEASE_NOTES.md`](https://github.com/Austin176/ohmwatch/blob/releases/v1.0.0/RELEASE_NOTES.md) · [Browse `releases/v1.0.0`](https://github.com/Austin176/ohmwatch/tree/releases/v1.0.0)
-- **Notes**: Windows MSI + Portable are recommended (default builds drop unsigned NSIS stubs to reduce AV heuristic alerts; see [Windows Code Signing & AV Guide](docs/WINDOWS_CODE_SIGNING_AND_AV.md) and [Code Signing Policy](CODE_SIGNING_POLICY.md)). Live `.eprj3`/`.epro2` project scans require local EasyEDA Pro (`lceda-pro` V4.1.70+); standalone Gerber ZIP scans run with zero EDA dependency.
+- **Notes**: Current community releases are unsigned (`signed=false`). If Windows SmartScreen warns on first launch, click **More info → Run anyway** (verify hashes via `SHA256SUMS.txt`), or run from source via `npm ci && npm run ui` (zero unsigned EXE alerts; see [Windows Code Signing & AV Guide](docs/WINDOWS_CODE_SIGNING_AND_AV.md)). Live `.eprj3`/`.epro2` project scans use local EasyEDA Pro (`lceda-pro` V4.1.70+) when available, while offline schematic/PCB/Gerber parsing works without EDA installed.
 
 ---
 
@@ -298,7 +298,7 @@ Ships 5 built-in presets (`mcu-mainboard`, `sensor-breakout`, `power-industrial`
 
 | Validation Dimension | Scope & Measured Result | Details |
 |---|---|---|
-| **Offline Automated Suite (current tree)** | **`660 / 660` unit &amp; regression tests PASS** (`0` fail), core &amp; UI `typecheck`, Vite + desktop server bundle, release metadata check | `npm test` / `npm run release:check` |
+| **Offline Automated Suite (current tree)** | **`669 / 669` unit &amp; regression tests PASS** (`0` fail), core &amp; UI `typecheck`, Vite + desktop server bundle, release metadata check | `npm test` / `npm run release:check` |
 | **Real Headless EDA Integration** | `npm run test:integration` PASS (`case1`, `case2`, `case3` scans + `case2` controlled fix idempotent loop, source SHA-256 unchanged) | [`evidence/stage-f/manifest.json`](evidence/stage-f/manifest.json) |
 | **Independent Real Open-Source Evaluation** | **18 independent open-source boards** (6 `dev_validation` + 12 unseen `blind_test`, incl. 4 real Gerber ZIPs) + **5 complete (+1 partial) GitHub issue/errata fix pairs**; **32 independently confirmed real defects** (`29 TP / 3 FN / 0 FP`, 90.6% recall; unconfirmed blind alerts isolated strictly as `unconfirmed alerts`, never counted as TP/FP) | [`docs/BENCHMARK.md`](docs/BENCHMARK.md) · [`docs/BLIND_BENCHMARK_PROTOCOL.md`](docs/BLIND_BENCHMARK_PROTOCOL.md) |
 | **Bounded Dual-Engine AI Stress Test** | `ext-02-usbhub` (clean baseline: 4 AI hypotheses 100% rejected by deterministic verifier, `0` FP leaks), `ext-01-mppt-charger` (`U6 ILIM OPEN` surfaced as `SUPPORTED_RISK`), `esp32-h2-zigbee.epro2` (61 components, `18,669` tokens, `$0.011418`, `35.0s`) | [`docs/RELEASE_ACCEPTANCE.md`](docs/RELEASE_ACCEPTANCE.md) |

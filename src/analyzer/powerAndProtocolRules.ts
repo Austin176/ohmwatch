@@ -208,6 +208,10 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
       }
 
       // Rule 7: ELEC-IC-UNCONNECTED-POWER + EP Review
+      const isUncertainComp =
+        snapshot.netlistSource !== 'jlceda_netlist_v2' &&
+        (snapshot.uncertainDesignators ?? []).some((d) => d.trim().toUpperCase() === c.designator.trim().toUpperCase());
+      if (isUncertainComp) continue;
       const hasCorePwr = c.pins.some((p) => CORE_POWER_PIN_RE.test(p.name) && Boolean(p.net) && !/^VBAT(_RTC)?$/i.test(p.name));
       const floatingCore = c.pins.filter((p) => CORE_POWER_PIN_RE.test(p.name) && !p.net && !(hasCorePwr && /^VBAT(_RTC)?$/i.test(p.name)));
       const floatingEp = c.pins.filter((p) => EXPOSED_PAD_PIN_RE.test(p.name) && !p.net);

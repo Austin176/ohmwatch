@@ -70,12 +70,29 @@ describe('fixPlanDisplay', () => {
       resolved: ['fnd_1', 'fnd_2', 'fnd_3'],
       newFindings: [],
       regressions: [],
+      limitations: ['note 1'],
       pcbSyncNote: '请同步更新 PCB',
     });
     assert.equal(res.passed, true);
+    assert.equal(res.status, 'PASS');
     assert.equal(res.resolvedCount, 3);
     assert.equal(res.newCount, 0);
     assert.equal(res.regressionCount, 0);
+    assert.deepEqual(res.regressions, []);
+    assert.deepEqual(res.newFindings, []);
+    assert.deepEqual(res.limitations, ['note 1']);
     assert.equal(res.pcbSyncNote, '请同步更新 PCB');
+
+    const failRes = summarizeVerifyResult({
+      status: 'FAIL',
+      resolved: ['fnd_1'],
+      newFindings: ['NEW-1'],
+      regressions: ['REG-1'],
+      limitations: [],
+    });
+    assert.equal(failRes.passed, false);
+    assert.equal(failRes.status, 'FAIL');
+    assert.deepEqual(failRes.regressions, ['REG-1']);
+    assert.deepEqual(failRes.newFindings, ['NEW-1']);
   });
 });

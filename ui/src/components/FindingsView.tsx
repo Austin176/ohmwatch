@@ -1,4 +1,4 @@
-import { useState, type RefObject } from 'react';
+import { useEffect, useState, type RefObject } from 'react';
 import {
   AlertOctagon,
   AlertTriangle,
@@ -26,12 +26,14 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import { apiUrl, isTauriEnv } from '../lib/api.ts';
+import { fetchPdfBlobUrl, openDatasheetPdfExternal, openExternalUrl } from '../lib/desktopActions.ts';
 import { getSeverityDisplay, localizeFindingDisplay, useI18n } from '../lib/i18n.tsx';
 import { HeroWorkbench } from './HeroWorkbench.tsx';
 import { LiquidGlass } from './LiquidGlass.tsx';
 import { handleSpotlightMove } from './LiquidGlassFilters.tsx';
 import { OpticalScanLoader } from './OpticalScanLoader.tsx';
-import { buildAiPromptForFinding, buildMcpHandoffPrompt, findingFingerprint, safeExternalLink } from '../lib/workbenchStorage.ts';
+import { buildAiPromptForFinding, buildMcpHandoffPrompt, findingFingerprint } from '../lib/workbenchStorage.ts';
+import { isAiInferredFinding, partitionFindingsByTier } from '../lib/findingTiers.ts';
 import {
   DEFAULT_CUSTOM_POLICY,
   type BoardPolicyModel,
@@ -157,8 +159,14 @@ export function FindingsView(props: FindingsViewProps) {
   const [showLowDrawer, setShowLowDrawer] = useState(false);
   const [manualLcedaInputOpen, setManualLcedaInputOpen] = useState(false);
   const [manualLcedaPath, setManualLcedaPath] = useState('');
-  const [pdfPreview, setPdfPreview] = useState<{ title: string; url: string } | null>(null);
+  const [pdfPreview, setPdfPreview] = useState<{ title: string; sha256: string; blobUrl: string } | null>(null);
   const [loadingPdfKey, setLoadingPdfKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pdfPreview?.blobUrl) URL.revokeObjectURL(pdfPreview.blobUrl);
+    };
+  }, [pdfPreview]);
 
   const handleOpenFindingPdf = async (key: string, title: string, datasheetUrl: string) => {
     setLoadingPdfKey(key);
@@ -170,17 +178,20 @@ export function FindingsView(props: FindingsViewProps) {
       });
       const data = await resp.json();
       if (resp.ok && data.sha256) {
-        setPdfPreview({ title, url: apiUrl(`/api/datasheet/pdf/${data.sha256}`) });
+        const blobUrl = await fetchPdfBlobUrl(data.sha256);
+        setPdfPreview((prev) => {
+          if (prev?.blobUrl) URL.revokeObjectURL(prev.blobUrl);
+          return { title, sha256: data.sha256, blobUrl };
+        });
         return;
       }
     } catch {
-      // Fallback to opening original URL in new tab
+      // Fallback to opening original URL in default browser
     } finally {
       setLoadingPdfKey(null);
     }
-    const safe = safeExternalLink(datasheetUrl);
-    if (safe) window.open(safe, '_blank', 'noopener,noreferrer');
-    else props.onNotify('已阻止不安全的规格书链接');
+    const res = await openExternalUrl(datasheetUrl);
+    if (!res.ok && res.error) props.onNotify(res.error);
   };
 
   const submitWaiver = (f: Finding, customReason?: string) => {
@@ -276,13 +287,14 @@ export function FindingsView(props: FindingsViewProps) {
   const activeWaivers = Array.isArray((activePolicy ?? customPolicy)?.waivers)
     ? (activePolicy ?? customPolicy)!.waivers
     : [];
+  const tiered = partitionFindingsByTier(visibleFindings);
   const riskFindings =
     severityFilter === 'all'
-      ? visibleFindings.filter((f) => f.severity === 'critical' || f.severity === 'high' || f.severity === 'medium')
+      ? [...tiered.hardFails, ...tiered.aiInferred]
       : visibleFindings;
   const lowNotices =
     severityFilter === 'all'
-      ? visibleFindings.filter((f) => f.severity === 'low' || f.severity === 'info')
+      ? tiered.advisoriesAndNotices
       : [];
 
   const handleCopyForExternalAi = async (key: string, f: Finding) => {
@@ -1280,12 +1292,12 @@ export function FindingsView(props: FindingsViewProps) {
 
                   <span
                     className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
-                      f.source === 'ai-semantic'
+                      isAiInferredFinding(f)
                         ? 'border-indigo-500/30 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300'
                         : sevMeta.badgeClass
                     }`}
                   >
-                    {f.source === 'ai-semantic' ? (
+                    {isAiInferredFinding(f) ? (
                       <Sparkles className="h-2.5 w-2.5" />
                     ) : f.severity === 'critical' ? (
                       <AlertOctagon className="h-2.5 w-2.5" />
@@ -1294,7 +1306,7 @@ export function FindingsView(props: FindingsViewProps) {
                     ) : (
                       <Info className="h-2.5 w-2.5" />
                     )}
-                    {f.source === 'ai-semantic' ? t('AI 语义复核', 'AI Review') : sevMeta.label}
+                    {isAiInferredFinding(f) ? t('AI 推断 · 需人工确认', 'AI Inferred · Review') : sevMeta.label}
                   </span>
 
                   {f.stage && (
@@ -1598,7 +1610,7 @@ export function FindingsView(props: FindingsViewProps) {
             >
               <span className="flex items-center gap-2">
                 <Info className="h-3.5 w-3.5 text-[var(--accent)]" />
-                <span>优化建议与覆盖提示（{lowNotices.length} 项低危/信息，如 SMT 扩展库换料费、未知网名覆盖声明）</span>
+                <span>{t(`工程建议与覆盖盲区（${lowNotices.length} 项：几何/工艺建议与未知电压覆盖声明）`, `Engineering Advisories & Coverage Notices (${lowNotices.length})`)}</span>
               </span>
               <span className="text-[11px] text-[var(--accent)]">
                 {showLowDrawer ? '收起' : '展开查看'}
@@ -1658,6 +1670,7 @@ export function FindingsView(props: FindingsViewProps) {
                     <img
                       src={src}
                       alt={imgPath}
+                      crossOrigin="anonymous"
                       className="h-36 w-full rounded-xl bg-[var(--surface-subtle)] object-contain transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-[1.02]"
                     />
                     <div className="absolute right-3 bottom-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card-solid)]/90 p-1.5 text-[var(--text-secondary)] opacity-0 shadow-xs transition group-hover:opacity-100">
@@ -1682,15 +1695,18 @@ export function FindingsView(props: FindingsViewProps) {
                   <span className="truncate">{pdfPreview.title}</span>
                 </div>
                 <div className="flex items-center gap-2">
-                  <a
-                    href={pdfPreview.url}
-                    target="_blank"
-                    rel="noreferrer"
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void openDatasheetPdfExternal(pdfPreview.sha256).then((res) => {
+                        if (!res.ok && res.error) props.onNotify(res.error);
+                      });
+                    }}
                     className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-1 text-xs text-[var(--text-secondary)] hover:text-[var(--accent)]"
                   >
                     <ExternalLink className="h-3.5 w-3.5" />
-                    新窗口打开
-                  </a>
+                    在系统 PDF 应用打开
+                  </button>
                   <button
                     type="button"
                     onClick={() => setPdfPreview(null)}
@@ -1700,7 +1716,7 @@ export function FindingsView(props: FindingsViewProps) {
                   </button>
                 </div>
               </div>
-              <iframe src={pdfPreview.url} className="w-full flex-1 bg-white" title={pdfPreview.title} />
+              <iframe src={pdfPreview.blobUrl} className="w-full flex-1 bg-white" title={pdfPreview.title} />
             </div>
           </div>
         )}

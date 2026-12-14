@@ -20,6 +20,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { localizeFindingDisplay, type UiLocale } from '../../lib/i18n.tsx';
+import { canonicalFindingConclusion, isAiInferredFinding, partitionFindingsByTier } from '../../lib/findingTiers.ts';
 import { findingFingerprint } from '../../lib/workbenchStorage.ts';
 import { SEVERITY_META, type BoardPolicyModel, type Finding, type ScanRecord } from '../../types/workbench.ts';
 import {
@@ -96,13 +97,6 @@ const ROW_IGNORE_PRESETS_EN = [
   { label: 'External', reason: 'Handled externally on host', isFp: false },
 ] as const;
 
-function canonicalConclusionOf(f: Finding): 'FAIL' | 'RISK' | 'UNKNOWN' | 'PASS' | 'NA' {
-  const c = (f.conclusion ?? (f.severity === 'critical' || f.severity === 'high' ? 'FAIL' : 'RISK')).toUpperCase();
-  if (c === 'NOT_APPLICABLE' || c === 'N/A') return 'NA';
-  if (c === 'PASS' || c === 'FAIL' || c === 'RISK' || c === 'UNKNOWN') return c;
-  return 'UNKNOWN';
-}
-
 export function StageWorkbenchView({
   stageMode,
   theme,
@@ -175,6 +169,7 @@ export function StageWorkbenchView({
   const [selectedDesignator, setSelectedDesignator] = useState<string | null>(null);
   const [selectedNet, setSelectedNet] = useState<string | null>(null);
   const [issueFilter, setIssueFilter] = useState<'ALL' | 'FAIL' | 'RISK' | 'UNKNOWN' | 'PASS' | 'NA'>('ALL');
+  const [showAdvisoriesDrawer, setShowAdvisoriesDrawer] = useState(false);
   const [rowIgnoreFp, setRowIgnoreFp] = useState<string | null>(null);
   const [rowIgnoreReason, setRowIgnoreReason] = useState('');
   const [waiversOpen, setWaiversOpen] = useState(false);
@@ -232,7 +227,7 @@ export function StageWorkbenchView({
 
   const statusCounts = useMemo(() => {
     const c = { ALL: stageFindings.length, FAIL: 0, RISK: 0, UNKNOWN: 0, PASS: 0, NA: 0 };
-    for (const f of stageFindings) c[canonicalConclusionOf(f)] += 1;
+    for (const f of stageFindings) c[canonicalFindingConclusion(f)] += 1;
     return c;
   }, [stageFindings]);
 
@@ -245,19 +240,36 @@ export function StageWorkbenchView({
     [stageFindings],
   );
 
+  const uncheckedStageFindings = useMemo(
+    () => stageFindings.filter((f) => !(hideChecked && checkedSet.has(findingFingerprint(f)))),
+    [stageFindings, hideChecked, checkedSet],
+  );
+
+  const tieredStageFindings = useMemo(
+    () => partitionFindingsByTier(uncheckedStageFindings),
+    [uncheckedStageFindings],
+  );
+
   const visibleFindings = useMemo(() => {
-    return stageFindings.filter((f) => {
-      if (hideChecked && checkedSet.has(findingFingerprint(f))) return false;
-      if (issueFilter === 'ALL') return true;
-      return canonicalConclusionOf(f) === issueFilter;
-    });
-  }, [stageFindings, issueFilter, hideChecked, checkedSet]);
+    if (issueFilter === 'ALL') {
+      return [...tieredStageFindings.hardFails, ...tieredStageFindings.aiInferred];
+    }
+    return uncheckedStageFindings.filter((f) => canonicalFindingConclusion(f) === issueFilter);
+  }, [issueFilter, tieredStageFindings, uncheckedStageFindings]);
+
+  const advisoryDrawerFindings = useMemo(
+    () => (issueFilter === 'ALL' ? tieredStageFindings.advisoriesAndNotices : []),
+    [issueFilter, tieredStageFindings.advisoriesAndNotices],
+  );
 
   const issueDesignators = useMemo(() => {
     const map = new Map<string, { severity: 'fail' | 'risk' | 'unknown'; count: number; title: string; ruleId: string }>();
-    for (const f of stageFindings) {
-      if (hideChecked && checkedSet.has(findingFingerprint(f))) continue;
-      const c = canonicalConclusionOf(f);
+    const markerSource =
+      issueFilter === 'ALL' && !showAdvisoriesDrawer
+        ? [...tieredStageFindings.hardFails, ...tieredStageFindings.aiInferred]
+        : uncheckedStageFindings;
+    for (const f of markerSource) {
+      const c = canonicalFindingConclusion(f);
       const sev: 'fail' | 'risk' | 'unknown' = c === 'FAIL' ? 'fail' : c === 'RISK' ? 'risk' : 'unknown';
       for (const raw of f.designators) {
         const d = raw.trim().toUpperCase();
@@ -276,7 +288,7 @@ export function StageWorkbenchView({
       }
     }
     return map;
-  }, [stageFindings, hideChecked, checkedSet]);
+  }, [issueFilter, showAdvisoriesDrawer, tieredStageFindings, uncheckedStageFindings]);
 
   const viewerMarkers = useMemo<ViewerMarkerItem[]>(
     () => [...issueDesignators.entries()].map(([designator, v]) => ({ designator, ...v })),
@@ -1131,7 +1143,7 @@ export function StageWorkbenchView({
                         : 'bg-[var(--surface-subtle)] text-[var(--text-tertiary)]'
                     }`}
                   >
-                    {stageFindings.length - checkedInStage}
+                    {tieredStageFindings.hardFails.length + tieredStageFindings.aiInferred.length}
                   </span>
                 </button>
 
@@ -1317,7 +1329,7 @@ export function StageWorkbenchView({
                   style={selectedFinding ? { height: `${splitPct}%` } : undefined}
                   className={selectedFinding ? 'shrink-0 overflow-y-auto divide-y divide-[var(--border-subtle)]' : 'min-h-0 flex-1 overflow-y-auto divide-y divide-[var(--border-subtle)]'}
                 >
-                  {visibleFindings.length === 0 ? (
+                  {visibleFindings.length === 0 && advisoryDrawerFindings.length === 0 ? (
                     <div className="flex h-full flex-col items-center justify-center p-6 text-center text-[11.5px] text-[var(--text-secondary)]">
                       <span>{en ? 'No findings match the current filter.' : '当前筛选条件下无阶段问题记录'}</span>
                       <span className="mt-1 text-[10px] text-[var(--text-tertiary)]">
@@ -1325,12 +1337,21 @@ export function StageWorkbenchView({
                       </span>
                     </div>
                   ) : (
-                    visibleFindings.map((f) => {
+                    <>
+                    {visibleFindings.length === 0 && (
+                      <div className="px-3 py-4 text-center text-[11px] text-[var(--ok)]">
+                        {en
+                          ? `0 hard failures (${advisoryDrawerFindings.length} advisories/notices collapsed below)`
+                          : `0 项确定性硬错误（下方已折叠 ${advisoryDrawerFindings.length} 条工程建议/盲区提示）`}
+                      </div>
+                    )}
+                    {visibleFindings.map((f) => {
                       const fp = findingFingerprint(f);
                       const isChecked = checkedSet.has(fp);
                       const isActive = selectedFp === fp;
                       const isIgnoreOpen = rowIgnoreFp === fp;
                       const loc = localizeFindingDisplay(f, locale);
+                      const aiInferred = isAiInferredFinding(f);
                       return (
                         <div
                           key={fp}
@@ -1363,7 +1384,13 @@ export function StageWorkbenchView({
                               className="min-w-0 flex-1 text-left"
                             >
                               <div className="flex items-center gap-1.5">
-                                <ConclusionBadge conclusion={f.conclusion ?? (f.severity === 'critical' || f.severity === 'high' ? 'FAIL' : 'RISK')} />
+                                {aiInferred ? (
+                                  <span className="inline-flex shrink-0 items-center gap-0.5 rounded border border-indigo-500/35 bg-indigo-500/12 px-1.5 py-[0.5px] font-mono text-[9px] font-semibold text-indigo-400">
+                                    {en ? 'AI · Review' : 'AI 推断·确认'}
+                                  </span>
+                                ) : (
+                                  <ConclusionBadge conclusion={f.conclusion ?? (f.severity === 'critical' || f.severity === 'high' ? 'FAIL' : 'RISK')} />
+                                )}
                                 <span
                                   className={`truncate text-[11.5px] font-medium ${
                                     isChecked ? 'text-[var(--text-tertiary)] line-through' : 'text-[var(--text-primary)]'
@@ -1447,7 +1474,53 @@ export function StageWorkbenchView({
                           )}
                         </div>
                       );
-                    })
+                    })}
+                    {advisoryDrawerFindings.length > 0 && (
+                      <div className="bg-[var(--bg-panel-subtle)]/60">
+                        <button
+                          type="button"
+                          onClick={() => setShowAdvisoriesDrawer((v) => !v)}
+                          className="flex w-full items-center justify-between px-2.5 py-2 text-left text-[10.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+                        >
+                          <span>
+                            {en
+                              ? `Advisories & Coverage Notices (${advisoryDrawerFindings.length})`
+                              : `工程建议与覆盖盲区 (${advisoryDrawerFindings.length})`}
+                          </span>
+                          <span className="font-mono text-[10px] text-[var(--accent)]">
+                            {showAdvisoriesDrawer ? (en ? 'Hide' : '收起') : (en ? 'Expand' : '展开')}
+                          </span>
+                        </button>
+                        {showAdvisoriesDrawer && (
+                          <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
+                            {advisoryDrawerFindings.map((f) => {
+                              const fp = findingFingerprint(f);
+                              const isActive = selectedFp === fp;
+                              const loc = localizeFindingDisplay(f, locale);
+                              return (
+                                <button
+                                  key={`adv-${fp}`}
+                                  type="button"
+                                  onClick={() => focusFinding(f)}
+                                  className={`flex w-full items-start gap-2 px-2.5 py-1.5 text-left transition-colors ${
+                                    isActive ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--surface-hover)]'
+                                  }`}
+                                >
+                                  <ConclusionBadge conclusion={canonicalFindingConclusion(f)} />
+                                  <div className="min-w-0 flex-1">
+                                    <div className="truncate text-[11px] font-medium text-[var(--text-primary)]">{loc.title}</div>
+                                    <div className="truncate font-mono text-[9.5px] text-[var(--text-tertiary)]">
+                                      {f.ruleId}{f.designators.length > 0 ? ` · ${f.designators.slice(0, 3).join(', ')}` : ''}
+                                    </div>
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    </>
                   )}
                 </div>
 

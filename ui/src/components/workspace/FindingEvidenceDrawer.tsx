@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { getSeverityDisplay, localizeFindingDisplay, type UiLocale } from '../../lib/i18n.tsx';
+import { openExternalUrl } from '../../lib/desktopActions.ts';
 import { safeExternalLink } from '../../lib/workbenchStorage.ts';
 import type { Finding } from '../../types/workbench.ts';
 import { ConclusionBadge } from './StatusBadge.tsx';
@@ -283,6 +284,10 @@ export function FindingEvidenceDrawer({
               href={safeDocUrl}
               target="_blank"
               rel="noreferrer"
+              onClick={(e) => {
+                e.preventDefault();
+                void openExternalUrl(safeDocUrl);
+              }}
               className="inline-flex items-center gap-1 font-medium text-[var(--accent)] hover:underline"
             >
               <BookOpen className="h-3 w-3" />

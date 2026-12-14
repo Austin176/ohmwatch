@@ -1,5 +1,4 @@
 import { Download, FolderOpen, History, ShieldCheck } from 'lucide-react';
-import { apiUrl } from '../lib/api.ts';
 import { useI18n } from '../lib/i18n.tsx';
 import type { RunRecordSummary } from '../types/workbench.ts';
 import { LiquidGlass } from './LiquidGlass.tsx';
@@ -8,6 +7,7 @@ import { handleSpotlightMove } from './LiquidGlassFilters.tsx';
 export interface RepairHistoryViewProps {
   runs: RunRecordSummary[];
   onOpenPath: (path: string) => void;
+  onDownloadExport?: (sourcePath: string) => void;
 }
 
 const STATE_LABEL: Record<string, { zh: string; en: string; cls: string; dot: string }> = {
@@ -41,9 +41,21 @@ const STATE_LABEL: Record<string, { zh: string; en: string; cls: string; dot: st
     cls: 'border-[var(--warn-border)] bg-[var(--warn-soft)] text-[var(--warn)]',
     dot: 'bg-[var(--warn)]',
   },
+  VERIFY_INCOMPLETE: {
+    zh: '复扫未完成',
+    en: 'Verification Incomplete',
+    cls: 'border-[var(--warn-border)] bg-[var(--warn-soft)] text-[var(--warn)]',
+    dot: 'bg-[var(--warn)]',
+  },
+  CLEANED: {
+    zh: '已清理',
+    en: 'Cleaned',
+    cls: 'border-[var(--border-subtle)] bg-[var(--surface-subtle)] text-[var(--text-secondary)]',
+    dot: 'bg-[var(--text-tertiary)]',
+  },
 };
 
-export function RepairHistoryView({ runs, onOpenPath }: RepairHistoryViewProps) {
+export function RepairHistoryView({ runs, onOpenPath, onDownloadExport }: RepairHistoryViewProps) {
   const { t } = useI18n();
   return (
     <div className="flex-1 space-y-4 overflow-y-auto p-5">
@@ -129,28 +141,48 @@ export function RepairHistoryView({ runs, onOpenPath }: RepairHistoryViewProps) 
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        {r.exportedEpro2Path && (
-                          <a
-                            href={apiUrl(`/api/download-export?path=${encodeURIComponent(r.exportedEpro2Path)}`)}
-                            className="liquid-cta-primary fluent-press inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-[11px] font-semibold text-white"
-                          >
-                            <Download className="h-3 w-3" />
-                            {t('下载 .epro2', 'Download .epro2')}
-                          </a>
-                        )}
-                        {(r.exportedEpro2Path || r.publishedOutputDir || r.isolatedContainerDir) && (
-                          <button
-                            onClick={() =>
-                              onOpenPath(
-                                r.exportedEpro2Path || r.publishedOutputDir || r.isolatedContainerDir || '',
-                              )
-                            }
-                            className="liquid-glass-pill fluent-press inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                          >
-                            <FolderOpen className="h-3 w-3" />
-                            {t('打开目录', 'Open Folder')}
-                          </button>
-                        )}
+                        {(() => {
+                          const exportOk = Boolean(
+                            r.exportedEpro2Path && r.artifactsAvailable?.exportedEpro2 !== false,
+                          );
+                          const openTarget =
+                            r.openablePath !== undefined
+                              ? r.openablePath
+                              : r.state === 'SUCCEEDED'
+                                ? (r.exportedEpro2Path || r.publishedOutputDir || r.isolatedContainerDir || null)
+                                : null;
+                          if (!exportOk && !openTarget) {
+                            return (
+                              <span className="inline-flex items-center rounded-lg bg-[var(--surface-subtle)] px-2 py-0.5 text-[11px] text-[var(--text-tertiary)]">
+                                {t('已安全回收', 'Safely Recycled')}
+                              </span>
+                            );
+                          }
+                          return (
+                            <>
+                              {exportOk && r.exportedEpro2Path && (
+                                <button
+                                  type="button"
+                                  onClick={() => onDownloadExport?.(r.exportedEpro2Path!)}
+                                  className="liquid-cta-primary fluent-press inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-[11px] font-semibold text-white"
+                                >
+                                  <Download className="h-3 w-3" />
+                                  {t('下载 .epro2', 'Download .epro2')}
+                                </button>
+                              )}
+                              {openTarget && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenPath(openTarget)}
+                                  className="liquid-glass-pill fluent-press inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                >
+                                  <FolderOpen className="h-3 w-3" />
+                                  {t('打开目录', 'Open Folder')}
+                                </button>
+                              )}
+                            </>
+                          );
+                        })()}
                       </div>
                     </td>
                   </tr>

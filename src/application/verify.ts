@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { createHash } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, relative } from 'node:path';
 import { isGroundNet } from '../analyzer/netParsers.ts';
 import type { Severity } from '../analyzer/rules.ts';
 import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollector.ts';
@@ -20,13 +23,53 @@ export function topologySignature(snapshot: ProjectSnapshot): string[] {
 
 export interface ExecuteVerifyOptions {
   plan: FixPlan; beforeScan: ScanRecord; repairedProjectDir: string; store: WorkflowStore;
-  allowedRoots?: string[]; stagingBaseDir?: string; snapshotProvider?: (rootDir: string) => Promise<ProjectSnapshot>;
+  allowedRoots?: string[]; stagingBaseDir?: string; gerberPath?: string;
+  snapshotProvider?: (rootDir: string) => Promise<ProjectSnapshot>;
 }
 
 type FpEntry = { count: number; total: number; maxSeverity: Severity };
 const isTransientGgeId = (id: string) => /^gge\d+$/i.test(id.trim());
 const isPcbSyncItem = (item: { ruleName?: string; errorType?: string; explanation?: string }) =>
   /netlist|inconsist|网表|未导入|sync/i.test(`${item.ruleName ?? ''} ${item.errorType ?? ''} ${item.explanation ?? ''}`);
+
+function collectEpcb2Digests(rootDir: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const walk = (dir: string, depth: number) => {
+    if (depth > 8 || !existsSync(dir)) return;
+    for (const ent of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, ent.name);
+      if (ent.isDirectory()) {
+        if (['.ohmwatch-tmp', '.git', 'node_modules', 'backup', 'bak'].includes(ent.name.toLowerCase())) continue;
+        walk(full, depth + 1);
+      } else if (ent.name.toLowerCase().endsWith('.epcb2')) {
+        const rel = relative(rootDir, full).replace(/\\/g, '/').toLowerCase();
+        const hash = createHash('sha256').update(readFileSync(full)).digest('hex');
+        out.set(rel, hash);
+      }
+    }
+  };
+  try {
+    if (statSync(rootDir).isDirectory()) walk(rootDir, 0);
+  } catch { /* return empty map on error */ }
+  return out;
+}
+
+function arePcbFilesUnchanged(sourceDir: string, repairedDir: string): boolean {
+  const a = collectEpcb2Digests(sourceDir);
+  const b = collectEpcb2Digests(repairedDir);
+  if (a.size === 0 || a.size !== b.size) return false;
+  for (const [k, v] of a.entries()) {
+    if (b.get(k) !== v) return false;
+  }
+  return true;
+}
+
+function samePinNumberSet(a: ProjectComponent, b: ProjectComponent): boolean {
+  if (a.pins.length !== b.pins.length) return false;
+  const numsA = a.pins.map((p) => p.number.trim()).sort();
+  const numsB = b.pins.map((p) => p.number.trim()).sort();
+  return numsA.every((n, i) => n === numsB[i]);
+}
 
 export async function executeVerify(options: ExecuteVerifyOptions): Promise<VerifyResult> {
   const { plan, beforeScan, repairedProjectDir, store } = options;
@@ -40,7 +83,7 @@ export async function executeVerify(options: ExecuteVerifyOptions): Promise<Veri
   try {
     afterScan = await executeScan({
       projectPath: repairedProjectDir, store, allowedRoots: options.allowedRoots, enforceAllowedRoots: false,
-      stagingBaseDir: options.stagingBaseDir, snapshotProvider: options.snapshotProvider,
+      stagingBaseDir: options.stagingBaseDir, gerberPath: options.gerberPath, snapshotProvider: options.snapshotProvider,
     });
   } catch (err) {
     limitations.push(`Independent re-scan failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -91,10 +134,21 @@ export async function executeVerify(options: ExecuteVerifyOptions): Promise<Veri
 
   const beforeMap = buildFpMap(beforeScan.findings, renameMap.size ? (d) => renameMap.get(d.trim().toUpperCase()) ?? d : undefined);
   const afterMap = buildFpMap(afterScan.findings);
+  const crossEngineBaseline = beforeScan.snapshot.netlistSource === 'epro2_schema' && afterScan.snapshot.netlistSource !== 'epro2_schema';
   const hasExistingPcb = beforeScan.snapshot.pcbDrcState !== 'empty' && beforeScan.snapshot.pcbDrcState !== 'notChecked';
   const pcbSyncRequired = hasExistingPcb && plan.operations.some((op) => op.kind === 'attach_pin_passive' || op.kind === 'add_i2c_pullup');
   const expectedSyncDelta = pcbSyncRequired
     ? Math.max(0, afterScan.snapshot.pcbDrcItems.filter(isPcbSyncItem).length - beforeScan.snapshot.pcbDrcItems.filter(isPcbSyncItem).length) : 0;
+  const pcbFilesByteUnchanged = additive && beforeScan.snapshot.pcbDrcState === 'skipped' && afterScan.snapshot.pcbDrcState !== 'skipped'
+    ? arePcbFilesUnchanged(plan.projectPath, repairedProjectDir)
+    : false;
+
+  const allowedNewPre = new Set<string>();
+  for (const op of plan.operations) {
+    if (op.kind === 'attach_pin_passive' || op.kind === 'add_i2c_pullup') {
+      allowedNewPre.add(op.newDesignator.trim().toUpperCase());
+    }
+  }
 
   const resolved: string[] = [], improvements: string[] = [], newFindings: string[] = [], regressions: string[] = [];
   for (const [fp, b] of beforeMap.entries()) {
@@ -112,6 +166,20 @@ export async function executeVerify(options: ExecuteVerifyOptions): Promise<Veri
 
   for (const fp of afterMap.keys()) {
     if (beforeMap.has(fp)) continue;
+    if (fp.startsWith('SYNC-SCH-PCB-COMPONENT|') && pcbSyncRequired && allowedNewPre.size > 0) {
+      const matching = afterScan.findings.filter((f) => stableKey(f) === fp);
+      const onlyApprovedNew = matching.length > 0 && matching.every(
+        (f) => f.designators.length > 0 && f.designators.every((d) => allowedNewPre.has(d.trim().toUpperCase())),
+      );
+      if (onlyApprovedNew) {
+        limitations.push(`Expected schematic-to-PCB sync notice for newly added schematic part(s) (${[...allowedNewPre].join(', ')}) because existing PCB was intentionally left untouched.`);
+        continue;
+      }
+    }
+    if (pcbFilesByteUnchanged && (fp.startsWith('DFM-PCB-DRC-VIOLATION|') || fp.startsWith('PCB-UNROUTED-RATLINE|'))) {
+      limitations.push(`Pre-existing ${fp} reported by native EasyEDA Pro DRC after offline baseline skipped PCB DRC (verified all .epcb2 files are byte-unchanged).`);
+      continue;
+    }
     if (fp.startsWith('DFM-PCB-DRC-VIOLATION|') && pcbSyncRequired && afterScan.snapshot.pcbDrcItems.length > 0 && afterScan.snapshot.pcbDrcItems.every(isPcbSyncItem)) {
       limitations.push(`PCB DRC reported ${afterScan.snapshot.pcbDrcItems.length} expected schematic-to-PCB netlist sync item(s) because existing PCB was intentionally left untouched.`);
       continue;
@@ -136,11 +204,20 @@ export async function executeVerify(options: ExecuteVerifyOptions): Promise<Veri
 
   const afterById = new Map(afterScan.snapshot.components.map((c) => [c.uniqueId, c]));
   const afterByDes = new Map(afterScan.snapshot.components.map((c) => [c.designator.trim().toUpperCase(), c]));
-  const resolveAfter = (id: string, des?: string, part?: string): ProjectComponent | undefined => {
+  const isCrossEngineMatch = (cand: ProjectComponent, ref: ProjectComponent): boolean => {
+    if (!samePinNumberSet(cand, ref)) return false;
+    if (cand.lcscId && ref.lcscId) return cand.lcscId.trim().toUpperCase() === ref.lcscId.trim().toUpperCase();
+    return (cand.footprint || '') === (ref.footprint || '');
+  };
+  const resolveAfter = (id: string, des?: string, part?: string, beforeComp?: ProjectComponent): ProjectComponent | undefined => {
     const byDes = des ? afterByDes.get(des.trim().toUpperCase()) : undefined;
     if (byDes && (!part || byDes.partNumber === part)) return byDes;
     const byId = afterById.get(id);
     if (byId && (!part || byId.partNumber === part)) return byId;
+    if (crossEngineBaseline && beforeComp) {
+      if (byDes && isCrossEngineMatch(byDes, beforeComp)) return byDes;
+      if (byId && isCrossEngineMatch(byId, beforeComp)) return byId;
+    }
     return isTransientGgeId(id) ? undefined : (byDes ?? byId);
   };
 
@@ -154,12 +231,12 @@ export async function executeVerify(options: ExecuteVerifyOptions): Promise<Veri
       if (!ok) regressions.push(`OPERATION_NOT_REFLECTED:${op.componentId}:${op.after}`);
     } else if (op.kind === 'ground_exposed_pad') {
       allowedPins.add(`${op.componentId}::${op.pinNumber}`); allowedPins.add(`${op.designator.trim().toUpperCase()}::${op.pinNumber}`);
-      const pin = resolveAfter(op.componentId, op.designator, beforeCompById.get(op.componentId)?.partNumber)?.pins.find((p) => p.number === op.pinNumber || p.name.toUpperCase() === op.pinName.toUpperCase());
+      const pin = resolveAfter(op.componentId, op.designator, beforeCompById.get(op.componentId)?.partNumber, beforeCompById.get(op.componentId))?.pins.find((p) => p.number === op.pinNumber || p.name.toUpperCase() === op.pinName.toUpperCase());
       if (!pin?.net || !isGroundNet(pin.net)) regressions.push(`OPERATION_NOT_REFLECTED:${op.id}:${op.designator}.${op.pinName}->GND`);
     } else if (op.kind === 'attach_pin_passive') {
       allowedPins.add(`${op.componentId}::${op.pinNumber}`); allowedPins.add(`${op.designator.trim().toUpperCase()}::${op.pinNumber}`);
       allowedNew.add(op.newDesignator.trim().toUpperCase()); addedPassives.push(op.newDesignator);
-      const tPin = resolveAfter(op.componentId, op.designator, beforeCompById.get(op.componentId)?.partNumber)?.pins.find((p) => p.number === op.pinNumber || p.name.toUpperCase() === op.pinName.toUpperCase());
+      const tPin = resolveAfter(op.componentId, op.designator, beforeCompById.get(op.componentId)?.partNumber, beforeCompById.get(op.componentId))?.pins.find((p) => p.number === op.pinNumber || p.name.toUpperCase() === op.pinName.toUpperCase());
       const nc = afterByDes.get(op.newDesignator.trim().toUpperCase()), pinNet = tPin?.net?.trim() || '';
       const railMatch = (net: string) => isGroundNet(op.targetRailNet) ? isGroundNet(net) : net.trim().toUpperCase() === op.targetRailNet.trim().toUpperCase();
       if (!tPin || !pinNet || !nc?.pins.some((p) => p.net.trim() === pinNet) || !nc.pins.some((p) => railMatch(p.net))) {
@@ -183,11 +260,14 @@ export async function executeVerify(options: ExecuteVerifyOptions): Promise<Veri
     const isAllowedPin = (c: ProjectComponent, n: string) => allowedPins.has(`${c.uniqueId}::${n}`) || allowedPins.has(`${c.designator.trim().toUpperCase()}::${n}`);
     for (const bc of beforeScan.snapshot.components) {
       const bcDes = bc.designator.trim().toUpperCase();
-      const ac = resolveAfter(bc.uniqueId, renameMap.get(bcDes) ?? bcDes, bc.partNumber) ??
+      const ac = resolveAfter(bc.uniqueId, renameMap.get(bcDes) ?? bcDes, bc.partNumber, bc) ??
         afterScan.snapshot.components.find((cand) => !matchedAfterIds.has(cand.uniqueId) && renamedDes.has(cand.designator.trim().toUpperCase()) && cand.partNumber === bc.partNumber);
       if (!ac) { regressions.push(`PREEXISTING_COMPONENT_MISSING:${bc.designator}(${bc.uniqueId})`); continue; }
       matchedAfterIds.add(ac.uniqueId);
-      if (ac.partNumber !== bc.partNumber || (ac.footprint || '') !== (bc.footprint || '')) regressions.push(`PREEXISTING_COMPONENT_MUTATED:${bc.designator}`);
+      const partMismatch = crossEngineBaseline
+        ? !isCrossEngineMatch(ac, bc)
+        : ac.partNumber !== bc.partNumber;
+      if (partMismatch || (ac.footprint || '') !== (bc.footprint || '')) regressions.push(`PREEXISTING_COMPONENT_MUTATED:${bc.designator}`);
       const afterPinMap = new Map(ac.pins.map((p) => [`${p.number}:${p.name}`, p.net || '']));
       for (const bp of bc.pins) {
         if (isAllowedPin(bc, bp.number)) continue;

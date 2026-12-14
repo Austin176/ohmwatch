@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { Maximize2, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
 import type {
   PowerOnComponentNode,
@@ -8,6 +8,7 @@ import type {
   PowerOnSimulationModel,
 } from '../../types/workbench.ts';
 import { tempToIronbowHex } from './powerOnThermalMath.ts';
+import { useSvgPanZoom } from './useSvgPanZoom.ts';
 
 export type PowerOnSelection =
   | { kind: 'node'; id: string }
@@ -40,6 +41,8 @@ type TreeItem =
 
 const GAP_X = 18;
 const ROW_GAP = 42;
+const SUB_ROW_GAP = 16;
+const MAX_ROW_WIDTH = 1060;
 const CANVAS_PAD_X = 36;
 const CANVAS_PAD_Y = 36;
 
@@ -82,9 +85,6 @@ export function PowerTreeCanvas({
 }: Props) {
   const t = (zh: string, en: string) => (locale === 'zh' ? zh : en);
   const [expandedRailIds, setExpandedRailIds] = useState<Set<string>>(() => new Set());
-  const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
-  const dragRef = useRef<{ x: number; y: number; px: number; py: number } | null>(null);
 
   const toggleRailExpand = useCallback((railId: string) => {
     setExpandedRailIds((prev) => {
@@ -184,67 +184,68 @@ export function PowerTreeCanvas({
       return 2;
     };
 
-    const rowWidths = rowIndices.map((ri) => {
+    // Wrap wide tiers into compact sub-rows so large boards stay readable instead of collapsing into a 1-line strip
+    const subRows: Array<{ items: TreeItem[]; width: number; gapAfter: number }> = [];
+    for (const ri of rowIndices) {
       const items = rowMap.get(ri)!.sort((a, b) => sortRank(a) - sortRank(b) || a.id.localeCompare(b.id));
       rowMap.set(ri, items);
-      return items.reduce((s, it) => s + itemWidth(it), 0) + Math.max(0, items.length - 1) * GAP_X;
-    });
+      const chunks: Array<{ items: TreeItem[]; width: number }> = [];
+      let curItems: TreeItem[] = [];
+      let curW = 0;
+      for (const it of items) {
+        const w = itemWidth(it);
+        const nextW = curItems.length === 0 ? w : curW + GAP_X + w;
+        if (curItems.length > 0 && nextW > MAX_ROW_WIDTH) {
+          chunks.push({ items: curItems, width: curW });
+          curItems = [it];
+          curW = w;
+        } else {
+          curItems.push(it);
+          curW = nextW;
+        }
+      }
+      if (curItems.length > 0) chunks.push({ items: curItems, width: curW });
+      for (let ci = 0; ci < chunks.length; ci++) {
+        subRows.push({
+          ...chunks[ci]!,
+          gapAfter: ci < chunks.length - 1 ? SUB_ROW_GAP : ROW_GAP,
+        });
+      }
+    }
 
-    const contentW = Math.max(460, ...rowWidths);
+    const contentW = Math.max(460, ...subRows.map((sr) => sr.width));
     const totalW = contentW + CANVAS_PAD_X * 2;
     const pos = new Map<string, BoxPos>();
     let curY = CANVAS_PAD_Y;
 
-    for (let i = 0; i < rowIndices.length; i++) {
-      const items = rowMap.get(rowIndices[i])!;
-      const rw = rowWidths[i];
-      const maxH = Math.max(...items.map((it) => itemHeight(it, expandedRailIds)));
-      let x = (totalW - rw) / 2;
-      for (const it of items) {
+    for (const sr of subRows) {
+      const maxH = Math.max(...sr.items.map((it) => itemHeight(it, expandedRailIds)));
+      let x = (totalW - sr.width) / 2;
+      for (const it of sr.items) {
         const w = itemWidth(it);
         const h = itemHeight(it, expandedRailIds);
         const y = curY + (maxH - h) / 2;
         pos.set(it.id, { x, y, w, h, cx: x + w / 2, cy: y + h / 2 });
         x += w + GAP_X;
       }
-      curY += maxH + ROW_GAP;
+      curY += maxH + sr.gapAfter;
     }
 
-    const totalH = Math.max(300, curY - ROW_GAP + CANVAS_PAD_Y);
+    const lastGap = subRows.length > 0 ? subRows[subRows.length - 1]!.gapAfter : ROW_GAP;
+    const totalH = Math.max(300, curY - lastGap + CANVAS_PAD_Y);
     return { width: totalW, height: totalH, pos };
   }, [model, expandedRailIds]);
 
-  const handleResetView = useCallback(() => {
-    setZoom(1);
-    setPan({ x: 0, y: 0 });
-  }, []);
-
-  const handleWheel = useCallback((e: React.WheelEvent) => {
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.12 : 0.89;
-    setZoom((z) => Math.max(0.5, Math.min(2.6, Number((z * factor).toFixed(2)))));
-  }, []);
-
-  const handlePointerDown = useCallback(
-    (e: React.PointerEvent) => {
-      if ((e.target as HTMLElement).closest('[data-node-interactive="true"]')) return;
-      dragRef.current = { x: e.clientX, y: e.clientY, px: pan.x, py: pan.y };
-      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    },
-    [pan.x, pan.y],
-  );
-
-  const handlePointerMove = useCallback((e: React.PointerEvent) => {
-    if (!dragRef.current) return;
-    setPan({
-      x: dragRef.current.px + (e.clientX - dragRef.current.x),
-      y: dragRef.current.py + (e.clientY - dragRef.current.y),
-    });
-  }, []);
-
-  const handlePointerUp = useCallback(() => {
-    dragRef.current = null;
-  }, []);
+  const hasFaultEdges = model.edges.some((e) => e.kind !== 'power_flow' && e.phase <= activePhase);
+  const panZoom = useSvgPanZoom({
+    baseX: 0,
+    baseY: 0,
+    baseW: layout.width + (hasFaultEdges ? 92 : 0),
+    baseH: layout.height,
+    minZoom: 0.25,
+    maxZoom: 12,
+    interactiveSelector: '[data-node-interactive="true"]',
+  });
 
   const bgColor = blueprintMode ? '#F8FAFC' : '#0B0F18';
   const gridColor = blueprintMode ? 'rgba(15, 23, 42, 0.055)' : 'rgba(148, 163, 184, 0.065)';
@@ -678,11 +679,7 @@ export function PowerTreeCanvas({
         backgroundImage: `radial-gradient(${gridColor} 1px, transparent 1px)`,
         backgroundSize: '20px 20px',
       }}
-      onWheel={handleWheel}
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerUp}
-      onDoubleClick={handleResetView}
+      {...panZoom.handlers}
       onClick={() => onSelect(null)}
     >
       {/* Subtle corner title watermark */}
@@ -704,18 +701,18 @@ export function PowerTreeCanvas({
       >
         <button
           type="button"
-          onClick={() => setZoom((z) => Math.max(0.5, Number((z * 0.85).toFixed(2))))}
+          onClick={panZoom.zoomOut}
           className="flex h-6 w-6 items-center justify-center rounded hover:bg-white/10"
           style={{ color: textMain }}
         >
           <ZoomOut className="h-3.5 w-3.5" />
         </button>
         <span className="min-w-[34px] text-center font-mono text-[9.5px]" style={{ color: textMuted }}>
-          {Math.round(zoom * 100)}%
+          {Math.round(panZoom.zoom * 100)}%
         </span>
         <button
           type="button"
-          onClick={() => setZoom((z) => Math.min(2.6, Number((z * 1.18).toFixed(2))))}
+          onClick={panZoom.zoomIn}
           className="flex h-6 w-6 items-center justify-center rounded hover:bg-white/10"
           style={{ color: textMain }}
         >
@@ -723,17 +720,18 @@ export function PowerTreeCanvas({
         </button>
         <button
           type="button"
-          onClick={handleResetView}
+          onClick={panZoom.resetView}
           className="flex h-6 w-6 items-center justify-center rounded hover:bg-white/10"
           style={{ color: textMain }}
         >
-          {zoom === 1 && pan.x === 0 && pan.y === 0 ? <Maximize2 className="h-3 w-3" /> : <RotateCcw className="h-3 w-3" />}
+          {panZoom.isDefault ? <Maximize2 className="h-3 w-3" /> : <RotateCcw className="h-3 w-3" />}
         </button>
       </div>
 
       {/* Main SVG Top-Down Power Tree */}
       <svg
-        viewBox={`0 0 ${layout.width + 92} ${layout.height}`}
+        ref={panZoom.svgRef}
+        viewBox={panZoom.viewBox}
         className="h-full w-full cursor-grab active:cursor-grabbing"
         preserveAspectRatio="xMidYMid meet"
       >
@@ -746,7 +744,7 @@ export function PowerTreeCanvas({
           </marker>
         </defs>
 
-        <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
+        <g>
           {model.edges.filter((e) => e.kind === 'power_flow').map(renderPowerFlowEdge)}
           {model.edges.filter((e) => e.kind !== 'power_flow').map((e, i) => renderFaultEdge(e, i))}
           {model.rails.map(renderRailNode)}

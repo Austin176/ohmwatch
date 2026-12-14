@@ -1,12 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { checkLocalRequest, existingPathWithin, registeredFilePath, githubOpenCommand, HttpInputError, readBoundedJson } from './requestGuard.ts';
+import {
+  buildDefaultAppOpenCommand,
+  buildFileManagerOpenCommand,
+  checkLocalRequest,
+  compareSemver,
+  existingPathWithin,
+  HttpInputError,
+  isSafeLocalWritePath,
+  parseSha256Sums,
+  readBoundedJson,
+  registeredFilePath,
+  safePublicHttpsOpenCommand,
+} from './requestGuard.ts';
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync, lstatSync, realpathSync } from 'node:fs';
-import { execFile } from 'node:child_process';
-import { basename, extname, join, resolve, dirname } from 'node:path';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, lstatSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { basename, extname, join, resolve, dirname, isAbsolute } from 'node:path';
 import { Readable } from 'node:stream';
-import { userInfo } from 'node:os';
+import { homedir, userInfo } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 import { convertToModelMessages, generateText, stepCountIs, streamText, tool, type UIMessage } from 'ai';
@@ -41,6 +53,7 @@ import { locateComponentInLceda } from '../../src/cli/locate.ts';
 import {
   recordHumanApproval,
   WorkflowStore,
+  type RunRecord,
   type ScanRecord,
 } from '../../src/security/approval.ts';
 import {
@@ -108,9 +121,49 @@ const registeredImages = new Map<string, string>();
 const allowedOpenPaths = new Set<string>();
 const allowedExportFiles = new Set<string>();
 
+const APP_VERSION = '1.0.0';
+const GITHUB_RELEASES_API = 'https://api.github.com/repos/Austin176/ohmwatch/releases/latest';
+const ALLOWED_RELEASE_DOWNLOAD_HOSTS = new Set([
+  'github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+]);
+
+function getUpdatesDir(): string {
+  if (process.platform === 'win32') {
+    const local = process.env.LOCALAPPDATA?.trim();
+    return resolve(join(local && isAbsolute(local) ? local : join(homedir(), 'AppData', 'Local'), 'OhmWatch', 'updates'));
+  }
+  if (process.platform === 'darwin') {
+    return resolve(join(homedir(), 'Library', 'Application Support', 'OhmWatch', 'updates'));
+  }
+  const xdg = process.env.XDG_CACHE_HOME?.trim();
+  return resolve(join(xdg && isAbsolute(xdg) ? xdg : join(homedir(), '.cache'), 'ohmwatch', 'updates'));
+}
+
+function detectRuntimeMode(): 'installed' | 'portable' | 'dev' {
+  if (process.env.OHMWATCH_UI_ROOT) {
+    const rootLower = stripWinLocalVerbatimPrefix(process.env.OHMWATCH_UI_ROOT).toLowerCase();
+    if (
+      process.platform === 'win32' &&
+      (rootLower.includes('\\program files\\') || rootLower.includes('\\program files (x86)\\'))
+    ) {
+      return 'installed';
+    }
+    return 'portable';
+  }
+  return 'dev';
+}
+
 function canonicalPathKey(p: string): string {
   const normalized = resolve(stripWinLocalVerbatimPrefix(p));
-  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+  let real = normalized;
+  try {
+    if (existsSync(normalized)) real = stripWinLocalVerbatimPrefix(realpathSync(normalized));
+  } catch {
+    real = normalized;
+  }
+  return process.platform === 'win32' ? real.toLowerCase() : real;
 }
 
 function getProjectCacheKey(rawPath: string): string {
@@ -140,31 +193,141 @@ function isAllowedSystemPath(target: string): boolean {
   const resolved = resolve(stripWinLocalVerbatimPrefix(target));
   const key = canonicalPathKey(resolved);
   for (const p of allowedOpenPaths) {
-    if (canonicalPathKey(p) === key) return true;
+    if (canonicalPathKey(p) === key || existingPathWithin(resolved, p)) return true;
   }
   for (const p of allowedExportFiles) {
-    if (canonicalPathKey(p) === key) return true;
+    if (canonicalPathKey(p) === key || existingPathWithin(resolved, dirname(p))) return true;
   }
-  if (store.listRuns().some(run => [run.isolatedContainerDir, run.publishedOutputDir, run.exportedEpro2Path].some(path => path && canonicalPathKey(path) === key))) return true;
+  for (const run of store.listRuns()) {
+    for (const candidate of [run.isolatedContainerDir, run.publishedOutputDir, run.exportedEpro2Path]) {
+      if (!candidate) continue;
+      if (canonicalPathKey(candidate) === key) return true;
+      if (candidate === run.exportedEpro2Path && existingPathWithin(resolved, dirname(candidate))) return true;
+      if (candidate !== run.exportedEpro2Path && existingPathWithin(resolved, candidate)) return true;
+    }
+  }
   if (existingPathWithin(resolved, getUserDatasheetDir())) return true;
+  if (existingPathWithin(resolved, getUpdatesDir())) return true;
   for (const root of scannedProjectRoots) {
     if (existingPathWithin(resolved, root)) return true;
   }
   return false;
 }
 
-function openInFileManager(targetPath: string): void {
-  const resolved = resolve(targetPath);
-  const isFile = existsSync(resolved) && statSync(resolved).isFile();
-  if (process.platform === 'win32') {
-    const args = isFile ? [`/select,${resolved}`] : [resolved];
-    execFile('explorer.exe', args, { windowsHide: true }, () => {});
-  } else if (process.platform === 'darwin') {
-    const args = isFile ? ['-R', resolved] : [resolved];
-    execFile('open', args, () => {});
-  } else {
-    execFile('xdg-open', [isFile ? dirname(resolved) : resolved], () => {});
+function spawnDetached(
+  executable: string,
+  args: string[],
+  options?: { windowsVerbatimArguments?: boolean },
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  return new Promise((resolveDone) => {
+    let settled = false;
+    const finish = (result: { ok: true } | { ok: false; error: string }) => {
+      if (settled) return;
+      settled = true;
+      resolveDone(result);
+    };
+    try {
+      const child = spawn(executable, args, {
+        detached: true,
+        stdio: 'ignore',
+        windowsVerbatimArguments: Boolean(options?.windowsVerbatimArguments),
+      });
+      child.once('error', (err) => {
+        finish({ ok: false, error: err instanceof Error ? err.message : String(err) });
+      });
+      // explorer.exe often exits with code 1 on Windows even when it succeeded; only treat spawn error as failure.
+      const timer = setTimeout(() => {
+        try { child.unref(); } catch { /* ignore */ }
+        finish({ ok: true });
+      }, 120);
+      timer.unref?.();
+    } catch (err) {
+      finish({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+}
+
+function enrichRunWithAvailability(run: RunRecord) {
+  const pathExists = (p?: string) => {
+    if (!p) return false;
+    try { return existsSync(resolve(stripWinLocalVerbatimPrefix(p))); } catch { return false; }
+  };
+  const expOk = pathExists(run.exportedEpro2Path);
+  const pubOk = pathExists(run.publishedOutputDir);
+  const isoOk = pathExists(run.isolatedContainerDir);
+  const openablePath = expOk
+    ? run.exportedEpro2Path!
+    : pubOk
+      ? run.publishedOutputDir!
+      : isoOk
+        ? run.isolatedContainerDir!
+        : null;
+  return {
+    ...run,
+    artifactsAvailable: {
+      exportedEpro2: expOk,
+      publishedOutputDir: pubOk,
+      isolatedContainerDir: isoOk,
+    },
+    openablePath,
+  };
+}
+
+function isRegisteredExportEpro2(rawPath: string): string | null {
+  const resolved = resolve(stripWinLocalVerbatimPrefix(rawPath));
+  if (extname(resolved).toLowerCase() !== '.epro2') return null;
+  const targetKey = canonicalPathKey(resolved);
+  let registered = false;
+  for (const p of allowedExportFiles) {
+    if (canonicalPathKey(p) === targetKey) { registered = true; break; }
   }
+  if (!registered) {
+    registered = store.listRuns().some((run) => run.exportedEpro2Path && canonicalPathKey(run.exportedEpro2Path) === targetKey);
+  }
+  if (!registered) return null;
+  try {
+    if (!existsSync(resolved)) return null;
+    const lst = lstatSync(resolved);
+    if (lst.isSymbolicLink() || !lst.isFile()) return null;
+    return stripWinLocalVerbatimPrefix(realpathSync(resolved));
+  } catch {
+    return null;
+  }
+}
+
+async function fetchAllowedReleaseUrl(rawUrl: string, maxBytes: number): Promise<Response> {
+  let cur = new URL(rawUrl);
+  for (let hops = 0; hops < 6; hops++) {
+    if (
+      cur.protocol !== 'https:' ||
+      cur.username ||
+      cur.password ||
+      cur.port ||
+      !ALLOWED_RELEASE_DOWNLOAD_HOSTS.has(cur.hostname.toLowerCase())
+    ) {
+      throw new HttpInputError(403, `拒绝访问非官方发布域名：${cur.hostname}`);
+    }
+    const resp = await fetch(cur.href, {
+      redirect: 'manual',
+      headers: { 'User-Agent': `OhmWatch/${APP_VERSION}` },
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (resp.status >= 300 && resp.status < 400) {
+      const loc = resp.headers.get('location');
+      if (!loc) throw new HttpInputError(502, '发布下载重定向缺少 Location 头');
+      cur = new URL(loc, cur);
+      continue;
+    }
+    if (!resp.ok) {
+      throw new HttpInputError(502, `下载失败（HTTP ${resp.status}）`);
+    }
+    const len = Number(resp.headers.get('content-length') ?? 0);
+    if (len > maxBytes) {
+      throw new HttpInputError(413, '更新文件体积超过安全上限');
+    }
+    return resp;
+  }
+  throw new HttpInputError(502, '更新下载重定向次数过多');
 }
 
 function normalizeProjectInput(rawPath: string): string {
@@ -468,6 +631,7 @@ function sendJson(res: ServerResponse, status: number, payload: unknown) {
   const body = JSON.stringify(payload);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': String(Buffer.byteLength(body)),
     'Cache-Control': 'no-store',
   });
   res.end(body);
@@ -1017,6 +1181,8 @@ const server = createServer(async (req, res) => {
       return sendJson(res, 200, {
         ok: true,
         version: '1.0.0',
+        pid: process.pid,
+        runtimeMode: detectRuntimeMode(),
         repoRoot: REPO_ROOT,
         nodeVersion: process.version,
         lcedaCliDetected: lcedaInfo.detected,
@@ -1034,6 +1200,190 @@ const server = createServer(async (req, res) => {
           },
         },
       });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/shutdown') {
+      sendJson(res, 200, { ok: true, pid: process.pid });
+      const forceTimer = setTimeout(() => process.exit(0), 500);
+      forceTimer.unref?.();
+      setTimeout(() => {
+        server.close(() => process.exit(0));
+      }, 80);
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/update/check') {
+      const runtimeMode = detectRuntimeMode();
+      try {
+        const resp = await fetch(GITHUB_RELEASES_API, {
+          headers: {
+            Accept: 'application/vnd.github+json',
+            'User-Agent': `OhmWatch/${APP_VERSION}`,
+          },
+          signal: AbortSignal.timeout(5000),
+        });
+        if (!resp.ok) {
+          return sendJson(res, 200, {
+            ok: false,
+            offline: false,
+            currentVersion: APP_VERSION,
+            runtimeMode,
+            error: `GitHub Releases 返回 HTTP ${resp.status}`,
+          });
+        }
+        const data = (await resp.json()) as {
+          tag_name?: string;
+          name?: string;
+          body?: string;
+          html_url?: string;
+          published_at?: string;
+          assets?: Array<{ name?: string; browser_download_url?: string; size?: number }>;
+        };
+        const latestTag = String(data.tag_name ?? '').trim();
+        const latestVersion = latestTag.replace(/^v/i, '');
+        const hasUpdate = Boolean(latestVersion) && compareSemver(latestVersion, APP_VERSION) > 0;
+        const assets = Array.isArray(data.assets) ? data.assets : [];
+        const findAsset = (pred: (name: string) => boolean) => {
+          const hit = assets.find((a) => typeof a.name === 'string' && pred(a.name.toLowerCase()));
+          return hit?.browser_download_url
+            ? { name: hit.name!, url: hit.browser_download_url, size: Number(hit.size ?? 0) }
+            : null;
+        };
+        const msiAsset = findAsset((n) => n.endsWith('.msi') && n.includes('x64'));
+        const portableAsset = findAsset((n) => n.includes('portable') && n.endsWith('.zip'));
+        const sumsAsset = findAsset((n) => n === 'sha256sums.txt');
+        return sendJson(res, 200, {
+          ok: true,
+          currentVersion: APP_VERSION,
+          runtimeMode,
+          hasUpdate,
+          latestVersion: latestVersion || APP_VERSION,
+          latestTag,
+          releaseName: data.name || latestTag,
+          releaseNotes: String(data.body ?? '').slice(0, 4000),
+          releaseUrl: data.html_url || 'https://github.com/Austin176/ohmwatch/releases/latest',
+          publishedAt: data.published_at ?? null,
+          assets: {
+            msi: msiAsset,
+            portable: portableAsset,
+            sha256Sums: sumsAsset,
+          },
+        });
+      } catch (err) {
+        return sendJson(res, 200, {
+          ok: false,
+          offline: true,
+          currentVersion: APP_VERSION,
+          runtimeMode,
+          error: err instanceof Error ? err.message : '离线或网络超时',
+        });
+      }
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/update/download') {
+      const body = await readJsonBody<{
+        kind?: 'msi' | 'portable';
+        downloadUrl?: string;
+        sha256Url?: string | null;
+        fileName?: string;
+        destPath?: string;
+      }>(req);
+      const kind = body.kind;
+      if (kind !== 'msi' && kind !== 'portable') {
+        return sendJson(res, 400, { error: '无效的更新包类型' });
+      }
+      const rawDlUrl = (body.downloadUrl ?? '').trim();
+      let dlUrl: URL;
+      try {
+        dlUrl = new URL(rawDlUrl);
+      } catch {
+        return sendJson(res, 400, { error: '无效的下载链接' });
+      }
+      if (
+        dlUrl.protocol !== 'https:' ||
+        dlUrl.hostname.toLowerCase() !== 'github.com' ||
+        !dlUrl.pathname.startsWith('/Austin176/ohmwatch/releases/download/')
+      ) {
+        return sendJson(res, 403, { error: '仅允许从官方 GitHub Release 下载更新包' });
+      }
+      const requiredExt = kind === 'msi' ? '.msi' : '.zip';
+      const safeFileName = basename((body.fileName ?? '').trim() || dlUrl.pathname.split('/').pop() || `OhmWatch-update${requiredExt}`)
+        .replace(/[^A-Za-z0-9._-]/g, '_');
+      if (!safeFileName.toLowerCase().endsWith(requiredExt)) {
+        return sendJson(res, 400, { error: `更新文件名必须以 ${requiredExt} 结尾` });
+      }
+
+      let destResolved: string;
+      if (kind === 'msi') {
+        const updatesDir = getUpdatesDir();
+        mkdirSync(updatesDir, { recursive: true });
+        destResolved = join(updatesDir, safeFileName);
+      } else {
+        const checked = isSafeLocalWritePath(body.destPath ?? '', ['.zip']);
+        if (!checked.ok) return sendJson(res, 400, { error: checked.error });
+        destResolved = checked.resolved;
+      }
+
+      let expectedHash: string | null = null;
+      if (body.sha256Url && body.sha256Url.trim()) {
+        const sumsUrl = new URL(body.sha256Url.trim());
+        if (
+          sumsUrl.protocol !== 'https:' ||
+          sumsUrl.hostname.toLowerCase() !== 'github.com' ||
+          !sumsUrl.pathname.startsWith('/Austin176/ohmwatch/releases/download/')
+        ) {
+          return sendJson(res, 403, { error: '仅允许从官方 GitHub Release 读取 SHA256SUMS.txt' });
+        }
+        const sumsResp = await fetchAllowedReleaseUrl(sumsUrl.href, 512 * 1024);
+        const sumsText = await sumsResp.text();
+        const sumsMap = parseSha256Sums(sumsText);
+        expectedHash = sumsMap.get(safeFileName.toLowerCase()) ?? sumsMap.get(basename(dlUrl.pathname).toLowerCase()) ?? null;
+      }
+
+      const maxBytes = 250 * 1024 * 1024;
+      const dlResp = await fetchAllowedReleaseUrl(dlUrl.href, maxBytes);
+      const ab = await dlResp.arrayBuffer();
+      if (ab.byteLength === 0 || ab.byteLength > maxBytes) {
+        return sendJson(res, 400, { error: '下载的更新文件为空或超过安全大小上限' });
+      }
+      const buf = Buffer.from(ab);
+      const actualHash = createHash('sha256').update(buf).digest('hex').toLowerCase();
+      if (expectedHash && actualHash !== expectedHash) {
+        try { if (existsSync(destResolved)) rmSync(destResolved, { force: true }); } catch { /* ignore */ }
+        return sendJson(res, 400, { error: '更新包 SHA-256 校验失败，已自动丢弃该文件' });
+      }
+      writeFileSync(destResolved, buf);
+      allowedOpenPaths.add(destResolved);
+      return sendJson(res, 200, {
+        ok: true,
+        savedPath: destResolved,
+        sha256: actualHash,
+        verified: Boolean(expectedHash),
+      });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/update/install-msi') {
+      const body = await readJsonBody<{ msiPath?: string }>(req);
+      const raw = (body.msiPath ?? '').trim();
+      if (!raw) return sendJson(res, 400, { error: '缺少 msiPath' });
+      const resolved = resolve(stripWinLocalVerbatimPrefix(raw));
+      if (extname(resolved).toLowerCase() !== '.msi' || !existingPathWithin(resolved, getUpdatesDir())) {
+        return sendJson(res, 403, { error: '仅允许启动已校验的官方更新目录内的 MSI 安装包' });
+      }
+      try {
+        const lst = lstatSync(resolved);
+        if (lst.isSymbolicLink() || !lst.isFile()) {
+          return sendJson(res, 400, { error: '安装包不是有效普通文件' });
+        }
+      } catch {
+        return sendJson(res, 404, { error: '安装包不存在' });
+      }
+      if (process.platform !== 'win32') {
+        return sendJson(res, 400, { error: '仅 Windows 支持直接启动 MSI 安装器' });
+      }
+      const launch = await spawnDetached('msiexec.exe', ['/i', resolved]);
+      if (!launch.ok) return sendJson(res, 500, { error: `启动安装器失败：${launch.error}` });
+      return sendJson(res, 200, { ok: true });
     }
 
     if (req.method === 'POST' && url.pathname === '/api/settings/lceda-path') {
@@ -1067,40 +1417,112 @@ const server = createServer(async (req, res) => {
 
     if (req.method === 'POST' && url.pathname === '/api/open-path') {
       const body = await readJsonBody<{ path?: string }>(req);
-      const target = (body.path ?? '').trim();
-      if (!target || !existsSync(resolve(target))) {
-        return sendJson(res, 404, { error: '目标路径不存在' });
+      const raw = (body.path ?? '').trim();
+      if (!raw) return sendJson(res, 400, { error: '目标路径不能为空' });
+      const resolved = resolve(stripWinLocalVerbatimPrefix(raw));
+      if (canonicalPathKey(resolved) === canonicalPathKey(getUserDatasheetDir()) && !existsSync(resolved)) {
+        mkdirSync(resolved, { recursive: true });
       }
-      if (!isAllowedSystemPath(target)) {
+      if (!isAllowedSystemPath(resolved)) {
         return sendJson(res, 403, { error: '路径不在允许打开的工程或导出范围内' });
       }
-      openInFileManager(target);
-      return sendJson(res, 200, { ok: true });
+      if (!existsSync(resolved)) {
+        return sendJson(res, 404, { error: '目标文件或目录不存在（可能已按安全策略回收或被手动删除）' });
+      }
+      let isFile = false;
+      try {
+        isFile = statSync(resolved).isFile();
+      } catch {
+        return sendJson(res, 404, { error: '目标文件或目录无法访问' });
+      }
+      const command = buildFileManagerOpenCommand(resolved, isFile);
+      if (!command) return sendJson(res, 400, { error: '目标路径格式不合法' });
+      const launched = await spawnDetached(command.executable, command.args, {
+        windowsVerbatimArguments: command.windowsVerbatimArguments,
+      });
+      if (!launched.ok) {
+        return sendJson(res, 500, { error: `打开文件管理器失败：${launched.error}` });
+      }
+      return sendJson(res, 200, { ok: true, openedPath: resolved, kind: isFile ? 'file' : 'directory' });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/open-datasheet-pdf') {
+      const body = await readJsonBody<{ sha256?: string }>(req);
+      const sha256 = (body.sha256 ?? '').trim().toLowerCase();
+      if (!/^[a-f0-9]{64}$/.test(sha256)) {
+        return sendJson(res, 400, { error: '无效的 PDF SHA256 标识。' });
+      }
+      let pdfPath = getUserPdfPath(sha256);
+      if (!pdfPath) {
+        const cached = recentPdfBuffers.get(sha256);
+        if (!cached?.buf) return sendJson(res, 404, { error: '未找到该 PDF 文件（缓存可能已过期）' });
+        const cacheDir = join(getUserDatasheetDir(), 'preview-cache');
+        mkdirSync(cacheDir, { recursive: true });
+        pdfPath = join(cacheDir, `${sha256}.pdf`);
+        if (!existsSync(pdfPath)) writeFileSync(pdfPath, cached.buf);
+      }
+      const resolved = resolve(stripWinLocalVerbatimPrefix(pdfPath));
+      allowedOpenPaths.add(resolved);
+      const command = buildDefaultAppOpenCommand(resolved);
+      if (!command) return sendJson(res, 400, { error: 'PDF 路径格式不合法' });
+      const launched = await spawnDetached(command.executable, command.args, {
+        windowsVerbatimArguments: command.windowsVerbatimArguments,
+      });
+      if (!launched.ok) return sendJson(res, 500, { error: `调用系统 PDF 阅读器失败：${launched.error}` });
+      return sendJson(res, 200, { ok: true, filePath: resolved });
     }
 
     if (req.method === 'POST' && url.pathname === '/api/open-external') {
       const body = await readJsonBody<{ url?: string }>(req);
       const rawUrl = (body.url ?? '').trim();
-      const command = githubOpenCommand(rawUrl);
-      if (!command) return sendJson(res, 403, { error: '仅允许打开受信任的 https://github.com 外部链接' });
-      execFile(command.executable, command.args, { windowsHide: true }, () => {});
+      const command = safePublicHttpsOpenCommand(rawUrl);
+      if (!command) return sendJson(res, 403, { error: '仅允许打开受信任的公网 https:// 外部链接' });
+      const launched = await spawnDetached(command.executable, command.args);
+      if (!launched.ok) return sendJson(res, 500, { error: `打开系统浏览器失败：${launched.error}` });
       return sendJson(res, 200, { ok: true });
     }
 
     if (req.method === 'GET' && url.pathname === '/api/download-export') {
       const target = url.searchParams.get('path') ?? '';
-      const resolved = resolve(target);
-      const registeredExport = allowedExportFiles.has(resolved) || store.listRuns().some((run) => run.exportedEpro2Path && resolve(run.exportedEpro2Path) === resolved);
-      if (!target || !registeredExport || extname(resolved).toLowerCase() !== '.epro2' || !existsSync(resolved) || !statSync(resolved).isFile()) {
+      const srcReal = target ? isRegisteredExportEpro2(target) : null;
+      if (!srcReal) {
         res.writeHead(404);
         return res.end('Not found');
       }
-      const fileName = basename(resolved);
+      const fileName = basename(srcReal);
       res.writeHead(200, {
         'Content-Type': 'application/octet-stream',
         'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}`,
-          });
-      return res.end(readFileSync(resolved));
+      });
+      return res.end(readFileSync(srcReal));
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/save-export-copy') {
+      const body = await readJsonBody<{ sourcePath?: string; destPath?: string }>(req);
+      const srcReal = body.sourcePath ? isRegisteredExportEpro2(body.sourcePath) : null;
+      if (!srcReal) {
+        return sendJson(res, 404, { error: '未找到已导出的 .epro2 文件（可能已被清理）' });
+      }
+      const checked = isSafeLocalWritePath(body.destPath ?? '', ['.epro2']);
+      if (!checked.ok) return sendJson(res, 400, { error: checked.error });
+      copyFileSync(srcReal, checked.resolved);
+      allowedOpenPaths.add(checked.resolved);
+      return sendJson(res, 200, { ok: true, savedPath: checked.resolved });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/save-text-file') {
+      const body = await readJsonBody<{ destPath?: string; content?: string }>(req);
+      if (typeof body.content !== 'string') {
+        return sendJson(res, 400, { error: '缺少有效的文本内容' });
+      }
+      if (Buffer.byteLength(body.content, 'utf8') > 16 * 1024 * 1024) {
+        return sendJson(res, 413, { error: '保存文本超过 16 MiB 上限' });
+      }
+      const checked = isSafeLocalWritePath(body.destPath ?? '', ['.md', '.html', '.json']);
+      if (!checked.ok) return sendJson(res, 400, { error: checked.error });
+      writeFileSync(checked.resolved, body.content, 'utf8');
+      allowedOpenPaths.add(checked.resolved);
+      return sendJson(res, 200, { ok: true, savedPath: checked.resolved });
     }
 
     if (req.method === 'GET' && url.pathname === '/api/examples') {
@@ -1131,7 +1553,7 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && url.pathname === '/api/runs') {
-      const runs = store.listRuns().slice(0, 30);
+      const runs = store.listRuns().slice(0, 30).map(enrichRunWithAvailability);
       return sendJson(res, 200, { runs });
     }
 
@@ -1995,11 +2417,17 @@ const server = createServer(async (req, res) => {
         return sendJson(res, 200, { status: 'REJECTED', approval });
       }
 
+      const matchedExample = listProjectExamples().find(
+        (ex) => canonicalPathKey(ex.path) === canonicalPathKey(plan.projectPath),
+      );
+      const gerberPath = matchedExample?.gerberPath && existsSync(matchedExample.gerberPath) ? matchedExample.gerberPath : undefined;
+
       const run = await executeApplyFix({
         planId: plan.planId,
         store,
         allowedRoots: [REPO_ROOT, dirname(plan.projectPath)],
         exportEpro2: true,
+        ...(gerberPath ? { gerberPath } : {}),
       });
       if (run.isolatedContainerDir) {
         const isoResolved = resolve(run.isolatedContainerDir);
@@ -2017,7 +2445,7 @@ const server = createServer(async (req, res) => {
         allowedOpenPaths.add(expResolved);
         scannedProjectRoots.add(dirname(expResolved));
       }
-      return sendJson(res, 200, { status: 'APPLIED', approval, run });
+      return sendJson(res, 200, { status: 'APPLIED', approval, run: enrichRunWithAvailability(run) });
     }
 
     if (req.method === 'POST' && url.pathname === '/api/ai-review') {

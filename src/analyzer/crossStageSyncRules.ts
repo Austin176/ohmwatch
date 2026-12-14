@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import type { GerberPackageSummary } from '../gerber/gerberImporter.ts';
+import { isCapacitor, isFuse, isInductorOrBead, isResistor, isTantalumOrElectrolyticCapacitor } from './componentClassifiers.ts';
 import { SpatialGrid2D } from './geometry2d.ts';
 import type { CheckConclusion } from './ruleContract.ts';
 import type { AuditFinding, Severity } from './types.ts';
@@ -47,6 +48,63 @@ const isNetTieComponent = (c: ProjectComponent): boolean =>
   /NET[-_ ]?TIE|SHORT[-_ ]?JUMPER/.test(`${c.partNumber ?? ''} ${c.value ?? ''} ${c.displayName ?? ''} ${c.footprint ?? ''}`.toUpperCase());
 const normalizeFootprint = (fp?: string): string => (fp ?? '').trim().toUpperCase().replace(/[\s_-]+/g, '');
 const normalizePin = (pin: string): string => pin.trim().toUpperCase();
+const HEX_UUID_RE = /^[0-9a-f]{16,32}$/i;
+const GENERIC_SCH_FP_RE = /^(SMD|SMT|TH|THT|DIP|THROUGHHOLE|CHIP|PASSIVE)$/i;
+
+function extractFootprintFamily(raw: string): string | null {
+  const s = raw.trim().toUpperCase();
+  if (!s) return null;
+  if (/(?:^|[^A-Z0-9])(?:SOT[-_ ]?25|SOT[-_ ]?23[-_ ]?5|TSOT[-_ ]?23[-_ ]?5)(?=$|[^A-Z0-9])/.test(s)) return 'SOT23-5';
+  if (/(?:^|[^A-Z0-9])(?:SOT[-_ ]?26|SOT[-_ ]?23[-_ ]?6|TSOT[-_ ]?23[-_ ]?6)(?=$|[^A-Z0-9])/.test(s)) return 'SOT23-6';
+  if (/(?:^|[^A-Z0-9])(?:SOT[-_ ]?23(?:[-_ ]?3)?)(?=$|[^A-Z0-9])/.test(s)) return 'SOT23-3';
+  if (/(?:^|[^A-Z0-9])(?:ESOP|SOIC|SOP)[-_ ]?(\d+)(?:[-_ ]?EP)?(?=$|[^A-Z0-9])/.test(s)) {
+    const m = /(?:ESOP|SOIC|SOP)[-_ ]?(\d+)/.exec(s);
+    if (m) return `SOP${m[1]}`;
+  }
+  const pkg = /(?:^|[^A-Z0-9])(LQFP|TQFP|QFP|QFN|DFN|SSOP|TSSOP|MSOP|BGA|SOT|SOD|TO|SMA|SMB|SMC|DO)[-_ ]?(\d{1,4}[A-Z]?)(?=$|[^A-Z0-9])/.exec(s);
+  if (pkg) return `${pkg[1]}${pkg[2]}`;
+  if (/5032|L5\.0[-_ ]?W3\.2/.test(s)) return 'PKG5032';
+  if (/3225|L3\.2[-_ ]?W2\.5/.test(s)) return 'PKG3225';
+  if (/L1\.0[-_ ]?W0\.5/.test(s)) return 'CHIP0402';
+  if (/L1\.6[-_ ]?W0\.8/.test(s)) return 'CHIP0603';
+  if (/L2\.0[-_ ]?W1\.(?:25|3)/.test(s)) return 'CHIP0805';
+  if (/L3\.2[-_ ]?W1\.6/.test(s)) return 'CHIP1206';
+  const chip = /(?:^|[^0-9])(0201|0402|0603|0805|1206|1210|1812|2010|2512)(?:[^0-9]|$)/.exec(s);
+  if (chip) return `CHIP${chip[1]}`;
+  if (/(?:HDR|HEADER|PINHEADER)/.test(s)) {
+    const hm = /(\d+X\d+|\d+P)/.exec(s);
+    return hm ? `HDR_${hm[1]}` : 'HDR';
+  }
+  if (/(?:SW[-_ ]?SMD|TACT|PUSHBUTTON|SWITCH)/.test(s)) return 'SW_TACT';
+  return null;
+}
+
+function areFootprintsCompatible(schFp?: string, pcbFp?: string): boolean {
+  const a = (schFp ?? '').trim();
+  const b = (pcbFp ?? '').trim();
+  if (!a || !b) return true;
+  if (HEX_UUID_RE.test(a) || HEX_UUID_RE.test(b)) return true;
+  const na = normalizeFootprint(a), nb = normalizeFootprint(b);
+  if (na === nb) return true;
+  if (GENERIC_SCH_FP_RE.test(na)) return true;
+  const fa = extractFootprintFamily(a), fb = extractFootprintFamily(b);
+  if (fa && fb) return fa === fb;
+  const baseA = a.split(/[_ ]+[LWH]\d/i)[0] ?? a;
+  const baseB = b.split(/[_ ]+[LWH]\d/i)[0] ?? b;
+  const nba = normalizeFootprint(baseA), nbb = normalizeFootprint(baseB);
+  if (nba.length >= 3 && nbb.length >= 3 && (nbb.includes(nba) || nba.includes(nbb))) return true;
+  // EasyEDA schematic "Supplier Footprint" often holds Chinese/generic package labels (e.g. "插件,P=2.54mm", "表贴", "Plugin") while PCB uses library descriptive name ("HDR-TH_...", "RELAY-TH_...")
+  if (/^(PLUGIN|THD?|THROUGH|插件|直插)/i.test(a) && /[_-](TH|DIP|HDR)/i.test(b)) return true;
+  if (/^(SMD|SMT|贴片|表贴)/i.test(a) && /[_-]SMD/i.test(b)) return true;
+  return false;
+}
+
+function isSymmetricNonPolarTwoPinPassive(comp: ProjectComponent): boolean {
+  if (comp.pins.length !== 2) return false;
+  if (isResistor(comp) || isInductorOrBead(comp) || isFuse(comp)) return true;
+  if (isCapacitor(comp) && !isTantalumOrElectrolyticCapacitor(comp)) return true;
+  return false;
+}
 
 interface Pt2D { x: number; y: number; diam?: number; layerSide?: 'top' | 'bottom'; netName?: string; }
 interface RigidTransform { name: string; apply: (x: number, y: number) => { x: number; y: number }; dx: number; dy: number; }
@@ -201,17 +259,30 @@ export function runCrossStageSyncRules(
     naRules.add('SYNC-SCH-PCB-COMPONENT');
     naRules.add('SYNC-SCH-PCB-NETLIST');
   } else {
-    const schByDes = new Map<string, { designator: string; dnp: boolean; netTie: boolean; footprint?: string; wiredPins: Map<string, string> }>();
+    const uncertainDesSet = new Set(
+      snapshot.netlistSource !== 'jlceda_netlist_v2'
+        ? (snapshot.uncertainDesignators ?? []).map((d) => canonicalDesignator(d))
+        : [],
+    );
+    const schByDes = new Map<string, { designator: string; dnp: boolean; netTie: boolean; symmetricTwoPin: boolean; footprint?: string; wiredPins: Map<string, string> }>();
     for (const comp of snapshot.components) {
       const des = canonicalDesignator(comp.designator);
       if (!des) continue;
       let rec = schByDes.get(des);
       if (!rec) {
-        rec = { designator: des, dnp: isDnpComponent(comp), netTie: isNetTieComponent(comp), footprint: comp.footprint, wiredPins: new Map() };
+        rec = {
+          designator: des,
+          dnp: isDnpComponent(comp),
+          netTie: isNetTieComponent(comp),
+          symmetricTwoPin: isSymmetricNonPolarTwoPinPassive(comp),
+          footprint: comp.footprint,
+          wiredPins: new Map(),
+        };
         schByDes.set(des, rec);
       } else {
         rec.dnp = rec.dnp && isDnpComponent(comp);
         rec.netTie = rec.netTie || isNetTieComponent(comp);
+        rec.symmetricTwoPin = false;
         if (!rec.footprint && comp.footprint) rec.footprint = comp.footprint;
       }
       for (const pin of comp.pins) {
@@ -247,7 +318,7 @@ export function runCrossStageSyncRules(
           else missingBom.push(des);
           continue;
         }
-        if (schRec.footprint && pc.footprint && normalizeFootprint(schRec.footprint) !== normalizeFootprint(pc.footprint)) {
+        if (schRec.footprint && pc.footprint && !areFootprintsCompatible(schRec.footprint, pc.footprint)) {
           footprintMismatches.push(`${des}(SCH:${schRec.footprint} ≠ PCB:${pc.footprint})`);
         }
       }
@@ -301,6 +372,7 @@ export function runCrossStageSyncRules(
       const epToSchNet = new Map<string, string>();
       const schNetToEps = new Map<string, string[]>();
       for (const [des, rec] of schByDes.entries()) {
+        if (uncertainDesSet.has(des)) continue;
         for (const [pin, net] of rec.wiredPins.entries()) {
           const ep = `${des}.${pin}`;
           epToSchNet.set(ep, net);
@@ -310,16 +382,46 @@ export function runCrossStageSyncRules(
         }
       }
 
-      const epToPcbNet = new Map<string, string>();
-      const pcbNetToEps = new Map<string, string[]>();
+      // Align non-polarized symmetric 2-pin passives when PCB swaps pad 1 <-> 2 with identical unordered net multiset
+      const pcbPadsByDes = new Map<string, Array<{ pin: string; net: string }>>();
       for (const pad of pcbPads) {
         const pNet = (pad.net ?? '').trim();
-        if (!pNet) continue;
-        const ep = `${canonicalDesignator(pad.designator)}.${normalizePin(pad.pinNumber)}`;
-        epToPcbNet.set(ep, pNet);
-        let list = pcbNetToEps.get(pNet);
-        if (!list) pcbNetToEps.set(pNet, (list = []));
-        list.push(ep);
+        const des = canonicalDesignator(pad.designator);
+        if (!pNet || !des || uncertainDesSet.has(des)) continue;
+        const arr = pcbPadsByDes.get(des) ?? [];
+        arr.push({ pin: normalizePin(pad.pinNumber), net: pNet });
+        pcbPadsByDes.set(des, arr);
+      }
+
+      const epToPcbNet = new Map<string, string>();
+      const pcbNetToEps = new Map<string, string[]>();
+      for (const [des, padsOfDes] of pcbPadsByDes.entries()) {
+        const schRec = schByDes.get(des);
+        let mappedPads = padsOfDes;
+        if (schRec?.symmetricTwoPin && schRec.wiredPins.size === 2 && padsOfDes.length === 2) {
+          const schEntries = [...schRec.wiredPins.entries()];
+          const [sp1, sn1] = schEntries[0]!;
+          const [sp2, sn2] = schEntries[1]!;
+          const pn1 = padsOfDes[0]!.net;
+          const pn2 = padsOfDes[1]!.net;
+          const directSame =
+            (padsOfDes[0]!.pin === sp1 && pn1 === sn1 && padsOfDes[1]!.pin === sp2 && pn2 === sn2) ||
+            (padsOfDes[1]!.pin === sp1 && pn2 === sn1 && padsOfDes[0]!.pin === sp2 && pn1 === sn2);
+          const swappedSame = !directSame && ((pn1 === sn2 && pn2 === sn1) || (pn1 === sn1 && pn2 === sn2));
+          if (swappedSame) {
+            mappedPads = [
+              { pin: sp1, net: sn1 },
+              { pin: sp2, net: sn2 },
+            ];
+          }
+        }
+        for (const pad of mappedPads) {
+          const ep = `${des}.${pad.pin}`;
+          epToPcbNet.set(ep, pad.net);
+          let list = pcbNetToEps.get(pad.net);
+          if (!list) pcbNetToEps.set(pad.net, (list = []));
+          list.push(ep);
+        }
       }
 
       const isBridgedByNetTie = (a: string, b: string): boolean =>

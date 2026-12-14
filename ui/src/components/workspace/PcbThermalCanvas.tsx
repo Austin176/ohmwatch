@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Maximize2, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
 import type {
   PcbVectorPath,
@@ -12,6 +12,7 @@ import {
   tempToIronbowHex,
 } from './powerOnThermalMath.ts';
 import type { PowerOnSelection } from './PowerTreeCanvas.tsx';
+import { useSvgPanZoom } from './useSvgPanZoom.ts';
 
 interface Props {
   model: PowerOnSimulationModel;
@@ -114,8 +115,6 @@ export function PcbThermalCanvas({
   onSwitchToTopology,
 }: Props) {
   const t = (zh: string, en: string) => (locale === 'zh' ? zh : en);
-  const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
   const [layerFilter, setLayerFilter] = useState<LayerFilter>('all');
   const [hoverInfo, setHoverInfo] = useState<{
     designator: string;
@@ -126,7 +125,6 @@ export function PcbThermalCanvas({
     tjC: number | null;
     powerW: number | null;
   } | null>(null);
-  const dragRef = useRef<{ x: number; y: number; px: number; py: number } | null>(null);
 
   const pcb = model.pcbGeometry;
   const isExact = Boolean(pcb && pcb.geometrySource === 'epcb2_exact' && pcb.pads && pcb.pads.length > 0);
@@ -208,37 +206,15 @@ export function PcbThermalCanvas({
     return map;
   }, [pcb?.pads]);
 
-  const handleReset = useCallback(() => {
-    setZoom(1);
-    setPan({ x: 0, y: 0 });
-  }, []);
-
-  const handleWheel = useCallback((e: React.WheelEvent) => {
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.12 : 0.89;
-    setZoom((z) => Math.max(0.5, Math.min(4.5, Number((z * factor).toFixed(2)))));
-  }, []);
-
-  const handlePointerDown = useCallback(
-    (e: React.PointerEvent) => {
-      if ((e.target as HTMLElement).closest('[data-pcb-interactive="true"]')) return;
-      dragRef.current = { x: e.clientX, y: e.clientY, px: pan.x, py: pan.y };
-      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    },
-    [pan.x, pan.y],
-  );
-
-  const handlePointerMove = useCallback((e: React.PointerEvent) => {
-    if (!dragRef.current) return;
-    setPan({
-      x: dragRef.current.px + (e.clientX - dragRef.current.x),
-      y: dragRef.current.py + (e.clientY - dragRef.current.y),
-    });
-  }, []);
-
-  const handlePointerUp = useCallback(() => {
-    dragRef.current = null;
-  }, []);
+  const panZoom = useSvgPanZoom({
+    baseX: geometry?.vbX ?? 0,
+    baseY: geometry?.vbY ?? 0,
+    baseW: geometry?.vbW ?? 1000,
+    baseH: geometry?.vbH ?? 1000,
+    minZoom: 0.25,
+    maxZoom: 12,
+    interactiveSelector: '[data-pcb-interactive="true"]',
+  });
 
   if (!pcb || !geometry) {
     return (
@@ -301,11 +277,7 @@ export function PcbThermalCanvas({
     <div
       className="relative h-full w-full overflow-hidden select-none"
       style={{ backgroundColor: bgColor }}
-      onWheel={handleWheel}
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerUp}
-      onDoubleClick={handleReset}
+      {...panZoom.handlers}
       onClick={() => onSelect(null)}
     >
       {/* Top-left subtle watermark */}
@@ -417,18 +389,18 @@ export function PcbThermalCanvas({
       >
         <button
           type="button"
-          onClick={() => setZoom((z) => Math.max(0.5, Number((z * 0.85).toFixed(2))))}
+          onClick={panZoom.zoomOut}
           className="flex h-6 w-6 items-center justify-center rounded hover:bg-white/10"
           style={{ color: textMain }}
         >
           <ZoomOut className="h-3.5 w-3.5" />
         </button>
         <span className="min-w-[34px] text-center font-mono text-[9.5px]" style={{ color: textMuted }}>
-          {Math.round(zoom * 100)}%
+          {Math.round(panZoom.zoom * 100)}%
         </span>
         <button
           type="button"
-          onClick={() => setZoom((z) => Math.min(4.5, Number((z * 1.18).toFixed(2))))}
+          onClick={panZoom.zoomIn}
           className="flex h-6 w-6 items-center justify-center rounded hover:bg-white/10"
           style={{ color: textMain }}
         >
@@ -436,17 +408,18 @@ export function PcbThermalCanvas({
         </button>
         <button
           type="button"
-          onClick={handleReset}
+          onClick={panZoom.resetView}
           className="flex h-6 w-6 items-center justify-center rounded hover:bg-white/10"
           style={{ color: textMain }}
         >
-          {zoom === 1 && pan.x === 0 && pan.y === 0 ? <Maximize2 className="h-3 w-3" /> : <RotateCcw className="h-3 w-3" />}
+          {panZoom.isDefault ? <Maximize2 className="h-3 w-3" /> : <RotateCcw className="h-3 w-3" />}
         </button>
       </div>
 
       {/* Main SVG: True EasyEDA Pro Geometry + Auto-Span FLIR Heatmap */}
       <svg
-        viewBox={`${geometry.vbX} ${geometry.vbY} ${geometry.vbW} ${geometry.vbH}`}
+        ref={panZoom.svgRef}
+        viewBox={panZoom.viewBox}
         className="h-full w-full cursor-grab active:cursor-grabbing"
         preserveAspectRatio="xMidYMid meet"
       >
@@ -470,7 +443,7 @@ export function PcbThermalCanvas({
           </clipPath>
         </defs>
 
-        <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
+        <g>
           {/* 1. True Board Outline Substrate (supports rounded rect, circle, arbitrary polygon/arc) */}
           {outlineShapes.map((sh, i) =>
             renderVectorShape(
