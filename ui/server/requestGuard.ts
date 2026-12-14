@@ -112,7 +112,6 @@ function cleanLocalTargetPath(targetPath: string, platform = process.platform): 
   // Windows paths when exercised from Linux CI.
   const localVerbatim = /^\\\\\?\\([a-zA-Z]:[\\/].*)$/.exec(trimmed);
   const stripped = localVerbatim?.[1] ?? stripWinLocalVerbatimPrefix(trimmed);
-  if (isUncPath(stripped)) return null;
   if (!stripped || /[\0\r\n"]/.test(stripped) || isUncPath(stripped)) return null;
   return platform === 'win32' ? win32.resolve(stripped) : resolve(stripped);
 }

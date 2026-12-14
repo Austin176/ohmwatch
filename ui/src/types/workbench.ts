@@ -119,12 +119,6 @@ export interface ScanRecord {
     findingsCount: number;
     waivedCount: number;
   };
-  /** Inputs that the offline parser could not prove. Findings touching these
-   * parts may be intentionally suppressed to avoid converting parser gaps
-   * into false electrical failures. */
-  offlineCoverageWarnings?: string[];
-  uncertainDesignators?: string[];
-  uncertainPinKeys?: string[];
   snapshot?: {
     projectName?: string;
     boardName?: string;
