@@ -4,8 +4,8 @@
   "license": "AGPL-3.0-only",
   "platform": "windows",
   "arch": "x64",
-  "gitHead": "a2d47ca",
-  "builtAt": "2026-12-14T11:45:03.654Z",
+  "gitHead": "27d67d5",
+  "builtAt": "2026-12-14T16:49:01.184Z",
   "nodeVersion": "v26.14.0",
   "signed": false,
   "signerSubject": null,
@@ -14,15 +14,15 @@
       "file": "OhmWatch_1.0.0_x64_en-US.msi",
       "type": "msi-installer",
       "bytes": 44724224,
-      "sha256": "CA778FC68F0CC2A37FE573A215678C09E6BEC90F088E205F0C9FA969F512530F",
+      "sha256": "FB037044B3DFFC6BAFD83F68CDE87B298C11F127278327D9FDDF9CF84E35186E",
       "signed": false,
       "signatureStatus": "NotSigned"
     },
     {
       "file": "OhmWatch-Portable.zip",
       "type": "portable-zip",
-      "bytes": 44620221,
-      "sha256": "4F57CD52FB3ACB4E7F271273FA256F1907011D2B4DC706BBB9503A3E989C9C3C",
+      "bytes": 44617498,
+      "sha256": "536DB4B256797208871C87E62FB43D6CFFE903C42D83262F20B4F91FE528EA61",
       "signed": false,
       "signatureStatus": "NotSigned"
     }
