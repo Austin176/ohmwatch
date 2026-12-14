@@ -23,7 +23,7 @@
   <a href="https://github.com/Austin176/ohmwatch/actions/workflows/ci.yml"><img src="https://github.com/Austin176/ohmwatch/actions/workflows/ci.yml/badge.svg" alt="Offline CI" /></a>
   <a href="https://github.com/Austin176/ohmwatch/tree/releases/v1.0.0"><img src="https://img.shields.io/badge/版本-v1.0.0-0EA5E9?style=flat-square" alt="版本 v1.0.0" /></a>
   <img src="https://img.shields.io/badge/MCP-17%20只读工具-6366F1?style=flat-square" alt="17 个只读 MCP 工具" />
-  <img src="https://img.shields.io/badge/内置芯片规格-78%20款已核验-10B981?style=flat-square" alt="78 款内置芯片规格" />
+  <img src="https://img.shields.io/badge/内置芯片系列档案-78%20个已核验-10B981?style=flat-square" alt="78 个内置已核验芯片系列档案（正则覆盖多型号变体）" />
   <img src="https://img.shields.io/badge/Windows%20x64-桌面端%20%2B%20CLI-0284C7?style=flat-square" alt="Windows x64 桌面端 + CLI" />
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22.18%20(核心零依赖)-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 22.18" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/授权协议-AGPL--3.0--only%20%2B%20Commercial-F59E0B?style=flat-square" alt="AGPL-3.0-only + Commercial" /></a>
@@ -171,7 +171,7 @@ node src/index.ts datasheet gaps --project ./my_board.epro2
 |---|---|---|
 | **扫描与避坑简报** | `ohmwatch_doctor` · `ohmwatch_scan` · `ohmwatch_explain` · `ohmwatch_design_brief` | 检测 `lceda-pro`；跑 `SCH/PCB/GBR/SYNC` 全流程审查并返回 `coverage` 与 `uncoveredIcs`；生成画板前约束简报 |
 | **电路与数学调查** | `ohmwatch_query_circuit` · `ohmwatch_compute_math` | 零复扫查询总览/器件/网络/电源树/N-hop 子电路/PCB 几何/Gerber/身份/LCSC；精确计算分压、Buck 反馈、LDO 热耗散、MOS 损耗、I2C 上拉、LED 限流与电容降额 |
-| **手册与策略闭环** | `ohmwatch_datasheet_gaps` · `ohmwatch_validate_datasheet_draft` · `ohmwatch_policy_tool` | 找出 78 款外未覆盖 IC；校验 AI 读官方 PDF 编译的 JSON 草案（真实引脚干跑 + `strictQuotes`）；推荐与校验板型策略及 `unknownRailNets` |
+| **手册与策略闭环** | `ohmwatch_datasheet_gaps` · `ohmwatch_validate_datasheet_draft` · `ohmwatch_policy_tool` | 找出内置 78 个系列档案之外的未覆盖 IC；校验 AI 读官方 PDF 编译的 JSON 草案（真实引脚干跑 + `strictQuotes`）；推荐与校验板型策略及 `unknownRailNets` |
 | **客观证据测谎仪** | `ohmwatch_verify_candidates` · `ohmwatch_validate_findings` | 用真实网表、PCB 几何、Gerber 层、手册参数与 Prompt Injection 拦截器对 AI 候选逐条分级（`VERIFIED` / `SUPPORTED_RISK` / `HYPOTHESIS` / `REJECTED`） |
 | **定位、视觉与安全规划** | `ohmwatch_locate` · `ohmwatch_export_visual` · `ohmwatch_plan_fix` · `ohmwatch_get_plan` · `ohmwatch_verify` · `ohmwatch_report` | 嘉立创 EDA 实时高亮定位；隔离只读导出原理图高清 PNG 供多模态审图；生成冻结一档 `FixPlan` 与查询复验报告 |
 
@@ -211,20 +211,31 @@ node src/index.ts datasheet gaps --project ./my_board.epro2
 
 ## 真实产品演示
 
-### 1. 双语桌面工作台与跨规格书证据链
+### 1. 最新 `v1.0.0` 双入口桌面工作台与「发给强 AI (MCP)」一键交接
 
 <p align="center">
-  <img src="docs/assets/ui-overview-zh.png" width="48%" alt="OhmWatch 工作台总览（中文界面）" />
-  <img src="docs/assets/ui-evidence-zh.png" width="48%" alt="OhmWatch 严重缺陷与规格书证据链（中文界面）" />
+  <img src="docs/assets/ui-overview-zh.png" width="49%" alt="OhmWatch v1.0.0 工作台首页（离线直扫 + MCP 17 工具双入口）" />
+  <img src="docs/assets/ui-evidence-zh.png" width="49%" alt="OhmWatch 严重缺陷证据链与发给强 AI (MCP) 一键交接" />
 </p>
 
+- **双入口零门槛**：左侧直接拖入 `.epro2` / `.eprj3` / Gerber 离线开扫，右侧一键复制 MCP JSON 配置或开场指令，把 OhmWatch 接入 Antigravity / Claude Code / Codex / Cursor。
+- **跨手册证据链 + 一键交接**：每条缺陷附真实芯片手册章节、位号与网络；点击 **「发给强 AI (MCP)」** 自动带上 `scanId`、工程路径与复核指令。
+
+### 2. ⚡ 虚拟上电与电气病理实验台（`.epcb2`/`.epro2` 真几何 + Auto-Span FLIR 热成像）
+
+无需靠猜封装或矩形凑板框——离线解析器直接读取文件内嵌的 **`FOOTPRINT` 真实焊盘/丝印、Layer 11 真实板框（多边形/圆弧）、`PAD_NET` 网络映射与底层镜像变换**，并叠加 4 阶段物理上电时序、自上而下电源树与实时 `Ta` / `负载` What-If 热模型：
+
 <p align="center">
-  <img src="docs/assets/quick-demo-zh.gif" width="90%" alt="OhmWatch 真实操作流程演示（中文界面 — 真实扫描耗时 13.2s + 跳切字幕）" />
+  <img src="docs/assets/ui-power-on-rev1-zh.png" width="49%" alt="STM32F103 MiniDev Rev 1.0 虚拟上电实验台（8 项病理事件与热成像）" />
+  <img src="docs/assets/ui-power-on-rev2-zh.png" width="49%" alt="STM32F103 MiniDev Rev 2.0 虚拟上电实验台（0 事件通电基线正常）" />
 </p>
+
+- **左图（Rev 1.0 故障态）**：`55.0 × 36.1 mm · 140 PADS` 真几何还原，`U3 (AMS1117)` FLIR 红外热斑 `48.0°C`，右侧精准列出 **8 项上电电气病理事件**（跨压直连、I2C 缺上拉、LED 缺限流、LDO 输入电容不足、`CH340.V3`/`BOOT0` 悬空）。
+- **右图（Rev 2.0 修复后）**：`152 PADS` 全数对齐，**`0` 事件 · 绿灯「通电基线正常」**，13 颗健康无源件智能折叠。
 
 ![OhmWatch 真实审查与受控安全修复能力展示](docs/assets/ohmwatch-showcase-loop-zh.svg)
 
-> 以上界面截图与操作流程均采集自本机真实运行（目标工程为 [`examples/case2-mcu-board`](examples/case2-mcu-board) 与 [`showcase/stm32f103-minidev`](showcase/stm32f103-minidev)）。动图使用跳切字幕并保留了真实扫描耗时（`13.2s`）。
+> 以上截图均采集自本机真实运行的 `v1.0.0` 桌面工作台（目标工程为 [`examples/case2-mcu-board`](examples/case2-mcu-board) 与 [`showcase/stm32f103-minidev`](showcase/stm32f103-minidev)）。
 
 ### 2. 端到端实板自测闭环：STM32F103 MiniDev（`Rev 1.0 → Rev 2.0`）
 
@@ -260,9 +271,11 @@ node src/index.ts datasheet gaps --project ./my_board.epro2
 
 ---
 
-## 78 款内置芯片与审查规则
+## 78 个内置芯片系列档案与审查规则
 
-### 已核验内置芯片规格库（[`src/datasheet/builtinProfiles.ts`](src/datasheet/builtinProfiles.ts) — 共 78 款）
+> **不是“只兼容 78 颗芯片”：** 这 **78 份**为按芯片家族/系列正则（`partNumberRegex`）组织的**已核验内置规格档案**，覆盖大量后缀与封装变体；同时所有**通用电气规则**（USB-C/I2C/LED/电容降额/电阻短路等）、**PCB 物理审查**、**Gerber/CAM**、`SCH↔PCB↔Gerber` 同步与真几何解析对**任意嘉立创专业版工程**均开箱可用；系列外芯片可通过 `--mode dynamic` / `--local-pdf` 或强 AI 读取原厂 PDF 动态扩展。
+
+### 已核验内置芯片系列档案（[`src/datasheet/builtinProfiles.ts`](src/datasheet/builtinProfiles.ts) — 共 78 份）
 
 | 器件分类 | 已收录内置芯片 | 核心规格书约束 |
 |---|---|---|
@@ -273,7 +286,7 @@ node src/index.ts datasheet gaps --project ./my_board.epro2
 | **电机 / 栅极驱动与功率 MOS（6）** | `DRV8833`、`TB6612FNG`、`FD6288`、`AO3400A`、`IRLZ44N`、`IRF540N` | 栅极驱动 `Vgs` 裕量、体二极管方向、自举/VM 储能电容、散热焊盘接地 |
 | **传感器 / 电流检测 / OSD / Flash / 定时（12）** | `MPU-6500`、`ICM-42688-P`、`BMP280`、`DPS310`、`IST8310`、`INA226`、`INA139`、`AT7456E`、`MAX7456`、`W25Q`、`NE555`、`TLC555` | `REGOUT` 退耦与禁外拖、3.3V/3.45V 严格供电、分流器开尔文检测、`NE555.RESET` 悬空/接地检查 |
 
-> **遇到 78 款之外的新芯片？** 让强 AI 调用 `ohmwatch_datasheet_gaps` → 阅读真实原厂 PDF → 编译 JSON 草案并调用 `ohmwatch_validate_datasheet_draft(strictQuotes=true)` 干跑校验 → 人工执行一次 `datasheet approve`（SHA-256 锁定）。
+> **遇到 78 个内置系列之外的新芯片？** 可用 `--mode dynamic` / `--local-pdf <mpn=file.pdf>`，或让强 AI 调用 `ohmwatch_datasheet_gaps` → 阅读真实原厂 PDF → 编译 JSON 草案并调用 `ohmwatch_validate_datasheet_draft(strictQuotes=true)` 干跑校验 → 人工执行一次 `datasheet approve`（SHA-256 锁定）。
 
 ### 板型自适应策略与定点豁免（`ohmwatch.policy.json`）
 

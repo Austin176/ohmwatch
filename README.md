@@ -23,7 +23,7 @@
   <a href="https://github.com/Austin176/ohmwatch/actions/workflows/ci.yml"><img src="https://github.com/Austin176/ohmwatch/actions/workflows/ci.yml/badge.svg" alt="Offline CI" /></a>
   <a href="https://github.com/Austin176/ohmwatch/tree/releases/v1.0.0"><img src="https://img.shields.io/badge/release-v1.0.0-0EA5E9?style=flat-square" alt="Release v1.0.0" /></a>
   <img src="https://img.shields.io/badge/MCP-17%20Read--Only%20Tools-6366F1?style=flat-square" alt="17 Read-Only MCP Tools" />
-  <img src="https://img.shields.io/badge/Built--In%20ICs-78%20Verified%20Profiles-10B981?style=flat-square" alt="78 Built-In IC Profiles" />
+  <img src="https://img.shields.io/badge/Built--In%20IC%20Families-78%20Verified%20Profiles-10B981?style=flat-square" alt="78 Verified Built-In IC Family Profiles" />
   <img src="https://img.shields.io/badge/Windows%20x64-Desktop%20%2B%20CLI-0284C7?style=flat-square" alt="Windows x64 Desktop + CLI" />
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22.18%20(Zero%20Core%20Deps)-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 22.18" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only%20%2B%20Commercial-F59E0B?style=flat-square" alt="AGPL-3.0-only + Commercial" /></a>
@@ -171,7 +171,7 @@ The stdio MCP server (`npm run mcp`) is strictly **read-only / plan-only** — `
 |---|---|---|
 | **Scan &amp; Brief** | `ohmwatch_doctor` · `ohmwatch_scan` · `ohmwatch_explain` · `ohmwatch_design_brief` | Detect `lceda-pro`; run `SCH/PCB/GBR/SYNC` audits returning `coverage` &amp; `uncoveredIcs`; build pre-design guardrail briefs |
 | **Circuit &amp; Math** | `ohmwatch_query_circuit` · `ohmwatch_compute_math` | Zero-rescan queries (`overview`, `component`, `net`, `power_tree`, `subcircuit`, `pcb_geometry`, `gerber`, `minimal_repro`, `device_identity`, `lcsc_lookup`) and exact formulas (`voltage_divider`, `buck_fb_vout`, `ldo_thermal`, `mosfet_conduction`, `i2c_pullup`, `led_resistor`, `cap_derating`) |
-| **Datasheet &amp; Policy** | `ohmwatch_datasheet_gaps` · `ohmwatch_validate_datasheet_draft` · `ohmwatch_policy_tool` | List uncovered ICs outside the 78 built-ins; validate PDF-grounded JSON drafts with pin dry-run &amp; `strictQuotes`; propose/validate board policies &amp; `unknownRailNets` |
+| **Datasheet &amp; Policy** | `ohmwatch_datasheet_gaps` · `ohmwatch_validate_datasheet_draft` · `ohmwatch_policy_tool` | List uncovered ICs outside the 78 built-in family profiles; validate PDF-grounded JSON drafts with pin dry-run &amp; `strictQuotes`; propose/validate board policies &amp; `unknownRailNets` |
 | **Lie-Detector** | `ohmwatch_verify_candidates` · `ohmwatch_validate_findings` | Objective topology, PCB geometry, Gerber layer, datasheet spec-limit, duplicate &amp; prompt-injection verifier (`VERIFIED` / `SUPPORTED_RISK` / `HYPOTHESIS` / `REJECTED`) |
 | **Locate, Visual &amp; Plan** | `ohmwatch_locate` · `ohmwatch_export_visual` · `ohmwatch_plan_fix` · `ohmwatch_get_plan` · `ohmwatch_verify` · `ohmwatch_report` | Live EasyEDA Pro highlight/zoom; isolated read-only schematic PNG export for multimodal review; frozen Tier-1 `FixPlan` &amp; verification reports |
 
@@ -211,20 +211,31 @@ The stdio MCP server (`npm run mcp`) is strictly **read-only / plan-only** — `
 
 ## See It In Action
 
-### 1. Bilingual Desktop Workbench & Datasheet Evidence Chain
+### 1. Latest `v1.0.0` Dual-Entry Workbench & One-Click MCP AI Handoff
 
 <p align="center">
-  <img src="docs/assets/ui-overview-en.png" width="48%" alt="OhmWatch Desktop Workbench Overview (English UI)" />
-  <img src="docs/assets/ui-evidence-en.png" width="48%" alt="OhmWatch Critical Finding & Datasheet Evidence (English UI)" />
+  <img src="docs/assets/ui-overview-en.png" width="49%" alt="OhmWatch v1.0.0 Hero Workbench (Offline Scan + 17 MCP Tools)" />
+  <img src="docs/assets/ui-evidence-en.png" width="49%" alt="OhmWatch Critical Finding & Hand off to AI (MCP) Button" />
 </p>
 
+- **Dual Entry in One Screen**: Drop an `.epro2` / `.eprj3` / Gerber archive for zero-setup offline review, or click **Copy MCP Config** / **Copy AI Starter Prompt** to connect Antigravity, Claude Code, Codex, or Cursor in seconds.
+- **Datasheet Evidence Chain + Seamless Handoff**: Every finding cites the verified IC datasheet section, designator, and net. Click **Hand off to AI (MCP)** to copy a structured prompt with `scanId` and project path.
+
+### 2. ⚡ Virtual Power-On & Thermal Lab (Embedded `.epcb2`/`.epro2` Geometry + Auto-Span FLIR)
+
+Instead of guessing footprints or faking rectangular outlines, the offline parser reads embedded **`FOOTPRINT` pads/silkscreen, Layer 11 `BoardOutline` polygons/arcs, `PAD_NET` mappings, and bottom-layer mirrors** directly from EasyEDA Pro files — powering a 4-stage startup timeline, top-down power tree, and live `Ta` / load What-If thermal canvas:
+
 <p align="center">
-  <img src="docs/assets/quick-demo-en.gif" width="90%" alt="OhmWatch Real Workflow Demo (English UI — real 13.2s scan + jump-cut captions)" />
+  <img src="docs/assets/ui-power-on-rev1-en.png" width="49%" alt="STM32F103 MiniDev Rev 1.0 Virtual Power-On Lab (8 Events & FLIR Thermal)" />
+  <img src="docs/assets/ui-power-on-rev2-zh.png" width="49%" alt="STM32F103 MiniDev Rev 2.0 Virtual Power-On Lab (0 Events Clean Baseline)" />
 </p>
+
+- **Rev 1.0 (Fault State)**: Exact `55.0 × 36.1 mm · 140 PADS` board geometry, `U3 (AMS1117)` FLIR hot spot at `48.0°C`, and **8 startup pathology events** surfaced live (`UART` cross-voltage, missing `I2C` pull-ups, missing `LED` resistor, `LDO` input cap deficit, floating `CH340.V3` & `BOOT0`).
+- **Rev 2.0 (Clean Baseline)**: Exact `152 PADS` aligned, **`0` events · green baseline verified**, with healthy passives auto-collapsed.
 
 ![OhmWatch Real Audit and Controlled Safe Repair Showcase](docs/assets/ohmwatch-showcase-loop.svg)
 
-> All screenshots and workflow steps above are captured directly from live local runs against [`examples/case2-mcu-board`](examples/case2-mcu-board) and [`showcase/stm32f103-minidev`](showcase/stm32f103-minidev). The walkthrough GIF uses jump-cut captions with the actual measured scan time (`13.2s`).
+> All screenshots above are captured directly from live `v1.0.0` local runs against [`examples/case2-mcu-board`](examples/case2-mcu-board) and [`showcase/stm32f103-minidev`](showcase/stm32f103-minidev).
 
 ### 2. End-to-End Real Board Dogfooding: STM32F103 MiniDev (`Rev 1.0 → Rev 2.0`)
 
@@ -260,9 +271,11 @@ Pre-built **Windows x64** desktop packages bundle the standalone UI, audit engin
 
 ---
 
-## 78 Built-In IC Profiles & Audit Rules
+## 78 Built-In IC Family Profiles & Audit Rules
 
-### Verified Built-In Datasheet Profiles ([`src/datasheet/builtinProfiles.ts`](src/datasheet/builtinProfiles.ts) — 78 Profiles)
+> **Not limited to 78 single chips:** The **78 built-in entries** are regex-matched **verified IC family profiles** (`partNumberRegex`) covering many SKU suffixes and packages. In addition, all **generic electrical rules** (USB-C, I2C, LED, cap derating, resistor shorts, etc.), **PCB physical checks**, **Gerber/CAM**, **`SCH↔PCB↔Gerber` sync**, and real-geometry parsing work on **any EasyEDA Pro board**, and unlisted ICs can be added dynamically via `--mode dynamic`, `--local-pdf`, or AI-assisted PDF compilation.
+
+### Verified Built-In Datasheet Family Profiles ([`src/datasheet/builtinProfiles.ts`](src/datasheet/builtinProfiles.ts) — 78 Family Profiles)
 
 | Category | Verified Built-In ICs | Representative Constraints Checked |
 |---|---|---|
@@ -273,7 +286,7 @@ Pre-built **Windows x64** desktop packages bundle the standalone UI, audit engin
 | **Motor / Gate Drivers &amp; MOSFETs (6)** | `DRV8833`, `TB6612FNG`, `FD6288`, `AO3400A`, `IRLZ44N`, `IRF540N` | Gate drive `Vgs` headroom, body-diode orientation, bootstrap/VM bulk caps, thermal pad grounding |
 | **Sensors, Current, OSD, Flash &amp; Timers (12)** | `MPU-6500`, `ICM-42688-P`, `BMP280`, `DPS310`, `IST8310`, `INA226`, `INA139`, `AT7456E`, `MAX7456`, `W25Q`, `NE555`, `TLC555` | `REGOUT` decoupling &amp; no-external-load, strict 3.3V/3.45V rails, shunt Kelvin sense, `NE555.RESET` float/tie checks |
 
-> **Need an IC outside the 78 built-in profiles?** Let your strong AI call `ohmwatch_datasheet_gaps` → read the real official PDF → validate a JSON draft via `ohmwatch_validate_datasheet_draft(strictQuotes=true)` → run one-time human `datasheet approve` (SHA-256 PDF lock).
+> **Need an IC outside the 78 built-in family profiles?** Use `--mode dynamic` / `--local-pdf <mpn=file.pdf>`, or let your strong AI call `ohmwatch_datasheet_gaps` → read the real official PDF → validate a JSON draft via `ohmwatch_validate_datasheet_draft(strictQuotes=true)` → run one-time human `datasheet approve` (SHA-256 PDF lock).
 
 ### Board-Type Policy & Disclosed Waivers (`ohmwatch.policy.json`)
 
