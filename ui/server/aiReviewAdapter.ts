@@ -11,7 +11,27 @@ export interface AiSdkProviderParams {
   modelId: string;
   endpoint: string;
   model: AiSdkLanguageModel;
+  timeoutMs?: number;
+  maxOutputTokens?: number;
   generateTextFn?: typeof generateText;
+}
+
+const REASONING_OR_FLAGSHIP_MODEL_RE =
+  /reasoner|thinking|\br1\b|\bo[134]\b|qwen3\.[5-9]|deepseek-v4|glm-[45]|gemini-2\.5|gemini-3|claude-(?:sonnet|opus)-4|xing4/i;
+
+export function resolveAdaptiveAiReviewBudget(meta: {
+  providerId: string;
+  modelId: string;
+}): { timeoutMs: number; totalReviewMs: number; maxOutputTokens: number } {
+  const pid = meta.providerId.trim().toLowerCase();
+  const mid = meta.modelId.trim();
+  if (REASONING_OR_FLAGSHIP_MODEL_RE.test(mid)) {
+    return { timeoutMs: 120_000, totalReviewMs: 360_000, maxOutputTokens: 8192 };
+  }
+  if (pid === 'ollama') {
+    return { timeoutMs: 120_000, totalReviewMs: 360_000, maxOutputTokens: 6144 };
+  }
+  return { timeoutMs: 60_000, totalReviewMs: 180_000, maxOutputTokens: 6144 };
 }
 
 function mapFinishReason(raw: unknown): LlmGenerateResponse['finishReason'] {
@@ -36,6 +56,9 @@ export function createAiSdkControlledProvider(params: AiSdkProviderParams): LLMP
   const modelId = params.modelId.trim();
   const endpoint = params.endpoint.trim() || 'https://api.openai.com/v1';
   const runGenerateText = params.generateTextFn ?? generateText;
+  const adaptive = resolveAdaptiveAiReviewBudget({ providerId, modelId });
+  const capTimeoutMs = params.timeoutMs ?? adaptive.timeoutMs;
+  const capMaxOutputTokens = params.maxOutputTokens ?? adaptive.maxOutputTokens;
 
   return {
     providerId,
@@ -54,8 +77,8 @@ export function createAiSdkControlledProvider(params: AiSdkProviderParams): LLMP
         apiProtocolVersion: 'ai-sdk-v1',
         structuredOutputMode: 'json_object',
         supportsTools: false,
-        timeoutMs: 30_000,
-        maxOutputTokens: 4096,
+        timeoutMs: capTimeoutMs,
+        maxOutputTokens: capMaxOutputTokens,
       };
     },
     async generate(request: LlmGenerateRequest): Promise<LlmGenerateResponse> {
@@ -115,22 +138,35 @@ export function resolveReviewProviderMeta(
 
 export function mapDualEngineFindingsForUi(
   review: DualEngineReviewResult,
-  meta: { provider: string; model: string },
+  meta: { provider: string; model: string; crossReviewModel?: string },
 ) {
   const findings = review.aiFindings
     .filter((f) => f.verificationStatus !== 'REJECTED')
-    .map((f) => ({
-      ruleId: f.ruleId || f.id,
-      severity: f.verificationStatus === 'SUPPORTED_RISK' ? ('medium' as const) : ('info' as const),
-      conclusion: f.verificationStatus === 'SUPPORTED_RISK' ? ('RISK' as const) : ('UNKNOWN' as const),
-      category: f.category,
-      title: `[${f.verificationStatus}] ${f.title}`,
-      evidence: f.verificationBasis.join('；'),
-      suggestion: f.recommendedVerification,
-      designators: f.designators,
-      nets: f.nets,
-      source: 'ai-semantic' as const,
-    }));
+    .map((f) => {
+      const isStrong = f.verificationStatus === 'VERIFIED' || f.verificationStatus === 'SUPPORTED_RISK';
+      const evidenceParts = [f.evidence, ...f.verificationBasis].map((s) => s?.trim()).filter(Boolean);
+      return {
+        ruleId: f.ruleId || f.id,
+        severity: isStrong ? ('medium' as const) : ('info' as const),
+        conclusion: isStrong ? ('RISK' as const) : ('UNKNOWN' as const),
+        stage: f.stage,
+        category: f.category,
+        title: `[${f.verificationStatus}] ${f.title}`,
+        evidence: Array.from(new Set(evidenceParts)).join('；'),
+        suggestion: f.recommendedVerification,
+        designators: f.designators,
+        nets: f.nets,
+        source: 'ai-semantic' as const,
+        autoFixable: false as const,
+        verificationStatus: f.verificationStatus,
+        verificationBasis: f.verificationBasis,
+        discoveryReason: f.discoveryReason,
+        knownFacts: f.knownFacts,
+        missingFacts: f.missingFacts,
+        legalAlternatives: f.legalAlternatives,
+        toolEvidenceUsed: f.toolEvidenceUsed,
+      };
+    });
 
   return {
     findings,
@@ -138,11 +174,21 @@ export function mapDualEngineFindingsForUi(
     durationMs: review.telemetry.durationMs,
     model: meta.model,
     provider: meta.provider,
+    crossReviewModel: meta.crossReviewModel || review.telemetry.crossReviewModel || meta.model,
+    webSearchEnabled: Boolean(review.telemetry.webSearchEnabled),
+    crossReviewNotes: review.crossReviewNotes,
+    toolCalls: review.toolCalls,
+    investigationPacket: review.investigationPacket,
     stats: {
       rawCount: review.aiFindings.length,
       droppedHallucinations: review.aiRejectedFindings.length,
       droppedDuplicates: 0,
       keptCount: findings.length,
+      verifiedCount: review.aiVerifiedFindings.length,
+      supportedRiskCount: review.aiSupportedRisks.length,
+      hypothesisCount: review.aiHypotheses.length,
+      crossReviewCount: review.crossReviewNotes.length,
+      toolCallCount: review.toolCalls.length,
     },
   };
 }

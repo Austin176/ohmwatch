@@ -7,6 +7,8 @@ export interface LlmProviderRuntimeOverrides {
   readonly timeoutMs?: number;
   readonly maxOutputTokens?: number;
   readonly maxOutputBytes?: number;
+  readonly enableWebSearch?: boolean;
+  readonly model?: string;
 }
 
 export const createOpenAiCompatibleProvider = (
@@ -24,8 +26,10 @@ export function createLlmProviderFromEnv(
   const base = resolveLlmConfigFromEnv(env);
   return new OpenAiCompatibleLlmProvider({
     ...base,
+    ...(overrides?.model?.trim() ? { model: overrides.model.trim() } : {}),
     ...(typeof overrides?.timeoutMs === 'number' ? { timeoutMs: clampInt(overrides.timeoutMs, 100, HARD_MAX_LLM_TIMEOUT_MS) } : {}),
     ...(typeof overrides?.maxOutputTokens === 'number' ? { maxOutputTokens: clampInt(overrides.maxOutputTokens, 16, HARD_MAX_LLM_OUTPUT_TOKENS) } : {}),
     ...(typeof overrides?.maxOutputBytes === 'number' ? { maxOutputBytes: clampInt(overrides.maxOutputBytes, 128, 256 * 1024) } : {}),
+    ...(typeof overrides?.enableWebSearch === 'boolean' ? { enableWebSearch: overrides.enableWebSearch } : {}),
   }, deps);
 }

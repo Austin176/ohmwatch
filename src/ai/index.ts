@@ -22,6 +22,18 @@ export {
   type DualEngineReviewResult,
   type DualEngineScanMode,
 } from './dualEngineReview.ts';
+export {
+  buildCompactInvestigationHints,
+  buildInvestigationPacket,
+  renderInvestigationPacketMarkdown,
+  type CitedComponentContext,
+  type ConnectionAnomalyLead,
+  type CrossReviewTargetItem,
+  type DividerOrThermalLead,
+  type InvestigationPacket,
+  type RecommendedToolCall,
+  type UncoveredIcLead,
+} from './investigationPacket.ts';
 export { verifyAiCandidateFinding } from './findingVerifier.ts';
 export {
   HardwareAnalysisToolset,

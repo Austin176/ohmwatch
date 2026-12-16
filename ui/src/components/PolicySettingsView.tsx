@@ -74,7 +74,7 @@ export function PolicySettingsView(props: PolicySettingsViewProps) {
               软件版本与安全更新
             </span>
             <span className="rounded-md bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--text-secondary)]">
-              v{props.appVersion || '1.0.0'} ·{' '}
+              v{props.appVersion || '1.1.0'} ·{' '}
               {props.runtimeMode === 'portable'
                 ? '便携版'
                 : props.runtimeMode === 'installed'

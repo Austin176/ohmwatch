@@ -130,12 +130,14 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
     const isDashScopeHost = parsedEndpoint.hostname === 'dashscope.aliyuncs.com' || parsedEndpoint.hostname.endsWith('.aliyuncs.com');
     const isDashScopeDeepSeek = isDashScopeHost && /^deepseek-r1/i.test(this.model);
     const isDashScopeQwenThinking = isDashScopeHost && /^qwen3\.[5-9]/i.test(this.model);
+    const enableDashScopeSearch = isDashScopeHost && this.config.enableWebSearch === true;
 
     const requestBody = {
       model: this.model,
       ...(isDeepSeekFlash ? { thinking: { type: 'disabled' } } : {}),
       ...(isDashScopeDeepSeek ? { enable_thinking: false } : {}),
       ...(isDashScopeQwenThinking ? { thinking_budget: 2048 } : {}),
+      ...(enableDashScopeSearch ? { enable_search: true } : {}),
       temperature: 0,
       max_tokens: maxOutputTokens,
       response_format: { type: 'json_object' },

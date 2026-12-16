@@ -47,6 +47,7 @@ jobs:
           npm run release:versions
           npm run typecheck
           npm run typecheck --prefix ui
+          npm run build --prefix ui
           npm test
 
       - name: Build Tauri Windows x64 (MSI default)
@@ -58,8 +59,32 @@ jobs:
             npm run desktop:build --prefix ui
           }
 
+      - name: Detect configured signing providers
+        id: signing_caps
+        shell: pwsh
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_ENDPOINT: ${{ secrets.AZURE_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_CERT_PROFILE: ${{ secrets.AZURE_CERT_PROFILE }}
+          WINDOWS_CERT_BASE64: ${{ secrets.WINDOWS_CERT_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_PROJECT_SLUG: ${{ secrets.SIGNPATH_PROJECT_SLUG }}
+          SIGNPATH_SIGNING_POLICY_SLUG: ${{ secrets.SIGNPATH_SIGNING_POLICY_SLUG }}
+        run: |
+          $hasAzure = -not ([string]::IsNullOrWhiteSpace($env:AZURE_TENANT_ID) -or [string]::IsNullOrWhiteSpace($env:AZURE_CLIENT_ID) -or [string]::IsNullOrWhiteSpace($env:AZURE_CLIENT_SECRET) -or [string]::IsNullOrWhiteSpace($env:AZURE_ENDPOINT) -or [string]::IsNullOrWhiteSpace($env:AZURE_SIGNING_ACCOUNT) -or [string]::IsNullOrWhiteSpace($env:AZURE_CERT_PROFILE))
+          $hasPfx = -not ([string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_BASE64) -or [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PASSWORD))
+          $hasSignPath = -not ([string]::IsNullOrWhiteSpace($env:SIGNPATH_API_TOKEN) -or [string]::IsNullOrWhiteSpace($env:SIGNPATH_ORGANIZATION_ID) -or [string]::IsNullOrWhiteSpace($env:SIGNPATH_PROJECT_SLUG) -or [string]::IsNullOrWhiteSpace($env:SIGNPATH_SIGNING_POLICY_SLUG))
+          "azure=$($hasAzure.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "pfx=$($hasPfx.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "signpath=$($hasSignPath.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
       - name: Optional Azure Trusted Signing (EXE + MSI before packaging Portable ZIP)
-        if: ${{ secrets.AZURE_TENANT_ID != '' && secrets.AZURE_CLIENT_ID != '' && secrets.AZURE_ENDPOINT != '' && secrets.AZURE_SIGNING_ACCOUNT != '' && secrets.AZURE_CERT_PROFILE != '' }}
+        if: ${{ steps.signing_caps.outputs.azure == 'true' }}
         uses: azure/trusted-signing-action@v0
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
@@ -76,7 +101,7 @@ jobs:
           timestamp-digest: SHA256
 
       - name: Optional Authenticode signing via OV/EV PFX secret
-        if: ${{ secrets.WINDOWS_CERT_BASE64 != '' && secrets.WINDOWS_CERT_PASSWORD != '' }}
+        if: ${{ steps.signing_caps.outputs.pfx == 'true' }}
         shell: pwsh
         env:
           WINDOWS_CERT_BASE64: ${{ secrets.WINDOWS_CERT_BASE64 }}
@@ -89,17 +114,21 @@ jobs:
           "OHMWATCH_TIMESTAMP_URL=http://timestamp.digicert.com" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Export release artifacts & inspect Authenticode signatures
+        id: export_artifacts
         shell: pwsh
         run: |
-          $args = @('scripts/export-release-artifacts.mjs')
+          $exportArgs = @('scripts/export-release-artifacts.mjs')
           if ('${{ github.event.inputs.include_nsis }}' -eq 'true') {
-            $args += '--include-nsis'
+            $exportArgs += '--include-nsis'
           }
           $env:OHMWATCH_RELEASE_DIR = Join-Path $env:RUNNER_TEMP 'ohmwatch-release-artifacts'
-          node @args
+          node @exportArgs
           if ($env:OHMWATCH_SIGN_PFX -and (Test-Path $env:OHMWATCH_SIGN_PFX)) {
             Remove-Item -Force $env:OHMWATCH_SIGN_PFX
           }
+          $notes = Get-ChildItem -Path $env:OHMWATCH_RELEASE_DIR -Filter 'RELEASE_NOTES.md' -Recurse -File | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $notes) { throw 'Could not locate generated RELEASE_NOTES.md.' }
+          "release_notes_path=$notes" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Upload unsigned/prepared artifacts for SignPath & provenance
         id: upload_unsigned
@@ -113,7 +142,7 @@ jobs:
 
       - name: Optional SignPath Foundation signing (Free OSS signing for AGPL-3.0)
         id: signpath
-        if: ${{ secrets.SIGNPATH_API_TOKEN != '' && secrets.SIGNPATH_ORGANIZATION_ID != '' && secrets.SIGNPATH_PROJECT_SLUG != '' && secrets.SIGNPATH_SIGNING_POLICY_SLUG != '' }}
+        if: ${{ steps.signing_caps.outputs.signpath == 'true' }}
         uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -154,6 +183,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          name: OhmWatch ${{ github.ref_name }}
+          body_path: ${{ steps.export_artifacts.outputs.release_notes_path }}
           files: |
             ${{ runner.temp }}/ohmwatch-release-artifacts/**/windows-x64/*
-            ${{ runner.temp }}/ohmwatch-release-artifacts/**/RELEASE_NOTES.md

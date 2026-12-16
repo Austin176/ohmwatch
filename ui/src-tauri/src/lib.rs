@@ -1,9 +1,7 @@
-use std::io::Write;
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::sync::Mutex;
-use std::time::Duration;
 use tauri::Manager;
 
 struct NodeBridgeState(Mutex<Option<Child>>);
@@ -31,7 +29,7 @@ fn get_bridge_config(state: tauri::State<'_, BridgeConfigState>) -> BridgeConfig
 
 fn generate_session_token() -> String {
     let mut bytes = [0u8; 32];
-    let _ = getrandom::fill(&mut bytes);
+    getrandom::fill(&mut bytes).expect("OS CSPRNG failure while generating OhmWatch session token");
     let mut out = String::with_capacity(64);
     for b in bytes {
         out.push_str(&format!("{:02x}", b));
@@ -60,44 +58,14 @@ fn normalize_local_path(path: PathBuf) -> PathBuf {
     path
 }
 
-fn is_bridge_port_alive() -> bool {
-    let addr: SocketAddr = "127.0.0.1:4317".parse().unwrap();
-    TcpStream::connect_timeout(&addr, Duration::from_millis(25)).is_ok()
-}
-
 fn reserve_bridge_port() -> u16 {
-    if !is_bridge_port_alive() {
-        return 4317;
-    }
-    request_bridge_shutdown();
-    if wait_for_bridge_port_release(800) {
+    if TcpListener::bind("127.0.0.1:4317").is_ok() {
         return 4317;
     }
     TcpListener::bind("127.0.0.1:0")
         .and_then(|listener| listener.local_addr())
         .map(|addr| addr.port())
         .unwrap_or(4317)
-}
-
-fn request_bridge_shutdown() {
-    let addr: SocketAddr = "127.0.0.1:4317".parse().unwrap();
-    if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(150)) {
-        let _ = stream.set_write_timeout(Some(Duration::from_millis(150)));
-        let req = "POST /api/shutdown HTTP/1.1\r\nHost: 127.0.0.1:4317\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
-        let _ = stream.write_all(req.as_bytes());
-    }
-}
-
-fn wait_for_bridge_port_release(max_ms: u64) -> bool {
-    let mut waited = 0u64;
-    while waited < max_ms {
-        if !is_bridge_port_alive() {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(60));
-        waited += 60;
-    }
-    !is_bridge_port_alive()
 }
 
 fn locate_bundled_runtime(app: &tauri::AppHandle) -> Option<(PathBuf, PathBuf, PathBuf)> {

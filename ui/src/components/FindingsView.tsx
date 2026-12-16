@@ -36,11 +36,14 @@ import { buildAiPromptForFinding, buildMcpHandoffPrompt, findingFingerprint } fr
 import { isAiInferredFinding, partitionFindingsByTier } from '../lib/findingTiers.ts';
 import {
   DEFAULT_CUSTOM_POLICY,
+  type AiToolCallRecordUi,
   type BoardPolicyModel,
+  type CrossReviewNoteUi,
   type DatasheetCoverageSummary,
   type ExampleItem,
   type FabProfileItem,
   type Finding,
+  type InvestigationPacketUi,
   type LcedaStatus,
   type ReviewStage,
   type ScanDiffSummary,
@@ -76,7 +79,18 @@ export interface FindingsViewProps {
   focusedIndex: number;
   hasApiKey: boolean;
   aiReviewing: boolean;
-  aiReviewStats: { keptCount: number; droppedHallucinations: number; droppedDuplicates: number; warnings?: string[] } | null;
+  aiReviewStats: {
+    keptCount: number;
+    droppedHallucinations: number;
+    droppedDuplicates: number;
+    crossReviewCount?: number;
+    toolCallCount?: number;
+    crossReviewModel?: string;
+    warnings?: string[];
+  } | null;
+  crossReviewNotes?: CrossReviewNoteUi[];
+  aiToolCalls?: AiToolCallRecordUi[];
+  investigationPacket?: InvestigationPacketUi | null;
   activePolicy: BoardPolicyModel | null;
   customPolicy: BoardPolicyModel;
   coverage: DatasheetCoverageSummary | null;
@@ -288,14 +302,47 @@ export function FindingsView(props: FindingsViewProps) {
     ? (activePolicy ?? customPolicy)!.waivers
     : [];
   const tiered = partitionFindingsByTier(visibleFindings);
-  const riskFindings =
+  const deterministicFindings =
     severityFilter === 'all'
-      ? [...tiered.hardFails, ...tiered.aiInferred]
-      : visibleFindings;
+      ? tiered.hardFails
+      : visibleFindings.filter((f) => !isAiInferredFinding(f));
+  const aiIndependentFindings =
+    severityFilter === 'all'
+      ? tiered.aiInferred
+      : visibleFindings.filter(isAiInferredFinding);
+  const aiStrongFindings = aiIndependentFindings.filter(
+    (f) => f.verificationStatus === 'VERIFIED' || f.verificationStatus === 'SUPPORTED_RISK' || f.conclusion === 'RISK',
+  );
+  const aiHypothesisFindings = aiIndependentFindings.filter((f) => !aiStrongFindings.includes(f));
+  const riskFindings = [...deterministicFindings, ...aiStrongFindings, ...aiHypothesisFindings];
   const lowNotices =
     severityFilter === 'all'
       ? tiered.advisoriesAndNotices
       : [];
+
+  const crossReviewNotes = props.crossReviewNotes ?? [];
+  const aiToolCalls = props.aiToolCalls ?? [];
+  const matchCrossReviewNote = (f: Finding): CrossReviewNoteUi | undefined => {
+    if (isAiInferredFinding(f) || crossReviewNotes.length === 0) return undefined;
+    const fDes = new Set(f.designators.map((d) => d.trim().toUpperCase()));
+    return crossReviewNotes.find((n) => {
+      if (n.ruleId !== f.ruleId) return false;
+      if (n.designators.length === 0 || fDes.size === 0) return true;
+      return n.designators.some((d) => fDes.has(d.trim().toUpperCase()));
+    });
+  };
+  const crossBadgeMeta = (assessment: CrossReviewNoteUi['assessment']) => {
+    switch (assessment) {
+      case 'confirmed':
+        return { label: t('AI复核: 已确认', 'AI: Confirmed'), cls: 'border-[var(--danger-border)] bg-[var(--danger-soft)] text-[var(--danger)]' };
+      case 'possible_false_positive':
+        return { label: t('AI复核: 疑似误报', 'AI: Possible FP'), cls: 'border-[var(--ok-border)] bg-[var(--ok-soft)] text-[var(--ok)]' };
+      case 'shared_root_cause':
+        return { label: t('AI复核: 同源根因', 'AI: Shared Cause'), cls: 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]' };
+      default:
+        return { label: t('AI复核: 需补充条件', 'AI: Needs Info'), cls: 'border-[var(--warn-border)] bg-[var(--warn-soft)] text-[var(--warn)]' };
+    }
+  };
 
   const handleCopyForExternalAi = async (key: string, f: Finding) => {
     const promptText = buildAiPromptForFinding(f, currentBoardName);
@@ -322,6 +369,27 @@ export function FindingsView(props: FindingsViewProps) {
       t(
         '已复制完整问题描述，去贴给强 AI / DeepSeek / ChatGPT 即可',
         'Copied full issue context — paste into your AI assistant',
+      ),
+    );
+  };
+
+  const handleCopyGuidedPrompt = async () => {
+    if (!props.investigationPacket) return;
+    const promptText = locale === 'en' ? props.investigationPacket.guidedPromptEn : props.investigationPacket.guidedPrompt;
+    try {
+      await navigator.clipboard.writeText(promptText);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = promptText;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    props.onNotify(
+      t(
+        '已复制板级审图引导提示词（含分压/未收录IC/异常连接线索），可贴给任意外部强模型审查',
+        'Copied board-level Guided Prompt (with divider, uncovered IC & anomaly leads) for any external AI',
       ),
     );
   };
@@ -806,18 +874,38 @@ export function FindingsView(props: FindingsViewProps) {
 
           {/* AI Semantic Review Result Notice */}
           {aiReviewStats && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-500/25 bg-indigo-500/8 px-3.5 py-2 text-[11px] text-indigo-700 dark:text-indigo-300">
-              <span>
-                {aiReviewStats.warnings?.length ? 'AI 复核存在未完成范围' : 'AI 复核已返回'}：新增 <strong>{aiReviewStats.keptCount}</strong> 条建议人工核对项
-                {aiReviewStats.droppedHallucinations > 0
-                  ? `（${aiReviewStats.droppedHallucinations} 条未通过证据核验）`
-                  : ''}
-                {aiReviewStats.droppedDuplicates > 0
-                  ? ` · 去重 ${aiReviewStats.droppedDuplicates} 条`
-                  : ''}
-              </span>
-              <span className="font-mono text-[10px] opacity-80">仅作辅助参考 · 不代表工程通过</span>
-              {!!aiReviewStats.warnings?.length && <span className="w-full">{aiReviewStats.warnings.join("；")}</span>}
+            <div className="space-y-1.5 rounded-xl border border-indigo-500/25 bg-indigo-500/8 px-3.5 py-2 text-[11px] text-indigo-700 dark:text-indigo-300">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  {aiReviewStats.warnings?.length ? 'AI 复核存在未完成范围' : 'AI 复核已返回'}：新增 <strong>{aiReviewStats.keptCount}</strong> 条独立建议（已验证/拓扑支持 {aiStrongFindings.length} · 假设 {aiHypothesisFindings.length}）
+                  {aiReviewStats.droppedHallucinations > 0
+                    ? `（${aiReviewStats.droppedHallucinations} 条未通过证据核验）`
+                    : ''}
+                  {typeof aiReviewStats.crossReviewCount === 'number' && aiReviewStats.crossReviewCount > 0
+                    ? ` · 确定性旁注 ${aiReviewStats.crossReviewCount} 条`
+                    : ''}
+                  {aiReviewStats.crossReviewModel ? `（复核模型: ${aiReviewStats.crossReviewModel}）` : ''}
+                </span>
+                <span className="font-mono text-[10px] opacity-80">确定性告警不自动删除 · AI 结论绝不进入自动改图</span>
+              </div>
+              {!!aiReviewStats.warnings?.length && <div className="w-full">{aiReviewStats.warnings.join('；')}</div>}
+              {aiToolCalls.length > 0 && (
+                <details className="rounded-lg border border-indigo-500/20 bg-[var(--surface-card-solid)]/60 px-2.5 py-1.5 text-[10.5px] text-[var(--text-secondary)]">
+                  <summary className="cursor-pointer font-medium text-indigo-700 dark:text-indigo-300">
+                    {t(`查看 AI 证据链与只读工具调用记录（${aiToolCalls.length} 次）`, `View AI Evidence Chain & Tool Calls (${aiToolCalls.length})`)}
+                  </summary>
+                  <div className="mt-1.5 space-y-1 font-mono text-[10px]">
+                    {aiToolCalls.map((tc, i) => (
+                      <div key={`${tc.tool}-${i}`} className="flex flex-wrap items-center gap-1.5">
+                        <span className={tc.ok ? 'text-[var(--ok)]' : 'text-[var(--danger)]'}>{tc.ok ? 'OK' : 'ERR'}</span>
+                        <span className="font-semibold text-[var(--text-primary)]">{tc.tool}</span>
+                        <span className="text-[var(--text-tertiary)]">{JSON.stringify(tc.args)}</span>
+                        <span className="ml-auto text-[var(--text-tertiary)]">{tc.cached ? 'cached' : `${tc.latencyMs}ms`}</span>
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              )}
             </div>
           )}
 
@@ -953,6 +1041,21 @@ export function FindingsView(props: FindingsViewProps) {
                 <Copy className="h-3.5 w-3.5" />
                 {t('发给强 AI (MCP)', 'Hand off to AI (MCP)')}
               </button>
+
+              {props.investigationPacket && (
+                <button
+                  type="button"
+                  onClick={() => void handleCopyGuidedPrompt()}
+                  title={t(
+                    `复制板级引导提示词（分压 ${props.investigationPacket.summaryCounts.dividerAndThermalLeads} / 未收录IC ${props.investigationPacket.summaryCounts.uncoveredIcLeads} / 异常 ${props.investigationPacket.summaryCounts.connectionAnomalies}）`,
+                    'Copy board-level Guided Prompt with concrete leads for any external AI',
+                  )}
+                  className="fluent-press inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--accent-border)] bg-[var(--surface-card)] px-3 py-1.5 text-[11px] font-semibold text-[var(--accent)] hover:bg-[var(--accent)] hover:text-white"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  {t('复制板级引导提示词', 'Copy Guided Prompt')}
+                </button>
+              )}
 
               <button
                 onClick={props.onRunAiReview}
@@ -1261,6 +1364,10 @@ export function FindingsView(props: FindingsViewProps) {
           const isFocused = focusedIndex === idx;
           const sevMeta = getSeverityDisplay(f.severity, locale);
           const localized = localizeFindingDisplay(f, locale);
+          const crossNote = matchCrossReviewNote(f);
+          const crossMeta = crossNote ? crossBadgeMeta(crossNote.assessment) : null;
+          const isStrongAiStart = aiStrongFindings.length > 0 && f === aiStrongFindings[0];
+          const isHypoAiStart = aiHypothesisFindings.length > 0 && f === aiHypothesisFindings[0];
           const leftAccentClass =
             f.severity === 'critical'
               ? 'fluent-card-danger'
@@ -1269,8 +1376,20 @@ export function FindingsView(props: FindingsViewProps) {
                 : '';
 
           return (
+            <div key={key} className="space-y-2">
+              {isStrongAiStart && (
+                <div className="flex items-center justify-between px-1 pt-2 text-[11px] font-semibold text-indigo-600 dark:text-indigo-300">
+                  <span>{t(`AI 独立发现 · 拓扑/客观核验支持 (${aiStrongFindings.length})`, `AI Independent · Evidence-Supported Risks (${aiStrongFindings.length})`)}</span>
+                  <span className="font-mono text-[10px] font-normal opacity-80">{t('仅作参考 · 绝不自动改图', 'Advisory only · autoFixable=false')}</span>
+                </div>
+              )}
+              {isHypoAiStart && (
+                <div className="flex items-center justify-between px-1 pt-2 text-[11px] font-semibold text-[var(--text-secondary)]">
+                  <span>{t(`AI 独立发现 · 待人工实测假设 (${aiHypothesisFindings.length})`, `AI Independent · Unverified Hypotheses (${aiHypothesisFindings.length})`)}</span>
+                  <span className="font-mono text-[10px] font-normal opacity-80">{t('仅作参考 · 绝不自动改图', 'Advisory only · autoFixable=false')}</span>
+                </div>
+              )}
             <div
-              key={key}
               onMouseMove={handleSpotlightMove}
               className={`fluent-card fluent-card-lift spotlight-card overflow-hidden rounded-2xl transition-all ${leftAccentClass} ${
                 isChecked ? 'opacity-65' : ''
@@ -1317,8 +1436,18 @@ export function FindingsView(props: FindingsViewProps) {
                     ) : (
                       <Info className="h-2.5 w-2.5" />
                     )}
-                    {isAiInferredFinding(f) ? t('AI 推断 · 需人工确认', 'AI Inferred · Review') : sevMeta.label}
+                    {isAiInferredFinding(f)
+                      ? f.verificationStatus === 'VERIFIED' || f.verificationStatus === 'SUPPORTED_RISK'
+                        ? t('AI 核验支持 · 仅参考', 'AI Supported · Review')
+                        : t('AI 假设 · 需验证', 'AI Hypothesis')
+                      : sevMeta.label}
                   </span>
+
+                  {crossMeta && (
+                    <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${crossMeta.cls}`}>
+                      {crossMeta.label}
+                    </span>
+                  )}
 
                   {f.stage && (
                     <span className="shrink-0 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[var(--text-secondary)]">
@@ -1417,6 +1546,45 @@ export function FindingsView(props: FindingsViewProps) {
                       <div className="rounded-xl border border-[var(--ok-border)] bg-[var(--ok-soft)] px-3 py-2 text-[var(--ok)]">
                         <span className="font-semibold">{t('怎么改：', 'How to fix: ')}</span>
                         {localized.suggestion}
+                      </div>
+                    )}
+
+                    {crossNote && (
+                      <div className="space-y-1.5 rounded-xl border border-indigo-500/25 bg-indigo-500/8 px-3 py-2 text-[11px] text-[var(--text-primary)]">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold text-indigo-700 dark:text-indigo-300">
+                            {crossMeta?.label} — {t('确定性告警保留显示，仅作旁注参考', 'Deterministic finding preserved; advisory annotation')}
+                          </span>
+                          {crossNote.assessment === 'possible_false_positive' && (
+                            <button
+                              type="button"
+                              onClick={() => submitWaiver(f, `AI 交叉复核提示疑似误报，工程师手动确认豁免：${crossNote.rationale.slice(0, 60)}`)}
+                              className="fluent-press rounded-lg border border-[var(--ok-border)] bg-[var(--ok-soft)] px-2.5 py-0.5 text-[10.5px] font-semibold text-[var(--ok)] hover:brightness-105"
+                            >
+                              {t('按 AI 建议手动忽略', 'Manually Waive per AI')}
+                            </button>
+                          )}
+                        </div>
+                        <p className="text-[var(--text-secondary)]">{crossNote.rationale}</p>
+                        {crossNote.legalAlternativeNote && (
+                          <p className="text-[10.5px] text-[var(--text-secondary)]">{t('合法替代说明：', 'Legal alternative: ')}{crossNote.legalAlternativeNote}</p>
+                        )}
+                        {crossNote.additionalEvidenceNeeded && crossNote.additionalEvidenceNeeded.length > 0 && (
+                          <p className="text-[10.5px] text-[var(--warn)]">{t('需补充确认：', 'Evidence needed: ')}{crossNote.additionalEvidenceNeeded.join('；')}</p>
+                        )}
+                      </div>
+                    )}
+
+                    {isAiInferredFinding(f) && (f.knownFacts?.length || f.missingFacts?.length || f.legalAlternatives?.length || f.toolEvidenceUsed?.length) && (
+                      <div className="space-y-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3 py-2 text-[11px] text-[var(--text-secondary)]">
+                        {f.knownFacts && f.knownFacts.length > 0 && <div><strong>{t('已知事实：', 'Known: ')}</strong>{f.knownFacts.join('；')}</div>}
+                        {f.missingFacts && f.missingFacts.length > 0 && <div><strong>{t('待补证条件：', 'Missing: ')}</strong>{f.missingFacts.join('；')}</div>}
+                        {f.legalAlternatives && f.legalAlternatives.length > 0 && <div><strong>{t('合法替代解释：', 'Legal alternatives: ')}</strong>{f.legalAlternatives.join('；')}</div>}
+                        {f.toolEvidenceUsed && f.toolEvidenceUsed.length > 0 && (
+                          <div className="font-mono text-[10px] text-[var(--text-tertiary)]">
+                            {t('调用核验工具：', 'Tools used: ')}{f.toolEvidenceUsed.join(', ')}
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -1609,6 +1777,7 @@ export function FindingsView(props: FindingsViewProps) {
                 </div>
               </div>
             </div>
+            </div>
           );
         })}
 
@@ -1629,7 +1798,10 @@ export function FindingsView(props: FindingsViewProps) {
             </button>
             {showLowDrawer && (
               <div className="mt-2.5 space-y-2">
-                {lowNotices.map((f, idx) => (
+                {lowNotices.map((f, idx) => {
+                  const crossNote = matchCrossReviewNote(f);
+                  const crossMeta = crossNote ? crossBadgeMeta(crossNote.assessment) : null;
+                  return (
                   <div
                     key={`low-${f.ruleId}-${idx}`}
                     className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] p-3"
@@ -1637,6 +1809,11 @@ export function FindingsView(props: FindingsViewProps) {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-semibold text-[var(--text-primary)]">{f.title}</span>
                       <div className="flex items-center gap-1.5">
+                        {crossMeta && (
+                          <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${crossMeta.cls}`}>
+                            {crossMeta.label}
+                          </span>
+                        )}
                         <code className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-tertiary)]">
                           {f.ruleId}
                         </code>
@@ -1657,8 +1834,28 @@ export function FindingsView(props: FindingsViewProps) {
                     {f.suggestion && (
                       <p className="mt-1 text-[11px] text-[var(--ok)]">建议：{f.suggestion}</p>
                     )}
+                    {crossNote && (
+                      <div className="mt-2 space-y-1 rounded-xl border border-indigo-500/25 bg-indigo-500/8 px-3 py-2 text-[11px] text-[var(--text-primary)]">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold text-indigo-700 dark:text-indigo-300">
+                            {crossMeta?.label} — {t('确定性告警保留显示，仅作旁注参考', 'Deterministic finding preserved; advisory annotation')}
+                          </span>
+                          {crossNote.assessment === 'possible_false_positive' && (
+                            <button
+                              type="button"
+                              onClick={() => submitWaiver(f, `AI 交叉复核提示疑似误报，工程师手动确认豁免：${crossNote.rationale.slice(0, 60)}`)}
+                              className="fluent-press rounded-lg border border-[var(--ok-border)] bg-[var(--ok-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--ok)] hover:brightness-105"
+                            >
+                              {t('按 AI 建议手动忽略', 'Manually Waive per AI')}
+                            </button>
+                          )}
+                        </div>
+                        <p className="text-[var(--text-secondary)]">{crossNote.rationale}</p>
+                      </div>
+                    )}
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

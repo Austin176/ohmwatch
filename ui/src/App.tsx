@@ -96,13 +96,16 @@ import {
 import {
   DEFAULT_CUSTOM_POLICY,
   SEVERITY_META,
+  type AiToolCallRecordUi,
   type BoardPolicyModel,
   type BoardProfileData,
+  type CrossReviewNoteUi,
   type DatasheetCoverageSummary,
   type ExampleItem,
   type ExemptPartEntry,
   type FabProfileItem,
   type Finding,
+  type InvestigationPacketUi,
   type LcedaStatus,
   type NavTab,
   type PowerOnSimulationModel,
@@ -195,10 +198,16 @@ export function App() {
   const [feedbackPrefill, setFeedbackPrefill] = useState<FeedbackPrefill | null>(null);
   const [aiReviewing, setAiReviewing] = useState(false);
   const [aiFindings, setAiFindings] = useState<Finding[]>([]);
+  const [crossReviewNotes, setCrossReviewNotes] = useState<CrossReviewNoteUi[]>([]);
+  const [aiToolCalls, setAiToolCalls] = useState<AiToolCallRecordUi[]>([]);
+  const [investigationPacket, setInvestigationPacket] = useState<InvestigationPacketUi | null>(null);
   const [aiReviewStats, setAiReviewStats] = useState<{
     keptCount: number;
     droppedHallucinations: number;
     droppedDuplicates: number;
+    crossReviewCount?: number;
+    toolCallCount?: number;
+    crossReviewModel?: string;
     warnings?: string[];
   } | null>(null);
   const [compilerOpen, setCompilerOpen] = useState(false);
@@ -211,7 +220,7 @@ export function App() {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [toastAction, setToastAction] = useState<{ label: string; onClick: () => void } | null>(null);
   const [toastTone, setToastTone] = useState<'ok' | 'error'>('ok');
-  const [appVersion, setAppVersion] = useState<string>('1.0.0');
+  const [appVersion, setAppVersion] = useState<string>('1.1.0');
   const [runtimeMode, setRuntimeMode] = useState<'installed' | 'portable' | 'dev'>('dev');
   const [autoCheckUpdates, setAutoCheckUpdates] = useState<boolean>(() => {
     try {
@@ -459,7 +468,10 @@ export function App() {
 
         setScan(nextScan);
         setPowerOnModel(data.powerOnModel ?? null);
+        setInvestigationPacket(data.investigationPacket ?? null);
         setAiFindings([]);
+        setCrossReviewNotes([]);
+        setAiToolCalls([]);
         setAiReviewStats(null);
         setScanDiff(diff);
         setStageFilter('all');
@@ -691,7 +703,18 @@ export function App() {
       if (reviewEpoch !== aiReviewEpoch.current) return;
       const nextAi: Finding[] = Array.isArray(data.findings) ? data.findings : [];
       setAiFindings(nextAi);
-      setAiReviewStats(data.stats ? { ...data.stats, warnings: Array.isArray(data.warnings) ? data.warnings : [] } : null);
+      setCrossReviewNotes(Array.isArray(data.crossReviewNotes) ? data.crossReviewNotes : []);
+      setAiToolCalls(Array.isArray(data.toolCalls) ? data.toolCalls : []);
+      if (data.investigationPacket) setInvestigationPacket(data.investigationPacket);
+      setAiReviewStats(
+        data.stats
+          ? {
+              ...data.stats,
+              crossReviewModel: typeof data.crossReviewModel === 'string' ? data.crossReviewModel : undefined,
+              warnings: Array.isArray(data.warnings) ? data.warnings : [],
+            }
+          : null,
+      );
       if (Array.isArray(data.warnings) && data.warnings.length) {
         showToast(data.warnings.join('；'));
         return;
@@ -2070,6 +2093,9 @@ export function App() {
               hasApiKey={hasApiKey}
               aiReviewing={aiReviewing}
               aiReviewStats={aiReviewStats}
+              crossReviewNotes={crossReviewNotes}
+              aiToolCalls={aiToolCalls}
+              investigationPacket={investigationPacket}
               activePolicy={activePolicy}
               customPolicy={customPolicy}
               coverage={coverage}

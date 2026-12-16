@@ -37,7 +37,8 @@ export function HeroWorkbench({
   const { t } = useI18n();
   const [tilt, setTilt] = useState({ rx: 4, ry: -6 });
   const [mcpConfigJson, setMcpConfigJson] = useState<string>(() => JSON.stringify(FALLBACK_MCP_CONFIG, null, 2));
-  const [mcpToolCount, setMcpToolCount] = useState<number>(17);
+  const [mcpToolCount, setMcpToolCount] = useState<number>(18);
+  const [appVersion, setAppVersion] = useState<string>('1.1.0');
 
   useEffect(() => {
     let active = true;
@@ -47,6 +48,7 @@ export function HeroWorkbench({
         if (!active || !data) return;
         if (data.mcpConfig) setMcpConfigJson(JSON.stringify(data.mcpConfig, null, 2));
         if (typeof data.mcpToolCount === 'number' && data.mcpToolCount > 0) setMcpToolCount(data.mcpToolCount);
+        if (typeof data.version === 'string' && data.version.trim()) setAppVersion(data.version.trim());
       })
       .catch(() => {
         // Keep safe fallback config snippet when health probe is unavailable
@@ -129,7 +131,7 @@ export function HeroWorkbench({
                 <span className="relative inline-flex h-2 w-2 rounded-full bg-[var(--accent)]" />
               </span>
               <span className="font-mono tracking-tight">
-                {t('OFFLINE HARDWARE VERIFICATION · v1.0.0', 'OFFLINE HARDWARE VERIFICATION · v1.0.0')}
+                {`OFFLINE HARDWARE VERIFICATION · v${appVersion}`}
               </span>
             </div>
 

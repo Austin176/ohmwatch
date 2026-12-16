@@ -83,15 +83,19 @@ function verifyPartialPowerBackfeed(
 function checkSpecCounterEvidence(candidate: AiCandidateFinding, matchedComps: ProjectComponent[], trustedProfiles?: DatasheetConstraintProfile[]): string | null {
   const claim = candidate.claimedSpecValue;
   if (!claim || !trustedProfiles?.length) return null;
-  const comp = matchedComps.find((c) => normalizeDes(c.designator) === normalizeDes(claim.designator));
-  const profile = comp ? matchDatasheetProfile(comp, trustedProfiles) : undefined;
-  const vc = profile?.voltageConstraints;
-  if (!comp || !profile || !vc) return null;
-  const verifiedMap = { abs_max_v: vc.absoluteMaximum?.max, operating_v_max: vc.operatingRange?.max, operating_v_min: vc.operatingRange?.min };
-  const verified = verifiedMap[claim.parameter];
-  return typeof verified === 'number' && Math.abs(claim.valueV - verified) > 0.25
-    ? `SPEC_PARAMETER_CONTRADICTS_VERIFIED_DATASHEET:${comp.designator}.${claim.parameter} claimed=${claim.valueV}V verified=${verified}V (${profile.profileId})`
-    : null;
+  const targetDes = normalizeDes(claim.designator);
+  for (const comp of matchedComps) {
+    if (normalizeDes(comp.designator) !== targetDes) continue;
+    const profile = matchDatasheetProfile(comp, trustedProfiles);
+    const vc = profile?.voltageConstraints;
+    if (!profile || !vc) continue;
+    const verifiedMap = { abs_max_v: vc.absoluteMaximum?.max, operating_v_max: vc.operatingRange?.max, operating_v_min: vc.operatingRange?.min };
+    const verified = verifiedMap[claim.parameter];
+    if (typeof verified === 'number' && Math.abs(claim.valueV - verified) > 0.25) {
+      return `SPEC_PARAMETER_CONTRADICTS_VERIFIED_DATASHEET:${comp.designator}.${claim.parameter} claimed=${claim.valueV}V verified=${verified}V (${profile.profileId})`;
+    }
+  }
+  return null;
 }
 
 function findDeterministicDuplicate(candidate: AiCandidateFinding, deterministicFindings?: AuditFinding[]): AuditFinding | undefined {
@@ -152,13 +156,25 @@ export function verifyAiCandidateFinding(params: {
   const pcbOnlyGrounded = stage === 'PCB' && !(candidate.designators?.length) && Boolean(candidate.pcbRegion?.trim()) && Boolean(candidate.nets?.length);
   if (!(candidate.designators?.length) && !pcbOnlyGrounded) rejectionReasons.push('NO_GROUNDED_DESIGNATORS');
 
-  const compByNorm = new Map(snapshot.components.map((c) => [normalizeDes(c.designator), c]));
+  const compsByNorm = new Map<string, ProjectComponent[]>();
+  for (const c of snapshot.components) {
+    const key = normalizeDes(c.designator);
+    const list = compsByNorm.get(key) ?? [];
+    list.push(c);
+    compsByNorm.set(key, list);
+  }
   const pcbCompSet = new Set((snapshot.pcbComponents ?? []).map((c) => normalizeDes(c.designator)));
   const matchedComps: ProjectComponent[] = [];
+  const matchedSet = new Set<ProjectComponent>();
   for (const des of candidate.designators ?? []) {
-    const found = compByNorm.get(normalizeDes(des));
-    if (!found && !(stage === 'PCB' && pcbCompSet.has(normalizeDes(des)))) rejectionReasons.push(`HALLUCINATED_DESIGNATOR:${des}`);
-    else if (found) matchedComps.push(found);
+    const foundList = compsByNorm.get(normalizeDes(des));
+    if (!foundList?.length && !(stage === 'PCB' && pcbCompSet.has(normalizeDes(des)))) {
+      rejectionReasons.push(`HALLUCINATED_DESIGNATOR:${des}`);
+    } else if (foundList?.length) {
+      for (const found of foundList) {
+        if (!matchedSet.has(found)) { matchedSet.add(found); matchedComps.push(found); }
+      }
+    }
   }
 
   const allNetNames = new Set([
@@ -170,20 +186,31 @@ export function verifyAiCandidateFinding(params: {
     ...(stage === 'PCB' ? (snapshot.pcbPads ?? []).filter((p) => (candidate.designators ?? []).some((d) => normalizeDes(d) === normalizeDes(p.designator))).map((p) => (p.net ?? '').trim()).filter(Boolean) : []),
   ]);
   const resolvePins = (ref: string) => {
-    const dot = ref.indexOf('.');
-    const comps = dot >= 0 ? matchedComps.filter((c) => normalizeDes(c.designator) === normalizeDes(ref.slice(0, dot))) : matchedComps;
-    const parsed = /^(.*?)(?:\(#([^()]+)\))?$/.exec((dot >= 0 ? ref.slice(dot + 1) : ref).trim());
+    const sepMatch = /^([^.:]+)[.:](.+)$/.exec(ref.trim());
+    const comps = sepMatch ? matchedComps.filter((c) => normalizeDes(c.designator) === normalizeDes(sepMatch[1])) : matchedComps;
+    const pinExpr = (sepMatch ? sepMatch[2] : ref).trim();
+    const parsed = /^#?([^()]+?)(?:\(#([^()]+)\))?$/.exec(pinExpr);
     if (!parsed?.[1]) return [];
     const name = parsed[1].trim().toUpperCase();
     const num = parsed[2]?.trim().toUpperCase();
-    return comps.flatMap((c) => c.pins.filter((p) => (p.name.trim().toUpperCase() === name || p.number.trim().toUpperCase() === name) && (!num || p.number.trim().toUpperCase() === num)));
+    const seenPins = new Set<string>();
+    const out: ProjectComponent['pins'] = [];
+    for (const c of comps) {
+      for (const p of c.pins) {
+        if ((p.name.trim().toUpperCase() === name || p.number.trim().toUpperCase() === name) && (!num || p.number.trim().toUpperCase() === num)) {
+          const pinKey = `${c.uniqueId || c.designator}::${p.number.trim().toUpperCase()}::${p.name.trim().toUpperCase()}`;
+          if (!seenPins.has(pinKey)) { seenPins.add(pinKey); out.push(p); }
+        }
+      }
+    }
+    return out;
   };
 
   for (const net of candidate.nets ?? []) {
     const ref = net.trim();
     if (allNetNames.has(ref)) {
       if (!pcbOnlyGrounded && matchedComps.length > 0 && !citedCompNets.has(ref)) rejectionReasons.push(`DISCONNECTED_NET_CITED:${ref}`);
-    } else if (!(ref.includes('.') && resolvePins(ref).length === 1)) {
+    } else if (!(/[.:]/.test(ref) && resolvePins(ref).length === 1)) {
       rejectionReasons.push(`HALLUCINATED_NET:${ref}`);
     }
   }

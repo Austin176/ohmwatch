@@ -18,7 +18,7 @@ export function loadSavedModelConfig(): ModelConfig {
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.modelConfig);
     if (raw) {
-      const config = { ...DEFAULT_MODEL_CONFIG, ...JSON.parse(raw), apiKey: '' } as ModelConfig;
+      const config = { ...DEFAULT_MODEL_CONFIG, ...JSON.parse(raw), apiKey: '', crossReviewApiKey: '' } as ModelConfig;
       // Remove legacy plaintext keys on first load; do not keep them in storage.
       saveModelConfigToStorage(config);
       return config;
@@ -31,7 +31,7 @@ export function loadSavedModelConfig(): ModelConfig {
 
 export function saveModelConfigToStorage(next: ModelConfig): void {
   try {
-    localStorage.setItem(STORAGE_KEYS.modelConfig, JSON.stringify({ ...next, apiKey: '' }));
+    localStorage.setItem(STORAGE_KEYS.modelConfig, JSON.stringify({ ...next, apiKey: '', crossReviewApiKey: '' }));
   } catch {
     // ignore
   }

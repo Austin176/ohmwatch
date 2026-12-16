@@ -47,8 +47,19 @@ const USB_DP_PIN_RE = /^(?:usb\d*[_-]?)?(?:d\+|dp\d*|ud\+|d_p)$/i;
 const USB_DM_PIN_RE = /^(?:usb\d*[_-]?)?(?:d-|dm\d*|ud-|d_m)$/i;
 const ESD_ARRAY_RE = /(?:esd|tvs|rclamp|usblc|prtr|tpd|srv05)/i;
 const DECOUPLE_PIN_RE = /^(vdd|vcc|vdda|avdd|vddio|vdd3p3)$/i;
-const CAN_RS485_XCVR_RE = /(?:tja105\d|sn65hvd\d+|sit104\d|mcp2551|mcp2561|mcp2562|max485|sp3485|max3485|max13487|adm2483|iso1042|iso308\d)/i;
+const CAN_RS485_XCVR_RE = /(?:tja10\d{2}|sn65hvd\d+|sit104\d|sit308\d|sit485|mcp2551|mcp2561|mcp2562|max485|sp3485|sp485|max3485|max13487|adm2483|adm258\d|adm305\d|iso1042|iso308\d|thvd\d+|h485\w*|bl3085|tp8485)|(?:rs-?485|can(?:-?fd)?)\s*(?:transceiver|xcvr|收发器)|(?:rs-?485|can(?:-?fd)?).*收发器/i;
+const OPEN_COLLECTOR_COMP_RE = /\b(?:lm393|lm2903|lm339|lm2901|lmv331|lmv393|lmv339|ts393|ncp393|tl331)[a-z0-9_-]*/i;
+const TEMPLATE_PART_RE = /^=\{[^}]+\}$/;
 const BACKFEED_EXEMPT_PIN_RE = /^(fb|vfb|feedback|en|enable|shdn|pg|pgood|sw|ph|lx|boot|bst|comp|ss|prog|stat|chrg|stdby)$/i;
+
+export function compInstanceKey(uid?: string, des?: string): string {
+  const u = uid?.trim() || '';
+  const d = des?.trim() || '';
+  if (u && d) return `${u}::${d}`;
+  if (u) return `uid:${u}`;
+  if (d) return `des:${d}`;
+  return '';
+}
 
 export interface PowerRuleRunContext {
   snapshot: ProjectSnapshot;
@@ -92,17 +103,79 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
     });
   }
 
-  // Pre-index components for O(1) lookup and build active-IC voltage domains in a single pass
-  const compByUid = new Map<string, ProjectComponent>();
+  // Pre-index components with composite (uniqueId, designator) identity to isolate duplicate sub-board designators & gge* IDs
+  const uidsByDes = new Map<string, Set<string>>();
+  const desByUid = new Map<string, Set<string>>();
+  const pinsByInstanceKey = new Map<string, ProjectComponent['pins']>();
+  for (let idx = 0; idx < snapshot.components.length; idx++) {
+    const c = snapshot.components[idx];
+    const uid = c.uniqueId?.trim() || '';
+    const des = c.designator?.trim() || '';
+    if (des && !des.includes('?')) {
+      const uidSet = uidsByDes.get(des) ?? new Set<string>();
+      uidSet.add(uid || `idx_${idx}`);
+      uidsByDes.set(des, uidSet);
+    }
+    if (uid && des) {
+      const desSet = desByUid.get(uid) ?? new Set<string>();
+      desSet.add(des);
+      desByUid.set(uid, desSet);
+    }
+    const instKey = compInstanceKey(uid, des) || `idx_${idx}`;
+    const list = pinsByInstanceKey.get(instKey) ?? [];
+    list.push(...c.pins);
+    pinsByInstanceKey.set(instKey, list);
+  }
+  const ambiguousDesignators = new Set<string>();
+  for (const [des, uidSet] of uidsByDes.entries()) if (uidSet.size > 1) ambiguousDesignators.add(des);
+  const ambiguousUids = new Set<string>();
+  for (const [uid, desSet] of desByUid.entries()) if (desSet.size > 1) ambiguousUids.add(uid);
+
+  const compByKey = new Map<string, ProjectComponent>();
   const compByDes = new Map<string, ProjectComponent>();
   type CompDomain = { comp: ProjectComponent; rails: number[]; profile?: DatasheetConstraintProfile };
-  const compDomainsByUid = new Map<string, CompDomain>();
+  const compDomainsByKey = new Map<string, CompDomain>();
   const compDomainsByDes = new Map<string, CompDomain>();
+
+  const lookupComp = (uid?: string, des?: string): ProjectComponent | undefined => {
+    const u = uid?.trim() || '';
+    const d = des?.trim() || '';
+    const key = compInstanceKey(u, d);
+    if (key && compByKey.has(key)) return compByKey.get(key);
+    if (u && !d && !ambiguousUids.has(u)) {
+      for (const c of compByKey.values()) if (c.uniqueId?.trim() === u) return c;
+    }
+    if (d && !d.includes('?') && !ambiguousDesignators.has(d)) {
+      const byDes = compByDes.get(d);
+      if (byDes && (!u || !byDes.uniqueId?.trim() || byDes.uniqueId.trim() === u || !desByUid.has(u))) return byDes;
+    }
+    return undefined;
+  };
+  const lookupDomain = (uid?: string, des?: string): { domain?: CompDomain; dedupeKey: string } => {
+    const u = uid?.trim() || '';
+    const d = des?.trim() || '';
+    const key = compInstanceKey(u, d);
+    if (key && compDomainsByKey.has(key)) return { domain: compDomainsByKey.get(key), dedupeKey: key };
+    if (u && !d && !ambiguousUids.has(u)) {
+      for (const [k, dom] of compDomainsByKey.entries()) if (dom.comp.uniqueId?.trim() === u) return { domain: dom, dedupeKey: k };
+    }
+    if (d && !d.includes('?') && !ambiguousDesignators.has(d)) {
+      const byDes = compDomainsByDes.get(d);
+      if (byDes && (!u || !byDes.comp.uniqueId?.trim() || byDes.comp.uniqueId.trim() === u || !desByUid.has(u))) {
+        return { domain: byDes, dedupeKey: `des:${d}` };
+      }
+    }
+    return { domain: undefined, dedupeKey: '' };
+  };
 
   for (let idx = 0; idx < snapshot.components.length; idx++) {
     const c = snapshot.components[idx];
-    if (c.uniqueId) compByUid.set(c.uniqueId, c);
-    if (c.designator && !compByDes.has(c.designator)) compByDes.set(c.designator, c);
+    const uid = c.uniqueId?.trim() || '';
+    const des = c.designator?.trim() || '';
+    const instKey = compInstanceKey(uid, des) || `idx_${idx}`;
+    const instPins = pinsByInstanceKey.get(instKey) ?? c.pins;
+    if (instKey && !compByKey.has(instKey)) compByKey.set(instKey, c);
+    if (des && !des.includes('?') && !ambiguousDesignators.has(des) && !compByDes.has(des)) compByDes.set(des, c);
     const label = formatCompLabel(c);
 
     // Rule 1: PROTO-USBC-CC-PULLDOWN
@@ -148,6 +221,7 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
       seenV.add(key);
       findings.push({ ruleId: 'ELEC-POWER-VOLTAGE-RANGE', category: 'electrical', severity, title, designators: [label], componentIds: COMP_IDS(c), nets: [net], evidence, suggestion, autoFixable: false, reviewStatus: 'CONFIRMED' });
     };
+    const hasCorePositivePin = instPins.some((p) => POSITIVE_POWER_PIN_RE.test(p.name) && !IO_SUPPLY_PIN_RE.test(p.name.trim()));
     for (const p of c.pins) {
       if (!p.net || !POSITIVE_POWER_PIN_RE.test(p.name)) continue;
       const netV = resolveVoltage(p.net);
@@ -155,7 +229,8 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
         if (!GROUND_NET_RE.test(p.net.trim())) { unknownVoltagePowerNets.add(p.net); unknownVoltageDevices.add(label); }
         continue;
       }
-      if (absMax && (netV > absMax.max || (absMax.min !== undefined && netV < absMax.min))) {
+      const isIoSupplyPin = hasCorePositivePin && IO_SUPPLY_PIN_RE.test(p.name.trim());
+      if (absMax && (netV > absMax.max || (!isIoSupplyPin && absMax.min !== undefined && netV < absMax.min))) {
         emitV(`${p.net}|absMax`, 'critical', p.net, '器件供电电压超过绝对最大额定值（Absolute Maximum 击穿烧毁风险）',
           `[${absMax.source}] 器件 ${label} 绝对最大耐压上限为 ${absMax.max}V，但其电源引脚 ${p.name} 接入了 ${p.net} (${netV}V)。`,
           `必须将供电电压降至推荐工作范围内（绝对最大上限 ${absMax.max}V 并非可长期工作的推荐范围）。`);
@@ -166,12 +241,13 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
           emitV(`${p.net}|over`, 'critical', p.net, '器件供电电压超过推荐工作范围上限（过压风险）',
             `[${opRange.source}] 器件 ${label} 推荐工作电压为 ${opRange.min}V~${opRange.max}V，但其电源引脚 ${p.name} 接入了 ${p.net} (${netV}V)。`,
             `请改接至 ${opRange.min}V~${opRange.max}V 推荐范围内的电源轨，或在前端增加降压稳压器。`);
-        } else if (netV < opRange.min) {
+        } else if (netV < opRange.min && !(isIoSupplyPin && netV >= 1.15)) {
           emitV(`${p.net}|under`, 'high', p.net, '器件供电电压低于推荐工作范围下限（欠压异常风险）',
             `[${opRange.source}] 器件 ${label} 推荐工作电压为 ${opRange.min}V~${opRange.max}V，但其电源引脚 ${p.name} 接入了 ${p.net} (${netV}V)，低于最小工作电压 ${opRange.min}V。`,
             `请将供电改至 ${opRange.min}V~${opRange.max}V 范围内的电源轨，或更换宽压型号。`);
         }
       } else if (discRails && !discRails.values.some((r) => Math.abs(netV - r) <= (discRails.toleranceByRail?.[r] ?? 1e-6))) {
+        if (isIoSupplyPin && netV >= 1.15 && netV <= Math.max(...discRails.values) + 0.05) continue;
         const railsStr = discRails.values.map((r) => `${r}V`);
         emitV(`${p.net}|discrete`, netV > Math.max(...discRails.values) ? 'critical' : 'high', p.net, '器件供电电压不在离散允许档位内',
           `[${discRails.source}] 器件 ${label} 仅支持离散供电档位 ${railsStr.join(' / ')}，但其电源引脚 ${p.name} 接入了 ${p.net} (${netV}V)。`,
@@ -179,21 +255,20 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
       }
     }
 
-    // Build IC voltage domain map for Rule 3 & Rule 11c
+    // Build IC voltage domain map for Rule 3 & Rule 11c (aggregating multi-unit pins on the same uniqueId::designator)
     if (isIcOrActive(c)) {
-      const uid = c.uniqueId || `idx_${idx}`;
       const opMax = parsedAttr.kind === 'operatingRange' ? parsedAttr.max : dsProfile?.voltageConstraints?.operatingRange?.max;
       const knownIoRails = new Set<number>();
       let hasUnknownIoPin = false;
-      for (const p of c.pins) {
+      for (const p of instPins) {
         if (!p.net || !IO_SUPPLY_PIN_RE.test(p.name.trim())) continue;
         const v = resolveVoltage(p.net);
         if (v !== null) knownIoRails.add(v);
         else if (!GROUND_NET_RE.test(p.net.trim())) hasUnknownIoPin = true;
       }
-      if (!(hasUnknownIoPin && knownIoRails.size === 0)) {
+      if (!(hasUnknownIoPin && knownIoRails.size === 0) && !compDomainsByKey.has(instKey)) {
         const allRails = new Set<number>(), validRails = new Set<number>();
-        for (const p of c.pins) {
+        for (const p of instPins) {
           if (!p.net || !POSITIVE_POWER_PIN_RE.test(p.name)) continue;
           const v = resolveVoltage(p.net);
           if (v !== null) { allRails.add(v); if (opMax === undefined || v <= opMax + 0.05) validRails.add(v); }
@@ -202,8 +277,8 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
         if (dsProfile?.compatibleIoRails && chosen.size > 0) for (const ioV of dsProfile.compatibleIoRails) chosen.add(ioV);
         if (chosen.size > 0) {
           const entry: CompDomain = { comp: c, rails: Array.from(chosen).sort((a, b) => a - b), profile: dsProfile };
-          compDomainsByUid.set(uid, entry);
-          if (c.designator && !c.designator.includes('?') && !compDomainsByDes.has(c.designator)) compDomainsByDes.set(c.designator, entry);
+          compDomainsByKey.set(instKey, entry);
+          if (des && !des.includes('?') && !ambiguousDesignators.has(des) && !compDomainsByDes.has(des)) compDomainsByDes.set(des, entry);
         }
       }
 
@@ -258,20 +333,11 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
     const connected: Array<CompDomain & { pinNames: string[] }> = [];
     for (const pinRef of net.pins) {
       if (pinRef.pinName && NON_LOGIC_POWER_OR_REF_PIN_RE.test(pinRef.pinName.trim())) continue;
-      const uid = pinRef.uniqueId;
-      let domain = uid ? compDomainsByUid.get(uid) : undefined;
-      let dedupeKey = uid || '';
-      if (!domain && !uid) {
-        if (pinRef.designator && !pinRef.designator.includes('?')) {
-          domain = compDomainsByDes.get(pinRef.designator);
-          dedupeKey = `des:${pinRef.designator}`;
-        } else {
-          bumpSkipped('ELEC-CROSS-VOLTAGE-DOMAIN');
-        }
-      }
+      if (!pinRef.uniqueId && (!pinRef.designator || pinRef.designator.includes('?'))) bumpSkipped('ELEC-CROSS-VOLTAGE-DOMAIN');
+      const { domain, dedupeKey } = lookupDomain(pinRef.uniqueId, pinRef.designator);
       if (!domain || !dedupeKey) continue;
       if (seenKeys.has(dedupeKey)) {
-        const ex = connected.find((d) => (d.comp.uniqueId || `des:${d.comp.designator}`) === dedupeKey || d.comp === domain!.comp);
+        const ex = connected.find((d) => compInstanceKey(d.comp.uniqueId, d.comp.designator) === dedupeKey || `des:${d.comp.designator}` === dedupeKey || d.comp === domain.comp);
         if (ex && pinRef.pinName && !ex.pinNames.includes(pinRef.pinName.trim())) ex.pinNames.push(pinRef.pinName.trim());
         continue;
       }
@@ -280,20 +346,19 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
     }
     if (connected.length < 2) continue;
 
-    if (I2C_NET_RE.test(net.name)) {
-      const puRails = (netToComponents.get(net.name) ?? [])
-        .filter(isResistor)
-        .flatMap((r) => r.pins.map((p) => (p.net && p.net !== net.name ? resolveVoltage(p.net) : null)))
-        .filter((v): v is number => v !== null);
-      if (puRails.length > 0) {
-        const puV = Math.max(...puRails);
-        const allOk = connected.every((d) => {
-          const maxOp = d.profile?.voltageConstraints?.operatingRange?.max ?? Math.max(...d.rails);
-          return puV <= maxOp + 0.3 || (d.pinNames.length > 0 && d.pinNames.every((pn) =>
-            d.profile?.digitalPinSpecs?.some((sp) => sp.fiveVoltTolerant && (sp.maxInputV ?? 5.5) >= puV && new RegExp(sp.pinNameRegex, 'i').test(pn))));
-        });
-        if (allOk) continue;
-      }
+    const puRails = (netToComponents.get(net.name) ?? [])
+      .filter(isResistor)
+      .flatMap((r) => r.pins.map((p) => (p.net && p.net !== net.name ? resolveVoltage(p.net) : null)))
+      .filter((v): v is number => v !== null);
+
+    if (I2C_NET_RE.test(net.name) && puRails.length > 0) {
+      const puV = Math.max(...puRails);
+      const allOk = connected.every((d) => {
+        const maxOp = d.profile?.voltageConstraints?.operatingRange?.max ?? Math.max(...d.rails);
+        return puV <= maxOp + 0.3 || (d.pinNames.length > 0 && d.pinNames.every((pn) =>
+          d.profile?.digitalPinSpecs?.some((sp) => sp.fiveVoltTolerant && (sp.maxInputV ?? 5.5) >= puV && new RegExp(sp.pinNameRegex, 'i').test(pn))));
+      });
+      if (allOk) continue;
     }
 
     let maxMinGap = 0;
@@ -309,6 +374,22 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
       const [a, b] = worstPair;
       const lower = Math.max(...a.rails) <= Math.max(...b.rails) ? a : b;
       const higher = lower === a ? b : a;
+      if (
+        puRails.length > 0 &&
+        OPEN_COLLECTOR_COMP_RE.test(`${higher.comp.partNumber} ${higher.comp.displayName}`) &&
+        higher.pinNames.length > 0 &&
+        higher.pinNames.every((pn) => /^out/i.test(pn))
+      ) {
+        const puV = Math.max(...puRails);
+        const lowerMaxOp = lower.profile?.voltageConstraints?.operatingRange?.max ?? Math.max(...lower.rails);
+        const lowerOk =
+          puV <= lowerMaxOp + 0.3 ||
+          (lower.pinNames.length > 0 &&
+            lower.pinNames.every((pn) =>
+              lower.profile?.digitalPinSpecs?.some((sp) => sp.fiveVoltTolerant && (sp.maxInputV ?? 5.5) >= puV && new RegExp(sp.pinNameRegex, 'i').test(pn)),
+            ));
+        if (lowerOk) continue;
+      }
       const higherMaxV = Math.max(...higher.rails);
       const ftSpecs = lower.pinNames
         .map((pn) => lower.profile?.digitalPinSpecs?.find((sp) => sp.fiveVoltTolerant && (sp.maxInputV ?? 5.5) >= higherMaxV && new RegExp(sp.pinNameRegex, 'i').test(pn)))
@@ -540,17 +621,48 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
       }
 
       // Rule 15: PROTO-CAN-RS485-TERMINATION
-      if (CAN_RS485_XCVR_RE.test(`${c.partNumber} ${c.displayName}`)) {
+      if (CAN_RS485_XCVR_RE.test(`${c.partNumber} ${c.displayName} ${c.description ?? ''}`)) {
         const posPin = c.pins.find((p) => p.net && /^(canh|can_h|a|d\+|tx\+)$/i.test(p.name.trim()));
         const negPin = c.pins.find((p) => p !== posPin && p.net && /^(canl|can_l|b|d-|tx-)$/i.test(p.name.trim()));
         if (posPin?.net && negPin?.net && posPin.net !== negPin.net) {
-          const hasTerm = (netToComponents.get(posPin.net) ?? []).some((o) => {
-            if (!isResistor(o) || o.pins.length !== 2 || o.addIntoBom === false) return false;
-            const ns = o.pins.map((p) => p.net?.trim());
-            return ns.includes(posPin.net) && ns.includes(negPin.net);
-          });
-          if (!hasTerm) {
-            const busType = /can/i.test(`${posPin.name} ${negPin.name}`) ? 'CAN' : 'RS-485';
+          const findBridgingResistors = (netA: string, netB: string) =>
+            (netToComponents.get(netA) ?? []).filter((o) => {
+              if (!isResistor(o) || o.pins.length !== 2 || o.addIntoBom === false) return false;
+              const ns = o.pins.map((p) => p.net?.trim());
+              return ns.includes(netA) && ns.includes(netB);
+            });
+          const hasSplitTermination = (netA: string, netB: string) => {
+            const halfResA = (netToComponents.get(netA) ?? []).filter((o) => {
+              if (!isResistor(o) || o.pins.length !== 2 || o.addIntoBom === false) return false;
+              const ohms = parseResistanceOhms(o);
+              return ohms !== null && ohms >= 45 && ohms <= 75;
+            });
+            for (const rA of halfResA) {
+              const mid = rA.pins.find((p) => p.net?.trim() !== netA)?.net?.trim();
+              if (!mid || mid === netB || GROUND_NET_RE.test(mid)) continue;
+              const hasPartner = (netToComponents.get(netB) ?? []).some((rB) => {
+                if (rB === rA || !isResistor(rB) || rB.pins.length !== 2 || rB.addIntoBom === false) return false;
+                const ohms = parseResistanceOhms(rB);
+                return ohms !== null && ohms >= 45 && ohms <= 75 && rB.pins.some((p) => p.net?.trim() === mid);
+              });
+              if (hasPartner) return true;
+            }
+            return false;
+          };
+
+          const netPairs: Array<[string, string]> = [[posPin.net, negPin.net]];
+          for (const peer of netToComponents.get(posPin.net) ?? []) {
+            if (!isInductorOrBead(peer) || peer.pins.length !== 4 || peer.addIntoBom === false) continue;
+            if (!peer.pins.some((p) => p.net?.trim() === negPin.net)) continue;
+            const otherNets = Array.from(new Set(peer.pins.map((p) => p.net?.trim()).filter((n): n is string => Boolean(n) && n !== posPin.net && n !== negPin.net)));
+            if (otherNets.length === 2) netPairs.push([otherNets[0], otherNets[1]]);
+          }
+
+          const bridgingResistors = netPairs.flatMap(([na, nb]) => findBridgingResistors(na, nb));
+          const hasValidSplit = netPairs.some(([na, nb]) => hasSplitTermination(na, nb));
+          const busType = /can/i.test(`${posPin.name} ${negPin.name}`) ? 'CAN' : 'RS-485';
+
+          if (bridgingResistors.length === 0 && !hasValidSplit) {
             findings.push({
               ruleId: 'PROTO-CAN-RS485-TERMINATION', category: 'protocol', severity: 'low', authority: 'L3', conclusion: 'RISK', factSources: ['eda_direct'],
               title: `${busType} 收发器差分总线未检测到终端匹配电阻（终端节点需 120Ω）`, designators: [label], componentIds: COMP_IDS(c), nets: [posPin.net, negPin.net],
@@ -558,6 +670,37 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
               suggestion: `若本板为 ${busType} 总线终端节点，请在 ${posPin.net} 与 ${negPin.net} 之间跨接 120Ω 终端电阻（或预留跳帽/DNP 焊盘）；若为总线中间节点可豁免。`,
               autoFixable: false, reviewStatus: 'REVIEW_REQUIRED',
             });
+          } else if (bridgingResistors.length > 0 && !hasValidSplit) {
+            const parsedList = bridgingResistors.map((r) => ({
+              comp: r,
+              ohms: parseResistanceOhms(r),
+              isTemplate: TEMPLATE_PART_RE.test((r.partNumber || '').trim()),
+            }));
+            const validOhms = parsedList.filter((x) => x.ohms !== null && x.ohms > 0).map((x) => x.ohms!);
+            const parallelOhms = validOhms.length > 0 ? 1 / validOhms.reduce((acc, r) => acc + 1 / r, 0) : null;
+            const ohmsOutOfRange = parallelOhms !== null && (parallelOhms < 90 || parallelOhms > 150);
+            const templateItems = parsedList.filter((x) => x.isTemplate);
+            if (ohmsOutOfRange || templateItems.length > 0) {
+              const badLabels = parsedList.map((x) => formatCompLabel(x.comp));
+              const details = parsedList.map((x) =>
+                `${formatCompLabel(x.comp)}(阻值=${x.ohms !== null ? `${x.ohms}Ω` : x.comp.value || '未知'}, partNumber="${x.comp.partNumber}")`,
+              );
+              findings.push({
+                ruleId: 'PROTO-CAN-RS485-TERMINATION', category: 'protocol',
+                severity: 'medium', authority: ohmsOutOfRange ? 'L1' : 'L2',
+                conclusion: ohmsOutOfRange ? 'FAIL' : 'RISK',
+                factSources: ['eda_direct'],
+                title: ohmsOutOfRange
+                  ? `${busType} 终端匹配电阻阻值异常（实测 ${parallelOhms!.toFixed(0)}Ω ≠ 标准 120Ω）${templateItems.length > 0 ? '且存在未解析模板料号' : ''}`
+                  : `${busType} 终端电阻料号为未解析模板（${templateItems.map((x) => x.comp.partNumber).join(', ')}）`,
+                designators: Array.from(new Set([label, ...badLabels])),
+                componentIds: [c.uniqueId, ...parsedList.map((x) => x.comp.uniqueId)].filter(Boolean),
+                nets: [posPin.net, negPin.net],
+                evidence: `${busType} 收发器 ${label}(${c.partNumber}) 差分线 ${posPin.net} ↔ ${negPin.net} 跨接电阻 ${details.join('、')}：${ohmsOutOfRange ? `等效端接阻值 ${parallelOhms!.toFixed(1)}Ω 严重偏离标准 120Ω 特征阻抗（90Ω~150Ω），将导致反射或总线阻抗失配` : ''}${ohmsOutOfRange && templateItems.length > 0 ? '；同时 ' : ''}${templateItems.length > 0 ? `器件型号为未解析模板占位符 ${templateItems.map((x) => `"${x.comp.partNumber}"`).join('/')}，BOM 采购与 SMT 贴片无法匹配具体物料` : ''}。`,
+                suggestion: `${ohmsOutOfRange ? '请将终端匹配电阻更换为标准 120Ω（1%）；若本板非终端节点请改为 DNP 或移除；' : ''}请为 BOM 器件补全具体可下单型号（替换 \`={Value}\` 模板占位符）。`,
+                autoFixable: false, reviewStatus: ohmsOutOfRange ? 'CONFIRMED' : 'REVIEW_REQUIRED',
+              });
+            }
           }
         }
       }
@@ -600,7 +743,7 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
         if (railNet && sigNet && !NON_LOGIC_POWER_OR_REF_NET_RE.test(sigNet)) {
           for (const ic of netToComponents.get(sigNet) ?? []) {
             if (ic === c || !isIcOrActive(ic)) continue;
-            const domain = (ic.uniqueId ? compDomainsByUid.get(ic.uniqueId) : undefined) ?? compDomainsByDes.get(ic.designator);
+            const domain = lookupDomain(ic.uniqueId, ic.designator).domain;
             if (!domain || domain.rails.length === 0) continue;
             const icMaxRail = Math.max(...domain.rails);
             if (railV <= icMaxRail + 0.6) continue;
@@ -680,7 +823,7 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
     const txIcs = new Map<string, string>(), rxIcs = new Map<string, string>();
     let hasConnector = false;
     for (const pinRef of net.pins) {
-      const comp = (pinRef.uniqueId ? compByUid.get(pinRef.uniqueId) : undefined) ?? compByDes.get(pinRef.designator);
+      const comp = lookupComp(pinRef.uniqueId, pinRef.designator);
       if (!comp) continue;
       if (isConnectorOrPassive(comp)) { hasConnector = true; continue; }
       if (!isIcOrActive(comp) || UART_EXCLUDE_PART_RE.test(comp.partNumber)) continue;
@@ -957,14 +1100,24 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
     const ISO_GND2_RE = /^(?:gnd2|gndb|vss2|vssb|gnd_out|gnd_s|pgnd2|gnd_sec|gnd_iso|agnd2)$/i;
     const ISO_PWR1_RE = /^(?:vdd1|vcc1|vdda|vin_iso|v_in)$/i;
     const ISO_PWR2_RE = /^(?:vdd2|vcc2|vddb|vout_iso|v_out)$/i;
-    const ISOLATOR_PART_RE = /(?:adum|iso1\d{3}|iso3\d{3}|iso7\d{3}|ca-?is|nsi\d{4}|si86|adm2[45]|b0505|b1205|tja105\d.*iso|pc817|el817|tlp\d{3})/i;
+    const ISOLATOR_PART_RE = /(?:adum\d|iso1\d{3}|iso3\d{3}|iso6\d{3}|iso7\d{3}|ca-?is\d|nsi\d{4}|si8[246]\d|adm2[45]\d|adm305\d|b\d{4}[sS]|f\d{4}[sS]|mornsun|tja105\d.*iso|pc817|el817|tlp\d{3}|6n13[5-9]|hcpl|acpl|ucc215\d|si82\d)/i;
+    const ISOLATOR_DESC_RE = /\b(?:isolat(?:ed|or|ion)|optocoupler|opto-?isolator|galvanic)\b|隔离|光耦/i;
+    const NON_ISOLATED_DESC_RE = /\b(?:non[-_ ]?isolated)\b|非隔离/i;
+    const EXPLICIT_ISO_PIN_RE = /^(?:gnd_iso|gnd_pri|gnd_sec|vss_iso|v_iso|viso|visoout|visoin|vin_iso|vout_iso)$/i;
 
     for (const c of snapshot.components) {
       if (c.addIntoBom === false || !isIcOrActive(c)) continue;
+      const idText = `${c.partNumber} ${c.displayName} ${c.description ?? ''}`;
+      const isConfirmedIsolator =
+        !NON_ISOLATED_DESC_RE.test(idText) &&
+        (ISOLATOR_PART_RE.test(`${c.partNumber} ${c.displayName}`) ||
+          ISOLATOR_DESC_RE.test(idText) ||
+          c.pins.some((p) => EXPLICIT_ISO_PIN_RE.test(p.name.trim())));
+      if (!isConfirmedIsolator) continue;
+
       const label = formatCompLabel(c);
       const gnd1Pins = c.pins.filter((p) => p.net?.trim() && ISO_GND1_RE.test(p.name.trim()));
       const gnd2Pins = c.pins.filter((p) => p.net?.trim() && ISO_GND2_RE.test(p.name.trim()));
-      const hasIsoGroundPair = gnd1Pins.length > 0 && gnd2Pins.length > 0;
       const gnd1Nets = new Map(gnd1Pins.map((p) => [p.net.trim(), p]));
       let bridgedGnd = false;
       for (const p2 of gnd2Pins) {
@@ -985,7 +1138,7 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
         }
       }
 
-      if (!bridgedGnd && (hasIsoGroundPair || ISOLATOR_PART_RE.test(`${c.partNumber} ${c.displayName}`))) {
+      if (!bridgedGnd) {
         const pwr1Pins = c.pins.filter((p) => p.net?.trim() && ISO_PWR1_RE.test(p.name.trim()));
         const pwr2Pins = c.pins.filter((p) => p.net?.trim() && ISO_PWR2_RE.test(p.name.trim()));
         const pwr1Nets = new Map(pwr1Pins.map((p) => [p.net.trim(), p]));
@@ -1017,7 +1170,7 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
       if (isPositivePowerRailNet(net.name) || resolveVoltage(net.name) !== null || GROUND_NET_RE.test(net.name.trim())) continue;
       const csSlaves = new Map<string, string>();
       for (const pinRef of net.pins) {
-        const comp = (pinRef.uniqueId ? compByUid.get(pinRef.uniqueId) : undefined) ?? compByDes.get(pinRef.designator);
+        const comp = lookupComp(pinRef.uniqueId, pinRef.designator);
         if (!comp || comp.addIntoBom === false || !isIcOrActive(comp)) continue;
         const pName = (pinRef.pinName || '').trim();
         if (!pName || !SPI_CS_PIN_RE.test(pName)) continue;

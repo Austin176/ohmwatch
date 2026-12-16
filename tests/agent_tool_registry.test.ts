@@ -127,6 +127,7 @@ test('Phase 1 Exposure Boundary: Agent vs MCP expose independent tool sets and b
       'ohmwatch_explain',
       'ohmwatch_export_visual',
       'ohmwatch_get_plan',
+      'ohmwatch_investigation_brief',
       'ohmwatch_locate',
       'ohmwatch_plan_fix',
       'ohmwatch_policy_tool',
@@ -341,7 +342,7 @@ test('Phase 1 MCP live-session regression: ohmwatch_scan without projectPath pre
     const valTool = tools.find((t) => t.name === 'ohmwatch_validate_findings');
     assert.ok(valTool);
     assert.equal(valTool.inputSchema.additionalProperties, false);
-    assert.equal(DEFAULT_TOOL_REGISTRY.listDescriptors().length, 19);
+    assert.equal(DEFAULT_TOOL_REGISTRY.listDescriptors().length, 20);
   } finally {
     rmSync(stateDir, { recursive: true, force: true });
   }

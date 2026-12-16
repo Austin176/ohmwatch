@@ -17,6 +17,7 @@ import { WorkflowStore } from '../security/approval.ts';
 import { buildDeterministicBoardUnderstanding, type BoardFunctionalUnderstanding, type UserIntentOverride } from './boardIntent.ts';
 import { verifyAiCandidateFinding } from './findingVerifier.ts';
 import { HardwareAnalysisToolset, READ_ONLY_HARDWARE_TOOL_CATALOG } from './hardwareTools.ts';
+import { buildCompactInvestigationHints, buildInvestigationPacket, type InvestigationPacket } from './investigationPacket.ts';
 import type {
   AiCandidateFinding, AiReviewStage, AiToolCallRecord, DeterministicCrossReviewNote,
   HardwareDebugDiagnosisResult, HardwareFaultTreeCandidate, MissingConditionPromptItem, VerifiedAiFinding,
@@ -28,9 +29,12 @@ export interface DualEngineReviewOptions extends DynamicScanOptions {
   mode?: DualEngineScanMode;
   enableAiReview?: boolean;
   allowExternalTransmission?: boolean;
+  enableWebSearch?: boolean;
   aiStages?: AiReviewStage[];
   provider?: LLMProvider | (() => LLMProvider);
   modelIdForCache?: string;
+  crossReviewProvider?: LLMProvider | (() => LLMProvider);
+  crossReviewModelIdForCache?: string;
   aiCacheDir?: string;
   aiBudget?: Partial<LlmRequestBudget>;
   maxToolCalls?: number;
@@ -47,6 +51,7 @@ export interface DualEngineReviewResult {
   coverage: AuditCoverage;
   dynamicResolutions: DynamicDeviceResolutionRecord[];
   boardIntent: BoardFunctionalUnderstanding;
+  investigationPacket: InvestigationPacket;
   aiFindings: VerifiedAiFinding[];
   aiVerifiedFindings: VerifiedAiFinding[];
   aiSupportedRisks: VerifiedAiFinding[];
@@ -60,6 +65,7 @@ export interface DualEngineReviewResult {
     aiExecuted: boolean; aiCacheHit: boolean; totalTokensUsed: number; estimatedCostUsd: number | null;
     stageReviewsExecuted: AiReviewStage[]; toolCallCount: number; durationMs: number;
     dynamicCacheHitCount: number; externalQueryCount: number;
+    crossReviewModel?: string; webSearchEnabled?: boolean;
   };
   warnings: string[];
 }
@@ -283,18 +289,19 @@ function fitSchematicReviewPayload(
   rows.sort((a, b) => (ranks.get(a[0]) ?? 0) - (ranks.get(b[0]) ?? 0));
   groups.sort((a, b) => (ranks.get(a.designators[0]) ?? 0) - (ranks.get(b.designators[0]) ?? 0));
 
-  const { components: _, boardSummary, toolResultsFromPreviousRound, ...rest } = data;
+  const { components: _, boardSummary, investigationLeads, toolResultsFromPreviousRound, ...rest } = data;
   const toolResults = Array.isArray(toolResultsFromPreviousRound) ? toolResultsFromPreviousRound : [];
   const summary = boardSummary as { projectName?: unknown; purpose?: unknown; verifiedPowerRails?: unknown; modules?: Array<{ name?: unknown; kind?: unknown; nets?: unknown }> } | undefined;
   const baseSummary = { projectName: summary?.projectName, purpose: summary?.purpose, verifiedPowerRails: summary?.verifiedPowerRails };
   const compactSummary = summary ? { ...baseSummary, modules: Array.isArray(summary.modules) ? summary.modules.map((m) => ({ name: m.name, kind: m.kind, nets: m.nets })) : [] } : undefined;
 
-  const make = (rowCount: number, groupCount: number, toolCount: number, includeModules: boolean) => {
+  const make = (rowCount: number, groupCount: number, toolCount: number, includeModules: boolean, includeLeads: boolean) => {
     const selectedGroups = groups.slice(0, groupCount);
     const included = rowCount + selectedGroups.reduce((n, g) => n + g.designators.length, 0);
     return {
       ...rest,
       boardSummary: includeModules ? compactSummary : baseSummary,
+      ...(includeLeads && investigationLeads !== undefined ? { investigationLeads } : {}),
       componentRowFields: ['designator', 'partNumber', 'value', 'pins'],
       componentRows: rows.slice(0, rowCount),
       repeatedPassiveGroups: selectedGroups,
@@ -309,11 +316,12 @@ function fitSchematicReviewPayload(
 
   let toolCount = toolResults.length;
   let includeModules = true;
-  let candidate = make(rows.length, groups.length, toolCount, includeModules);
+  let includeLeads = investigationLeads !== undefined;
+  let candidate = make(rows.length, groups.length, toolCount, includeModules, includeLeads);
   if (fits(candidate)) return { data: candidate, limited: true };
   includeModules = false;
-  candidate = make(rows.length, groups.length, toolCount, includeModules);
-  while (!fits(candidate) && toolCount > 0) candidate = make(rows.length, groups.length, --toolCount, includeModules);
+  candidate = make(rows.length, groups.length, toolCount, includeModules, includeLeads);
+  while (!fits(candidate) && toolCount > 0) candidate = make(rows.length, groups.length, --toolCount, includeModules, includeLeads);
   if (fits(candidate)) return { data: candidate, limited: true };
 
   const bsearch = (max: number, pred: (n: number) => boolean) => {
@@ -321,9 +329,10 @@ function fitSchematicReviewPayload(
     while (lo <= hi) { const mid = (lo + hi) >> 1; if (pred(mid)) { best = mid; lo = mid + 1; } else hi = mid - 1; }
     return best;
   };
-  const bestRows = bsearch(rows.length, (m) => fits(make(m, 0, toolCount, includeModules)));
-  const bestGroups = bsearch(groups.length, (m) => fits(make(bestRows, m, toolCount, includeModules)));
-  return { data: make(bestRows, bestGroups, toolCount, includeModules), limited: true };
+  if (includeLeads && !fits(make(0, 0, toolCount, includeModules, includeLeads))) includeLeads = false;
+  const bestRows = bsearch(rows.length, (m) => fits(make(m, 0, toolCount, includeModules, includeLeads)));
+  const bestGroups = bsearch(groups.length, (m) => fits(make(bestRows, m, toolCount, includeModules, includeLeads)));
+  return { data: make(bestRows, bestGroups, toolCount, includeModules, includeLeads), limited: true };
 }
 
 export async function runDualEngineHardwareReview(
@@ -340,11 +349,22 @@ export async function runDualEngineHardwareReview(
   const trustedProfiles = [...BUILTIN_DATASHEET_PROFILES, ...(options?.extraTrustedProfiles ?? []), ...getVerifiedDynamicProfiles({ cacheDir: options?.dynamicCacheDir })];
   const circuitContext = buildCircuitContext(snapshot, trustedProfiles, options?.policy);
   let boardIntent = buildDeterministicBoardUnderstanding(snapshot, circuitContext, options?.userIntentOverride);
+  const investigationPacket = buildInvestigationPacket({
+    snapshot,
+    circuitContext,
+    deterministicFindings: adaptive.findings,
+    coverage: adaptive.coverage,
+    trustedProfiles,
+    projectPath: options?.projectRootDir,
+  });
 
+  const webSearchEnabled = options?.enableWebSearch === true && !options?.sourceOptions?.offlineOnly && mode !== 'quick';
   const toolset = new HardwareAnalysisToolset({
     snapshot, circuitContext, trustedProfiles, policy: options?.policy, dynamicCacheDir: options?.dynamicCacheDir,
-    maxToolCalls: options?.maxToolCalls ?? 12, offlineOnly: mode === 'quick' || options?.sourceOptions?.offlineOnly,
-    cliAdapter: options?.adapters?.cliLookup, sourceOptions: options?.sourceOptions,
+    maxToolCalls: options?.maxToolCalls ?? 12,
+    offlineOnly: mode === 'quick' || options?.sourceOptions?.offlineOnly || !webSearchEnabled,
+    cliAdapter: options?.adapters?.cliLookup,
+    sourceOptions: { ...options?.sourceOptions, offlineOnly: mode === 'quick' || options?.sourceOptions?.offlineOnly || !webSearchEnabled },
   });
 
   let aiFindings: VerifiedAiFinding[] = [];
@@ -370,15 +390,22 @@ export async function runDualEngineHardwareReview(
       : snapshot.components.length === 0 && snapshot.gerberData ? ['GBR'] : ['SCH'];
 
   let resolvedModelName = options?.modelIdForCache ?? '';
+  let resolvedCrossModelName = options?.crossReviewModelIdForCache ?? '';
   if (shouldRunAi) {
     const provider = typeof options!.provider === 'object' ? options!.provider : undefined;
+    const crossProviderObj = typeof options!.crossReviewProvider === 'object' ? options!.crossReviewProvider : undefined;
     resolvedModelName = provider?.model ?? options!.modelIdForCache ?? '';
-    const modelId = JSON.stringify([options!.modelIdForCache, provider?.providerId, provider?.model, provider?.getCapabilities().endpoint]);
+    resolvedCrossModelName = crossProviderObj?.model ?? options!.crossReviewModelIdForCache ?? resolvedModelName;
+    const modelId = JSON.stringify([
+      options!.modelIdForCache, provider?.providerId, provider?.model, provider?.getCapabilities().endpoint,
+      options!.crossReviewModelIdForCache, crossProviderObj?.providerId, crossProviderObj?.model,
+      webSearchEnabled,
+    ]);
     const cacheAllowed = Boolean(provider || options!.modelIdForCache);
     const evidenceFingerprint = createHash('sha256').update(JSON.stringify({
       trustedProfiles, findings: adaptive.findings, coverage: adaptive.coverage, intent: options!.userIntentOverride,
       budget: options!.aiBudget, maxRounds: options!.maxAiRounds, maxTools: options!.maxToolCalls,
-      offline: options!.sourceOptions?.offlineOnly, aiStages: requestedAiStages,
+      offline: options!.sourceOptions?.offlineOnly, webSearchEnabled, aiStages: requestedAiStages,
     })).digest('hex');
     const cacheKey = computeAiCacheKey({ snapshot, policy: options?.policy, evidenceFingerprint, modelId, mode });
 
@@ -422,6 +449,7 @@ export async function runDualEngineHardwareReview(
             },
           };
         }
+        const neutralLeads = buildCompactInvestigationHints(investigationPacket);
         return {
           taskLabel: 'AI_HARDWARE_INDEPENDENT_REVIEW',
           untrustedData: {
@@ -430,6 +458,7 @@ export async function runDualEngineHardwareReview(
               projectName: snapshot.projectName, purpose: boardIntent.boardPurpose, verifiedPowerRails: boardIntent.powerRails,
               modules: boardIntent.modules.map((m) => ({ name: m.name, kind: m.kind, designators: m.designators, nets: m.nets.slice(0, 10) })),
             },
+            investigationLeads: neutralLeads,
             components: snapshot.components.map((c) => ({
               designator: c.designator, partNumber: c.partNumber, value: c.value, description: c.description,
               pins: c.pins.map((p) => `${p.name}(#${p.number})->${p.net || 'OPEN'}`),
@@ -514,33 +543,31 @@ export async function runDualEngineHardwareReview(
         aiFindings = collectedVerified;
 
         if (adaptive.findings.length > 0 && requestedAiStages.length === 1) {
-          const detSlice = adaptive.findings.slice(0, 20);
-          const citedDes = new Set(detSlice.flatMap((f) => f.designators).map((d) => d.trim().toUpperCase()).filter(Boolean));
-          const citedComponents = snapshot.components
-            .filter((c) => citedDes.has(c.designator.trim().toUpperCase()))
-            .slice(0, 24)
-            .map((c) => ({
-              designator: c.designator, uniqueId: c.uniqueId, partNumber: c.partNumber, value: c.value,
-              ...(c.description ? { description: c.description.slice(0, 160) } : {}),
-              ...(c.supplyVoltage ? { supplyVoltage: c.supplyVoltage } : {}),
-              pins: c.pins.slice(0, 24).map((p) => `${p.name}(#${p.number})->${p.net || 'OPEN'}`),
-            }));
+          const detSlice = investigationPacket.deterministicCrossReviewTargets;
+          const citedComponents = investigationPacket.citedComponents;
           const crossBase: Record<string, unknown> = {
             projectName: snapshot.projectName, verifiedPowerRails: boardIntent.powerRails,
             deterministicFindings: detSlice.map((f) => ({ ruleId: f.ruleId, severity: f.severity, designators: f.designators, nets: f.nets, title: f.title, evidence: f.evidence })),
           };
           let crossData: Record<string, unknown> = citedComponents.length > 0 ? { ...crossBase, citedComponents } : crossBase;
-          if (!gateway.fitsInputBudget(crossData, 'AI_CROSS_REVIEW_AUDIT')) {
+          const crossGateway = options?.crossReviewProvider
+            ? new ControlledLLMGateway({
+                enableAiReview: true, provider: options.crossReviewProvider, store: auditStore,
+                budget: { maxRequestsPerRun: 1, maxOutputTokens: effectiveMaxOutputTokens, ...options.aiBudget },
+              })
+            : gateway;
+          if (!crossGateway.fitsInputBudget(crossData, 'AI_CROSS_REVIEW_AUDIT')) {
             const trimmed = citedComponents.slice(0, 10);
-            crossData = trimmed.length > 0 && gateway.fitsInputBudget({ ...crossBase, citedComponents: trimmed }, 'AI_CROSS_REVIEW_AUDIT')
+            crossData = trimmed.length > 0 && crossGateway.fitsInputBudget({ ...crossBase, citedComponents: trimmed }, 'AI_CROSS_REVIEW_AUDIT')
               ? { ...crossBase, citedComponents: trimmed }
               : crossBase;
           }
-          const crossInv = await gateway.invoke({
+          const crossInv = await crossGateway.invoke({
             runId, taskLabel: 'AI_CROSS_REVIEW_AUDIT', maxOutputTokens: effectiveMaxOutputTokens, abortSignal: options?.signal,
             untrustedData: crossData,
           });
           if (crossInv.executed && crossInv.output) {
+            if (!resolvedCrossModelName) resolvedCrossModelName = crossInv.output.model;
             totalInputTokens += crossInv.output.usage?.inputTokens ?? 0;
             totalOutputTokens += crossInv.output.usage?.outputTokens ?? 0;
             const parsedCross = extractJsonObject(crossInv.output.payload.content) as Record<string, unknown> | null;
@@ -582,7 +609,7 @@ export async function runDualEngineHardwareReview(
 
   return {
     mode, deterministicFindings: adaptive.findings, coverage: adaptive.coverage, dynamicResolutions: adaptive.resolutions,
-    boardIntent, aiFindings, aiVerifiedFindings, aiSupportedRisks: byStatus('SUPPORTED_RISK'),
+    boardIntent, investigationPacket, aiFindings, aiVerifiedFindings, aiSupportedRisks: byStatus('SUPPORTED_RISK'),
     aiHypotheses: byStatus('HYPOTHESIS'), aiRejectedFindings: byStatus('REJECTED'),
     crossReviewNotes, missingConditionPrompts: aggregateMissingOperatingConditions(adaptive.coverage, aiFindings),
     toolCalls: [...toolset.getCallRecords()], ...(debugDiagnosis ? { debugDiagnosis } : {}),
@@ -591,6 +618,8 @@ export async function runDualEngineHardwareReview(
       estimatedCostUsd: aiExecuted ? estimateLlmCostUsd(resolvedModelName, totalInputTokens, totalOutputTokens) : null,
       stageReviewsExecuted, toolCallCount: toolset.getCallRecords().length, durationMs: Date.now() - t0,
       dynamicCacheHitCount: adaptive.cacheHitCount, externalQueryCount: adaptive.externalQueryCount,
+      ...(resolvedCrossModelName ? { crossReviewModel: resolvedCrossModelName } : {}),
+      webSearchEnabled,
     },
     warnings: Array.from(new Set(warnings)),
   };

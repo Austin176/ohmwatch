@@ -16,7 +16,7 @@ OhmWatch is designed to be **driven by strong external AI agents** (Antigravity,
 Trigger this skill whenever the user asks to:
 - Audit a 嘉立创EDA (`.eprj3`, `.epro`, `.epro2`) schematic/PCB or Gerber `.zip` for electrical safety, cross-voltage domains, capacitor derating/polarity, protocol pull-ups/ESD, datasheet pin constraints, PCB physical layout, or JLCPCB DFM/CAM issues;
 - Generate a **Pre-Design Hardware Guardrail Brief** (`ohmwatch_design_brief`) before drawing a board;
-- Close uncovered IC datasheet gaps outside the **78 verified built-in chips** by reading an official PDF datasheet and validating a grounded JSON draft;
+- Close uncovered IC datasheet gaps outside the **83 verified built-in chips** by reading an official PDF datasheet and validating a grounded JSON draft;
 - Interactively diagnose bring-up/hardware symptoms using real netlist, power-tree, and deterministic electrical math tools;
 - Locate flagged components directly in an open EasyEDA Pro editor (`ohmwatch_locate`) or generate a frozen Tier-1 `FixPlan` (`ohmwatch_plan_fix`) for human approval.
 
@@ -24,9 +24,10 @@ Trigger this skill whenever the user asks to:
 
 Follow this exact workflow when reviewing a board with OhmWatch MCP tools:
 
-1. **Deterministic Baseline & Blindspots (`ohmwatch_scan`)**
+1. **Deterministic Baseline & Board Brief (`ohmwatch_scan` + `ohmwatch_investigation_brief`)**
    - Call `ohmwatch_scan` with `projectPath` (supports `.eprj3`, `.epro`, `.epro2`, or Gerber dir/file). Attach `gerberPath` (and `fabProfileId: "jlcpcb-fr4"`) when available, and optionally pass `stages: ["SCH", "PCB", "GBR", "SYNC"]` or `scanMode: "dynamic"`.
-   - Record `scanId`, `reviewStatus`, `stageSummaries`, `coverage.unknownRailNets`, and `uncoveredIcs`.
+   - Record `scanId`, `reviewStatus`, `stageSummaries`, `coverage.unknownRailNets`, `uncoveredIcs`, and `investigationSummary`.
+   - Immediately call **`ohmwatch_investigation_brief(scanId)`** to get concrete board-specific leads (feedback dividers to verify, uncovered ICs to look up, connection anomalies, and deterministic cross-review targets).
    - Never treat zero deterministic findings as proof of hardware safety when `coverage` reports blindspots or `INCOMPLETE`.
 
 2. **Resolve Unknown Power Rails & Board Policy (`ohmwatch_query_circuit` + `ohmwatch_compute_math` + `ohmwatch_policy_tool`)**
@@ -34,7 +35,7 @@ Follow this exact workflow when reviewing a board with OhmWatch MCP tools:
    - Optionally call `ohmwatch_policy_tool(action="propose", scanId)` to suggest a board preset (`mcu-mainboard`, `sensor-breakout`, `power-industrial`, `compact-fc`, `hand-solder-proto`) and validate custom policies with `action="validate"`.
 
 3. **Close Uncovered IC Gaps Using Real Official PDFs (`ohmwatch_datasheet_gaps` + `ohmwatch_validate_datasheet_draft`)**
-   - Call `ohmwatch_datasheet_gaps(scanId)` to list active ICs outside the 78 verified built-in profiles.
+   - Call `ohmwatch_datasheet_gaps(scanId)` to list active ICs outside the 83 verified built-in profiles.
    - **HARD RULE:** NEVER fabricate voltage limits, capacitor minimums, or pin directions from memory. Read the real official manufacturer PDF datasheet first.
    - Compile a `DatasheetConstraintProfile` JSON draft with exact `sectionRef` and verbatim `sourceQuote`, then call `ohmwatch_validate_datasheet_draft(draftJson, scanId, strictQuotes=true)` to dry-run against real board pins.
    - Hand the validated draft to the user for interactive human approval (`node src/index.ts datasheet approve --project <path> --profile <profileId> --document <official.pdf>`).
@@ -49,7 +50,7 @@ Follow this exact workflow when reviewing a board with OhmWatch MCP tools:
      - Does the crystal oscillator IC integrate internal load capacitors (e.g. `SL2.1A`)?
      - Is an unconnected pin an unused push-pull output (e.g. `CH340N RTS#`) rather than a floating input?
      - Is a `TS_BIAS` divider or DNP option intentional per the official datasheet?
-   - Pass all remaining candidate findings through **`ohmwatch_verify_candidates(scanId, candidates)`** (and `ohmwatch_validate_findings` if L1–L4 schema formatting is needed). Report `VERIFIED` / `SUPPORTED_RISK` separately from `HYPOTHESIS`, and clearly drop `REJECTED` items.
+   - Pass all remaining candidate findings through **`ohmwatch_verify_candidates(scanId, candidates)`** (supports both dot `U1.VSENSE` and colon `U1:VSENSE` pin syntax; run `ohmwatch_validate_findings` if L1–L4 schema formatting is needed). Report `VERIFIED` / `SUPPORTED_RISK` separately from `HYPOTHESIS`, and clearly drop `REJECTED` items.
 
 6. **Locate & Propose Safe Repairs (`ohmwatch_locate` + `ohmwatch_plan_fix`)**
    - Highlight key findings inside the user's open EasyEDA Pro window via `ohmwatch_locate(designator, scanId)`.
@@ -63,18 +64,19 @@ Follow this exact workflow when reviewing a board with OhmWatch MCP tools:
 - MCP server is strictly read-only / plan-only and permanently excludes `approve`, `apply`, `fix`, `shell`, and `exec`.
 - Unverified AI findings never enter auto-fix (`autoFixable: false`).
 
-## Verified MCP Tool Catalog (17 Read-Only / Plan-Only Tools)
+## Verified MCP Tool Catalog (18 Read-Only / Plan-Only Tools)
 
 Start stdio MCP server: `node src/index.ts mcp` (or print ready-to-paste config: `node src/index.ts mcp --print-config`).
 
 | Tool | Purpose |
 |---|---|
 | `ohmwatch_doctor` | Detect `lceda-pro` binary and list active EasyEDA Pro sessions. |
-| `ohmwatch_scan` | Run deterministic `SCH/PCB/GBR/SYNC` audit (`.eprj3`/`.epro`/`.epro2`/Gerber ZIP or active GUI session) with `coverage`, `reviewStatus`, and `uncoveredIcs`. |
+| `ohmwatch_scan` | Run deterministic `SCH/PCB/GBR/SYNC` audit (`.eprj3`/`.epro`/`.epro2`/Gerber ZIP or active GUI session) with `coverage`, `reviewStatus`, `uncoveredIcs`, and `investigationSummary`. |
+| `ohmwatch_investigation_brief` | Build unified board-level `InvestigationPacket` (feedback dividers, uncovered IC datasheet leads, anomalies, cross-review targets, guided prompt) with zero rescan. |
 | `ohmwatch_explain` | Retrieve full evidence and remediation guidance for a `findingId`. |
 | `ohmwatch_query_circuit` | Zero-rescan query over persisted scan: `overview`, `component`, `net`, `power_tree`, `subcircuit`, `pcb_geometry`, `gerber`, `minimal_repro`, `device_identity`, `lcsc_lookup`. |
 | `ohmwatch_compute_math` | Exact deterministic engineering math: `voltage_divider`, `buck_fb_vout`, `ldo_thermal`, `mosfet_conduction`, `i2c_pullup`, `led_resistor`, `cap_derating`. |
-| `ohmwatch_datasheet_gaps` | List active ICs outside the 78 verified built-in / project-approved profiles. |
+| `ohmwatch_datasheet_gaps` | List active ICs outside the 83 verified built-in / project-approved profiles. |
 | `ohmwatch_validate_datasheet_draft` | Validate an AI-compiled datasheet JSON draft with real-board pin dry-run & `--strict-quotes`. |
 | `ohmwatch_policy_tool` | List presets (`presets`), propose `ohmwatch.policy.json` + `unknownRailNets` (`propose`), or validate policy JSON (`validate`). |
 | `ohmwatch_verify_candidates` | Objective topology / PCB / Gerber / datasheet-spec / duplicate verifier (`VERIFIED` / `SUPPORTED_RISK` / `HYPOTHESIS` / `REJECTED`). |

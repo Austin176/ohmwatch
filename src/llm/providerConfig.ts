@@ -228,6 +228,7 @@ export interface OpenAiCompatibleProviderConfig {
   readonly timeoutMs?: number;
   readonly maxOutputTokens?: number;
   readonly maxOutputBytes?: number;
+  readonly enableWebSearch?: boolean;
   readonly allowCustomEndpoint?: boolean;
   readonly trustedCustomHosts?: ReadonlyArray<string>;
 }
@@ -278,9 +279,11 @@ export function resolveLlmConfigFromEnv(env: NodeJS.ProcessEnv = process.env): O
   }
 
   validateStrictLlmEndpoint(endpoint, { allowCustomEndpoint, trustedCustomHosts });
+  const enableWebSearch = env.OHMWATCH_LLM_ENABLE_WEB_SEARCH === 'true' || env.OHMWATCH_LLM_ENABLE_WEB_SEARCH === '1';
   return {
     providerId: allowCustomEndpoint ? `openai-compatible:custom:${new URL(endpoint).hostname.toLowerCase()}` : preset ? `openai-compatible:${presetKey}` : 'openai-compatible:custom',
     endpoint, model, apiKey, apiKeySourceEnv,
+    ...(enableWebSearch ? { enableWebSearch: true } : {}),
     ...(allowCustomEndpoint ? { allowCustomEndpoint: true, trustedCustomHosts } : {}),
   };
 }

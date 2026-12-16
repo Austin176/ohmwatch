@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
@@ -329,5 +329,34 @@ describe('Stage 08: Real Workbench Server & Three-Stage UI Workflow', () => {
     // Server must remain healthy and serve subsequent requests
     const health = await fetch(`${BASE_URL}/api/health`);
     assert.equal(health.status, 200);
+  });
+
+  it('preserves scan.coverage.unknownRailNets in /api/report Markdown exports', async () => {
+    const tmpProj = mkdtempSync(join(tmpdir(), 'ohmwatch-stage08-cov-'));
+    try {
+      cpSync(CASE2_DIR, tmpProj, { recursive: true });
+      const p1Path = join(tmpProj, 'sch', 'Schematic1', 'p1.esch2');
+      writeFileSync(p1Path, readFileSync(p1Path, 'utf8').replaceAll('"value":"5V"', '"value":"VCC_MYSTERY"'), 'utf8');
+
+      const scanResp = await fetch(`${BASE_URL}/api/scan`, {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ projectPath: tmpProj, stages: ['SCH'] }),
+      });
+      assert.equal(scanResp.status, 200);
+      const scanJson = (await scanResp.json()) as { scan: { coverage?: { unknownRailNets?: string[] } } };
+      assert.ok(scanJson.scan.coverage?.unknownRailNets?.includes('VCC_MYSTERY'), 'expected unknown rail VCC_MYSTERY in scan.coverage');
+
+      const rptResp = await fetch(`${BASE_URL}/api/report`, {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ projectPath: tmpProj }),
+      });
+      assert.equal(rptResp.status, 200);
+      const rptJson = (await rptResp.json()) as { markdown: string };
+      assert.ok(rptJson.markdown.includes('VCC_MYSTERY'), '/api/report must preserve unknownRailNets in exported Markdown');
+    } finally {
+      rmSync(tmpProj, { recursive: true, force: true });
+    }
   });
 });

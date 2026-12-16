@@ -86,16 +86,29 @@ export function runPassiveAndDfmRules(ctx: PassiveAndDfmContext): void {
       }
     }
 
-    // Rule 8: isolated, single-ended open passive, short/over-power resistors, reversed diodes
+    // Rule 8: isolated, open BJT emitter, single-ended open passives, short/over-power resistors, reversed diodes
     if (netlistAvailable) {
       const isolated: ProjectComponent[] = [];
       const positiveSwitchNodes = new Map<string, string>();
-      for (const c of snapshot.components) {
-        if (isUncertainComp(c)) continue;
-        if (!isMechanicalOrMountingPart(c) && !isSinglePinBomAccessoryPlaceholder(c) && c.pins.length > 0 && c.pins.every((p) => !p.net)) isolated.push(c);
+      const instanceGroups = new Map<string, ProjectComponent[]>();
+      for (let i = 0; i < snapshot.components.length; i++) {
+        const c = snapshot.components[i];
+        const uid = c.uniqueId?.trim() || '';
+        const des = c.designator?.trim() || '';
+        const key = uid && des ? `${uid}::${des}` : `idx_${i}`;
+        const list = instanceGroups.get(key) ?? [];
+        list.push(c);
+        instanceGroups.set(key, list);
         if (isIcOrActive(c) && c.pins.some((p) => Boolean(p.net) && /^(vin|in|vbus|vbat|vcc|vdd|boot|bst|btst)$/i.test(p.name))) {
           for (const p of c.pins) if (p.net && /^(sw|ph|lx|phase|sw\d+)$/i.test(p.name)) positiveSwitchNodes.set(p.net, `${formatCompLabel(c)}.${p.name}(#${p.number})`);
         }
+      }
+
+      for (const group of instanceGroups.values()) {
+        if (group.some(isUncertainComp)) continue;
+        if (group.some((c) => isMechanicalOrMountingPart(c) || isSinglePinBomAccessoryPlaceholder(c))) continue;
+        const totalPins = group.reduce((sum, c) => sum + c.pins.length, 0);
+        if (totalPins > 0 && group.every((c) => c.pins.every((p) => !p.net))) isolated.push(group[0]);
       }
 
       if (isolated.length > 0) {
@@ -110,6 +123,26 @@ export function runPassiveAndDfmRules(ctx: PassiveAndDfmContext): void {
 
       for (const c of snapshot.components) {
         if (isUncertainComp(c)) continue;
+        // 8a: Open BJT Emitter
+        if (c.addIntoBom !== false && c.pins.length === 3 && !isIcOrActive(c)) {
+          const bPin = c.pins.find((p) => /^b(?:ase)?$/i.test(p.name.trim()));
+          const cPin = c.pins.find((p) => p !== bPin && /^c(?:ollector)?$/i.test(p.name.trim()));
+          const ePin = c.pins.find((p) => p !== bPin && p !== cPin && /^e(?:mitter)?$/i.test(p.name.trim()));
+          if (bPin && cPin && ePin && !ePin.net?.trim() && (Boolean(bPin.net?.trim()) || Boolean(cPin.net?.trim()))) {
+            const label = formatCompLabel(c);
+            const connNets = [bPin.net?.trim(), cPin.net?.trim()].filter((n): n is string => Boolean(n));
+            const openRef = `${label}.${ePin.name}(#${ePin.number})`;
+            findings.push({
+              ruleId: 'ELEC-BJT-OPEN-EMITTER', category: 'electrical', severity: 'high', authority: 'L1', conclusion: 'FAIL',
+              factSources: ['eda_direct'],
+              title: `三极管发射极悬空（${label}.${ePin.name} -> OPEN）`,
+              designators: [label], componentIds: COMP_IDS(c), nets: [...connNets, openRef],
+              evidence: `检测到三极管 ${label}(${c.partNumber}) 的基极/集电极已接入电路（${connNets.join(', ')}），但发射极 ${ePin.name}(#${ePin.number}) 处于悬空状态（OPEN），晶体管无法形成有效导通/偏置回路。`,
+              suggestion: `请核实 ${label} 发射极 ${ePin.name}(#${ePin.number}) 是否漏接地、串联采样电阻或接电源轨；若为预留未贴片器件请设为 DNP。`,
+              autoFixable: false, reviewStatus: 'CONFIRMED',
+            });
+          }
+        }
         // 8b: Single-ended open 2-pin passive
         if (isTwoPinPassiveForOpenCheck(c)) {
           const conn = c.pins.filter((p) => Boolean(p.net));
@@ -263,6 +296,40 @@ export function runPassiveAndDfmRules(ctx: PassiveAndDfmContext): void {
       });
     }
 
+    // Rule 9b: DFM-DUPLICATE-DESIGNATOR (distinct uniqueIds sharing same annotated designator)
+    const byAnnotatedDes = new Map<string, Map<string, ProjectComponent>>();
+    for (let i = 0; i < snapshot.components.length; i++) {
+      const c = snapshot.components[i];
+      const des = c.designator.trim();
+      if (!des || des.includes('?')) continue;
+      const norm = des.toUpperCase();
+      const instKey = c.uniqueId?.trim() || `idx_${i}`;
+      let map = byAnnotatedDes.get(norm);
+      if (!map) byAnnotatedDes.set(norm, (map = new Map()));
+      if (!map.has(instKey)) map.set(instKey, c);
+    }
+    const duplicateCollisions = Array.from(byAnnotatedDes.entries())
+      .filter(([, instMap]) => instMap.size > 1)
+      .map(([, instMap]) => Array.from(instMap.values()));
+    if (duplicateCollisions.length > 0) {
+      const shown = duplicateCollisions.slice(0, 15);
+      const trunc = duplicateCollisions.length > shown.length ? { shown: shown.length, total: duplicateCollisions.length } : undefined;
+      const sampleText = shown.slice(0, 8).map((comps) => `${comps[0]!.designator}(${comps.map((x) => x.partNumber || x.uniqueId).join(' vs ')})`).join('、');
+      findings.push({
+        ruleId: 'DFM-DUPLICATE-DESIGNATOR', category: 'dfm', severity: 'medium', authority: 'L1', conclusion: 'FAIL',
+        factSources: ['eda_direct'],
+        title: `存在跨页/拼板重复位号冲突（${duplicateCollisions.length} 组位号指向多个不同物理器件）`,
+        designators: shown.map((comps) => comps[0]!.designator),
+        componentIds: shown.flatMap((comps) => comps.map((x) => x.uniqueId)).filter(Boolean),
+        nets: [],
+        evidence: `检测到 ${duplicateCollisions.length} 个位号同时绑定到多个不同 uniqueId 的物理器件（常见于直接合并子板或复用页未重编位号）：${sampleText}${trunc ? ` 等共 ${trunc.total} 组` : ''}。重复位号会导致 BOM 统计、贴片坐标与网表对应关系混淆。`,
+        suggestion: '请在嘉立创 EDA 中按全工程重新执行唯一位号编号，确保每颗物理器件拥有唯一位号（多单元符号的各子单元须共享同一 uniqueId）。',
+        autoFixable: false, reviewStatus: 'CONFIRMED',
+        ...(trunc ? { truncated: trunc } : {}),
+        aggregate: { total: duplicateCollisions.length },
+      });
+    }
+
     // Rule 10: DFM-JLCPCB-SMT-EXTENDED
     if (policy?.rules.smtExtendedCheck !== false) {
       const ext = snapshot.components.filter((c) => /extended|扩展库/i.test(c.partClass ?? '') && (isResistor(c) || isCapacitor(c)));
@@ -305,7 +372,7 @@ export function runPassiveAndDfmRules(ctx: PassiveAndDfmContext): void {
       evidence:
         shown.map((i) => `${i.errorType}[${i.ruleName}] ${i.obj2Type ? `${i.obj1Type || 'Obj'}↔${i.obj2Type}` : i.obj1Type || ''}${i.position ? `@(${i.position.x},${i.position.y})mil` : ''}`.trim()).join(' | ') +
         (trunc ? `（仅显示前 ${trunc.shown} 项，共 ${trunc.total} 项）` : ''),
-      suggestion: 'V0.6.1 仅提供 PCB 规则审查建议（不自动推挤高速/阻抗/铜皮/走线），请在嘉立创EDA PCB 编辑器中人工调整线距、线宽或板框间距并重新运行完整 DRC。',
+      suggestion: '当前仅提供 PCB 规则审查建议（不自动推挤高速/阻抗/铜皮/走线），请在嘉立创EDA PCB 编辑器中人工调整线距、线宽或板框间距并重新运行完整 DRC。',
       autoFixable: false, truncated: trunc, aggregate: { total: snapshot.pcbDrcItems.length },
     });
   }

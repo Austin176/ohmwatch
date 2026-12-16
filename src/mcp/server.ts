@@ -66,12 +66,13 @@ function renderMcpPrompt(name: string, rawArgs: Record<string, unknown>): { desc
         text: [
           `Use OhmWatch MCP tools in strictly read-only mode to audit "${args.projectPath}"${gerberLine}. Do NOT modify source files.`,
           'Follow the 6-step SOP:',
-          '1. Call `ohmwatch_scan` to capture baseline findings, `reviewStatus`, `stageSummaries`, `coverage.unknownRailNets`, and `uncoveredIcs`.',
-          '2. For unknown power rails, trace feedback dividers via `ohmwatch_query_circuit(queryType="subcircuit"|"power_tree")`, compute voltages via `ohmwatch_compute_math`, and optionally propose policy via `ohmwatch_policy_tool`.',
-          '3. Call `ohmwatch_datasheet_gaps`; never fabricate specs from memory—read official PDFs and dry-run drafts via `ohmwatch_validate_datasheet_draft(strictQuotes=true)`.',
-          '4. Deep-dive key subsystems via `ohmwatch_query_circuit` and (when helpful) `ohmwatch_export_visual`.',
-          '5. Run an adversarial counter-check (0Ω star ground, internal crystal caps, push-pull unused outputs, DNP parts) and pass EVERY new candidate through `ohmwatch_verify_candidates` (drop `REJECTED`, separate `SUPPORTED_RISK` from `HYPOTHESIS`).',
-          '6. Highlight key parts in EasyEDA Pro via `ohmwatch_locate` and propose Tier-1 repairs only via `ohmwatch_plan_fix` for human approval.',
+          '1. Call `ohmwatch_scan` to capture baseline findings, `reviewStatus`, `stageSummaries`, `coverage.unknownRailNets`, `uncoveredIcs`, and `investigationSummary`.',
+          '2. Immediately call `ohmwatch_investigation_brief(scanId)` to retrieve the structured board-level leads (feedback dividers to calculate, uncovered ICs to look up, connection anomalies, and deterministic cross-review targets).',
+          '3. For unknown power rails and dividers, trace circuits via `ohmwatch_query_circuit(queryType="subcircuit"|"power_tree")`, compute voltages via `ohmwatch_compute_math`, and optionally propose policy via `ohmwatch_policy_tool`.',
+          '4. Call `ohmwatch_datasheet_gaps` (and use web/PDF tools on uncovered ICs); never fabricate specs from memory—read official PDFs and dry-run drafts via `ohmwatch_validate_datasheet_draft(strictQuotes=true)`.',
+          '5. Deep-dive key subsystems via `ohmwatch_query_circuit` and (when helpful) `ohmwatch_export_visual`.',
+          '6. Run an adversarial counter-check (0Ω star ground, internal crystal caps, push-pull unused outputs, DNP parts) and pass EVERY new candidate through `ohmwatch_verify_candidates` (supports both `U1.VSENSE` and `U1:VSENSE`; drop `REJECTED`, separate `SUPPORTED_RISK` from `HYPOTHESIS`).',
+          '7. Highlight key parts in EasyEDA Pro via `ohmwatch_locate` and propose Tier-1 repairs only via `ohmwatch_plan_fix` for human approval.',
         ].join('\n'),
       };
     }

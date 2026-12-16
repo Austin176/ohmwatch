@@ -5,6 +5,12 @@ export interface ModelConfig {
   apiKey: string;
   baseUrl: string;
   envKey?: string;
+  enableWebSearch?: boolean;
+  crossReviewModel?: string;
+  crossReviewProvider?: string;
+  crossReviewProtocol?: 'openai-compatible' | 'gemini' | 'anthropic';
+  crossReviewBaseUrl?: string;
+  crossReviewApiKey?: string;
 }
 
 export type NavTab =
@@ -79,6 +85,44 @@ export interface FabProfileItem {
   version: string;
 }
 
+export interface CrossReviewNoteUi {
+  ruleId: string;
+  designators: string[];
+  assessment: 'confirmed' | 'possible_false_positive' | 'needs_more_evidence' | 'shared_root_cause';
+  rationale: string;
+  legalAlternativeNote?: string;
+  additionalEvidenceNeeded?: string[];
+  sharedRootCauseGroup?: string;
+  preservesDeterministicFinding: true;
+}
+
+export interface AiToolCallRecordUi {
+  tool: string;
+  args: Record<string, unknown>;
+  ok: boolean;
+  cached: boolean;
+  latencyMs: number;
+  summary: string;
+}
+
+export interface InvestigationPacketUi {
+  schemaVersion: '1.0';
+  projectName: string;
+  scanId?: string;
+  projectPath?: string;
+  componentCount: number;
+  netCount: number;
+  summaryCounts: {
+    dividerAndThermalLeads: number;
+    uncoveredIcLeads: number;
+    connectionAnomalies: number;
+    unknownRailNets: number;
+    deterministicCrossReviewTargets: number;
+  };
+  guidedPrompt: string;
+  guidedPromptEn: string;
+}
+
 export interface Finding {
   ruleId: string;
   severity: 'critical' | 'high' | 'medium' | 'low' | 'info';
@@ -97,6 +141,13 @@ export interface Finding {
   nets: string[];
   datasheetUrl?: string;
   source?: 'deterministic' | 'ai-semantic';
+  verificationStatus?: 'VERIFIED' | 'SUPPORTED_RISK' | 'HYPOTHESIS' | 'REJECTED';
+  verificationBasis?: string[];
+  discoveryReason?: string;
+  knownFacts?: string[];
+  missingFacts?: string[];
+  legalAlternatives?: string[];
+  toolEvidenceUsed?: string[];
 }
 
 export interface ScanRecord {

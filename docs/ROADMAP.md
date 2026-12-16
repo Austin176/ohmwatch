@@ -8,7 +8,7 @@
 
 - [x] **Three-Stage Evidence-First Engine (`SCH → PCB → Gerber/CAM + SYNC`)**: Deterministic rules across schematic electrical/datasheet, PCB physical implementation, zero-dependency Gerber RS-274X + Excellon DRL CAM, and cross-stage `SCH↔PCB` / `PCB↔Gerber` sync with explicit 5-state conclusions (`PASS / FAIL / RISK / UNKNOWN / NOT_APPLICABLE`).
 - [x] **Bilingual Desktop & Web Workbench (`ui/`)**: React 19 + Vite + Tauri v2 workbench with offline EasyEDA viewer, live `lceda-pro` component highlighting (`POST /api/locate`), and EN/中文 toggle.
-- [x] **Bounded Dual-Engine AI Review & Pre-Design Guardrail Brief**: Independent evidence-verified AI cross-review (`--mode deep --ai` / `ControlledLLMGateway`), **83 built-in verified IC datasheet profiles**, pre-design hardware guardrail brief (`ohmwatch_design_brief`), and 685+ offline regression tests.
+- [x] **Bounded Dual-Engine AI Review & Pre-Design Guardrail Brief**: Independent evidence-verified AI cross-review (`--mode deep --ai` / `ControlledLLMGateway`), **83 built-in verified IC datasheet profiles**, **18 read-only/plan MCP tools** (incl. `ohmwatch_investigation_brief`), pre-design hardware guardrail brief (`ohmwatch_design_brief`), and 698 offline regression tests.
 - [x] **Prior `v0.7.0` / `v1.0.0` Foundation**: Zero-mutation `.eprj3`/`.epro2` ingestion, board-type policy & waivers, AI PDF-to-Rule compiler, controlled Tier-1 schematic repair loop, and `AGPL-3.0-only` + commercial dual-licensing.
 
 ---
@@ -20,7 +20,7 @@
 - [x] **Unseen External Blind Benchmark Set (Batch 2, Dev/Holdout Split)**: Froze 6 new third-party open-source boards (`ext-07..09` Dev, `ext-10..12` Holdout) with explicit SPDX licenses & SHA-256 across **CAN/CAN-FD, RS-485, BLDC ESC, USB-C PD, and multi-rail switching power supplies** — completed one-shot unsealing (`ext-07..09` Dev `10 TP / 0 FP` = `100%`; `ext-10..12` Holdout `24 TP / 8 FP` = `75.0%` honest baseline).
 - [x] **Lifecycle-Gated High-Impact Deterministic Rules**: Added `ELEC-BOOTSTRAP-CAP-MISSING` (`ACTIVE`), `ELEC-ISOLATION-GROUND-SHORT` (`ACTIVE`), and `PROTO-SPI-CS-CONFLICT` (`SHADOW`, `0` triggers / `0` FPs across all 6 Batch 2 boards; remains `SHADOW` pending multi-slave positive test boards).
 - [x] **Live Controlled Dual-Engine LLM Benchmark (5 DashScope Models)**: Upgraded read-only tool hints/pin reverse-lookup & cross-review component context, and benchmarked `qwen-plus`, `deepseek-v4.1-flash`, `qwen3.8-flash`, `qwen3.8-max`, and `glm-5.4` on Batch 2 Holdout (`deepseek-v4.1-flash` reached `88.9%` precision with `5` real blindspot catches; `qwen3.8-flash` achieved `3/3` completion & `0` TP false dismissals; `qwen3.8-max` caught `7/8` `ext-10` FPs in cross-review). Direct non-DashScope vendors remain `BLOCKED`/`Pending` until keys are supplied.
-- [ ] **Holdout-Exposed Edge Fixes (`v1.1.1+`)**: Isolate multi-subboard duplicate designators by `uniqueId` in `ELEC-CROSS-VOLTAGE-DOMAIN`, restrict `ELEC-ISOLATION-GROUND-SHORT` to true isolated components (exclude symmetric Buck `GND1`/`GND2`), scope `VIO` pin voltage checks separately from main `VCC` on dual-supply transceivers, and catch open BJT emitters (`Q3.E`).
+- [x] **Holdout-Exposed Edge Fixes & Investigation Packet (Merged in `v1.1.0`)**: Preserving the honest one-shot pre-fix Holdout baseline (`75.0%`), isolated multi-subboard duplicate designators by `(uniqueId, designator)` in `ELEC-CROSS-VOLTAGE-DOMAIN`, added `DFM-DUPLICATE-DESIGNATOR` & `ELEC-BJT-OPEN-EMITTER`, restricted `ELEC-ISOLATION-GROUND-SHORT` to true isolated components (excluding symmetric Buck `GND1`/`GND2`), scoped dual-supply `VIO` pin checks separately, upgraded CAN/RS-485 termination checks, added `InvestigationPacket` + 18th MCP tool `ohmwatch_investigation_brief`, and fixed Windows elevated-ACL hardening & Tauri loopback CSP.
 - [ ] **Early-Adopter Hardware Engineer Trials (P3)**: Collect real-world bug reports, false-positive edge cases, and ergonomics feedback from practicing EasyEDA Pro designers.
 
 ---
@@ -35,5 +35,5 @@
 
 ## Long-Term: `v2.0+` — Multi-EDA Exploration
 
-- [ ] **KiCad Schematic/Netlist Adapter**: Explore a read-only KiCad adapter sharing the same deterministic rule core, board policy engine, and 78+ IC datasheet library — shipping only after matching real-board external precision standards.
+- [ ] **KiCad Schematic/Netlist Adapter**: Explore a read-only KiCad adapter sharing the same deterministic rule core, board policy engine, and 83+ IC datasheet library — shipping only after matching real-board external precision standards.
 - [ ] **Explicitly Out of Scope (Unless Real Geometry/Physics Data Exists)**: Full SI/PI electromagnetic simulation, 3D thermal FEA, EMC compliance prediction, FPGA timing closure, and automated high-speed PCB rerouting.

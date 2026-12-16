@@ -4,32 +4,38 @@
 
 ---
 
-## [v1.1.0] — 2026-12-16（可靠性与 Session Token 加固、Batch 2 盲测验证、83 款内置 IC 与多旗舰模型受控工具协同实测）
+## [v1.1.0] — 2026-12-16（可靠性与 Session Token 加固、Batch 2 盲测验证、83 款内置 IC、18 MCP 工具与双引擎协同升级）
 
 ### 新增 (Added)
 - **Batch 2 外部第三方开源工程盲测集（Dev / Holdout 严格隔离）**：
   - 冻结 6 块独立 GitHub 开源工程（`ext-07..09` Dev 调优集、`ext-10..12` Holdout 盲测集，显式 SPDX 协议与 SHA-256 校验，源工程由 `.gitignore` 严格隔离不入库），覆盖 RS-485、BLDC 电调、USB-C PD 双向电源、隔离 CAN/CAN-FD 与多路风扇控制；
-  - 沉淀完整独立核验报告 [`benchmarks/external/BATCH2_EXTERNAL_BENCHMARK_SUMMARY.md`](./benchmarks/external/BATCH2_EXTERNAL_BENCHMARK_SUMMARY.md)，严格分列 Dev（`10 TP / 0 FP = 100.0%`）与 Holdout 一次性盲测结果（`24 TP / 8 FP = 75.0%`，包括在 `ext-12` 精准检出 `CH340C GND(#1)` 悬空、`USB1 CC1/CC2` 悬空与 `TPS5430` 续流二极管 `D1` 阳极悬空 3 处致命缺陷，并在 `ext-10` 如实暴露跨页重复位号、`LT8641` `GND1/GND2` 与 `VIO` 电压域等 `v1.1.1+` 改进点）。
-- **内置验证器件库扩充至 83 款与分级确定性规则**：
+  - 沉淀完整独立核验报告 [`benchmarks/external/BATCH2_EXTERNAL_BENCHMARK_SUMMARY.md`](./benchmarks/external/BATCH2_EXTERNAL_BENCHMARK_SUMMARY.md)，严格保留开封 Dev（`10 TP / 0 FP = 100.0%`）与 Holdout 一次性盲测基线（`24 TP / 8 FP = 75.0%`）。
+- **内置验证器件库扩充至 83 款与分级确定性规则（含 Holdout 暴露边缘修复）**：
   - 新增 `SCT2650`、`IP5355`、`XB8886`、`ME6214`、`CH32V203`（`knowledge audit-builtin` 保持 `0` 冲突、`0` 缺引用）；
-  - 新增 `ELEC-BOOTSTRAP-CAP-MISSING`（`ACTIVE`）、`ELEC-ISOLATION-GROUND-SHORT`（`ACTIVE`）与 `PROTO-SPI-CS-CONFLICT`（`SHADOW`，在 Batch 2 全部 6 块板上保持 `0` 误报，继续观察待多从设备正样本验证）。
+  - 新增 `ELEC-BOOTSTRAP-CAP-MISSING`（`ACTIVE`）、`ELEC-ISOLATION-GROUND-SHORT`（`ACTIVE`，限定真实隔离器件并排除非隔离 Buck `GND1/GND2`）、`PROTO-SPI-CS-CONFLICT`（`SHADOW`）、`ELEC-BJT-OPEN-EMITTER`（`ACTIVE`）与 `DFM-DUPLICATE-DESIGNATOR`（`ACTIVE`），并升级 `PROTO-CAN-RS485-TERMINATION` 校验端接阻值（`~120Ω`）与 `={...}` 模板料号；
+  - 升级 `ELEC-CROSS-VOLTAGE-DOMAIN` 按 `(uniqueId, designator)` 复合键隔离跨页同位号多物理实例并豁免开漏 `3.3V` 上拉，升级 `ELEC-POWER-VOLTAGE-RANGE` 独立校验双电源收发器 `VIO/VDDIO` 接口轨压。
+- **板级线索任务包 `InvestigationPacket` 与第 18 个 MCP 工具**：
+  - 新增 [`src/ai/investigationPacket.ts`](./src/ai/investigationPacket.ts) 与第 18 个只读 MCP 工具 **`ohmwatch_investigation_brief`**（以及 `ohmwatch_scan.investigationSummary`、CLI `--ai-brief`、`--enable-web-search`、`--cross-review-model`），自动提取待验算分压/热耗散、未收录 IC 缺口、连接异常与待复核确定性列表；
+  - Web/桌面工作台新增 **「复制板级引导提示词」**、受控联网检索开关（默认关闭）与独立交叉复核模型配置（`crossReviewModel` / `crossReviewProvider`），前端卡片直观展示旁注核验与工具调用证据。
 
 ### 变更与安全加固 (Changed & Security)
 - **`UNKNOWN` 审查结论对齐与 `/api/ai-review` 全厂商统一**：
   - `assessReviewStatus`（`src/analyzer/reviewStatus.ts`）不再从高危级别推断 `ISSUES_FOUND`，仅显式 `conclusion === 'FAIL'` 触发 `ISSUES_FOUND`，缺失或 `UNKNOWN` 写入 `evidenceGaps`；
-  - 新增 `ui/server/aiReviewAdapter.ts`，将 Web/Desktop `/api/ai-review` 全厂商路径统一收敛至 `runDualEngineHardwareReview`（删除裸 `generateText` 旁路）。
-- **全栈随机 Session Token (`X-OhmWatch-Token`) 鉴权**：
-  - 本地服务与 Tauri 桌面端每次启动生成随机 Session Token（`ui/server/requestGuard.ts`、`ui/src-tauri/src/lib.rs` `get_bridge_config`），除 `/api/health` 与 `OPTIONS` 外所有 `/api/*` 强制鉴权（图片与 PDF 端点额外支持 `?token=` 兜底）。
+  - 新增 `ui/server/aiReviewAdapter.ts`，将 Web/Desktop `/api/ai-review` 全厂商路径统一收敛至 `runDualEngineHardwareReview`（删除裸 `generateText` 旁路），并支持独立 `crossReviewProvider` 路由。
+- **全栈随机 Session Token (`X-OhmWatch-Token`) 与权限/发行链路加固**：
+  - 本地服务与 Tauri 桌面端每次启动生成随机 Session Token（`ui/server/requestGuard.ts`、`ui/src-tauri/src/lib.rs` `get_bridge_config`），除 `/api/health` 与 `OPTIONS` 外所有 `/api/*` 强制鉴权（图片与 PDF 端点额外支持 `?token=` 兜底）；
+  - 修复 [`src/security/approval.ts`](./src/security/approval.ts) 在 Windows 管理员默认 DACL 环境下残留显式 `BUILTIN\Administrators` ACE 导致状态目录加固失败的问题（同步清除常见非当前用户/SYSTEM ACE）；
+  - 修复 Tauri 桌面端 CSP（`http://127.0.0.1:*`）与无阻塞端口分配、修复 `.github/workflows/release-windows.yml` `secrets` 表达式语法与 `RELEASE_NOTES.md` 挂载、统一 `APP_VERSION` / `learnedKnowledge` / UI 默认版本号至 `1.1.0` 并修复 `/api/report` 覆盖盲区透传。
 - **`.epro`/`.epro2` 解析修复与分类器降噪**：
   - 修复 `epro2Schema.ts` 与 `epro1Parser.ts` 的 `Device → Symbol` 继承及纯数字 `partId` 料号问题；完善排针/PTC/焊盘排除、单脚 BOM 配对插头豁免、双向 DRP VBUS 电容豁免及 `FD6288` IO 轨补充。
-- **LLM 网关结构化信封兼容与工具协同推理升级**：
+- **LLM 网关结构化信封兼容、工具协同与验证器升级**：
   - [`src/llm/schemas/llmResponseSchema.ts`](./src/llm/schemas/llmResponseSchema.ts)：在严禁 `shell`/`fixPlan`/`trustLevel` 等危险键的前提下，兼容模型将结构化 `content` 作为 JSON 对象返回并统一归一化为字符串；
-  - [`src/ai/hardwareTools.ts`](./src/ai/hardwareTools.ts) 与 [`src/ai/dualEngineReview.ts`](./src/ai/dualEngineReview.ts)：为只读工具补充 `argsHint` 参数提示、`query_pin_and_net` 支持 `{ designator, pin }` 反查、`query_component` 暴露同位号多实例（`allInstances`），并为 `AI_CROSS_REVIEW_AUDIT` 注入 `citedComponents`；
-  - [`src/llm/providerConfig.ts`](./src/llm/providerConfig.ts) 与 [`src/llm/providers/openaiCompatibleProvider.ts`](./src/llm/providers/openaiCompatibleProvider.ts)：提升受控上限至 `16384` tokens / `180s`（默认预算不变），对 DashScope Qwen3.5+ 施加 `thinking_budget: 2048` 限幅并修复 `deepseek-v4*` 思考标记兼容性。
+  - [`src/ai/hardwareTools.ts`](./src/ai/hardwareTools.ts)、[`src/ai/findingVerifier.ts`](./src/ai/findingVerifier.ts) 与 [`src/ai/dualEngineReview.ts`](./src/ai/dualEngineReview.ts)：补齐 `buck_fb_vout` 公式支持、为只读工具补充 `argsHint`、支持 `{ designator, pin }` 反查与 `allInstances`、兼容 `U1:VSENSE` 冒号引脚语法，并为 `AI_CROSS_REVIEW_AUDIT` 注入 `citedComponents`；
+  - [`src/llm/providerConfig.ts`](./src/llm/providerConfig.ts) 与 [`src/llm/providers/openaiCompatibleProvider.ts`](./src/llm/providers/openaiCompatibleProvider.ts)：提升受控上限至 `16384` tokens / `180s`（默认预算不变），对 DashScope Qwen3.5+ 施加 `thinking_budget: 2048` 限幅、仅显式开启时附带 `enable_search` 并修复 `deepseek-v4*` 思考标记兼容性。
 - **全仓版本同步至 `1.1.0`**。
 
 ### 验证 (Verified)
-- 离线单元测试 `npm test`（**686 / 686**）、前后端 TypeScript 类型检查、`npm run build --prefix ui`、`cargo check`、`npm run release:versions` 与 `knowledge audit-builtin` 全部通过。
+- 离线单元测试 `npm test`（**698 / 698**）、前后端 TypeScript 类型检查、`npm run build --prefix ui`、`npm run build:server --prefix ui`、`cargo check`、`npm run release:versions` 与 `knowledge audit-builtin`（`total=83`, `missingCitation=0`, `physicsConflict=0`）全部通过。
 - 线上受控双引擎 5 模型实测完成（`qwen-plus` 基线 + `deepseek-v4.1-flash`、`qwen3.8-flash`、`qwen3.8-max`、`glm-5.4`）：`deepseek-v4.1-flash` 在 Holdout 上达成 **`88.9%` (`8/9`) 精确率**并独立检出 **`5` 项真实盲区缺陷**（如 `ext-12` `TPS5430` `2.44V` 分压错配、`CH340C V3` 3.3V 未短接、`ext-11 R6 10kΩ`），`qwen3.8-flash` 实现 **`3/3` 全板完成与 `11/11` 工具命中**，`qwen3.8-max` 在 `ext-10` 交叉复核中零误杀纠偏 **`7/8` 确定性误报**。
 
 ---

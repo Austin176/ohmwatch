@@ -239,6 +239,78 @@ export function ModelSettingsModal({
                   className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)] focus:bg-[var(--surface-card-solid)]"
                 />
               </div>
+              <div className="col-span-2 mt-1 space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-[var(--text-primary)]">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(draft.enableWebSearch)}
+                      onChange={(e) => setDraft({ ...draft, enableWebSearch: e.target.checked })}
+                      className="h-3.5 w-3.5 rounded accent-[var(--accent)]"
+                    />
+                    <span>{t('启用受控联网检索（默认关闭，用于查证未收录芯片）', 'Enable controlled web search (default off, for uncovered ICs)')}</span>
+                  </label>
+                  <span className="font-mono text-[10px] text-[var(--text-tertiary)]">EvidenceVerifier</span>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+                      {t('交叉复核模型覆盖（可选，留空复用主模型）', 'Cross-Review Model Override (optional)')}
+                    </label>
+                    <input
+                      type="text"
+                      value={draft.crossReviewModel ?? ''}
+                      placeholder={t('如 qwen3.8-max 或留空', 'e.g. qwen3.8-max or blank')}
+                      onChange={(e) => setDraft({ ...draft, crossReviewModel: e.target.value })}
+                      className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-2.5 py-1 font-mono text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+                      {t('交叉复核厂商（可选）', 'Cross-Review Provider (optional)')}
+                    </label>
+                    <select
+                      value={draft.crossReviewProvider ?? ''}
+                      onChange={(e) => {
+                        const pid = e.target.value;
+                        const matched = providers.find((p) => p.id === pid);
+                        setDraft({
+                          ...draft,
+                          crossReviewProvider: pid,
+                          crossReviewProtocol: matched?.protocol,
+                          crossReviewBaseUrl: matched?.baseUrl ?? '',
+                        });
+                      }}
+                      className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-2.5 py-1 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                    >
+                      <option value="">{t('复用主模型厂商', 'Same as primary')}</option>
+                      {providers.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                {Boolean(draft.crossReviewProvider && draft.crossReviewProvider !== draft.provider) && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="password"
+                      value={draft.crossReviewApiKey ?? ''}
+                      placeholder={t('交叉复核 API Key（仅本次会话）', 'Cross-Review API Key (session only)')}
+                      onChange={(e) => setDraft({ ...draft, crossReviewApiKey: e.target.value })}
+                      className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-2.5 py-1 font-mono text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                    />
+                    <input
+                      type="text"
+                      value={draft.crossReviewBaseUrl ?? ''}
+                      placeholder={t('交叉复核 Base URL', 'Cross-Review Base URL')}
+                      onChange={(e) => setDraft({ ...draft, crossReviewBaseUrl: e.target.value })}
+                      className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-2.5 py-1 font-mono text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                    />
+                  </div>
+                )}
+              </div>
             </div>
 
             <div className="mb-2.5 flex items-center gap-2">

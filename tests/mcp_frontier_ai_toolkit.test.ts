@@ -501,7 +501,7 @@ test('MCP toolkit: ohmwatch_locate and ohmwatch_export_visual delegate via injec
 test('MCP toolkit: security invariants, CLI mcp --print-config, and UI handoff prompt helper', async () => {
   // Exact tool counts & safety invariants
   assert.equal(AGENT_TOOL_DEFINITIONS.length, 8);
-  assert.equal(MCP_TOOL_DEFINITIONS.length, 17);
+  assert.equal(MCP_TOOL_DEFINITIONS.length, 18);
   for (const desc of DEFAULT_TOOL_REGISTRY.listDescriptors()) {
     assert.equal(desc.readonlyProject, true);
     assert.equal(desc.inputSchema.additionalProperties, false);

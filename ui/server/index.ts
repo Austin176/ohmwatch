@@ -29,11 +29,13 @@ import { createAnthropic } from '@ai-sdk/anthropic';
 import { z } from 'zod';
 
 import { MCP_TOOL_DEFINITIONS } from '../../src/agent/toolRegistry.ts';
-import { executeScan, isStandaloneGerberTarget } from '../../src/application/scan.ts';
+import { executeScan, isStandaloneGerberTarget, type ExecuteScanResult } from '../../src/application/scan.ts';
 import { collectOfflineSnapshotFromProject } from '../../src/collector/offlineEdaParser.ts';
 import { BUILTIN_FAB_PROFILES } from '../../src/gerber/processProfile.ts';
 import { renderScanMarkdown } from '../../src/report/markdown.ts';
 import { runDualEngineHardwareReview } from '../../src/ai/dualEngineReview.ts';
+import { buildInvestigationPacket } from '../../src/ai/investigationPacket.ts';
+import { buildCircuitContext } from '../../src/analyzer/circuitContext.ts';
 import { createOpenAiCompatibleProvider } from '../../src/llm/providerFactory.ts';
 import { redactLlmSecrets } from '../../src/llm/providerErrors.ts';
 import { computeDirectoryHash, computeFileHash } from '../../src/security/integrity.ts';
@@ -43,6 +45,7 @@ import { buildPowerOnSimulation, type PowerOnSimOptions } from '../../src/analyz
 import {
   createAiSdkControlledProvider,
   mapDualEngineFindingsForUi,
+  resolveAdaptiveAiReviewBudget,
   resolveReviewProviderMeta,
 } from './aiReviewAdapter.ts';
 import { executePlanFix } from '../../src/application/planFix.ts';
@@ -113,7 +116,7 @@ const SESSION_TOKEN = process.env.OHMWATCH_SESSION_TOKEN?.trim() || randomBytes(
 const IS_TAURI_MANAGED = process.env.OHMWATCH_TAURI_MODE === '1';
 
 const store = new WorkflowStore();
-const latestScansByProject = new Map<string, ScanRecord>();
+const latestScansByProject = new Map<string, ExecuteScanResult>();
 const latestPoliciesByProject = new Map<string, BoardPolicy>();
 const inFlightScanTails = new Map<string, Promise<void>>();
 const recentPdfBuffers = new Map<string, { buf: Buffer; fileName: string; at: number }>();
@@ -122,7 +125,7 @@ const registeredImages = new Map<string, string>();
 const allowedOpenPaths = new Set<string>();
 const allowedExportFiles = new Set<string>();
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 const GITHUB_RELEASES_API = 'https://api.github.com/repos/Austin176/ohmwatch/releases/latest';
 const ALLOWED_RELEASE_DOWNLOAD_HOSTS = new Set([
   'github.com',
@@ -360,6 +363,12 @@ export interface ModelConfigInput {
   apiKey?: string;
   baseUrl?: string;
   envKey?: string;
+  enableWebSearch?: boolean;
+  crossReviewModel?: string;
+  crossReviewProvider?: string;
+  crossReviewProtocol?: 'openai-compatible' | 'gemini' | 'anthropic';
+  crossReviewBaseUrl?: string;
+  crossReviewApiKey?: string;
 }
 
 interface CatalogModel {
@@ -609,15 +618,29 @@ function buildLanguageModel(cfg: ModelConfigInput) {
       `未配置 ${cfg.provider || '当前模型'} 的 API Key（${envKeyName || '请在模型设置中填写'}），可先点「预览 PDF」直接查看手册，或在「模型设置」中填写 Key。`,
     );
   }
+  const isDeepSeekFlash = endpoint.hostname === 'api.deepseek.com' && ((cfg.model || 'deepseek-flash') === 'deepseek-flash' || (cfg.model || '').startsWith('deepseek-v4'));
+  const isDashScope = endpoint.hostname === 'dashscope.aliyuncs.com' || endpoint.hostname.endsWith('.aliyuncs.com');
+  const isDashScopeDeepSeek = isDashScope && /^deepseek-r1/i.test(cfg.model || '');
+  const isDashScopeQwenThinking = isDashScope && /^qwen3\.[5-9]/i.test(cfg.model || '');
+  const enableDashScopeSearch = isDashScope && cfg.enableWebSearch === true;
+  const needsCompatFetchPatch = isDeepSeekFlash || isDashScopeDeepSeek || isDashScopeQwenThinking || enableDashScopeSearch;
+
   const compat = createOpenAICompatible({
     name: cfg.provider || 'openai-compatible',
     baseURL: providerBaseUrl,
     apiKey,
-    ...(endpoint.hostname === 'api.deepseek.com' && (cfg.model || 'deepseek-flash') === 'deepseek-flash' ? {
+    ...(needsCompatFetchPatch ? {
       fetch: (input: RequestInfo | URL, init?: RequestInit) => {
         if (typeof init?.body !== 'string') return fetch(input, init);
-        const body = JSON.parse(init.body);
-        return fetch(input, { ...init, body: JSON.stringify({ ...body, thinking: { type: 'disabled' } }) });
+        const body = JSON.parse(init.body) as Record<string, unknown>;
+        const patched: Record<string, unknown> = {
+          ...body,
+          ...(isDeepSeekFlash ? { thinking: { type: 'disabled' } } : {}),
+          ...(isDashScopeDeepSeek ? { enable_thinking: false } : {}),
+          ...(isDashScopeQwenThinking ? { thinking_budget: 2048 } : {}),
+          ...(enableDashScopeSearch ? { enable_search: true } : {}),
+        };
+        return fetch(input, { ...init, body: JSON.stringify(patched) });
       },
     } : {}),
   });
@@ -1183,7 +1206,7 @@ const server = createServer(async (req, res) => {
       const lcedaInfo = detectLcedaBinaryInfo();
       return sendJson(res, 200, {
         ok: true,
-        version: '1.1.0',
+        version: APP_VERSION,
         pid: process.pid,
         runtimeMode: detectRuntimeMode(),
         repoRoot: REPO_ROOT,
@@ -2242,6 +2265,21 @@ const server = createServer(async (req, res) => {
 
           latestPoliciesByProject.set(projectCacheKey, activePolicy);
           const powerOnModel = computePowerOnForScan(scan, activePolicy);
+          const scanProjectRoot = statSync(scan.projectPath).isDirectory() ? scan.projectPath : dirname(scan.projectPath);
+          const scanTrustedProfiles = [
+            ...BUILTIN_DATASHEET_PROFILES,
+            ...loadProjectDatasheetProfilesWithTrust({ projectRootDir: scanProjectRoot, store }).trustedProfiles,
+            ...getUserDatasheetProfiles(),
+          ];
+          const investigationPacket = buildInvestigationPacket({
+            snapshot: scan.snapshot,
+            circuitContext: buildCircuitContext(scan.snapshot, scanTrustedProfiles, activePolicy),
+            deterministicFindings: scan.findings,
+            coverage: scan.coverage,
+            trustedProfiles: scanTrustedProfiles,
+            scanId: scan.scanId,
+            projectPath: scan.projectPath,
+          });
           return {
             scan,
             images,
@@ -2250,6 +2288,7 @@ const server = createServer(async (req, res) => {
             appliedPolicySource,
             activePolicy,
             powerOnModel,
+            investigationPacket,
             reusedSnapshot: canReuseSnapshot,
             standaloneGerber,
           };
@@ -2318,7 +2357,7 @@ const server = createServer(async (req, res) => {
       const markdown = renderScanMarkdown(
         {
           tool: 'OhmWatch',
-          version: '1.1.0',
+          version: APP_VERSION,
           mode: isGerberOnly ? 'gerber-standalone-readonly' : 'workbench-readonly',
           project: {
             name: snap.projectName || scan.projectId,
@@ -2342,9 +2381,11 @@ const server = createServer(async (req, res) => {
           semanticModel: null,
           coverage: {
             netlistUnavailable: snap.schDocumentState !== 'not_available' && snap.netlistSource !== 'jlceda_netlist_v2' && snap.netlistSource !== 'epro2_schema' && !isGerberOnly,
-            unknownRailNets: [],
-            unknownSupplySpecs: [],
-            unknownCapRated: [],
+            unknownRailNets: scan.coverage?.unknownRailNets ?? [],
+            unknownSupplySpecs: scan.coverage?.unknownSupplySpecs ?? [],
+            unknownCapRated: scan.coverage?.unknownCapRated ?? [],
+            ...(scan.coverage?.unknownMinVoltage?.length ? { unknownMinVoltage: scan.coverage.unknownMinVoltage } : {}),
+            ...(scan.coverage?.skippedByRule ? { skippedByRule: scan.coverage.skippedByRule } : {}),
             stageHashes: scan.stageHashes,
             stageSummaries: scan.stageSummaries,
             provenance: scan.provenance,
@@ -2471,22 +2512,74 @@ const server = createServer(async (req, res) => {
       if (currentHash !== scan.sourceHash) return sendJson(res, 409, { error: '工程已变更，请重新扫描再执行 AI 复核。' });
 
       const { providerId, modelId, endpoint } = resolveReviewProviderMeta(cfg, FALLBACK_CATALOG);
-      let endpointHost = '';
+      const primaryBudget = resolveAdaptiveAiReviewBudget({ providerId, modelId });
+      const enableWebSearch = cfg.enableWebSearch === true;
       try {
-        endpointHost = new URL(endpoint).hostname.toLowerCase();
+        new URL(endpoint);
       } catch {
         return sendJson(res, 400, { error: '无效的模型 API 地址。' });
       }
 
+      const buildControlledProvider = (targetCfg: ModelConfigInput, meta: { providerId: string; modelId: string; endpoint: string }, budget: { timeoutMs: number; maxOutputTokens: number }) => {
+        let host = '';
+        try { host = new URL(meta.endpoint).hostname.toLowerCase(); } catch { /* validated upstream */ }
+        if (meta.providerId === 'deepseek' && (meta.modelId === 'deepseek-flash' || meta.modelId.startsWith('deepseek-v4')) && host === 'api.deepseek.com') {
+          const apiKey = targetCfg.apiKey?.trim() || process.env.DEEPSEEK_API_KEY?.trim();
+          if (!apiKey) throw new Error('未配置 DeepSeek API Key。离线审查仍可使用。');
+          return createOpenAiCompatibleProvider({
+            providerId: 'deepseek',
+            model: meta.modelId,
+            endpoint: meta.endpoint,
+            apiKey,
+            timeoutMs: budget.timeoutMs,
+            maxOutputTokens: budget.maxOutputTokens,
+            enableWebSearch: targetCfg.enableWebSearch === true,
+          });
+        }
+        const model = buildLanguageModel(targetCfg);
+        return createAiSdkControlledProvider({
+          providerId: meta.providerId,
+          modelId: meta.modelId,
+          endpoint: meta.endpoint,
+          model,
+          timeoutMs: budget.timeoutMs,
+          maxOutputTokens: budget.maxOutputTokens,
+        });
+      };
+
       let provider;
-      if (providerId === 'deepseek' && modelId === 'deepseek-flash' && endpointHost === 'api.deepseek.com') {
-        const apiKey = cfg.apiKey?.trim() || process.env.DEEPSEEK_API_KEY?.trim();
-        if (!apiKey) return sendJson(res, 400, { error: '未配置 DeepSeek API Key。离线审查仍可使用。' });
-        provider = createOpenAiCompatibleProvider({ providerId: 'deepseek', model: 'deepseek-flash', endpoint, apiKey });
-      } else {
+      try {
+        provider = buildControlledProvider(cfg, { providerId, modelId, endpoint }, primaryBudget);
+      } catch (err) {
+        return sendJson(res, 400, { error: redactLlmSecrets(err instanceof Error ? err.message : String(err)) });
+      }
+
+      let crossReviewProvider;
+      let crossMeta: { providerId: string; modelId: string; endpoint: string } | undefined;
+      let effectiveBudget = primaryBudget;
+      const crossModelInput = cfg.crossReviewModel?.trim();
+      if (crossModelInput) {
+        const useSameVendor = !cfg.crossReviewProvider?.trim() || cfg.crossReviewProvider.trim().toLowerCase() === providerId;
+        const crossCfg: ModelConfigInput = useSameVendor
+          ? { ...cfg, model: crossModelInput }
+          : {
+              provider: cfg.crossReviewProvider!.trim(),
+              protocol: cfg.crossReviewProtocol,
+              model: crossModelInput,
+              baseUrl: cfg.crossReviewBaseUrl?.trim() || FALLBACK_CATALOG.find((p) => p.id === cfg.crossReviewProvider!.trim().toLowerCase())?.baseUrl || '',
+              apiKey: cfg.crossReviewApiKey?.trim() || '',
+              envKey: FALLBACK_CATALOG.find((p) => p.id === cfg.crossReviewProvider!.trim().toLowerCase())?.envKey,
+              enableWebSearch,
+            };
+        crossMeta = resolveReviewProviderMeta(crossCfg, FALLBACK_CATALOG);
+        const crossBudget = resolveAdaptiveAiReviewBudget({ providerId: crossMeta.providerId, modelId: crossMeta.modelId });
+        effectiveBudget = {
+          timeoutMs: Math.max(primaryBudget.timeoutMs, crossBudget.timeoutMs),
+          totalReviewMs: Math.max(primaryBudget.totalReviewMs, crossBudget.totalReviewMs),
+          maxOutputTokens: Math.max(primaryBudget.maxOutputTokens, crossBudget.maxOutputTokens),
+        };
         try {
-          const model = buildLanguageModel(cfg);
-          provider = createAiSdkControlledProvider({ providerId, modelId, endpoint, model });
+          crossReviewProvider = buildControlledProvider(crossCfg, crossMeta, crossBudget);
         } catch (err) {
           return sendJson(res, 400, { error: redactLlmSecrets(err instanceof Error ? err.message : String(err)) });
         }
@@ -2495,14 +2588,24 @@ const server = createServer(async (req, res) => {
       const review = await runDualEngineHardwareReview(scan.snapshot, {
         mode: 'deep',
         enableAiReview: true,
+        enableWebSearch,
+        aiBudget: effectiveBudget,
         policy: latestPoliciesByProject.get(scanKey),
         projectRootDir: statSync(scan.projectPath).isDirectory() ? scan.projectPath : dirname(scan.projectPath),
         extraTrustedProfiles: getUserDatasheetProfiles(),
-        sourceOptions: { offlineOnly: true },
+        sourceOptions: { offlineOnly: !enableWebSearch },
         provider,
         modelIdForCache: `${providerId}:${modelId}`,
+        ...(crossReviewProvider && crossMeta ? {
+          crossReviewProvider,
+          crossReviewModelIdForCache: `${crossMeta.providerId}:${crossMeta.modelId}`,
+        } : {}),
       });
-      return sendJson(res, 200, mapDualEngineFindingsForUi(review, { provider: providerId, model: modelId }));
+      return sendJson(res, 200, mapDualEngineFindingsForUi(review, {
+        provider: providerId,
+        model: modelId,
+        ...(crossMeta ? { crossReviewModel: crossMeta.modelId } : {}),
+      }));
     }
 
     if (req.method === 'POST' && url.pathname === '/api/model/test') {

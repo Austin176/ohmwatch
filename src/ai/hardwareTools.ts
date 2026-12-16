@@ -29,7 +29,7 @@ export const READ_ONLY_HARDWARE_TOOL_CATALOG: ReadonlyArray<{
   { name: 'query_local_subcircuit', argsHint: '{ "designator"?: "U4", "net"?: "VCC", "hops"?: 1 }', description: 'Extract a bounded N-hop local functional subcircuit around a designator or net.', readOnly: true, allowedInRound1: true },
   { name: 'query_verified_facts', argsHint: '{ "designator": "U4" }', description: 'Query matched builtin or locally cached verified datasheet facts for a component.', readOnly: true, allowedInRound1: true },
   { name: 'query_operating_conditions', argsHint: '{}', description: 'Read current BoardPolicy and user-declared operating conditions.', readOnly: true, allowedInRound1: true },
-  { name: 'compute_electrical_math', argsHint: '{ "formula": "voltage_divider|ldo_thermal|mosfet_conduction|i2c_pullup|led_resistor", ... }', description: 'Run deterministic electrical formulas (Ohm law, voltage divider, LDO thermal Tj, MOSFET I^2*RDS(on), I2C pull-up, LED resistor).', readOnly: true, allowedInRound1: true },
+  { name: 'compute_electrical_math', argsHint: '{ "formula": "voltage_divider|buck_fb_vout|ldo_thermal|mosfet_conduction|i2c_pullup|led_resistor", ... }', description: 'Run deterministic electrical formulas (Ohm law, voltage divider, LDO thermal Tj, MOSFET I^2*RDS(on), I2C pull-up, LED resistor).', readOnly: true, allowedInRound1: true },
   { name: 'run_deterministic_check', argsHint: '{}', description: 'Execute OhmWatch deterministic audit engine on current snapshot (blocked in Round 1 independent review).', readOnly: true, allowedInRound1: false },
   { name: 'query_pcb_geometry', argsHint: '{ "designator"?: "U1", "net"?: "USBFS_DP" }', description: 'Inspect bounded PCB stackup, routing, pads, vias, copper areas, and ratline geometry from the current snapshot.', readOnly: true, allowedInRound1: true },
   { name: 'query_gerber_manufacturing', argsHint: '{}', description: 'Inspect bounded Gerber/CAM layer functions, outline, drills, slots, polarity flags, and fab process constraints from the current snapshot.', readOnly: true, allowedInRound1: true },
@@ -240,6 +240,14 @@ export class HardwareAnalysisToolset {
           const [vin, rTop, rBot] = [Number(args.vinV), Number(args.rTopOhms), Number(args.rBotOhms)];
           if (!(rTop > 0 && rBot > 0 && Number.isFinite(vin))) throw new Error('Invalid voltage_divider args');
           return { voutV: Number(((vin * rBot) / (rTop + rBot)).toFixed(4)), currentMa: Number(((vin / (rTop + rBot)) * 1000).toFixed(4)) };
+        }
+        if (formula === 'buck_fb_vout') {
+          const [vref, rTop, rBot] = [Number(args.vrefV), Number(args.rTopOhms), Number(args.rBotOhms)];
+          if (!(vref > 0 && rTop >= 0 && rBot > 0 && Number.isFinite(vref) && Number.isFinite(rTop) && Number.isFinite(rBot))) {
+            throw new Error('Invalid buck_fb_vout args');
+          }
+          const vout = vref * (1 + rTop / rBot);
+          return { voutV: Number(vout.toFixed(4)), currentMa: Number(((vout / (rTop + rBot)) * 1000).toFixed(4)) };
         }
         if (formula === 'ldo_thermal') {
           const pdW = Math.max(0, (Number(args.vinV) - Number(args.voutV)) * Number(args.loadA));

@@ -232,6 +232,7 @@ test('MCP server handles initialize, tools/list, notifications, and unknown meth
       'ohmwatch_policy_tool',
       'ohmwatch_verify_candidates',
       'ohmwatch_locate',
+      'ohmwatch_investigation_brief',
       'ohmwatch_export_visual',
     ],
   );

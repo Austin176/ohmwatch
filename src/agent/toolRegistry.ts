@@ -8,6 +8,7 @@ import { runDeterministicAuditWithCoverage, type AuditCoverage } from '../analyz
 import { buildDeterministicBoardUnderstanding } from '../ai/boardIntent.ts';
 import { verifyAiCandidateFinding } from '../ai/findingVerifier.ts';
 import { HardwareAnalysisToolset } from '../ai/hardwareTools.ts';
+import { buildInvestigationPacket } from '../ai/investigationPacket.ts';
 import type { AiCandidateFinding, AiReviewStage, VerifiedAiFinding } from '../ai/reviewTypes.ts';
 import { executePlanFix } from '../application/planFix.ts';
 import { executeScan, isStandaloneGerberTarget } from '../application/scan.ts';
@@ -655,23 +656,41 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
           ...(scanMode ? { scanMode } : {}),
           ...(forceRescan ? { forceRescan } : {}),
         });
+        const uncoveredIcs = findUncoveredActiveIcs(scan.snapshot, { projectRootDir: scan.projectPath });
         const output = ctx.channel === 'agent'
           ? { scanId: scan.scanId, projectId: scan.projectId, sourceHash: scan.sourceHash, findingCount: scan.findings.length, findings: scan.findings.map(({ findingId, ruleId, severity, title, autoFixable }) => ({ findingId, ruleId, severity, title, autoFixable })) }
-          : {
-              scanId: scan.scanId,
-              projectId: scan.projectId,
-              sourceHash: scan.sourceHash,
-              componentCount: scan.snapshot.components.length,
-              netCount: scan.snapshot.nets.length,
-              pcbDrcState: scan.snapshot.pcbDrcState,
-              findingCount: scan.findings.length,
-              findings: scan.findings,
-              reviewStatus: scan.reviewStatus,
-              stageSummaries: scan.stageSummaries,
-              coverage: scan.coverage,
-              missingOperatingConditions: scan.missingOperatingConditions ?? [],
-              uncoveredIcs: findUncoveredActiveIcs(scan.snapshot, { projectRootDir: scan.projectPath }),
-            };
+          : (() => {
+              const { trustedProfiles, circuitContext } = buildMcpToolset(scan, ctx);
+              const packet = buildInvestigationPacket({
+                snapshot: scan.snapshot,
+                circuitContext,
+                deterministicFindings: scan.findings,
+                coverage: scan.coverage,
+                uncoveredIcs,
+                trustedProfiles,
+                scanId: scan.scanId,
+                projectPath: scan.projectPath,
+              });
+              return {
+                scanId: scan.scanId,
+                projectId: scan.projectId,
+                sourceHash: scan.sourceHash,
+                componentCount: scan.snapshot.components.length,
+                netCount: scan.snapshot.nets.length,
+                pcbDrcState: scan.snapshot.pcbDrcState,
+                findingCount: scan.findings.length,
+                findings: scan.findings,
+                reviewStatus: scan.reviewStatus,
+                stageSummaries: scan.stageSummaries,
+                coverage: scan.coverage,
+                missingOperatingConditions: scan.missingOperatingConditions ?? [],
+                uncoveredIcs,
+                investigationSummary: {
+                  ...packet.summaryCounts,
+                  nextToolHint: 'Call ohmwatch_investigation_brief(scanId) to obtain concrete board-level leads (feedback dividers, uncovered ICs, connection anomalies) and the guided audit prompt.',
+                },
+              };
+            })();
         return { scanId: scan.scanId, output, auditSummary: { mode: projectPath ? 'eprj3' : 'gerber', findingCount: scan.findings.length } };
       }
       const alive = await (ctx.listSessionsFn ?? listSessions)(true);
@@ -1377,6 +1396,46 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
         designator,
       });
       return { ...(scanId ? { scanId } : {}), output: result, auditSummary: { designator, located: result.located } };
+    },
+  }),
+  makeTool({
+    name: 'investigation_brief', exposure: 'mcp', permissions: ['read:state'],
+    description: 'Generate a unified board-level InvestigationPacket (feedback dividers, uncovered IC datasheet leads, connection anomalies, unknown rails, cross-review targets, recommended tool calls, and guided prompt) from a persisted scanId with zero rescan.',
+    inputSchema: schemaObj({
+      scanId: { type: 'string', description: 'Persisted scanId returned by ohmwatch_scan.' },
+      format: { type: 'string', description: 'Output format: "both" (default), "json", or "markdown".', enum: ['both', 'json', 'markdown'] },
+      lang: { type: 'string', description: 'Guided prompt language: "zh" (default) or "en".', enum: ['zh', 'en'] },
+    }, ['scanId']),
+    executionHandler: async (args, ctx) => {
+      const scan = getScanForMcp(String(args.scanId), ctx);
+      const { trustedProfiles, circuitContext } = buildMcpToolset(scan, ctx);
+      const { coverage } = runDeterministicAuditWithCoverage(scan.snapshot, {
+        projectRootDir: scan.projectPath,
+        store: ctx.store,
+        allowedRoots: ctx.allowedRoots,
+        extraTrustedProfiles: trustedProfiles,
+      });
+      const packet = buildInvestigationPacket({
+        snapshot: scan.snapshot,
+        circuitContext,
+        deterministicFindings: scan.findings,
+        coverage,
+        trustedProfiles,
+        scanId: scan.scanId,
+        projectPath: scan.projectPath,
+      });
+      const format = trimString(args.format) || 'both';
+      const lang = trimString(args.lang) === 'en' ? 'en' : 'zh';
+      const guidedPrompt = lang === 'en' ? packet.guidedPromptEn : packet.guidedPrompt;
+      return {
+        scanId: scan.scanId,
+        output: format === 'markdown'
+          ? { scanId: scan.scanId, summaryCounts: packet.summaryCounts, guidedPrompt }
+          : format === 'json'
+            ? { scanId: scan.scanId, packet: { ...packet, guidedPrompt: undefined, guidedPromptEn: undefined } }
+            : { scanId: scan.scanId, packet, guidedPrompt },
+        auditSummary: { ...packet.summaryCounts, format, lang },
+      };
     },
   }),
   makeTool({

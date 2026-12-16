@@ -6,6 +6,8 @@ import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { runPlannedAgent } from './agent/executor.ts';
 import { runDualEngineHardwareReview } from './ai/dualEngineReview.ts';
+import { buildInvestigationPacket } from './ai/investigationPacket.ts';
+import { buildCircuitContext } from './analyzer/circuitContext.ts';
 import { runDeterministicAuditWithCoverage, type AuditFinding, type Severity } from './analyzer/rules.ts';
 import { executeApplyFix, executeCleanupOrphanedRuns } from './application/applyFix.ts';
 import { executePlanFix } from './application/planFix.ts';
@@ -145,8 +147,8 @@ async function cmdScan(args: string[]): Promise<void> {
   if (args.includes('--help') || args.includes('-h')) { printUsage(); return; }
   assertKnownFlags(
     args,
-    ['--project', '--gerber', '--fab', '--out', '--out-md', '--dump-snapshot', '--policy', '--preset', '--mode', '--external-budget-ms', '--external-request-timeout-ms', '--external-max-concurrency', '--stage', '--local-pdf', '--provider', '--vendor', '--protocol', '--base-url', '--model', '--api-key-env'],
-    ['--json', '--ai', '--verbose', '--allow-external-upload', '--force-rescan'],
+    ['--project', '--gerber', '--fab', '--out', '--out-md', '--dump-snapshot', '--policy', '--preset', '--mode', '--external-budget-ms', '--external-request-timeout-ms', '--external-max-concurrency', '--stage', '--local-pdf', '--provider', '--vendor', '--protocol', '--base-url', '--model', '--api-key-env', '--cross-review-model'],
+    ['--json', '--ai', '--ai-brief', '--enable-web-search', '--verbose', '--allow-external-upload', '--force-rescan'],
   );
 
   const projectPath = getArgValue(args, '--project'), gerberPath = getArgValue(args, '--gerber');
@@ -175,6 +177,9 @@ async function cmdScan(args: string[]): Promise<void> {
     ? (localPdfRaw.indexOf('=') > 0 ? { [localPdfRaw.slice(0, localPdfRaw.indexOf('=')).trim()]: localPdfRaw.slice(localPdfRaw.indexOf('=') + 1).trim() } : { '*': localPdfRaw.trim() })
     : undefined;
   const asJson = args.includes('--json'), verbose = args.includes('--verbose'), enableAi = args.includes('--ai');
+  const includeAiBrief = args.includes('--ai-brief');
+  const enableWebSearch = args.includes('--enable-web-search') || process.env.OHMWATCH_LLM_ENABLE_WEB_SEARCH === '1' || process.env.OHMWATCH_LLM_ENABLE_WEB_SEARCH === 'true';
+  const crossReviewModel = (getArgValue(args, '--cross-review-model') ?? process.env.OHMWATCH_CROSS_REVIEW_MODEL ?? '').trim() || undefined;
 
   if (enableAi && modeRaw !== 'deep' && modeRaw !== 'debug') {
     throw new Error('安全限制 [LEGACY_LLM_PATH_DISABLED]：旧版 scan --ai 直接真实模型网络出口已停用，防止绕过 ControlledLLMGateway 策略、预算与审计。请运行不带 --ai 的确定性 scan，或显式使用 scan --mode deep --ai 进入受控 AI 审查。');
@@ -237,14 +242,31 @@ async function cmdScan(args: string[]): Promise<void> {
     maxConcurrentExternalRequests, localDatasheets, ...(stages ? { stages } : {}), ...(fabProfileId ? { fabProfileId } : {}),
   };
   const allowExternalUpload = args.includes('--allow-external-upload') || process.env.OHMWATCH_ALLOW_EXTERNAL_UPLOAD === '1' || process.env.OHMWATCH_ALLOW_EXTERNAL_UPLOAD === 'true';
+  const cliAiBudget = { timeoutMs: 120_000, totalReviewMs: 360_000, maxOutputTokens: 8192 };
   const deepReview = enableAi ? await runDualEngineHardwareReview(snapshot, {
     ...scanOptions, mode: modeRaw === 'debug' ? 'debug' : 'deep', enableAiReview: true, allowExternalTransmission: allowExternalUpload,
-    provider: () => createLlmProviderFromEnv(process.env, undefined, { maxOutputTokens: 4096 }),
+    enableWebSearch, aiBudget: cliAiBudget,
+    provider: () => createLlmProviderFromEnv(process.env, undefined, { timeoutMs: cliAiBudget.timeoutMs, maxOutputTokens: cliAiBudget.maxOutputTokens, enableWebSearch }),
+    ...(crossReviewModel ? {
+      crossReviewModelIdForCache: crossReviewModel,
+      crossReviewProvider: () => createLlmProviderFromEnv(process.env, undefined, { model: crossReviewModel, timeoutMs: cliAiBudget.timeoutMs, maxOutputTokens: cliAiBudget.maxOutputTokens, enableWebSearch }),
+    } : {}),
   }) : undefined;
   const adaptiveRes = deepReview || quickScanRecord ? undefined : await runAdaptiveAudit(snapshot, scanOptions);
   const detFindings = deepReview?.deterministicFindings ?? quickScanRecord?.findings ?? adaptiveRes!.findings;
   const coverage = deepReview?.coverage ?? quickScanRecord?.coverage ?? adaptiveRes!.coverage;
   const uncoveredIcs = findUncoveredActiveIcs(snapshot, { projectRootDir });
+  const investigationPacket = deepReview?.investigationPacket ?? (includeAiBrief || modeRaw === 'deep' || modeRaw === 'debug'
+    ? buildInvestigationPacket({
+        snapshot,
+        circuitContext: buildCircuitContext(snapshot, BUILTIN_DATASHEET_PROFILES, resolvedPolicy.policy),
+        deterministicFindings: detFindings,
+        coverage,
+        uncoveredIcs,
+        trustedProfiles: BUILTIN_DATASHEET_PROFILES,
+        projectPath: projectRootDir,
+      })
+    : undefined);
   const allFindings: AuditFinding[] = [...detFindings].sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
   const countSev = (s: Severity) => allFindings.filter((f) => f.severity === s).length;
 
@@ -260,7 +282,8 @@ async function cmdScan(args: string[]): Promise<void> {
     },
     semanticModel: null,
     semanticError: deepReview && !deepReview.telemetry.aiExecuted && !deepReview.telemetry.aiCacheHit ? 'Controlled AI review did not execute; see warnings.' : null,
-    ...(deepReview ? { aiReview: { findings: deepReview.aiFindings, warnings: deepReview.warnings, crossReviewNotes: deepReview.crossReviewNotes, telemetry: deepReview.telemetry } } : {}),
+    ...(deepReview ? { aiReview: { findings: deepReview.aiFindings, warnings: deepReview.warnings, crossReviewNotes: deepReview.crossReviewNotes, toolCalls: deepReview.toolCalls, telemetry: deepReview.telemetry } } : {}),
+    ...(investigationPacket ? { investigationPacket } : {}),
     coverage, uncoveredIcs, activePolicy: resolvedPolicy,
     summary: {
       total: allFindings.length, deterministicCount: detFindings.length, semanticCount: 0,
@@ -297,6 +320,9 @@ async function cmdScan(args: string[]): Promise<void> {
     console.log(`\n[OhmWatch] Uncovered Active ICs (${uncoveredIcs.length}, not in builtin or approved datasheets):`);
     for (const g of uncoveredIcs) console.log(`  - ${g.designator} (${g.partNumber}, ${g.pinCount} pins) -> ${g.suggestedFileName}`);
     console.log('  Tip: 运行 `node src/index.ts datasheet gaps --project <path>` 生成 AI 读原厂 PDF 建库提示词。');
+  }
+  if (includeAiBrief && investigationPacket) {
+    console.log(`\n${investigationPacket.guidedPrompt}`);
   }
 }
 
@@ -671,7 +697,7 @@ function printUsage(): void {
     '  node src/index.ts doctor',
     '  node src/index.ts brief [--chips <list>] [--project <path>] [--preset <name>] [--interfaces <list>] [--layers <2|4|6>] [--out <file.md>] [--json]',
     '  node src/index.ts policy presets | init --project <path> [--preset <name>] [--out <file>] | validate --file <file>',
-    '  node src/index.ts scan [--project <dir|.eprj3|.epro|.epro2>] [--mode quick|dynamic|deep] [--force-rescan] [--external-budget-ms <ms>] [--external-request-timeout-ms <ms>] [--external-max-concurrency <1-4>] [--ai (deep only; env config)] [--local-pdf <mpn=file.pdf>] [--policy <file>] [--preset <name>] [--json] [--out <file.json>] [--out-md <file.md>]',
+    '  node src/index.ts scan [--project <dir|.eprj3|.epro|.epro2>] [--mode quick|dynamic|deep] [--force-rescan] [--ai-brief] [--enable-web-search] [--cross-review-model <id>] [--external-budget-ms <ms>] [--external-request-timeout-ms <ms>] [--external-max-concurrency <1-4>] [--ai (deep only; env config)] [--local-pdf <mpn=file.pdf>] [--policy <file>] [--preset <name>] [--json] [--out <file.json>] [--out-md <file.md>]',
     '  node src/index.ts knowledge list | clear [--mpn <mpn>] | revalidate [--mpn <mpn>] | audit-builtin [--json]',
     '  node src/index.ts datasheet gaps --project <path> | validate --file <json> [--project <path>] [--strict-quotes] | approve/revoke ...',
     '  node src/index.ts plan --project <dir_or_eprj3> [--policy <file>] [--preset <name>] [--kinds <list>] [--exclude <list>] [--pkg <0402|0603|0805>] [--json]',

@@ -323,7 +323,7 @@ function getWindowsCurrentUserSid(): string | null {
 const UNTRUSTED_WINDOWS_ACE_RE =
   /(?:^|\\)(?:everyone|users|authenticated users|anonymous logon|world|guests|domain users|所有人)\s*:/i;
 
-function verifyWindowsAclOutput(targetPath: string, icaclsStdout: string, expectedUsername: string): { ok: boolean; reason?: string } {
+export function verifyWindowsAclOutput(targetPath: string, icaclsStdout: string, expectedUsername: string): { ok: boolean; reason?: string } {
   const rawLines = icaclsStdout.split(/\r?\n/).map((l) => l.trimEnd()).filter((l) => l.trim().length > 0);
   if (rawLines.length === 0) return { ok: false, reason: 'icacls returned empty ACL output' };
 
@@ -376,7 +376,21 @@ export function hardenPathPermissions(targetPath: string, isDir: boolean): { app
   const sid = getWindowsCurrentUserSid();
   if (!sid) return { applied: false, mechanism: 'windows-sid-unavailable', detail: 'unable to resolve Windows current user SID via whoami' };
   const perms = isDir ? '(OI)(CI)F' : '(F)';
-  const applyRes = spawnSync('icacls', [targetPath, '/inheritance:r', '/grant:r', `*${sid}:${perms}`, '/grant:r', `*S-1-5-18:${perms}`], { encoding: 'utf-8', timeout: 10_000 });
+  const applyRes = spawnSync(
+    'icacls',
+    [
+      targetPath,
+      '/inheritance:r',
+      '/remove', '*S-1-5-32-544',
+      '/remove', '*S-1-5-32-545',
+      '/remove', '*S-1-5-11',
+      '/remove', '*S-1-1-0',
+      '/remove', '*S-1-3-0',
+      '/grant:r', `*${sid}:${perms}`,
+      '/grant:r', `*S-1-5-18:${perms}`,
+    ],
+    { encoding: 'utf-8', timeout: 10_000 },
+  );
   if (applyRes.status !== 0) {
     return { applied: false, mechanism: 'windows-icacls-failed', detail: (applyRes.stderr || applyRes.stdout || `icacls exited with status ${String(applyRes.status)}`).trim() };
   }

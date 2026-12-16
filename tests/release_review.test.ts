@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir, userInfo } from 'node:os';
+import { join } from 'node:path';
 import { assessReviewStatus, type ReviewCollection } from '../src/analyzer/reviewStatus.ts';
 import type { AuditCoverage, AuditFinding } from '../src/analyzer/types.ts';
+import { hardenPathPermissions, verifyWindowsAclOutput } from '../src/security/approval.ts';
 import { assertPublicDownloadUrl, downloadPublicResource, isPublicIpv4 } from '../src/security/publicDownload.ts';
 
 const complete: ReviewCollection = { netlistSource: 'jlceda_netlist_v2', schDrcPassed: true, schDrcStrictPassed: true, pcbDrcState: 'pass', coverage: { boardsTotal: 1, boardsScanned: 1, pagesTotal: 2, pagesScanned: 2 } };
@@ -73,4 +78,35 @@ test('model key is session-only and legacy plaintext is removed', () => {
     assert.doesNotMatch(values.get('ohmwatch_ui_model_config')!,/legacy-secret/);
     saveModelConfigToStorage({...cfg,apiKey:'new-secret'}); assert.doesNotMatch(values.get('ohmwatch_ui_model_config')!,/new-secret/);
   } finally { if (previous) Object.defineProperty(globalThis,'localStorage',previous); else Reflect.deleteProperty(globalThis,'localStorage'); }
+});
+
+test('Windows elevated ACL hardening strips explicit BUILTIN\\Administrators ACE and workflows/Tauri CSP stay valid', () => {
+  if (process.platform === 'win32') {
+    const dir = mkdtempSync(join(tmpdir(), 'ow-acl-admin-'));
+    try {
+      const grantAdmin = spawnSync('icacls', [dir, '/grant:r', '*S-1-5-32-544:(OI)(CI)F'], { encoding: 'utf-8', timeout: 10_000 });
+      assert.equal(grantAdmin.status, 0, grantAdmin.stderr || grantAdmin.stdout);
+      const hardened = hardenPathPermissions(dir, true);
+      assert.equal(hardened.applied, true, hardened.detail);
+      const readBack = spawnSync('icacls', [dir], { encoding: 'utf-8', timeout: 10_000 });
+      assert.equal(readBack.status, 0);
+      assert.doesNotMatch(readBack.stdout, /BUILTIN\\Administrators/i);
+      const verified = verifyWindowsAclOutput(dir, readBack.stdout, userInfo().username);
+      assert.equal(verified.ok, true, verified.reason);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  for (const wf of ['.github/workflows/release-windows.yml', '.github/workflows/ci.yml']) {
+    const lines = readFileSync(wf, 'utf8').split(/\r?\n/);
+    for (const line of lines) {
+      if (/^\s*if\s*:/.test(line)) {
+        assert.doesNotMatch(line, /\bsecrets\./, `${wf} step/job if: must not reference secrets directly`);
+      }
+    }
+  }
+
+  const tauriConf = JSON.parse(readFileSync('ui/src-tauri/tauri.conf.json', 'utf8')) as { app: { security: { csp: string } } };
+  assert.match(tauriConf.app.security.csp, /http:\/\/127\.0\.0\.1:\*/);
 });

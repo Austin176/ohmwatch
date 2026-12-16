@@ -178,7 +178,7 @@ export function addFeedbackEntry(
   if (!actualIssue) throw new Error('请填写板子实际问题或改进说明。');
   const entry = normalizeFeedbackFields(input, {
     id: `fb_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
-    kind: input.kind, createdAt: new Date().toISOString(), actualIssue, ohmwatchVersion: '1.0.0', dedupeLists: true,
+    kind: input.kind, createdAt: new Date().toISOString(), actualIssue, ohmwatchVersion: '1.1.0', dedupeLists: true,
   });
   const store = updateStore(baseDir, (cur) => ({ version: 1, exemptParts: cur.exemptParts, globalPreferences: cur.globalPreferences, feedbackEntries: [...(cur.feedbackEntries ?? []), entry] }));
   return { store, entry };

@@ -18,7 +18,8 @@ const checks = [
   ['Cargo package', read('ui/src-tauri/Cargo.toml').match(/^version\s*=\s*"([^"]+)"/m)?.[1]],
   ['Cargo lock', read('ui/src-tauri/Cargo.lock').match(/name = "ohmwatch-desktop"\r?\nversion = "([^"]+)"/)?.[1]],
   ['CLI', read('src/index.ts').match(/TOOL_VERSION = '([^']+)'/)?.[1]],
-  ['API', read('ui/server/index.ts').match(/version: '(\d+\.\d+\.\d+)'/)?.[1]],
+  ['API', read('ui/server/index.ts').match(/const APP_VERSION = '([^']+)'/)?.[1]],
+  ['Learned knowledge', read('src/policy/learnedKnowledge.ts').match(/ohmwatchVersion:\s*'([^']+)'/)?.[1]],
 ];
 for (const [label, value] of checks) if (value !== version) throw new Error(`${label}: expected ${version}, got ${value}`);
 if (json('package-lock.json').packages[''].license !== pkg.license) throw new Error('Root license metadata mismatch');
