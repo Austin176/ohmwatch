@@ -43,11 +43,11 @@ export const MAX_LLM_INPUT_BYTES = 32 * 1024;
 export const MAX_LLM_OUTPUT_BYTES = 64 * 1024;
 export const MAX_LLM_INPUT_TOKENS = 8192;
 export const MAX_LLM_OUTPUT_TOKENS = 1024;
-export const HARD_MAX_LLM_OUTPUT_TOKENS = 4096;
+export const HARD_MAX_LLM_OUTPUT_TOKENS = 16384;
 export const MAX_LLM_REQUESTS_PER_RUN = 1;
 export const HARD_MAX_LLM_REQUESTS_PER_RUN = 3;
 export const MAX_LLM_TIMEOUT_MS = 30_000;
-export const HARD_MAX_LLM_TIMEOUT_MS = 90_000;
+export const HARD_MAX_LLM_TIMEOUT_MS = 180_000;
 export const MAX_LLM_TOTAL_REVIEW_MS = 60_000;
 export const MAX_LLM_RETRIES = 1;
 export const HARD_MAX_LLM_RETRIES = 2;
@@ -205,7 +205,7 @@ const BUDGET_BOUNDS: ReadonlyArray<readonly [keyof LlmRequestBudget, number, num
   ['maxOutputTokens', 16, HARD_MAX_LLM_OUTPUT_TOKENS],
   ['maxRequestsPerRun', 1, HARD_MAX_LLM_REQUESTS_PER_RUN],
   ['timeoutMs', 100, HARD_MAX_LLM_TIMEOUT_MS],
-  ['totalReviewMs', 100, 180_000],
+  ['totalReviewMs', 100, 600_000],
   ['maxRetries', 0, HARD_MAX_LLM_RETRIES],
 ];
 

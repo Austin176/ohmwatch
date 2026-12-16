@@ -19,21 +19,21 @@ export type ReadOnlyHardwareToolName =
   | 'query_gerber_manufacturing' | 'build_minimal_repro_circuit';
 
 export const READ_ONLY_HARDWARE_TOOL_CATALOG: ReadonlyArray<{
-  name: ReadOnlyHardwareToolName; description: string; readOnly: true; allowedInRound1?: boolean;
+  name: ReadOnlyHardwareToolName; argsHint: string; description: string; readOnly: true; allowedInRound1?: boolean;
 }> = [
-  { name: 'query_component', description: 'Query exact component attributes, pins, nets, and capability models by designator.', readOnly: true, allowedInRound1: true },
-  { name: 'query_device_identity', description: 'Resolve manufacturer, full MPN, ordering suffix, package, and LCSC C-code.', readOnly: true, allowedInRound1: true },
-  { name: 'lookup_lcsc_device', description: 'Query official LCSC / EasyEDA Pro CLI catalog for exact part identity and datasheet URL (respects offline mode).', readOnly: true, allowedInRound1: true },
-  { name: 'query_pin_and_net', description: 'Inspect all pins connected to a net and upstream/downstream peers across series passives.', readOnly: true, allowedInRound1: true },
-  { name: 'query_power_tree', description: 'Return CircuitContextEngine resolved rail voltages and derived power rails.', readOnly: true, allowedInRound1: true },
-  { name: 'query_local_subcircuit', description: 'Extract a bounded N-hop local functional subcircuit around a designator or net.', readOnly: true, allowedInRound1: true },
-  { name: 'query_verified_facts', description: 'Query matched builtin or locally cached verified datasheet facts for a component.', readOnly: true, allowedInRound1: true },
-  { name: 'query_operating_conditions', description: 'Read current BoardPolicy and user-declared operating conditions.', readOnly: true, allowedInRound1: true },
-  { name: 'compute_electrical_math', description: 'Run deterministic electrical formulas (Ohm law, voltage divider, LDO thermal Tj, MOSFET I^2*RDS(on), I2C pull-up, LED resistor).', readOnly: true, allowedInRound1: true },
-  { name: 'run_deterministic_check', description: 'Execute OhmWatch deterministic audit engine on current snapshot (blocked in Round 1 independent review).', readOnly: true, allowedInRound1: false },
-  { name: 'query_pcb_geometry', description: 'Inspect bounded PCB stackup, routing, pads, vias, copper areas, and ratline geometry from the current snapshot.', readOnly: true, allowedInRound1: true },
-  { name: 'query_gerber_manufacturing', description: 'Inspect bounded Gerber/CAM layer functions, outline, drills, slots, polarity flags, and fab process constraints from the current snapshot.', readOnly: true, allowedInRound1: true },
-  { name: 'build_minimal_repro_circuit', description: 'Extract a minimal self-contained ProjectSnapshot containing specified designators and their connecting nets.', readOnly: true, allowedInRound1: true },
+  { name: 'query_component', argsHint: '{ "designator": "U1" }', description: 'Query exact component attributes, pins, nets, multi-instance matches, and capability models by designator.', readOnly: true, allowedInRound1: true },
+  { name: 'query_device_identity', argsHint: '{ "designator": "U1" }', description: 'Resolve manufacturer, full MPN, ordering suffix, package, and LCSC C-code.', readOnly: true, allowedInRound1: true },
+  { name: 'lookup_lcsc_device', argsHint: '{ "partNumber"?: "MCP2562FD", "lcscId"?: "C12345" }', description: 'Query official LCSC / EasyEDA Pro CLI catalog for exact part identity and datasheet URL (respects offline mode).', readOnly: true, allowedInRound1: true },
+  { name: 'query_pin_and_net', argsHint: '{ "net": "VCC" } or { "designator": "U4", "pin": "VDD" }', description: 'Inspect all pins connected to a net (or resolved from designator+pin) and upstream/downstream peers across series passives.', readOnly: true, allowedInRound1: true },
+  { name: 'query_power_tree', argsHint: '{}', description: 'Return CircuitContextEngine resolved rail voltages and derived power rails.', readOnly: true, allowedInRound1: true },
+  { name: 'query_local_subcircuit', argsHint: '{ "designator"?: "U4", "net"?: "VCC", "hops"?: 1 }', description: 'Extract a bounded N-hop local functional subcircuit around a designator or net.', readOnly: true, allowedInRound1: true },
+  { name: 'query_verified_facts', argsHint: '{ "designator": "U4" }', description: 'Query matched builtin or locally cached verified datasheet facts for a component.', readOnly: true, allowedInRound1: true },
+  { name: 'query_operating_conditions', argsHint: '{}', description: 'Read current BoardPolicy and user-declared operating conditions.', readOnly: true, allowedInRound1: true },
+  { name: 'compute_electrical_math', argsHint: '{ "formula": "voltage_divider|ldo_thermal|mosfet_conduction|i2c_pullup|led_resistor", ... }', description: 'Run deterministic electrical formulas (Ohm law, voltage divider, LDO thermal Tj, MOSFET I^2*RDS(on), I2C pull-up, LED resistor).', readOnly: true, allowedInRound1: true },
+  { name: 'run_deterministic_check', argsHint: '{}', description: 'Execute OhmWatch deterministic audit engine on current snapshot (blocked in Round 1 independent review).', readOnly: true, allowedInRound1: false },
+  { name: 'query_pcb_geometry', argsHint: '{ "designator"?: "U1", "net"?: "USBFS_DP" }', description: 'Inspect bounded PCB stackup, routing, pads, vias, copper areas, and ratline geometry from the current snapshot.', readOnly: true, allowedInRound1: true },
+  { name: 'query_gerber_manufacturing', argsHint: '{}', description: 'Inspect bounded Gerber/CAM layer functions, outline, drills, slots, polarity flags, and fab process constraints from the current snapshot.', readOnly: true, allowedInRound1: true },
+  { name: 'build_minimal_repro_circuit', argsHint: '{ "designators": ["U1", "C1"] }', description: 'Extract a minimal self-contained ProjectSnapshot containing specified designators and their connecting nets.', readOnly: true, allowedInRound1: true },
 ];
 
 export interface HardwareToolsetOptions {
@@ -133,7 +133,10 @@ export class HardwareAnalysisToolset {
 
     switch (tool) {
       case 'query_component': {
-        const comp = requireComp(' in snapshot');
+        const des = String(args.designator ?? '').trim().toUpperCase();
+        const matches = this.snapshot.components.filter((c) => c.designator.trim().toUpperCase() === des);
+        const comp = matches[0];
+        if (!comp) throw new Error(`Component "${String(args.designator ?? '').trim()}" not found in snapshot`);
         return {
           designator: comp.designator, partNumber: comp.partNumber, manufacturer: comp.manufacturer,
           lcscId: comp.lcscId, footprint: comp.footprint, value: comp.value,
@@ -141,6 +144,15 @@ export class HardwareAnalysisToolset {
           parsedResistanceOhms: parseResistanceOhms(comp), parsedCapacitanceUf: parseCapacitanceUf(comp),
           capabilities: classifyDeviceCapabilities(comp).capabilities,
           pins: comp.pins.map((p) => ({ number: p.number, name: p.name, net: p.net || 'OPEN' })),
+          ...(matches.length > 1
+            ? {
+                instanceCount: matches.length,
+                allInstances: matches.map((m) => ({
+                  uniqueId: m.uniqueId, partNumber: m.partNumber, description: m.description,
+                  supplyVoltage: m.supplyVoltage, pins: m.pins.map((p) => ({ number: p.number, name: p.name, net: p.net || 'OPEN' })),
+                })),
+              }
+            : {}),
         };
       }
       case 'query_device_identity':
@@ -153,7 +165,20 @@ export class HardwareAnalysisToolset {
         return { status: res.status, candidates: res.candidates.slice(0, 5), warnings: res.warnings };
       }
       case 'query_pin_and_net': {
-        const netName = String(args.net ?? '').trim();
+        let netName = String(args.net ?? args.netName ?? '').trim();
+        if (!netName && args.designator !== undefined) {
+          const des = String(args.designator ?? '').trim().toUpperCase();
+          const pinQuery = String(args.pin ?? '').trim().toUpperCase();
+          const comps = this.snapshot.components.filter((c) => c.designator.trim().toUpperCase() === des);
+          if (comps.length === 0) throw new Error(`Component "${String(args.designator ?? '').trim()}" not found`);
+          const matchedPin = comps.flatMap((c) => c.pins).find((p) =>
+            !pinQuery || p.name.trim().toUpperCase() === pinQuery || p.number.trim().toUpperCase() === pinQuery);
+          if (!matchedPin) throw new Error(`Pin "${String(args.pin ?? '').trim()}" not found on ${des}`);
+          if (!matchedPin.net?.trim()) {
+            return { designator: comps[0].designator, pin: `${matchedPin.name}(#${matchedPin.number})`, net: 'OPEN', connected: false, pins: [], seriesPeers: [] };
+          }
+          netName = matchedPin.net.trim();
+        }
         const net = this.snapshot.nets.find((n) => n.name.trim().toUpperCase() === netName.toUpperCase());
         if (!net) throw new Error(`Net "${netName}" not found`);
         const peers = this.circuitContext.findConnectedPeersThroughSeries(net.name, 10_000);

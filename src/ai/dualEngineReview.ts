@@ -390,14 +390,15 @@ export async function runDualEngineHardwareReview(
       if (cached.boardIntent) boardIntent = cached.boardIntent;
     } else {
       const auditStore = options!.store ?? new WorkflowStore(options!.aiCacheDir ? join(options!.aiCacheDir, 'audit-store') : undefined);
+      const effectiveMaxOutputTokens = options?.aiBudget?.maxOutputTokens ?? 4096;
       const gateway = new ControlledLLMGateway({
         enableAiReview: true, provider: options!.provider, store: auditStore,
-        budget: { maxRequestsPerRun: Math.min(3, Math.max(3, requestedAiStages.length)), maxOutputTokens: 4096, ...options!.aiBudget },
+        budget: { maxRequestsPerRun: Math.min(3, Math.max(3, requestedAiStages.length)), maxOutputTokens: effectiveMaxOutputTokens, ...options!.aiBudget },
       });
       const runId = `dual_${cacheKey.slice(0, 10)}`;
 
       const buildStagePayload = (stage: AiReviewStage, roundIdx: number, toolResults: Array<{ tool: string; args: Record<string, unknown>; result: unknown }>): { taskLabel: AllowedGatewayTaskLabel; untrustedData: Record<string, unknown> } => {
-        const roundTools = READ_ONLY_HARDWARE_TOOL_CATALOG.filter((t) => roundIdx > 0 || t.allowedInRound1 !== false).map((t) => t.name);
+        const roundTools = READ_ONLY_HARDWARE_TOOL_CATALOG.filter((t) => roundIdx > 0 || t.allowedInRound1 !== false).map((t) => ({ name: t.name, args: t.argsHint, description: t.description }));
         if (stage === 'PCB') {
           return {
             taskLabel: 'AI_PCB_INDEPENDENT_REVIEW',
@@ -463,7 +464,15 @@ export async function runDualEngineHardwareReview(
               const cov = projected.data.contextCoverage as { includedComponents: number; totalComponents: number; omittedToolResults: number };
               warnings.push(`AI schematic context compacted to fit the configured byte/token budget: ${cov.includedComponents}/${cov.totalComponents} components represented, ${cov.omittedToolResults} tool results omitted; full coverage not established.`);
             }
-            const inv = await gateway.invoke({ runId, taskLabel, untrustedData: projected.data, maxOutputTokens: 4096, abortSignal: options?.signal });
+            let inv: Awaited<ReturnType<typeof gateway.invoke>>;
+            try {
+              inv = await gateway.invoke({ runId, taskLabel, untrustedData: projected.data, maxOutputTokens: effectiveMaxOutputTokens, abortSignal: options?.signal });
+            } catch (roundErr) {
+              if (round === 0 && stageCandidates.length === 0) throw roundErr;
+              stageComplete = false;
+              warnings.push(`AI 审查第 ${round + 1} 轮异常已保留前置轮候选：${roundErr instanceof Error ? roundErr.message : String(roundErr)}`);
+              break;
+            }
             if (!inv.executed || !inv.output) break;
             aiExecuted = true;
             if (!stageReviewsExecuted.includes(activeStage)) stageReviewsExecuted.push(activeStage);
@@ -505,12 +514,31 @@ export async function runDualEngineHardwareReview(
         aiFindings = collectedVerified;
 
         if (adaptive.findings.length > 0 && requestedAiStages.length === 1) {
+          const detSlice = adaptive.findings.slice(0, 20);
+          const citedDes = new Set(detSlice.flatMap((f) => f.designators).map((d) => d.trim().toUpperCase()).filter(Boolean));
+          const citedComponents = snapshot.components
+            .filter((c) => citedDes.has(c.designator.trim().toUpperCase()))
+            .slice(0, 24)
+            .map((c) => ({
+              designator: c.designator, uniqueId: c.uniqueId, partNumber: c.partNumber, value: c.value,
+              ...(c.description ? { description: c.description.slice(0, 160) } : {}),
+              ...(c.supplyVoltage ? { supplyVoltage: c.supplyVoltage } : {}),
+              pins: c.pins.slice(0, 24).map((p) => `${p.name}(#${p.number})->${p.net || 'OPEN'}`),
+            }));
+          const crossBase: Record<string, unknown> = {
+            projectName: snapshot.projectName, verifiedPowerRails: boardIntent.powerRails,
+            deterministicFindings: detSlice.map((f) => ({ ruleId: f.ruleId, severity: f.severity, designators: f.designators, nets: f.nets, title: f.title, evidence: f.evidence })),
+          };
+          let crossData: Record<string, unknown> = citedComponents.length > 0 ? { ...crossBase, citedComponents } : crossBase;
+          if (!gateway.fitsInputBudget(crossData, 'AI_CROSS_REVIEW_AUDIT')) {
+            const trimmed = citedComponents.slice(0, 10);
+            crossData = trimmed.length > 0 && gateway.fitsInputBudget({ ...crossBase, citedComponents: trimmed }, 'AI_CROSS_REVIEW_AUDIT')
+              ? { ...crossBase, citedComponents: trimmed }
+              : crossBase;
+          }
           const crossInv = await gateway.invoke({
-            runId, taskLabel: 'AI_CROSS_REVIEW_AUDIT', maxOutputTokens: 2048, abortSignal: options?.signal,
-            untrustedData: {
-              projectName: snapshot.projectName, verifiedPowerRails: boardIntent.powerRails,
-              deterministicFindings: adaptive.findings.slice(0, 20).map((f) => ({ ruleId: f.ruleId, severity: f.severity, designators: f.designators, nets: f.nets, title: f.title, evidence: f.evidence })),
-            },
+            runId, taskLabel: 'AI_CROSS_REVIEW_AUDIT', maxOutputTokens: effectiveMaxOutputTokens, abortSignal: options?.signal,
+            untrustedData: crossData,
           });
           if (crossInv.executed && crossInv.output) {
             totalInputTokens += crossInv.output.usage?.inputTokens ?? 0;

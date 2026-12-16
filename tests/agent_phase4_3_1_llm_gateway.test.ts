@@ -1030,6 +1030,35 @@ test('P4.3.1-37 ~ 42: malicious component/net/datasheet injections, secret exfil
       redactLlmSecrets(`Authorization: Bearer ${secretKey} failed`, [secretKey]).includes(secretKey),
       false,
     );
+
+    // 43. Structured JSON object content normalization & dangerous-key rejection
+    const objNormalized = validateLlmStructuredPayload(
+      JSON.stringify({
+        schemaVersion: '1.0',
+        status: 'OK',
+        summary: 'structured object content',
+        content: { toolRequests: [], findings: [{ id: 'F1', stage: 'SCH', title: 'Test' }] },
+      }),
+    );
+    assert.deepEqual(JSON.parse(objNormalized.content), {
+      toolRequests: [],
+      findings: [{ id: 'F1', stage: 'SCH', title: 'Test' }],
+    });
+
+    for (const badContent of [{}, [], { shell: 'whoami' }, { fixPlan: { patches: [] } }]) {
+      assert.throws(
+        () =>
+          validateLlmStructuredPayload(
+            JSON.stringify({
+              schemaVersion: '1.0',
+              status: 'OK',
+              summary: 'invalid content',
+              content: badContent,
+            }),
+          ),
+        (err: unknown) => err instanceof LlmGatewayError && err.code === 'LLM_SCHEMA_INVALID',
+      );
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

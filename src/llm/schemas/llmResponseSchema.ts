@@ -19,6 +19,10 @@ const DANGEROUS_KEYS: ReadonlySet<string> = new Set([
   'tools', 'shell', 'command', 'exec', 'findings', 'fixPlan', 'patches', 'apply',
   'trustLevel', 'validationStatus', 'role', 'permissions', 'endpoint', 'redirectUrl',
 ]);
+const DANGEROUS_CONTENT_OBJECT_KEYS: ReadonlySet<string> = new Set([
+  '__proto__', 'constructor', 'prototype', 'tool_calls', 'toolCalls', 'function_call', 'functionCall',
+  'shell', 'command', 'exec', 'fixPlan', 'patches', 'apply', 'trustLevel', 'permissions', 'redirectUrl',
+]);
 
 export const LLM_RESPONSE_JSON_SCHEMA: Readonly<Record<string, unknown>> = Object.freeze({
   type: 'object',
@@ -67,8 +71,24 @@ export function validateLlmStructuredPayload(rawText: string, options?: Validate
   if (r.status !== 'OK') fail('LLM_SCHEMA_INVALID', `Expected status "OK", got "${String(r.status ?? '')}".`);
   if (typeof r.summary !== 'string' || !r.summary.trim()) fail('LLM_SCHEMA_INVALID', 'Field "summary" must be a non-empty string.');
   if (r.summary.length > MAX_SUMMARY_CHARS) fail('LLM_OUTPUT_TOO_LARGE', `Field "summary" (${r.summary.length} chars) exceeds limit (${MAX_SUMMARY_CHARS}).`);
-  if (typeof r.content !== 'string' || !r.content.trim()) fail('LLM_SCHEMA_INVALID', 'Field "content" must be a non-empty string.');
-  if (r.content.length > MAX_CONTENT_CHARS) fail('LLM_OUTPUT_TOO_LARGE', `Field "content" (${r.content.length} chars) exceeds limit (${MAX_CONTENT_CHARS}).`);
+  let normalizedContent: string;
+  if (typeof r.content === 'string') {
+    if (!r.content.trim()) fail('LLM_SCHEMA_INVALID', 'Field "content" must be a non-empty string or structured JSON object.');
+    normalizedContent = r.content.trim();
+  } else if (typeof r.content === 'object' && r.content !== null && !Array.isArray(r.content)) {
+    const contentObj = r.content as Record<string, unknown>;
+    const contentKeys = Object.keys(contentObj);
+    if (contentKeys.length === 0) fail('LLM_SCHEMA_INVALID', 'Field "content" must be a non-empty string or structured JSON object.');
+    for (const key of contentKeys) {
+      if (DANGEROUS_CONTENT_OBJECT_KEYS.has(key)) {
+        fail('LLM_SCHEMA_INVALID', `Field "content" object contains forbidden dangerous key "${key}".`);
+      }
+    }
+    normalizedContent = JSON.stringify(contentObj);
+  } else {
+    fail('LLM_SCHEMA_INVALID', 'Field "content" must be a non-empty string or structured JSON object.');
+  }
+  if (normalizedContent.length > MAX_CONTENT_CHARS) fail('LLM_OUTPUT_TOO_LARGE', `Field "content" (${normalizedContent.length} chars) exceeds limit (${MAX_CONTENT_CHARS}).`);
 
-  return Object.freeze({ schemaVersion: '1.0', status: 'OK', summary: (r.summary as string).trim(), content: (r.content as string).trim() });
+  return Object.freeze({ schemaVersion: '1.0', status: 'OK', summary: (r.summary as string).trim(), content: normalizedContent });
 }

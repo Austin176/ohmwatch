@@ -688,3 +688,67 @@ test('Stage 09: 150-component schematic fits actual gateway envelope, preserves 
     assert.ok(result.warnings.some(w=>w.includes('Partial AI output not cached')));
   } finally { rmSync(dir,{recursive:true,force:true}); }
 });
+
+test('HardwareAnalysisToolset resolves query_pin_and_net by designator+pin and exposes duplicate instances in query_component', async () => {
+  const comps: ProjectComponent[] = [
+    {
+      uniqueId: 'u1_mcu', designator: 'U1', partNumber: 'GD32F407', displayName: 'MCU',
+      pins: [{ number: '1', name: 'VDD', net: 'VCC_3V3' }, { number: '2', name: 'NC_PIN', net: '' }],
+    },
+    {
+      uniqueId: 'u1_opamp', designator: 'U1', partNumber: 'OPA2192', displayName: 'OpAmp',
+      pins: [{ number: '8', name: 'VDD', net: 'VRAIL' }],
+    },
+    {
+      uniqueId: 'c1', designator: 'C1', partNumber: '100nF', displayName: '100nF',
+      pins: [{ number: '1', name: '1', net: 'VCC_3V3' }, { number: '2', name: '2', net: 'GND' }],
+    },
+  ];
+  const snap = buildSnap('dup-des-tools', comps);
+  const ctx = buildCircuitContext(snap, BUILTIN_DATASHEET_PROFILES);
+  const toolset = new HardwareAnalysisToolset({ snapshot: snap, circuitContext: ctx, trustedProfiles: BUILTIN_DATASHEET_PROFILES, offlineOnly: true });
+
+  const compRes = await toolset.invoke('query_component', { designator: 'U1' });
+  assert.equal(compRes.ok, true);
+  assert.equal((compRes.data as { instanceCount: number }).instanceCount, 2);
+  assert.equal((compRes.data as { allInstances: unknown[] }).allInstances.length, 2);
+
+  const pinConnRes = await toolset.invoke('query_pin_and_net', { designator: 'U1', pin: 'VDD' });
+  assert.equal(pinConnRes.ok, true);
+  assert.equal((pinConnRes.data as { net: string }).net, 'VCC_3V3');
+
+  const pinOpenRes = await toolset.invoke('query_pin_and_net', { designator: 'U1', pin: 'NC_PIN' });
+  assert.equal(pinOpenRes.ok, true);
+  assert.equal((pinOpenRes.data as { net: string; connected: boolean }).net, 'OPEN');
+  assert.equal((pinOpenRes.data as { connected: boolean }).connected, false);
+});
+
+test('AI_CROSS_REVIEW_AUDIT payload includes citedComponents matching deterministic finding designators', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ow-cross-cited-'));
+  try {
+    const snap = buildSnap('cross-cited-board', [
+      { uniqueId: 'r_open', designator: 'R1', partNumber: '10k', displayName: '10k', pins: [{ number: '1', name: '1', net: '+5V' }, { number: '2', name: '2', net: '' }] },
+      { uniqueId: 'u1', designator: 'U1', partNumber: 'AMS1117-3.3', displayName: 'AMS1117-3.3', pins: [{ number: '1', name: 'GND', net: 'GND' }, { number: '2', name: 'OUT', net: '+3V3' }, { number: '3', name: 'IN', net: '+5V' }] },
+    ]);
+    let crossPayload: Record<string, unknown> | null = null;
+    const scripted = makeScriptedProvider((req) => {
+      if (req.systemPrompt.includes('Cross-review')) {
+        const line = req.userPrompt.split('\n').find((x) => x.startsWith('{"untrustedData":'));
+        if (line) crossPayload = JSON.parse(JSON.parse(line).untrustedData) as Record<string, unknown>;
+        return makeGatewayEnvelope('cross checked', { reviews: [] });
+      }
+      if (req.systemPrompt.includes('functional blocks')) {
+        return makeGatewayEnvelope('board', { boardPurpose: 'test', modules: [], operatingStates: [] });
+      }
+      return makeGatewayEnvelope('review', { toolRequests: [], findings: [] });
+    });
+    const res = await runDualEngineHardwareReview(snap, {
+      mode: 'deep', enableAiReview: true, provider: scripted.provider, aiCacheDir: dir,
+      dynamicCacheDir: join(dir, 'dynamic'), maxAiRounds: 1, sourceOptions: { offlineOnly: true },
+      store: new WorkflowStore(join(dir, 'state')),
+    });
+    assert.equal(res.telemetry.aiExecuted, true);
+    assert.ok(crossPayload && Array.isArray((crossPayload as { citedComponents?: unknown[] }).citedComponents));
+    assert.ok(((crossPayload as { citedComponents: Array<{ designator: string }> }).citedComponents).some((c) => c.designator === 'R1'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
