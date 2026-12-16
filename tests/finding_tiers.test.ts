@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { classifyFindingTier, partitionFindingsByTier } from '../ui/src/lib/findingTiers.ts';
+import { canonicalFindingConclusion, classifyFindingTier, partitionFindingsByTier } from '../ui/src/lib/findingTiers.ts';
 import type { Finding } from '../ui/src/types/workbench.ts';
 
 function baseFinding(overrides: Partial<Finding> = {}): Finding {
@@ -36,6 +36,14 @@ describe('findingTiers', () => {
     assert.equal(classifyFindingTier(baseFinding({ authority: 'L2', stage: 'SCH' })), 'advisory_notice');
     assert.equal(classifyFindingTier(baseFinding({ conclusion: 'RISK' })), 'advisory_notice');
     assert.equal(classifyFindingTier(baseFinding({ conclusion: 'UNKNOWN' })), 'advisory_notice');
+  });
+
+  it('keeps findings without a conclusion under UNKNOWN regardless of severity', () => {
+    for (const severity of ['critical', 'high', 'medium', 'low'] as const) {
+      const finding = baseFinding({ severity, conclusion: undefined });
+      assert.equal(canonicalFindingConclusion(finding), 'UNKNOWN');
+      assert.equal(classifyFindingTier(finding), 'advisory_notice');
+    }
   });
 
   it('partitions findings into the 3 display tiers', () => {

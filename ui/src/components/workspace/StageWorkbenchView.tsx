@@ -1389,7 +1389,7 @@ export function StageWorkbenchView({
                                     {en ? 'AI · Review' : 'AI 推断·确认'}
                                   </span>
                                 ) : (
-                                  <ConclusionBadge conclusion={f.conclusion ?? (f.severity === 'critical' || f.severity === 'high' ? 'FAIL' : 'RISK')} />
+                                  <ConclusionBadge conclusion={f.conclusion} />
                                 )}
                                 <span
                                   className={`truncate text-[11.5px] font-medium ${

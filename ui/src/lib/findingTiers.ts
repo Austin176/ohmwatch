@@ -7,7 +7,7 @@ export function isAiInferredFinding(f: Finding): boolean {
 }
 
 export function canonicalFindingConclusion(f: Finding): 'FAIL' | 'RISK' | 'UNKNOWN' | 'PASS' | 'NA' {
-  const c = (f.conclusion ?? (f.severity === 'critical' || f.severity === 'high' ? 'FAIL' : 'RISK')).toUpperCase();
+  const c = f.conclusion?.toUpperCase();
   if (c === 'NOT_APPLICABLE' || c === 'N/A') return 'NA';
   if (c === 'PASS' || c === 'FAIL' || c === 'RISK' || c === 'UNKNOWN') return c;
   return 'UNKNOWN';

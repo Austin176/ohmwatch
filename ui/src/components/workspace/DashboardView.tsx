@@ -213,7 +213,7 @@ export function DashboardView({
                           {f.designators.slice(0, 4).join(', ') || t('板级', 'Board')} {f.nets.length ? `· ${f.nets.slice(0, 3).join(', ')}` : ''}
                         </div>
                       </div>
-                      <ConclusionBadge conclusion={f.conclusion ?? (f.severity === 'critical' || f.severity === 'high' ? 'FAIL' : 'RISK')} />
+                      <ConclusionBadge conclusion={f.conclusion} />
                     </button>
                   ))}
                 </div>

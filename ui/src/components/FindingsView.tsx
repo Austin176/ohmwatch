@@ -1431,7 +1431,7 @@ export function FindingsView(props: FindingsViewProps) {
                         </div>
                         <div>
                           <span className="text-[var(--text-tertiary)]">{t('五态结论: ', 'Conclusion: ')}</span>
-                          <span className="text-[var(--text-primary)]">{f.conclusion ?? (f.severity === 'critical' || f.severity === 'high' ? 'FAIL' : 'RISK')}</span>
+                          <span className="text-[var(--text-primary)]">{f.conclusion ?? 'UNKNOWN'}</span>
                         </div>
                         <div>
                           <span className="text-[var(--text-tertiary)]">{t('权威度/来源: ', 'Authority/Source: ')}</span>
