@@ -1183,7 +1183,7 @@ const server = createServer(async (req, res) => {
       const lcedaInfo = detectLcedaBinaryInfo();
       return sendJson(res, 200, {
         ok: true,
-        version: '1.0.0',
+        version: '1.1.0',
         pid: process.pid,
         runtimeMode: detectRuntimeMode(),
         repoRoot: REPO_ROOT,
@@ -2318,7 +2318,7 @@ const server = createServer(async (req, res) => {
       const markdown = renderScanMarkdown(
         {
           tool: 'OhmWatch',
-          version: '1.0.0',
+          version: '1.1.0',
           mode: isGerberOnly ? 'gerber-standalone-readonly' : 'workbench-readonly',
           project: {
             name: snap.projectName || scan.projectId,

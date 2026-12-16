@@ -4,6 +4,36 @@
 
 ---
 
+## [v1.1.0] — 2026-12-16（可靠性与 Session Token 加固、Batch 2 盲测验证、83 款内置 IC 与多旗舰模型受控工具协同实测）
+
+### 新增 (Added)
+- **Batch 2 外部第三方开源工程盲测集（Dev / Holdout 严格隔离）**：
+  - 冻结 6 块独立 GitHub 开源工程（`ext-07..09` Dev 调优集、`ext-10..12` Holdout 盲测集，显式 SPDX 协议与 SHA-256 校验，源工程由 `.gitignore` 严格隔离不入库），覆盖 RS-485、BLDC 电调、USB-C PD 双向电源、隔离 CAN/CAN-FD 与多路风扇控制；
+  - 沉淀完整独立核验报告 [`benchmarks/external/BATCH2_EXTERNAL_BENCHMARK_SUMMARY.md`](./benchmarks/external/BATCH2_EXTERNAL_BENCHMARK_SUMMARY.md)，严格分列 Dev（`10 TP / 0 FP = 100.0%`）与 Holdout 一次性盲测结果（`24 TP / 8 FP = 75.0%`，包括在 `ext-12` 精准检出 `CH340C GND(#1)` 悬空、`USB1 CC1/CC2` 悬空与 `TPS5430` 续流二极管 `D1` 阳极悬空 3 处致命缺陷，并在 `ext-10` 如实暴露跨页重复位号、`LT8641` `GND1/GND2` 与 `VIO` 电压域等 `v1.1.1+` 改进点）。
+- **内置验证器件库扩充至 83 款与分级确定性规则**：
+  - 新增 `SCT2650`、`IP5355`、`XB8886`、`ME6214`、`CH32V203`（`knowledge audit-builtin` 保持 `0` 冲突、`0` 缺引用）；
+  - 新增 `ELEC-BOOTSTRAP-CAP-MISSING`（`ACTIVE`）、`ELEC-ISOLATION-GROUND-SHORT`（`ACTIVE`）与 `PROTO-SPI-CS-CONFLICT`（`SHADOW`，在 Batch 2 全部 6 块板上保持 `0` 误报，继续观察待多从设备正样本验证）。
+
+### 变更与安全加固 (Changed & Security)
+- **`UNKNOWN` 审查结论对齐与 `/api/ai-review` 全厂商统一**：
+  - `assessReviewStatus`（`src/analyzer/reviewStatus.ts`）不再从高危级别推断 `ISSUES_FOUND`，仅显式 `conclusion === 'FAIL'` 触发 `ISSUES_FOUND`，缺失或 `UNKNOWN` 写入 `evidenceGaps`；
+  - 新增 `ui/server/aiReviewAdapter.ts`，将 Web/Desktop `/api/ai-review` 全厂商路径统一收敛至 `runDualEngineHardwareReview`（删除裸 `generateText` 旁路）。
+- **全栈随机 Session Token (`X-OhmWatch-Token`) 鉴权**：
+  - 本地服务与 Tauri 桌面端每次启动生成随机 Session Token（`ui/server/requestGuard.ts`、`ui/src-tauri/src/lib.rs` `get_bridge_config`），除 `/api/health` 与 `OPTIONS` 外所有 `/api/*` 强制鉴权（图片与 PDF 端点额外支持 `?token=` 兜底）。
+- **`.epro`/`.epro2` 解析修复与分类器降噪**：
+  - 修复 `epro2Schema.ts` 与 `epro1Parser.ts` 的 `Device → Symbol` 继承及纯数字 `partId` 料号问题；完善排针/PTC/焊盘排除、单脚 BOM 配对插头豁免、双向 DRP VBUS 电容豁免及 `FD6288` IO 轨补充。
+- **LLM 网关结构化信封兼容与工具协同推理升级**：
+  - [`src/llm/schemas/llmResponseSchema.ts`](./src/llm/schemas/llmResponseSchema.ts)：在严禁 `shell`/`fixPlan`/`trustLevel` 等危险键的前提下，兼容模型将结构化 `content` 作为 JSON 对象返回并统一归一化为字符串；
+  - [`src/ai/hardwareTools.ts`](./src/ai/hardwareTools.ts) 与 [`src/ai/dualEngineReview.ts`](./src/ai/dualEngineReview.ts)：为只读工具补充 `argsHint` 参数提示、`query_pin_and_net` 支持 `{ designator, pin }` 反查、`query_component` 暴露同位号多实例（`allInstances`），并为 `AI_CROSS_REVIEW_AUDIT` 注入 `citedComponents`；
+  - [`src/llm/providerConfig.ts`](./src/llm/providerConfig.ts) 与 [`src/llm/providers/openaiCompatibleProvider.ts`](./src/llm/providers/openaiCompatibleProvider.ts)：提升受控上限至 `16384` tokens / `180s`（默认预算不变），对 DashScope Qwen3.5+ 施加 `thinking_budget: 2048` 限幅并修复 `deepseek-v4*` 思考标记兼容性。
+- **全仓版本同步至 `1.1.0`**。
+
+### 验证 (Verified)
+- 离线单元测试 `npm test`（**686 / 686**）、前后端 TypeScript 类型检查、`npm run build --prefix ui`、`cargo check`、`npm run release:versions` 与 `knowledge audit-builtin` 全部通过。
+- 线上受控双引擎 5 模型实测完成（`qwen-plus` 基线 + `deepseek-v4.1-flash`、`qwen3.8-flash`、`qwen3.8-max`、`glm-5.4`）：`deepseek-v4.1-flash` 在 Holdout 上达成 **`88.9%` (`8/9`) 精确率**并独立检出 **`5` 项真实盲区缺陷**（如 `ext-12` `TPS5430` `2.44V` 分压错配、`CH340C V3` 3.3V 未短接、`ext-11 R6 10kΩ`），`qwen3.8-flash` 实现 **`3/3` 全板完成与 `11/11` 工具命中**，`qwen3.8-max` 在 `ext-10` 交叉复核中零误杀纠偏 **`7/8` 确定性误报**。
+
+---
+
 ## [v1.0.0] — 2026-12-13（三阶段 `SCH → PCB → Gerber + SYNC` 审查引擎、桌面工作台、受控双引擎 AI 复核与全面质量加固）
 
 ### 新增 (Added)

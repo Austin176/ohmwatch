@@ -36,7 +36,7 @@ import { renderScanMarkdown } from './report/markdown.ts';
 import { assertValidPlanIntegrity, executeInteractiveDatasheetApproval, recordHumanApproval, WorkflowStore } from './security/approval.ts';
 import { resolveTrustedProjectPath } from './security/pathGuard.ts';
 
-export const TOOL_VERSION = '1.0.0';
+export const TOOL_VERSION = '1.1.0';
 const SEVERITY_ORDER: Record<Severity, number> = { critical: 0, high: 1, medium: 2, low: 3 };
 const printJson = (data: unknown): void => console.log(JSON.stringify(data, null, 2));
 const writeFileEnsuringDir = (filePath: string, content: string): void => {

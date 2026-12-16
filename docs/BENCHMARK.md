@@ -73,8 +73,34 @@ Executed on Windows (`lceda-pro` V4.1.128.eafc08c8, Node v26.14.0) comparing **M
 
 - **Official EasyEDA AI Board (`prompt-badge-4layer.eprj3`, 294 components)**: Deterministically flagged 4 `CRITICAL` `ELEC-CROSS-VOLTAGE-DOMAIN` issues (`U1 ↔ U3` on `SCL2`/`SDA2`, `U1 ↔ U2` on `SCL1`/`SDA1`) and 1 `HIGH` `DFM-PCB-DRC-VIOLATION`.
 - **Dynamic Unknown-IC Pipeline (Mode B)**: Dynamically resolved and verified **14 previously unknown ICs** with datasheet SHA-256 provenance (`78L10`, `AT24C256C-SSHL-T`, `DRV8300DPWR`, `DRV8311HRRWR`, `ESP-PSRAM64H`, `HR1117V-3.3`, `LSM6DS3TR-C`, `MAX17048G+T10`, `MS561101BA03-50`, `RT9013-33GB`, `STM32G431C6T6`, `SY8303AAIC`, `TPS63021DSJR`, `WS2812B-2020`), while holding conflicted/unverified parts conservatively (`conflicted` / `pending_verification`).
-- **Mode C (Live DeepSeek `deepseek-flash`)**: `BLOCKED` (no `DEEPSEEK_API_KEY` configured).
-- **Candidate Exclusions & Gaps**: `Rufilla/LuckFox-Core3506-Carrier`, `Manawyrm/ATAPIMega`, `Manawyrm/Gigaset-Debug-Adapter`, `variegated-coffee/open-lcc-board`, and `uw-x/clearbuds-hw` are KiCad-native (`.kicad_sch`/`.kicad_pcb`), not EasyEDA Pro; OSHWHub/OSHWLab candidates require interactive login/export and are excluded. Independent blind ground-truth labeling across 15–20 boards / 5 bug-fix pairs remains incomplete (non-strict-blind / partial).
+- **Mode C (Live DeepSeek `deepseek-flash`)**: `BLOCKED` (no `DEEPSEEK_API_KEY` configured); **Live Alibaba Qwen `qwen-plus`** later evaluated via `ControlledLLMGateway` on Batch 2 Holdout (`ext-10..12`, see Section 2.4 & Section 4).
+- **Candidate Exclusions & Gaps**: `Rufilla/LuckFox-Core3506-Carrier`, `Manawyrm/ATAPIMega`, `Manawyrm/Gigaset-Debug-Adapter`, `variegated-coffee/open-lcc-board`, and `uw-x/clearbuds-hw` are KiCad-native (`.kicad_sch`/`.kicad_pcb`), not EasyEDA Pro; OSHWHub/OSHWLab candidates require interactive login/export and are excluded. Independent blind ground-truth labeling across 15–20 boards / 5 bug-fix pairs remains partial (Batch 2 adds 6 more independent boards with a strict Dev/Holdout split).
+
+---
+
+### 2.4 v1.1.0 Batch 2 External Benchmark (Dev/Holdout Split, 83 Built-In Verified ICs)
+
+6 additional independent GitHub open-source boards (`ext-07..12`, zero overlap with `ext-01..06` or `corpus-p3`) were frozen with commit SHAs and SHA-256 digests (`lceda-pro` `4.1.128.eafc08c8`, `--mode quick --force-rescan`). **Dev and Holdout scores are kept strictly separate** (zero rule or profile tuning after unsealing Holdout).
+
+#### Dev Tuning Set (`ext-07..09`, Post-Phase-3)
+
+| Case ID | Repo / License | Parts / Nets / Pages | Uncovered ICs | Actionable Findings (`TP / FP`) | Precision | Scan Latency | Source SHA-256 Unchanged |
+|---|---|---|:---:|:---:|:---:|---:|:---:|
+| `ext-07-rs485-power-hat` | `bartei/drdro-powercom` (`GPL-3.0`) | `48 / 27 / 1` | `0` | `4 TP / 0 FP` | `100.0%` | `16.02 s` (`16,016 ms`) | `TRUE` |
+| `ext-08-bldc-single-esc` | `012345kxy/ch32v203-single-esc` (`CERN-OHL-P-2.0`) | `68 / 40 / 1` | `0` | `2 TP / 0 FP` | `100.0%` | `15.95 s` (`15,949 ms`) | `TRUE` |
+| `ext-09-usbc-pd-powerbank` | `Picomicro/Ultralight-...-power-bank...` (`CC-BY-SA-4.0`) | `45 / 27 / 1` | `0` | `4 TP / 0 FP` | `100.0%` | `15.38 s` (`15,375 ms`) | `TRUE` |
+| **Dev Total (3 Boards)** | **3 Independent Authors** | **`161 / 94`** | **`0`** | **`10 TP / 0 FP`** | **`100.0%`** | **`15.78 s` avg** | **`TRUE`** |
+
+#### Holdout Blind Set (`ext-10..12`, One-Shot Unsealed, Zero Rule Tuning)
+
+| Case ID | Repo / License | Parts / Nets / Pages | Actionable Findings (`TP / FP / UNK`) | Precision | Scan Latency | Key Catches / Honest Blindspot &amp; FP Audit | Source SHA-256 Unchanged |
+|---|---|---|:---:|:---:|---:|---|:---:|
+| `ext-10-usbpd-can-analyzer` | `AugetyYoYo/YoYo-USBPD-CAN-Analyzer` (`MIT`) | `304 / 186 / 14` | `11 TP / 8 FP / 0 UNK` | `57.9%` (`11/19`) | `44.09 s` (`44,090 ms`) | Caught `R35`/`R36` (`USB2 CC1/CC2` `5.1kΩ` open) &amp; `D5` open; 8 FPs exposed 4 unseen edge cases (cross-page duplicate `U1`/`U5` merged by designator, non-isolated `LT8641` `GND1`/`GND2`, dual-supply CAN `VIO=3.3V`, spare sub-unit `U1` + empty headers); FN: `Q3(gge229_1).E(#2)` open | `TRUE` |
+| `ext-11-attiny-rs485-encoder` | `NaohiroIIDA/ATtiny1616_RS485_Module` (`MIT`) | `12 / 23 / 1` | `3 TP / 0 FP / 0 UNK` | `100.0%` (`3/3`) | `14.66 s` (`14,662 ms`) | Caught `U4(ATtiny1616) EP(#21)` open, 6 PCB outline spacing violations, `U10(H485EIDQ) EP(#9)` review | `TRUE` |
+| `ext-12-pwm-fan-power-ctrl` | `YUAXI/HomeAssistant-PWM-Fan-Controlx4` (`MIT`) | `64 / 43 / 1` | `10 TP / 0 FP / 0 UNK` | `100.0%` (`10/10`) | `20.12 s` (`20,116 ms`) | Caught 3 fatal schematic bugs (`U5 CH340C GND(#1)` open, `USB1 CC1/CC2` open, `D1 SS34` anode open) + 3 unannotated parts + 3 PCB DRC + stackup + return-path + C12 derating | `TRUE` |
+| **Holdout Total (3 Boards)** | **3 Independent Authors (`MIT`)** | **`380 / 252 / 16`** | **`24 TP / 8 FP / 0 UNK`** | **`75.0%` (`24/32`)** | **`26.29 s` avg** | **Shadow rule `PROTO-SPI-CS-CONFLICT`: `0` triggers / `0` FPs across all 6 boards** *(remains `SHADOW`)* | **`TRUE`** |
+
+Full Batch 2 Dev/Holdout audit trail, `SHADOW` lifecycle log, and live `qwen-plus` transcript: [`benchmarks/external/BATCH2_EXTERNAL_BENCHMARK_SUMMARY.md`](../benchmarks/external/BATCH2_EXTERNAL_BENCHMARK_SUMMARY.md).
 
 ---
 
@@ -114,7 +140,12 @@ Measured with `npm run agent -- --project <path> --json` (`enableAiReview=false`
 | **OhmWatch Deterministic + 27 ICs** | Local (`lceda-pro` + TS) | 6 External Boards | `19 / 19` | **`100.0%`** | **`100.0%` (`8/8`)** | **`1.00`** | **`100.0%` (`19/19`)** | **`27.7 s`** (`10.2 – 48.6 s` ext; `8.9 – 12.8 s` built-in) | `0 / 0` | **`$0.00`** | **Verified (Production Default)** |
 | `qwen-plus` (Bare LLM, Prompt v1) | Alibaba DashScope (`openai-compatible`) | 3 External Boards (`ext-01..03`) | `0 / 0` | `N/A` (`0` outputs) | `0.0%` (`0/6`) | `0.00` | `N/A` | `Pending` | `Pending` | `Pending` | **Tested — NO-GO** |
 | `qwen-plus` (Bare LLM, Prompt v2) | Alibaba DashScope (`openai-compatible`) | 3 External Boards (`ext-01..03`) | `14 / 8` *(6 blocked)* | **`0.0%` (`0 TP / 8 FP`)** | **`0.0%` (`0/6`)** | **`0.00`** | **`0.0%` (`0/8` passed)** *(topology valid, datasheet limits fabricated)* | **`31.9 s`** (`23.4–38.2 s`) | `7,336 / 1,394` | `Pending` | **Tested — NO-GO** |
-| `deepseek-chat` / `deepseek-reasoner` | DeepSeek (`openai-compatible`) | External + Built-In | `Pending` | `Pending` | `Pending` | `Pending` | `Pending` | `Pending` | `Pending` | `Pending` | **Pending** |
+| `qwen-plus` (Controlled Dual-Engine via `ControlledLLMGateway`) | Alibaba DashScope (`openai-compatible`) | Batch 2 Holdout (`ext-10..12`, `90s` budget) | `ext-11`: `6 / 5` (`1` rejected, `16.7%`); `ext-10`/`12`: `90s` timeout (`0` emitted) | **`0.0%` (`0 TP / 5 FP`)** *(`HYPOTHESIS`)* | **`0.0%` (`0` blindspots)** | **`0.00`** | Baseline prior to tool `argsHint` & `citedComponents` upgrade | `152.3 s` (`ext-11`); `90.1 s` (`ext-10` TO); `174.9 s` (`ext-12` R2 TO) | `ext-11`: `7,588 / 6,837`; `ext-12` R1: `8,076 / 3,811` | `Pending` | **Tested (`v1.1.0`) — NO-GO** |
+| **`deepseek-v4.1-flash`** *(Tool-Assisted Dual-Engine)* | Alibaba DashScope (`openai-compatible`) | Batch 2 Holdout (`ext-11`, `ext-12`; `ext-10` 16k TO) | `12 / 9` *(3 rejected, `25.0%`)* | **`88.9%` (`8 TP / 1 FP`)** | **`5` blindspots** (`TPS5430` `2.44V` divider, `CH340C V3`, `R6 10kΩ`, `={Value}`, `TMP_DATA` level) | `N/A` *(Holdout GT)* | **`88.9%` (`8/9`)** *(independent math & datasheet checks; `ext-12` cross-review over-flagged `6` TPs)* | `135.3 s` avg (`125.9 s` `ext-11`, `184.1 s` `ext-12`, `96.0 s` `ext-10` trunc) | `17,201 / 25,406` avg | `Pending` | **Tested (`v1.1.0`) — Strongest Blindspot Discovery** |
+| **`qwen3.8-flash`** *(Tool-Assisted Dual-Engine)* | Alibaba DashScope (`openai-compatible`) | Batch 2 Holdout (`ext-10..12`, `3/3` complete) | `17 / 9` *(8 rejected, `47.1%`)* | **`44.4%` (`4 TP / 5 FP`)** | **`2` blindspots** (`ext-10` duplicate designators, `ext-11 R6 10kΩ`) | `N/A` | **`100%` tools (`11/11`)**; cross-review caught **`3/8` `ext-10` FPs (`0` TP false dismissals)** | **`145.6 s` avg** (`126.9 – 158.1 s`) | `28,250 / 13,496` avg | `Pending` | **Tested (`v1.1.0`) — Best Balanced (`3/3` Complete)** |
+| **`qwen3.8-max`** *(Tool-Assisted Dual-Engine)* | Alibaba DashScope (`openai-compatible`) | Batch 2 Holdout (`ext-10..12`, `3/3` complete) | `15 / 0` *(15 rejected: `U1:VSENSE` colon syntax)* | `N/A` (`0` passed) | `0` passed *(computed `2.44V` divider, blocked on colon format)* | `N/A` | **`100%` tools (`7/7`)**; cross-review caught **`7/8` `ext-10` FPs** with near-zero TP false dismissals | **`266.8 s` avg** (`204.9 – 334.0 s`) | `27,127 / 11,963` avg | `Pending` | **Tested (`v1.1.0`) — Best Cross-Reviewer** |
+| **`glm-5.4`** *(Tool-Assisted Dual-Engine)* | Alibaba DashScope (`openai-compatible`) | Batch 2 Holdout (`ext-11` complete; `ext-12/10` 180s TO) | `4 / 1` *(3 rejected, `75.0%`)* | **`100.0%` (`1 TP / 0 FP`)** | **`1` blindspot** (`ext-11 R6 10kΩ`) | `N/A` | `4/4` tools on `ext-11`; `180s` thinking timeout on `64/304`-part boards | `241.9 s` avg (`365.7 s` `ext-11`, `180 s` TO) | `4,952 / 10,898` (`ext-11`) | `Pending` | **Tested (`v1.1.0`) — Accurate on Small Boards, Latency-Bound** |
+| `deepseek-flash` / `deepseek-chat` / `deepseek-reasoner` | DeepSeek (`openai-compatible`) | External + Built-In | `BLOCKED` *(no `DEEPSEEK_API_KEY`)* | `Pending` | `Pending` | `Pending` | `Pending` | `Pending` | `Pending` | `Pending` | **BLOCKED (No Key)** |
 | `gemini-2.5-flash` / `gemini-2.5-pro` | Google (`gemini`) | External + Built-In | `Pending` | `Pending` | `Pending` | `Pending` | `Pending` | `Pending` | `Pending` | `Pending` | **Pending** |
 | `claude-3-5-sonnet` / `claude-sonnet-4` | Anthropic (`anthropic`) | External + Built-In | `Pending` | `Pending` | `Pending` | `Pending` | `Pending` | `Pending` | `Pending` | `Pending` | **Pending** |
 | `gpt-4.1` / `o3-mini` | OpenAI (`openai-compatible`) | External + Built-In | `Pending` | `Pending` | `Pending` | `Pending` | `Pending` | `Pending` | `Pending` | `Pending` | **Pending** |

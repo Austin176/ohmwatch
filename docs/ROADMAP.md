@@ -4,22 +4,23 @@
 
 ---
 
-## Current Milestone: `v1.0.0` (Released `v1.0.0`)
+## Current Milestone: `v1.1.0` (Released `v1.1.0`)
 
 - [x] **Three-Stage Evidence-First Engine (`SCH → PCB → Gerber/CAM + SYNC`)**: Deterministic rules across schematic electrical/datasheet, PCB physical implementation, zero-dependency Gerber RS-274X + Excellon DRL CAM, and cross-stage `SCH↔PCB` / `PCB↔Gerber` sync with explicit 5-state conclusions (`PASS / FAIL / RISK / UNKNOWN / NOT_APPLICABLE`).
 - [x] **Bilingual Desktop & Web Workbench (`ui/`)**: React 19 + Vite + Tauri v2 workbench with offline EasyEDA viewer, live `lceda-pro` component highlighting (`POST /api/locate`), and EN/中文 toggle.
-- [x] **Bounded Dual-Engine AI Review & Pre-Design Guardrail Brief**: Independent evidence-verified AI cross-review (`--mode deep --ai` / `deepseek-flash`), **78 built-in verified IC datasheet profiles**, pre-design hardware guardrail brief (`ohmwatch_design_brief`), and 638+ offline regression tests.
-- [x] **Prior `v0.7.0` Foundation**: Zero-mutation `.eprj3`/`.epro2` ingestion, 27 built-in IC datasheet profiles, board-type policy & waivers, AI PDF-to-Rule compiler, controlled Tier-1 schematic repair loop, and `AGPL-3.0-only` + commercial dual-licensing.
+- [x] **Bounded Dual-Engine AI Review & Pre-Design Guardrail Brief**: Independent evidence-verified AI cross-review (`--mode deep --ai` / `ControlledLLMGateway`), **83 built-in verified IC datasheet profiles**, pre-design hardware guardrail brief (`ohmwatch_design_brief`), and 685+ offline regression tests.
+- [x] **Prior `v0.7.0` / `v1.0.0` Foundation**: Zero-mutation `.eprj3`/`.epro2` ingestion, board-type policy & waivers, AI PDF-to-Rule compiler, controlled Tier-1 schematic repair loop, and `AGPL-3.0-only` + commercial dual-licensing.
 
 ---
 
-## Next: `v1.1.x` — Unseen-Domain Generalization & Community Adoption
+## `v1.1.0` Completed & Next: Unseen-Domain Generalization & Community Adoption
 
 - [x] **Datasheet Module Refactor**: Split `src/datasheet/specs.ts` (~1,473 lines) into clean validation, loader, coverage-policy, and rule-execution modules (`types.ts`, `profileValidation.ts`, `profileLoader.ts`, `coveragePolicy.ts`, `ruleExecutor.ts`, plus backwards-compatible `specs.ts` facade) before expanding past 30+ built-in ICs.
 - [x] **Pre-`v1.1.0` Reliability & Security Consolidation**: Align `assessReviewStatus` with UI `UNKNOWN` semantics, unify `/api/ai-review` across all providers under `ControlledLLMGateway` + `EvidenceVerifier`, and enforce per-launch random `X-OhmWatch-Token` session authentication on the local API.
-- [ ] **Unseen External Blind Benchmark Set (Batch 2, Dev/Holdout Split)**: Freeze 4–6 new third-party open-source boards with explicit licenses & SHA-256 across **CAN bus transceivers, H-bridge / BLDC motor drivers, USB-C PD, and multi-rail switching power supplies** — independently annotated before running the engine.
-- [ ] **Lifecycle-Gated High-Impact Deterministic Rules**: Add high-value rules exposed by Batch 2 & systematic gap analysis (e.g., Buck/half-bridge `BST`/`BOOT` bootstrap capacitor, cross-isolation ground bridging, UART `TX-TX`/`RX-RX` collision, multi-slave SPI `CS` conflict), gating heuristic rules behind `SHADOW` until holdout zero-FP verification.
-- [ ] **Live Controlled Dual-Engine LLM Benchmark**: Run live API verification across supported vendors through `ControlledLLMGateway` and fill `Pending` / `BLOCKED` entries in [`docs/BENCHMARK.md`](BENCHMARK.md).
+- [x] **Unseen External Blind Benchmark Set (Batch 2, Dev/Holdout Split)**: Froze 6 new third-party open-source boards (`ext-07..09` Dev, `ext-10..12` Holdout) with explicit SPDX licenses & SHA-256 across **CAN/CAN-FD, RS-485, BLDC ESC, USB-C PD, and multi-rail switching power supplies** — completed one-shot unsealing (`ext-07..09` Dev `10 TP / 0 FP` = `100%`; `ext-10..12` Holdout `24 TP / 8 FP` = `75.0%` honest baseline).
+- [x] **Lifecycle-Gated High-Impact Deterministic Rules**: Added `ELEC-BOOTSTRAP-CAP-MISSING` (`ACTIVE`), `ELEC-ISOLATION-GROUND-SHORT` (`ACTIVE`), and `PROTO-SPI-CS-CONFLICT` (`SHADOW`, `0` triggers / `0` FPs across all 6 Batch 2 boards; remains `SHADOW` pending multi-slave positive test boards).
+- [x] **Live Controlled Dual-Engine LLM Benchmark (5 DashScope Models)**: Upgraded read-only tool hints/pin reverse-lookup & cross-review component context, and benchmarked `qwen-plus`, `deepseek-v4.1-flash`, `qwen3.8-flash`, `qwen3.8-max`, and `glm-5.4` on Batch 2 Holdout (`deepseek-v4.1-flash` reached `88.9%` precision with `5` real blindspot catches; `qwen3.8-flash` achieved `3/3` completion & `0` TP false dismissals; `qwen3.8-max` caught `7/8` `ext-10` FPs in cross-review). Direct non-DashScope vendors remain `BLOCKED`/`Pending` until keys are supplied.
+- [ ] **Holdout-Exposed Edge Fixes (`v1.1.1+`)**: Isolate multi-subboard duplicate designators by `uniqueId` in `ELEC-CROSS-VOLTAGE-DOMAIN`, restrict `ELEC-ISOLATION-GROUND-SHORT` to true isolated components (exclude symmetric Buck `GND1`/`GND2`), scope `VIO` pin voltage checks separately from main `VCC` on dual-supply transceivers, and catch open BJT emitters (`Q3.E`).
 - [ ] **Early-Adopter Hardware Engineer Trials (P3)**: Collect real-world bug reports, false-positive edge cases, and ergonomics feedback from practicing EasyEDA Pro designers.
 
 ---
