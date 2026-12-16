@@ -30,6 +30,7 @@
 </p>
 
 <p align="center">
+  <a href="#v110-核心升级亮点"><b>✨ v1.1.0 亮点</b></a> ·
   <a href="#30-秒上手选一种最适合你的用法"><b>⚡ 30 秒上手（AI / 桌面端）</b></a> ·
   <a href="#18-个-mcp-工具与-3-个内置-prompt"><b>MCP 工具表</b></a> ·
   <a href="#真实产品演示"><b>真实演示</b></a> ·
@@ -44,9 +45,23 @@
 
 **OhmWatch** 是面向硬件工程师与 AI Agent 的独立电气安全、跨规格书、PCB 物理实现与 Gerber/CAM 联合审查武器库。它补足嘉立创原生 ERC/DRC 的盲区、拦截裸大模型的参数幻觉，让 **Antigravity / Claude Code / Codex / Cursor（Gemini 4 Neon / 6.3 Astra 等强 AI）** 直接通过标准 **MCP（18 工具 + 3 个内置 Prompt）** 完成零幻觉深审、查手册、排障与受控修复规划——同时提供开箱即用的 **Windows 离线桌面工作台**。
 
-> **参赛说明（`#嘉立创EDA AI生态热身赛` · AI Agent 赛道）：** 逐字对齐立项指标的中文《目标验收表》（`G1–G5`）见 **[docs/ACCEPTANCE_CHECKLIST.md](docs/ACCEPTANCE_CHECKLIST.md)** · 3 个内置可运行测试案例见[内置可运行测试案例与预期结果](#内置可运行测试案例与预期结果) · `v1.0.0` 多模型实测记录（已实测通过阿里云百炼 `qwen-plus`）见 [docs/MODEL_COMPATIBILITY.md](docs/MODEL_COMPATIBILITY.md)。
+> **参赛说明（`#嘉立创EDA AI生态热身赛` · AI Agent 赛道）：** 逐字对齐立项指标的中文《目标验收表》（`G1–G5`）见 **[docs/ACCEPTANCE_CHECKLIST.md](docs/ACCEPTANCE_CHECKLIST.md)** · 3 个内置可运行测试案例见[内置可运行测试案例与预期结果](#内置可运行测试案例与预期结果) · 多模型实测证据见 **[Batch 2 盲测与 5 模型双引擎横评（`v1.1.0`）](benchmarks/external/BATCH2_EXTERNAL_BENCHMARK_SUMMARY.md)** 与 [docs/MODEL_COMPATIBILITY.md](docs/MODEL_COMPATIBILITY.md)。
 
 > **工程诚实边界（`guaranteesFabricationSuccess: false`）：** OhmWatch 是打样前辅助验证工具，**不是**打样许可或安全认证机构。每个阶段（`SCH`、`PCB`、`GBR`、`SYNC`）严格区分 `PASS`、`FAIL`、`RISK`、`UNKNOWN`、`NOT_APPLICABLE` 五态，输入缺失、缺少规格书或遇到不支持的 Gerber 语法时诚实标记 `UNKNOWN`，绝不伪造绿灯。零告警也不等于板卡无故障。
+
+---
+
+## v1.1.0 核心升级亮点
+
+相比 `v1.0.0`，**`v1.1.0`** 重点打通了 **「结构化板级线索包 + 双模型独立交叉复核 + Batch 2 外部盲测验证 + 全栈随机令牌安全加固」**：
+
+| 升级维度 | `v1.1.0` 核心新增与演进 |
+|---|---|
+| **1. 板级线索包 `InvestigationPacket` & 第 18 个 MCP 工具** | 新增 [`ohmwatch_investigation_brief`](src/ai/investigationPacket.ts) 只读工具、CLI `--ai-brief` 与桌面工作台 **「复制板级引导提示词」** 按钮：自动抽取分压/LDO 热耗散待验算公式、未收录 IC 缺口及异常连接（跨页重复位号、双电源 `VIO`、`={...}` 模板料号、悬空脚），零 MCP 配置也能直接贴给外部强 AI 深挖。 |
+| **2. 双模型交叉复核 & 受控联网检索** | `/api/ai-review` 全厂商路径统一收敛至 `runDualEngineHardwareReview`（彻底移除裸 `generateText` 旁路），支持独立配置交叉复核模型（`crossReviewModel` / `crossReviewProvider` / CLI `--cross-review-model`）与受控联网开关（`--enable-web-search`，**默认关闭**）；卡片直观展示旁注核验与只读工具调用证据；校验器兼容 `buck_fb_vout`、`U1:VSENSE` 冒号引脚语法与 `allInstances` 多实例反查。 |
+| **3. Batch 2 外部盲测 & 5 模型横评** | 冻结 6 块独立 GitHub 开源工程并严格隔离 Dev/Holdout：Dev (`ext-07..09`) **`10 TP / 0 FP (100.0%)`**，Holdout (`ext-10..12`) 一次性开封 **`24 TP / 8 FP (75.0%)`**（源工程 SHA-256 零改动）；5 模型横评中 `deepseek-v4.1-flash` 达 **`88.9%` (`8/9`) 精确率**并独立发现 **5 项盲区真缺陷**，`qwen3.8-flash` **`3/3` 全板完成 + `11/11` 工具命中**，`qwen3.8-max` 在 `ext-10` 交叉复核零误杀捕获 **`7/8` 误报**。 |
+| **4. 83 款内置 IC + 新规则与抗误报修复** | 新增 `SCT2650`、`IP5355`、`XB8886`、`ME6214`、`CH32V203`（`audit-builtin` `0` 冲突）；新增 `ELEC-BOOTSTRAP-CAP-MISSING`、`ELEC-ISOLATION-GROUND-SHORT`（排除非隔离 Buck `GND1/GND2`）、`ELEC-BJT-OPEN-EMITTER`、`DFM-DUPLICATE-DESIGNATOR`、`PROTO-SPI-CS-CONFLICT`（`SHADOW` 隔离）；升级 `PROTO-CAN-RS485-TERMINATION`（`~120Ω` 与 `={...}` 模板校验）、按 `(uniqueId, designator)` 隔离跨页同位号、独立校验双电源 `VIO` 与 `.epro`/`.epro2` `Device → Symbol` 继承修复。 |
+| **5. 全栈鉴权、`UNKNOWN` 对齐与权限加固** | 本地 API 与 Tauri 桌面端启动生成随机 **Session Token (`X-OhmWatch-Token`)** 全接口鉴权并加固 Tauri CSP 与无阻塞端口分配；`assessReviewStatus` 与 UI 彻底对齐 **`UNKNOWN` / `INCOMPLETE`**（仅显式 `conclusion === 'FAIL'` 触发 `ISSUES_FOUND`）；修复 Windows 管理员默认 DACL 残留 `BUILTIN\Administrators` ACE 加固问题（**`698 / 698`** 离线测试全通过）。 |
 
 ---
 
@@ -107,7 +122,7 @@ node src/index.ts mcp --print-config
 
 1. **安装**：前往 [GitHub Releases (`v1.1.0`)](https://github.com/Austin176/ohmwatch/releases/tag/v1.1.0) 下载推荐的 **[`OhmWatch_1.1.0_x64_en-US.msi`](https://github.com/Austin176/ohmwatch/releases/download/v1.1.0/OhmWatch_1.1.0_x64_en-US.msi)** 或解压 [`OhmWatch-Portable.zip`](https://github.com/Austin176/ohmwatch/releases/download/v1.1.0/OhmWatch-Portable.zip)。内置运行时，**无需 Node.js、无需 API Key**。
 2. **开扫**：点击内置示例板、拖入 `.epro2` / `.eprj3` 工程，或拖入制造 Gerber `.zip`。
-3. **定位或一键交接强 AI**：点击器件位号在实时 `lceda-pro` 会话中高亮缩放定位（`POST /api/locate`）；想深挖时点击 **「发给强 AI (MCP)」** 一键复制含 `scanId` 与工程路径的审查指令。
+3. **定位、导出线索或启动双模型复核**：点击器件位号在实时 `lceda-pro` 会话中高亮缩放定位（`POST /api/locate`）；点击 **「复制板级引导提示词」** 或 **「发给强 AI (MCP)」** 一键复制分压/未收录 IC 线索与 `scanId` 指令；也可在工作台启用受控双模型交叉复核（独立 `crossReviewModel` + 默认关闭的联网检索开关）并在卡片查看旁注核验与工具调用证据。
 
 ### 方式 3：源码 / CLI / Gerber（Node.js ≥ 22.18.0）
 
@@ -133,6 +148,10 @@ node src/index.ts scan --project ./my_board.epro2 --out-md report.md --out repor
 node src/index.ts scan --gerber ./gerbers.zip --fab jlcpcb-fr4 --out-md gbr-report.md
 node src/index.ts scan --project ./my_board.epro2 --gerber ./gerbers.zip --stage ALL --fab jlcpcb-fr4 --out-md full-report.md
 
+# v1.1.0：生成板级 AI 引导提示词包 / 指定独立交叉复核模型（可选 --enable-web-search）
+node src/index.ts scan --project ./my_board.epro2 --ai-brief --out-md report.md
+node src/index.ts scan --project ./my_board.epro2 --mode deep --ai --cross-review-model qwen3.8-max
+
 # 设计前避坑简报 / 板型策略 / 未收录芯片缺口
 node src/index.ts brief --chips STM32F103C8T6,CH340C,AMS1117-3.3 --preset mcu-mainboard --interfaces usb-c,i2c --layers 4
 node src/index.ts policy init --project ./my_board.epro2 --out ./ohmwatch.policy.json
@@ -153,13 +172,13 @@ node src/index.ts datasheet gaps --project ./my_board.epro2
 
 ### 目标验收表总览（`G1–G5`）
 
-| 编号 | 立项目标 | `v1.0.0` 达成状态 | 验证入口 / 证据 |
+| 编号 | 立项目标 | `v1.1.0` 达成状态 | 验证入口 / 证据 |
 |:---:|---|:---:|---|
 | **G1** | CLI 与 `.eprj3` 连通（自动探测 `lceda-pro` V4.1.70+，读取网表/BOM/DRC） | **已达成 (100%)** | `npm run doctor`、`npm run test:integration` |
 | **G2** | 电气安全与 DFM 引擎（≥10 类高危规则 + 跨手册 AI 语义审查） | **已达成 (100% · 四阶段 / 83 款芯片 / 18 MCP 工具 / 698 项测试)** | `npm run build --prefix ui && npm test` |
 | **G3** | CLI 自动修复与复验闭环（≥3 类典型缺陷） | **已达成 (100% · 4 类一档安全操作 `plan→approve→apply→verify`)** | [`evidence/stage-f/case2-approved-fix-verify.json`](evidence/stage-f/case2-approved-fix-verify.json) |
 | **G4** | ≥3 个可运行 `.eprj3` 案例（高危暗雷检出率 ≥90%） | **已达成 (100% · 案例 1–3 预期暗雷 18/18 全命中)** | `npm run scan:case1` / `scan:case2` / `scan:case3` |
-| **G5** | 多模型横向兼容性（同版本同样例 ≥3 家主流厂商） | **进行中 (1/3 家已实测：阿里云百炼 `qwen-plus`)** | [`docs/MODEL_COMPATIBILITY.md`](docs/MODEL_COMPATIBILITY.md) |
+| **G5** | 多模型横向兼容性（同版本同样例 ≥3 家主流厂商） | **已补充三系列 5 模型双引擎盲测（Qwen / DeepSeek / GLM）**；`case1–3` 独立网关按原口径保留 `1/3`（`qwen-plus`） | [`benchmarks/external/BATCH2_EXTERNAL_BENCHMARK_SUMMARY.md`](benchmarks/external/BATCH2_EXTERNAL_BENCHMARK_SUMMARY.md) · [`docs/MODEL_COMPATIBILITY.md`](docs/MODEL_COMPATIBILITY.md) |
 
 ---
 
@@ -211,15 +230,15 @@ node src/index.ts datasheet gaps --project ./my_board.epro2
 
 ## 真实产品演示
 
-### 1. 最新 `v1.0.0` 双入口桌面工作台与「发给强 AI (MCP)」一键交接
+### 1. 双入口桌面工作台、板级引导提示词与「发给强 AI (MCP)」一键交接
 
 <p align="center">
-  <img src="docs/assets/ui-overview-zh.png" width="49%" alt="OhmWatch v1.0.0 工作台首页（离线直扫 + MCP 17 工具双入口）" />
+  <img src="docs/assets/ui-overview-zh.png" width="49%" alt="OhmWatch 工作台首页（离线直扫 + MCP 18 工具双入口）" />
   <img src="docs/assets/ui-evidence-zh.png" width="49%" alt="OhmWatch 严重缺陷证据链与发给强 AI (MCP) 一键交接" />
 </p>
 
 - **双入口零门槛**：左侧直接拖入 `.epro2` / `.eprj3` / Gerber 离线开扫，右侧一键复制 MCP JSON 配置或开场指令，把 OhmWatch 接入 Antigravity / Claude Code / Codex / Cursor。
-- **跨手册证据链 + 一键交接**：每条缺陷附真实芯片手册章节、位号与网络；点击 **「发给强 AI (MCP)」** 自动带上 `scanId`、工程路径与复核指令。
+- **跨手册证据链 + 双模式 AI 交接**：每条缺陷附真实芯片手册章节、位号与网络；支持 **「发给强 AI (MCP)」**（带 `scanId` 与工程路径）和 `v1.1.0` 新增的 **「复制板级引导提示词」**（含分压/热耗散、未收录 IC 与异常连接线索），并支持在工作台配置独立交叉复核模型与查看旁注/工具调用证据。
 
 ### 2. ⚡ 虚拟上电与电气病理实验台（`.epcb2`/`.epro2` 真几何 + Auto-Span FLIR 热成像）
 
@@ -235,9 +254,9 @@ node src/index.ts datasheet gaps --project ./my_board.epro2
 
 ![OhmWatch 真实审查与受控安全修复能力展示](docs/assets/ohmwatch-showcase-loop-zh.svg)
 
-> 以上截图均采集自本机真实运行的 `v1.0.0` 桌面工作台（目标工程为 [`examples/case2-mcu-board`](examples/case2-mcu-board) 与 [`showcase/stm32f103-minidev`](showcase/stm32f103-minidev)）。
+> 以上界面基础截图采集自 `v1.0.0` 本地桌面工作台（目标工程为 [`examples/case2-mcu-board`](examples/case2-mcu-board) 与 [`showcase/stm32f103-minidev`](showcase/stm32f103-minidev)）；`v1.1.0` 在此基础上新增板级引导提示词导出、双模型交叉复核设置与卡片旁注核验展示。
 
-### 2. 端到端实板自测闭环：STM32F103 MiniDev（`Rev 1.0 → Rev 2.0`）
+### 3. 端到端实板自测闭环：STM32F103 MiniDev（`Rev 1.0 → Rev 2.0`）
 
 为验证「画板 → 导出 `.epro2` → OhmWatch 审图 → 修正 → 复扫归零」全流程，我们在嘉立创 EDA 专业版 V4.1.126 中完整绘制了一块 `55 mm × 36 mm` 双层 STM32F103C8T6 最小系统板*（作者自主自测展示，与下方第三方独立评测严格分开统计）*：
 
@@ -334,8 +353,9 @@ node src/index.ts verify --run <RUN_ID>
 
 ## 安全、隐私与能力边界
 
-- **默认离线与零上传**：常规扫描不上传工程文件或手册。公开手册下载逐跳校验公网 IPv4、固定 DNS 并限制重定向、超时与下载体积（[`docs/RELIABILITY_REVIEW.md`](docs/RELIABILITY_REVIEW.md)）。
-- **API Key 仅存当前会话**：工作台输入的模型 Key 仅留存内存会话，不持久化到浏览器 `localStorage`；长期使用请配置环境变量（如 `DEEPSEEK_API_KEY`）。
+- **默认离线与零上传**：常规扫描不上传工程文件或手册，受控联网检索默认关闭（仅显式传入 `--enable-web-search` 或启用 UI 开关时开启）。公开手册下载逐跳校验公网 IPv4、固定 DNS 并限制重定向、超时与下载体积（[`docs/RELIABILITY_REVIEW.md`](docs/RELIABILITY_REVIEW.md)）。
+- **全栈 Session Token (`X-OhmWatch-Token`) & 权限加固**：本地服务与 Tauri 桌面端每次启动生成随机 Session Token，除 `/api/health` 与 `OPTIONS` 外所有 `/api/*` 强制鉴权（图片与 PDF 端点支持 `?token=`），Tauri 同步收紧 CSP 并清除 Windows 管理员默认残留 ACE。
+- **`UNKNOWN` 结论严格对齐 & API Key 仅存当前会话**：`assessReviewStatus` 仅在显式 `conclusion === 'FAIL'` 时判定 `ISSUES_FOUND`，缺失或 `UNKNOWN` 结论写入 `evidenceGaps`（`UNKNOWN_FINDING_CONCLUSION`）保持 `INCOMPLETE`。工作台输入的模型 Key 仅留存内存会话，不持久化到浏览器 `localStorage`；长期使用请配置环境变量（如 `DEEPSEEK_API_KEY`）。
 - **EDA 与审查边界**：当前支持嘉立创 EDA 专业版（`lceda-pro` V4.1.70+）`.eprj3`/`.epro`/`.epro2`（`<= 32 MiB`）及标准 RS-274X/Excellon Gerber ZIP，暂不支持 KiCad/Altium。静态规则不能替代电路仿真、实板带载热测或 SI/PI/EMC 认证测试。
 - **威胁模型**：`PathGuard`、HMAC 审批锁、Prompt Injection 拦截器与状态目录权限加固运行在当前操作系统用户权限边界内（详见 [SECURITY.md](SECURITY.md)）。
 
