@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
+import { timingSafeEqual } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
 import { resolve, win32 } from 'node:path';
 import { isSameOrInside, isUncPath, sameCanonicalPath, stripWinLocalVerbatimPrefix } from '../../src/security/pathGuard.ts';
@@ -8,6 +9,40 @@ import { dirname, extname, isAbsolute } from 'node:path';
 export class HttpInputError extends Error {
   readonly status: number;
   constructor(status: number, message: string) { super(message); this.status = status; }
+}
+
+export const SESSION_TOKEN_HEADER = 'x-ohmwatch-token';
+
+function timingSafeTokenEqual(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  return a.length === b.length && a.length > 0 && timingSafeEqual(a, b);
+}
+
+/** Verify per-launch session token on all /api/* routes except /api/health probe and CORS preflight. */
+export function checkSessionToken(
+  headers: IncomingHttpHeaders,
+  url: URL,
+  method: string | undefined,
+  expectedToken: string,
+): string | null {
+  if (method === 'OPTIONS') return null;
+  if (!url.pathname.startsWith('/api/')) return null;
+  if (method === 'GET' && url.pathname === '/api/health') return null;
+
+  const headerVal = headers[SESSION_TOKEN_HEADER];
+  const headerToken = typeof headerVal === 'string' ? headerVal.trim() : '';
+  if (headerToken && timingSafeTokenEqual(headerToken, expectedToken)) return null;
+
+  const allowQueryToken =
+    method === 'GET' &&
+    (url.pathname === '/api/image' || url.pathname.startsWith('/api/datasheet/pdf/'));
+  if (allowQueryToken) {
+    const queryToken = url.searchParams.get('token')?.trim() ?? '';
+    if (queryToken && timingSafeTokenEqual(queryToken, expectedToken)) return null;
+  }
+
+  return 'Missing or invalid session token';
 }
 
 /** The local server is privileged. Do not expose it to arbitrary websites or DNS rebinding. */

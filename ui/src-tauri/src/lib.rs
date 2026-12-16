@@ -1,5 +1,5 @@
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::io::Write;
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::sync::Mutex;
@@ -7,6 +7,37 @@ use std::time::Duration;
 use tauri::Manager;
 
 struct NodeBridgeState(Mutex<Option<Child>>);
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BridgeConfig {
+    base_url: String,
+    token: String,
+}
+
+struct BridgeConfigState(Mutex<BridgeConfig>);
+
+#[tauri::command]
+fn get_bridge_config(state: tauri::State<'_, BridgeConfigState>) -> BridgeConfig {
+    state
+        .0
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or(BridgeConfig {
+            base_url: String::new(),
+            token: String::new(),
+        })
+}
+
+fn generate_session_token() -> String {
+    let mut bytes = [0u8; 32];
+    let _ = getrandom::fill(&mut bytes);
+    let mut out = String::with_capacity(64);
+    for b in bytes {
+        out.push_str(&format!("{:02x}", b));
+    }
+    out
+}
 
 /// Strips the Windows verbatim local-drive prefix (`\\?\C:\...` -> `C:\...`)
 /// emitted by `resource_dir()` / `canonicalize()` on Windows, while preserving
@@ -34,20 +65,18 @@ fn is_bridge_port_alive() -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(25)).is_ok()
 }
 
-fn probe_bridge_version() -> Option<String> {
-    let addr: SocketAddr = "127.0.0.1:4317".parse().unwrap();
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(120)).ok()?;
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(120)));
-    let req = "GET /api/health HTTP/1.0\r\nHost: 127.0.0.1:4317\r\nConnection: close\r\n\r\n";
-    stream.write_all(req.as_bytes()).ok()?;
-    let mut buf = String::new();
-    stream.read_to_string(&mut buf).ok()?;
-    let body = buf.split("\r\n\r\n").nth(1)?;
-    let start = body.find('{')?;
-    let end = body.rfind('}')?;
-    let parsed: serde_json::Value = serde_json::from_str(&body[start..=end]).ok()?;
-    parsed.get("version").and_then(|v| v.as_str()).map(|s| s.to_string())
+fn reserve_bridge_port() -> u16 {
+    if !is_bridge_port_alive() {
+        return 4317;
+    }
+    request_bridge_shutdown();
+    if wait_for_bridge_port_release(800) {
+        return 4317;
+    }
+    TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .map(|addr| addr.port())
+        .unwrap_or(4317)
 }
 
 fn request_bridge_shutdown() {
@@ -122,9 +151,15 @@ fn spawn_bridge_command(
     script_path: &PathBuf,
     work_dir: &PathBuf,
     resources_root: Option<&PathBuf>,
+    port: u16,
+    session_token: &str,
 ) -> Option<Child> {
     let mut cmd = Command::new(node_executable);
-    cmd.arg(script_path).current_dir(work_dir);
+    cmd.arg(script_path)
+        .current_dir(work_dir)
+        .env("OHMWATCH_UI_PORT", port.to_string())
+        .env("OHMWATCH_SESSION_TOKEN", session_token)
+        .env("OHMWATCH_TAURI_MODE", "1");
     if let Some(root) = resources_root {
         cmd.env("OHMWATCH_REPO_ROOT", root);
         cmd.env("OHMWATCH_UI_ROOT", root);
@@ -142,28 +177,36 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(NodeBridgeState(Mutex::new(None)))
+        .manage(BridgeConfigState(Mutex::new(BridgeConfig {
+            base_url: String::new(),
+            token: String::new(),
+        })))
+        .invoke_handler(tauri::generate_handler![get_bridge_config])
         .setup(|app| {
             // In production builds, spawn embedded Node + bundled server on a background thread
             // so the main WebView window opens immediately with zero synchronous TCP-probe blocking.
             if !cfg!(debug_assertions) {
+                let port = reserve_bridge_port();
+                let session_token = generate_session_token();
+                if let Ok(mut guard) = app.state::<BridgeConfigState>().0.lock() {
+                    *guard = BridgeConfig {
+                        base_url: format!("http://127.0.0.1:{}", port),
+                        token: session_token.clone(),
+                    };
+                }
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
-                    if is_bridge_port_alive() {
-                        let expected_ver = env!("CARGO_PKG_VERSION");
-                        if let Some(running_ver) = probe_bridge_version() {
-                            if running_ver == expected_ver {
-                                return;
-                            }
-                        }
-                        request_bridge_shutdown();
-                        if !wait_for_bridge_port_release(1500) {
-                            return;
-                        }
-                    }
                     let child_opt = if let Some((node_bin, server_bundle, res_base)) =
                         locate_bundled_runtime(&handle)
                     {
-                        spawn_bridge_command(&node_bin, &server_bundle, &res_base, Some(&res_base))
+                        spawn_bridge_command(
+                            &node_bin,
+                            &server_bundle,
+                            &res_base,
+                            Some(&res_base),
+                            port,
+                            &session_token,
+                        )
                     } else if let Some(script) = locate_dev_server_script() {
                         if let Some(ui_dir) = script.parent().and_then(|p| p.parent()) {
                             spawn_bridge_command(
@@ -171,6 +214,8 @@ pub fn run() {
                                 &script,
                                 &ui_dir.to_path_buf(),
                                 None,
+                                port,
+                                &session_token,
                             )
                         } else {
                             None

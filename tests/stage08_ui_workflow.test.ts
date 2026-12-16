@@ -15,6 +15,11 @@ const CASE2_DIR = join(REPO_ROOT, 'examples', 'case2-mcu-board');
 let PORT = 0;
 let BASE_URL = '';
 let case1ScanId = '';
+const TEST_SESSION_TOKEN = 'stage08-test-session-token-9f8e7d6c';
+const authHeaders = (extra: Record<string, string> = {}) => ({
+  'X-OhmWatch-Token': TEST_SESSION_TOKEN,
+  ...extra,
+});
 
 async function reserveAvailablePort(): Promise<number> {
   const probe = createServer();
@@ -102,6 +107,7 @@ describe('Stage 08: Real Workbench Server & Three-Stage UI Workflow', () => {
         ...process.env,
         OHMWATCH_UI_PORT: String(PORT),
         OHMWATCH_ALLOWED_ROOTS: `${REPO_ROOT};${tmpdir()}`,
+        OHMWATCH_SESSION_TOKEN: TEST_SESSION_TOKEN,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -117,13 +123,32 @@ describe('Stage 08: Real Workbench Server & Three-Stage UI Workflow', () => {
     }
   });
 
-  it('serves built UI HTML, /api/health, and /api/examples with built-in fabProfiles', async () => {
+  it('serves built UI HTML, /api/health, and enforces session token on /api/examples', async () => {
     const htmlResp = await fetch(`${BASE_URL}/`);
     assert.equal(htmlResp.status, 200);
     const html = await htmlResp.text();
     assert.match(html, /<!doctype html>/i);
+    assert.ok(
+      html.includes(`<meta name="ohmwatch-session-token" content="${TEST_SESSION_TOKEN}" />`),
+      'built index.html should receive injected session token meta tag',
+    );
 
-    const exResp = await fetch(`${BASE_URL}/api/examples`);
+    const healthResp = await fetch(`${BASE_URL}/api/health`);
+    assert.equal(healthResp.status, 200);
+    const healthText = await healthResp.text();
+    assert.ok(!healthText.includes(TEST_SESSION_TOKEN), '/api/health must never leak session token');
+
+    const unauthResp = await fetch(`${BASE_URL}/api/examples`);
+    assert.equal(unauthResp.status, 401, 'unauthenticated /api/examples should return 401');
+
+    const wrongTokResp = await fetch(`${BASE_URL}/api/examples`, {
+      headers: { 'X-OhmWatch-Token': 'wrong-token' },
+    });
+    assert.equal(wrongTokResp.status, 401, 'wrong session token should return 401');
+
+    const exResp = await fetch(`${BASE_URL}/api/examples`, {
+      headers: authHeaders(),
+    });
     assert.equal(exResp.status, 200);
     const data = (await exResp.json()) as {
       examples: Array<{
@@ -153,14 +178,16 @@ describe('Stage 08: Real Workbench Server & Three-Stage UI Workflow', () => {
       'should return built-in fabProfiles including jlcpcb-fr4',
     );
 
-    const bundleResp = await fetch(`${BASE_URL}/api/project-bundle?path=${encodeURIComponent(tutorialRev1.path)}`);
+    const bundleResp = await fetch(`${BASE_URL}/api/project-bundle?path=${encodeURIComponent(tutorialRev1.path)}`, {
+      headers: authHeaders(),
+    });
     assert.equal(bundleResp.status, 200, 'should allow vector viewer to load tutorial showcase Rev1');
   });
 
   it('runs standalone Gerber-only review without requiring EasyEDA schematic/PCB', async () => {
     const resp = await fetch(`${BASE_URL}/api/scan`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         projectPath: gerberDir,
         fabProfileId: 'jlcpcb-fr4',
@@ -191,7 +218,7 @@ describe('Stage 08: Real Workbench Server & Three-Stage UI Workflow', () => {
   it('exports full-flow Markdown report via /api/report reusing core renderScanMarkdown', async () => {
     const resp = await fetch(`${BASE_URL}/api/report`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ projectPath: gerberDir }),
     });
     assert.equal(resp.status, 200);
@@ -208,7 +235,7 @@ describe('Stage 08: Real Workbench Server & Three-Stage UI Workflow', () => {
     // 1. Error recovery: invalid path -> 400
     const badResp = await fetch(`${BASE_URL}/api/scan`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ projectPath: join(REPO_ROOT, 'nonexistent-board-xyz') }),
     });
     assert.ok(badResp.status >= 400 && badResp.status < 500, 'invalid path should return 4xx');
@@ -216,7 +243,7 @@ describe('Stage 08: Real Workbench Server & Three-Stage UI Workflow', () => {
     // 2. Valid standalone SCH scan on case1
     const schResp = await fetch(`${BASE_URL}/api/scan`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         projectPath: CASE1_DIR,
         stages: ['SCH'],
@@ -242,7 +269,7 @@ describe('Stage 08: Real Workbench Server & Three-Stage UI Workflow', () => {
     // 3. Switch to case2 full-flow ALL scan and verify zero cross-contamination with gerberDir or case1
     const allResp = await fetch(`${BASE_URL}/api/scan`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         projectPath: CASE2_DIR,
         fabProfileId: 'jlcpcb-fr4',
@@ -263,7 +290,7 @@ describe('Stage 08: Real Workbench Server & Three-Stage UI Workflow', () => {
     // 4. Verify report for case2 does not leak gerberDir data
     const rpt2 = await fetch(`${BASE_URL}/api/report`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ projectPath: CASE2_DIR }),
     });
     assert.equal(rpt2.status, 200);
@@ -278,7 +305,7 @@ describe('Stage 08: Real Workbench Server & Three-Stage UI Workflow', () => {
 
     const planResp = await fetch(`${BASE_URL}/api/plan`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ projectPath: CASE1_DIR, scanId: case1ScanId }),
     });
     assert.ok([200, 400, 404].includes(planResp.status), 'plan endpoint responds cleanly');
@@ -291,7 +318,7 @@ describe('Stage 08: Real Workbench Server & Three-Stage UI Workflow', () => {
     const ac = new AbortController();
     const fetchPromise = fetch(`${BASE_URL}/api/scan`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ projectPath: CASE1_DIR, forceRescan: true }),
       signal: ac.signal,
     }).catch((err: unknown) => err);

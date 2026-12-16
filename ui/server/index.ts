@@ -4,6 +4,7 @@ import {
   buildDefaultAppOpenCommand,
   buildFileManagerOpenCommand,
   checkLocalRequest,
+  checkSessionToken,
   compareSemver,
   existingPathWithin,
   HttpInputError,
@@ -13,7 +14,7 @@ import {
   registeredFilePath,
   safePublicHttpsOpenCommand,
 } from './requestGuard.ts';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, lstatSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { basename, extname, join, resolve, dirname, isAbsolute } from 'node:path';
@@ -40,12 +41,10 @@ import { stripWinLocalVerbatimPrefix } from '../../src/security/pathGuard.ts';
 import { runDeterministicAuditWithCoverage, type AuditFinding } from '../../src/analyzer/rules.ts';
 import { buildPowerOnSimulation, type PowerOnSimOptions } from '../../src/analyzer/powerOnSimulator.ts';
 import {
-  buildSemanticPrompt,
-  extractJsonObject,
-  SYSTEM_PROMPT as SEMANTIC_SYSTEM_PROMPT,
-} from '../../src/analyzer/semanticAudit.ts';
-import { validateSemanticCandidates } from '../../src/evidence/validator.ts';
-import { deduplicateSemanticFindings } from '../../src/evidence/deduplicator.ts';
+  createAiSdkControlledProvider,
+  mapDualEngineFindingsForUi,
+  resolveReviewProviderMeta,
+} from './aiReviewAdapter.ts';
 import { executePlanFix } from '../../src/application/planFix.ts';
 import { executeApplyFix } from '../../src/application/applyFix.ts';
 import { detectLcedaBinaryInfo, setSavedLcedaBinary } from '../../src/cli/lceda.ts';
@@ -110,6 +109,8 @@ const REPO_ROOT = process.env.OHMWATCH_REPO_ROOT
   ? resolve(stripWinLocalVerbatimPrefix(process.env.OHMWATCH_REPO_ROOT))
   : resolve(UI_ROOT, '..');
 const PORT = Number(process.env.OHMWATCH_UI_PORT ?? 4317);
+const SESSION_TOKEN = process.env.OHMWATCH_SESSION_TOKEN?.trim() || randomBytes(32).toString('hex');
+const IS_TAURI_MANAGED = process.env.OHMWATCH_TAURI_MODE === '1';
 
 const store = new WorkflowStore();
 const latestScansByProject = new Map<string, ScanRecord>();
@@ -1171,10 +1172,12 @@ const server = createServer(async (req, res) => {
     if (origin) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-OhmWatch-Token');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
     }
     if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
+    const tokenRejection = checkSessionToken(req.headers, url, req.method, SESSION_TOKEN);
+    if (tokenRejection) return sendJson(res, 401, { error: tokenRejection });
 
     if (req.method === 'GET' && url.pathname === '/api/health') {
       const lcedaInfo = detectLcedaBinaryInfo();
@@ -1592,8 +1595,9 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, {
         'Content-Type': 'application/pdf',
         'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(fileName)}`,
-        'Cache-Control': 'private, max-age=3600',
-          });
+        'Cache-Control': 'no-store',
+        'Referrer-Policy': 'no-referrer',
+      });
       return res.end(buf);
     }
 
@@ -1814,7 +1818,11 @@ const server = createServer(async (req, res) => {
       }
       const mime =
         ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
-      res.writeHead(200, { 'Content-Type': mime });
+      res.writeHead(200, {
+        'Content-Type': mime,
+        'Cache-Control': 'no-store',
+        'Referrer-Policy': 'no-referrer',
+      });
       return res.end(readFileSync(registered));
     }
 
@@ -2461,62 +2469,40 @@ const server = createServer(async (req, res) => {
       const cfg: ModelConfigInput = body.modelConfig ?? { provider: 'deepseek', model: 'deepseek-flash' };
       const currentHash = statSync(scan.projectPath).isDirectory() ? computeDirectoryHash(scan.projectPath) : computeFileHash(scan.projectPath);
       if (currentHash !== scan.sourceHash) return sendJson(res, 409, { error: '工程已变更，请重新扫描再执行 AI 复核。' });
-      if (cfg.provider === 'deepseek' && (cfg.model || 'deepseek-flash') === 'deepseek-flash' && new URL(cfg.baseUrl || 'https://api.deepseek.com/v1').hostname === 'api.deepseek.com') {
+
+      const { providerId, modelId, endpoint } = resolveReviewProviderMeta(cfg, FALLBACK_CATALOG);
+      let endpointHost = '';
+      try {
+        endpointHost = new URL(endpoint).hostname.toLowerCase();
+      } catch {
+        return sendJson(res, 400, { error: '无效的模型 API 地址。' });
+      }
+
+      let provider;
+      if (providerId === 'deepseek' && modelId === 'deepseek-flash' && endpointHost === 'api.deepseek.com') {
         const apiKey = cfg.apiKey?.trim() || process.env.DEEPSEEK_API_KEY?.trim();
         if (!apiKey) return sendJson(res, 400, { error: '未配置 DeepSeek API Key。离线审查仍可使用。' });
-        const review = await runDualEngineHardwareReview(scan.snapshot, {
-          mode: 'deep', enableAiReview: true, policy: latestPoliciesByProject.get(scanKey),
-          projectRootDir: statSync(scan.projectPath).isDirectory() ? scan.projectPath : dirname(scan.projectPath),
-          extraTrustedProfiles: getUserDatasheetProfiles(), sourceOptions: { offlineOnly: true },
-          provider: createOpenAiCompatibleProvider({ providerId: 'deepseek', model: 'deepseek-flash', endpoint: cfg.baseUrl || 'https://api.deepseek.com/v1', apiKey }),
-        });
-        const findings = review.aiFindings.filter(f => f.verificationStatus !== 'REJECTED').map(f => ({
-          ruleId: f.ruleId || f.id, severity: f.verificationStatus === 'SUPPORTED_RISK' ? 'medium' : 'info', category: f.category,
-          title: `[${f.verificationStatus}] ${f.title}`, evidence: f.verificationBasis.join('；'), suggestion: f.recommendedVerification,
-          designators: f.designators, nets: f.nets, source: 'ai-semantic' as const,
-        }));
-        return sendJson(res, 200, { findings, warnings: review.warnings, durationMs: review.telemetry.durationMs, stats: {
-          rawCount: review.aiFindings.length, droppedHallucinations: review.aiRejectedFindings.length, droppedDuplicates: 0, keptCount: findings.length,
-        } });
+        provider = createOpenAiCompatibleProvider({ providerId: 'deepseek', model: 'deepseek-flash', endpoint, apiKey });
+      } else {
+        try {
+          const model = buildLanguageModel(cfg);
+          provider = createAiSdkControlledProvider({ providerId, modelId, endpoint, model });
+        } catch (err) {
+          return sendJson(res, 400, { error: redactLlmSecrets(err instanceof Error ? err.message : String(err)) });
+        }
       }
-      const model = buildLanguageModel(cfg);
-      const prompt = buildSemanticPrompt(scan.snapshot, scan.findings);
-      const started = Date.now();
-      const resp = await generateText({
-        model,
-        system: SEMANTIC_SYSTEM_PROMPT,
-        prompt,
-        maxOutputTokens: 12288,
-        abortSignal: AbortSignal.timeout(90_000),
-      });
-      const candidateText = resp.text?.trim() ? resp.text : (resp.reasoningText ?? '');
-      const parsed = extractJsonObject(candidateText) as { findings?: unknown[] };
-      const rawList = Array.isArray(parsed?.findings) ? parsed.findings : [];
-      const validated = validateSemanticCandidates(rawList, scan.snapshot);
-      const deduped = deduplicateSemanticFindings(validated.validFindings, scan.findings);
 
-      return sendJson(res, 200, {
-        durationMs: Date.now() - started,
-        model: cfg.model,
-        provider: cfg.provider,
-        findings: deduped.uniqueFindings.map((f) => ({
-          ruleId: f.ruleId,
-          severity: f.severity,
-          category: f.category,
-          title: f.title,
-          evidence: f.evidence,
-          suggestion: f.suggestion,
-          designators: f.designators,
-          nets: f.nets,
-          source: 'ai-semantic' as const,
-        })),
-        stats: {
-          rawCount: rawList.length,
-          droppedHallucinations: validated.invalidCount + validated.unrelatedNetDroppedCount,
-          droppedDuplicates: deduped.duplicateDroppedCount,
-          keptCount: deduped.uniqueFindings.length,
-        },
+      const review = await runDualEngineHardwareReview(scan.snapshot, {
+        mode: 'deep',
+        enableAiReview: true,
+        policy: latestPoliciesByProject.get(scanKey),
+        projectRootDir: statSync(scan.projectPath).isDirectory() ? scan.projectPath : dirname(scan.projectPath),
+        extraTrustedProfiles: getUserDatasheetProfiles(),
+        sourceOptions: { offlineOnly: true },
+        provider,
+        modelIdForCache: `${providerId}:${modelId}`,
       });
+      return sendJson(res, 200, mapDualEngineFindingsForUi(review, { provider: providerId, model: modelId }));
     }
 
     if (req.method === 'POST' && url.pathname === '/api/model/test') {
@@ -2673,6 +2659,13 @@ const server = createServer(async (req, res) => {
                     : ext === '.ico'
                       ? 'image/x-icon'
                       : 'application/octet-stream';
+        if (rel === 'index.html' && !IS_TAURI_MANAGED) {
+          let html = readFileSync(filePath, 'utf8');
+          const tokenMeta = `<meta name="ohmwatch-session-token" content="${SESSION_TOKEN}" />`;
+          html = html.includes('</head>') ? html.replace('</head>', `  ${tokenMeta}\n  </head>`) : `${tokenMeta}\n${html}`;
+          res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': 'no-store' });
+          return res.end(html);
+        }
         res.writeHead(200, { 'Content-Type': mime });
         return res.end(readFileSync(filePath));
       }

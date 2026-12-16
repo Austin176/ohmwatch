@@ -58,7 +58,12 @@ export function assessReviewStatus(project: ReviewCollection, findings: readonly
   const waivedCount = coverage?.waivedFindings?.length ?? 0;
   const schematicNativeFailure = !schematicNotApplicable && (!project.schDrcPassed || project.schDrcStrictPassed === false);
   const nativeFailures = schematicNativeFailure || ['fail', 'failed'].includes(project.pcbDrcState) || (project.formatValidationProblems ?? 0) > 0;
-  const hasConfirmedIssue = findings.some(f => f.conclusion === 'FAIL' || (!f.conclusion && ['critical', 'high'].includes(f.severity)));
+  const hasUnknownFindingConclusion = findings.some((f) => {
+    const c = f.conclusion?.toUpperCase();
+    return !c || c === 'UNKNOWN';
+  });
+  if (hasUnknownFindingConclusion) evidenceGaps.push('UNKNOWN_FINDING_CONCLUSION');
+  const hasConfirmedIssue = findings.some((f) => f.conclusion?.toUpperCase() === 'FAIL');
   const state = nativeFailures || hasConfirmedIssue ? 'ISSUES_FOUND' : collectionIssues.length || evidenceGaps.length ? 'INCOMPLETE' : findings.length || waivedCount ? 'REVIEW_REQUIRED' : 'NO_KNOWN_FINDINGS';
   return { state, collectionIssues, evidenceGaps, findingsCount: findings.length, waivedCount };
 }

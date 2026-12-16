@@ -27,6 +27,19 @@ test('conditional risks and unknown values are not a manufacturing pass', () => 
   assert.equal(assessReviewStatus(complete, [], {...clear, unknownCapRated:['C1']}).state, 'INCOMPLETE');
   assert.equal(assessReviewStatus(complete, [], {...clear, skippedByRule: { TEST: 1 }}).state, 'INCOMPLETE');
 });
+test('missing conclusion or UNKNOWN never infers ISSUES_FOUND from severity alone', () => {
+  const missingConclusion = assessReviewStatus(complete, [{ ...finding, severity: 'critical', conclusion: undefined }], clear);
+  assert.equal(missingConclusion.state, 'INCOMPLETE');
+  assert.ok(missingConclusion.evidenceGaps.includes('UNKNOWN_FINDING_CONCLUSION'));
+
+  const explicitUnknown = assessReviewStatus(complete, [{ ...finding, severity: 'high', conclusion: 'UNKNOWN' }], clear);
+  assert.equal(explicitUnknown.state, 'INCOMPLETE');
+  assert.ok(explicitUnknown.evidenceGaps.includes('UNKNOWN_FINDING_CONCLUSION'));
+
+  const mixedWithFail = assessReviewStatus(complete, [finding, { ...finding, severity: 'critical', conclusion: undefined }], clear);
+  assert.equal(mixedWithFail.state, 'ISSUES_FOUND');
+  assert.ok(mixedWithFail.evidenceGaps.includes('UNKNOWN_FINDING_CONCLUSION'));
+});
 test('download rejects private, special-use and non-IPv4 destinations', () => {
   for (const ip of ['0.0.0.0','127.0.0.1','10.2.3.4','172.31.0.1','192.168.1.2','100.64.0.1','169.254.169.254','192.0.2.1','198.18.1.1','198.51.100.3','203.0.113.2','224.0.0.1','255.255.255.255','::1','::ffff:127.0.0.1']) assert.equal(isPublicIpv4(ip), false, ip);
   assert.equal(isPublicIpv4('8.8.8.8'), true);

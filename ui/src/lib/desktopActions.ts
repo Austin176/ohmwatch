@@ -1,4 +1,4 @@
-import { apiUrl, isTauriEnv } from './api.ts';
+import { apiMediaUrl, apiUrl, isTauriEnv } from './api.ts';
 import { safeExternalLink } from './workbenchStorage.ts';
 
 export async function openPathInFolder(targetPath: string): Promise<{ ok: boolean; error?: string }> {
@@ -52,7 +52,7 @@ export async function fetchPdfBlobUrl(sha256: string): Promise<string> {
 export async function openDatasheetPdfExternal(sha256: string): Promise<{ ok: boolean; error?: string }> {
   const clean = sha256.trim().toLowerCase();
   if (!isTauriEnv()) {
-    window.open(apiUrl(`/api/datasheet/pdf/${encodeURIComponent(clean)}`), '_blank', 'noopener,noreferrer');
+    window.open(apiMediaUrl(`/api/datasheet/pdf/${encodeURIComponent(clean)}`), '_blank', 'noopener,noreferrer');
     return { ok: true };
   }
   try {

@@ -25,7 +25,7 @@ import {
   X,
   ZoomIn,
 } from 'lucide-react';
-import { apiUrl, isTauriEnv } from '../lib/api.ts';
+import { apiMediaUrl, apiUrl, isTauriEnv } from '../lib/api.ts';
 import { fetchPdfBlobUrl, openDatasheetPdfExternal, openExternalUrl } from '../lib/desktopActions.ts';
 import { getSeverityDisplay, localizeFindingDisplay, useI18n } from '../lib/i18n.tsx';
 import { HeroWorkbench } from './HeroWorkbench.tsx';
@@ -1671,7 +1671,7 @@ export function FindingsView(props: FindingsViewProps) {
             </div>
             <div className="grid grid-cols-2 gap-3">
               {images.map((imgPath) => {
-                const src = apiUrl(`/api/image?path=${encodeURIComponent(imgPath)}`);
+                const src = apiMediaUrl(`/api/image?path=${encodeURIComponent(imgPath)}`);
                 return (
                   <button
                     key={imgPath}

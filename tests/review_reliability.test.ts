@@ -93,3 +93,26 @@ test('benchmark: unmatched findings on partially annotated boards remain unconfi
   const m = metrics(sample({groundTruthComplete:false, expectedDefects:[{ruleId:'R',net:'5V'}], reportedFindings:[finding('5V'),finding('15V')]}));
   assert.deepEqual([m.tp,m.fp,m.fn,m.unconfirmedFindingCount,m.precision,m.recall,m.f1],[1,0,0,1,null,1,null]);
 });
+
+import { checkSessionToken } from '../ui/server/requestGuard.ts';
+test('local API: session token required on /api/* except /api/health and OPTIONS', () => {
+  const secret = 'test-session-token-0123456789abcdef';
+  const healthUrl = new URL('http://127.0.0.1:4317/api/health');
+  const apiUrl = new URL('http://127.0.0.1:4317/api/scan');
+  const staticUrl = new URL('http://127.0.0.1:4317/index.html');
+  const imageUrl = new URL(`http://127.0.0.1:4317/api/image?path=a.png&token=${secret}`);
+  const pdfUrl = new URL(`http://127.0.0.1:4317/api/datasheet/pdf/${'a'.repeat(64)}?token=${secret}`);
+
+  assert.equal(checkSessionToken({}, healthUrl, 'GET', secret), null);
+  assert.equal(checkSessionToken({}, apiUrl, 'OPTIONS', secret), null);
+  assert.equal(checkSessionToken({}, staticUrl, 'GET', secret), null);
+
+  assert.equal(checkSessionToken({}, apiUrl, 'POST', secret), 'Missing or invalid session token');
+  assert.equal(checkSessionToken({ 'x-ohmwatch-token': 'wrong' }, apiUrl, 'POST', secret), 'Missing or invalid session token');
+  assert.equal(checkSessionToken({ 'x-ohmwatch-token': secret }, apiUrl, 'POST', secret), null);
+
+  assert.equal(checkSessionToken({}, new URL(`http://127.0.0.1:4317/api/examples?token=${secret}`), 'GET', secret), 'Missing or invalid session token');
+  assert.equal(checkSessionToken({}, imageUrl, 'GET', secret), null);
+  assert.equal(checkSessionToken({}, pdfUrl, 'GET', secret), null);
+  assert.equal(checkSessionToken({}, imageUrl, 'POST', secret), 'Missing or invalid session token');
+});
