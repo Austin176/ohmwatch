@@ -148,11 +148,11 @@ function makeMockUrlAdapter(docsByUrl: Record<string, string>): DeviceKnowledgeS
 
 test('Phase 1: Builtin profile evidence audit is honest and detects zero physics conflicts', () => {
   const report = auditBuiltinProfileEvidence();
-  assert.equal(report.totalProfiles, 78);
+  assert.equal(report.totalProfiles, 83);
   assert.equal(report.physicsConflictCount, 0);
   assert.equal(report.missingCitationCount, 0);
   assert.equal(report.verifiedWithProvenanceCount, 8);
-  assert.equal(report.citedPendingHashCount, 70);
+  assert.equal(report.citedPendingHashCount, 75);
 });
 
 test('[Test 1 - Ablation / mocked_adapter] Removing builtin AMS1117-3V3-LDO recovers facts dynamically and catches overvoltage', async () => {

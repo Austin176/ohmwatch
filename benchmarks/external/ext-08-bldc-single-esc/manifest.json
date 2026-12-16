@@ -1,0 +1,29 @@
+{
+  "schemaVersion": "1.1",
+  "batch": "batch-2",
+  "split": "dev",
+  "frozenAt": "2026-12-16",
+  "caseId": "ext-08-bldc-single-esc",
+  "title": "CH32V203 Single-Channel 4-6S BLDC ESC (FD6288Q + HYG015N04)",
+  "boardClass": "motor-driver",
+  "targetDomains": ["bldc-esc", "three-phase-gate-driver", "power-mosfet", "multi-rail-smps"],
+  "provenance": {
+    "designedByOhmWatchAuthor": false,
+    "author": "012345kxy",
+    "sourcePlatform": "github",
+    "sourceUrl": "https://github.com/012345kxy/ch32v203-single-esc",
+    "sourceFile": "ProPrj_CH32v203 jlc又打样 优化三项供电路径，烧录点_2026-08-23.epro2",
+    "revisionOrCommit": "b4a936a55d4166fb7bdf9a490850019078b9f746",
+    "license": "CERN-OHL-P-2.0",
+    "convertedFrom": "epro2",
+    "sourceFileSha256": "691c1cbe006b2f0caa55e680e94ba35b4f26dee1b6403ffa654d44e8b7884daf",
+    "sourceFileBytes": 317222,
+    "retrievedAt": "2026-12-16"
+  },
+  "project": {
+    "localSourcePath": "source/ch32v203-single-esc.epro2",
+    "excludedFromGit": true
+  },
+  "knownErrata": [],
+  "groundTruthStatus": "pending_independent_review"
+}

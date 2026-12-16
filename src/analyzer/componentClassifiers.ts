@@ -98,7 +98,25 @@ export function isConnectorOrPassive(c: ProjectComponent): boolean {
   );
 }
 
+export function isSinglePinBomAccessoryPlaceholder(c: ProjectComponent): boolean {
+  if (c.pins.length !== 1) return false;
+  const text = `${c.partNumber} ${c.displayName} ${c.footprint ?? ''}`;
+  return (
+    /^(?:cn|conn|j|p|tp)\d*$/i.test(c.designator.trim()) ||
+    /\b(?:plug|housing|mating|shell|tab|pad|wj15edgk)\b|胶壳|插头|配对|焊盘/i.test(text)
+  );
+}
+
+export function isNonIcHeaderOrPad(c: ProjectComponent): boolean {
+  const text = `${c.partNumber} ${c.displayName} ${c.footprint ?? ''}`;
+  if (c.pins.length <= 2 && (isFuse(c) || /焊盘|\b(?:bat\s*tab|pad|test[-_ ]?point|tp|tab|fiducial)\b/i.test(text))) {
+    return true;
+  }
+  return /\b(?:pin[-_ ]?header|female[-_ ]?header|2\.54[-_ ]?2\s*[*x×]\s*\d+|1\s*[*x×]\s*\d+p|hdr[-_ ]?\d|terminal[-_ ]?block)\b|排针|排母|直插排|接插件|接线端子|焊盘/i.test(text);
+}
+
 export function isIcOrActive(c: ProjectComponent): boolean {
+  if (isNonIcHeaderOrPad(c)) return false;
   if (/^u(\d+|\?|_[a-z0-9_]+)$/i.test(c.designator)) return true;
   if (isConnectorOrPassive(c)) return false;
   return Boolean(c.footprint && IC_FOOTPRINT_RE.test(c.footprint)) || c.pins.length >= 5;

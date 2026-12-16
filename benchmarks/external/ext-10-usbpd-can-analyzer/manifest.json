@@ -1,0 +1,29 @@
+{
+  "schemaVersion": "1.1",
+  "batch": "batch-2",
+  "split": "holdout",
+  "frozenAt": "2026-12-16",
+  "caseId": "ext-10-usbpd-can-analyzer",
+  "title": "YoYo USB-PD (SPR/PPS) + Isolated CAN/CAN-FD Dual-Bus Analyzer & 100W Electronic Load",
+  "boardClass": "protocol-interface",
+  "targetDomains": ["usb-c-pd", "isolated-can", "can-fd", "power-mosfet", "multi-rail-smps"],
+  "provenance": {
+    "designedByOhmWatchAuthor": false,
+    "author": "AugetyYoYo",
+    "sourcePlatform": "github",
+    "sourceUrl": "https://github.com/AugetyYoYo/YoYo-USBPD-CAN-Analyzer",
+    "sourceFile": "hardware/YoYo_USB-PD-CAN双总线分析仪.epro2",
+    "revisionOrCommit": "8d633838a82a52ebfe8ef3bf56a5cf0d83c056c5",
+    "license": "MIT",
+    "convertedFrom": "epro2",
+    "sourceFileSha256": "b751e1a29b65537ea1d63c7e166bc7840cf09656e5882440885222d72aba5714",
+    "sourceFileBytes": 2970104,
+    "retrievedAt": "2026-12-16"
+  },
+  "project": {
+    "localSourcePath": "source/yoyo-usbpd-can-analyzer.epro2",
+    "excludedFromGit": true
+  },
+  "knownErrata": [],
+  "groundTruthStatus": "pending_independent_review"
+}

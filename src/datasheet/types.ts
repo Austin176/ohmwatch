@@ -103,6 +103,7 @@ export interface DatasheetConstraintProfile {
   lcscIds?: string[];
   epConnection?: 'GND' | 'VIN' | 'VOUT' | 'FLOAT';
   epSectionRef?: string;
+  optionalPowerPinRegex?: string;
   voltageConstraints?: DatasheetVoltageConstraints;
   compatibleIoRails?: number[];
   fbVrefV?: number;

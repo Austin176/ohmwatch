@@ -1,0 +1,29 @@
+{
+  "schemaVersion": "1.1",
+  "batch": "batch-2",
+  "split": "dev",
+  "frozenAt": "2026-12-16",
+  "caseId": "ext-09-usbc-pd-powerbank",
+  "title": "Dual USB-C PD 3.0 / QC4 22.5W Power Bank (IP5355)",
+  "boardClass": "power-management",
+  "targetDomains": ["usb-c-pd", "battery-charger", "bi-directional-buck-boost"],
+  "provenance": {
+    "designedByOhmWatchAuthor": false,
+    "author": "Picomicro",
+    "sourcePlatform": "github",
+    "sourceUrl": "https://github.com/Picomicro/Ultralight-waterproof-22.5W-10000mAh-Dual-USB-C-carbon-fiber-power-bank-with-PD3.0-QC4-support",
+    "sourceFile": "Design files/EasyEDA_Pro_IP5355_ABCC V1.0.epro",
+    "revisionOrCommit": "344dc7fea628b4d036c839a14c93fa43316d6e2d",
+    "license": "CC-BY-SA-4.0",
+    "convertedFrom": "epro",
+    "sourceFileSha256": "bdb29a968291419aa53b317d8311f2dbad2d30797d5315823bf425dde4a57821",
+    "sourceFileBytes": 243284,
+    "retrievedAt": "2026-12-16"
+  },
+  "project": {
+    "localSourcePath": "source/ip5355-dual-usbc-pd.epro",
+    "excludedFromGit": true
+  },
+  "knownErrata": [],
+  "groundTruthStatus": "pending_independent_review"
+}

@@ -9,7 +9,7 @@ const V5_NET = '^(?:\\+)?(vbus|5v0?|vcc[_+\\-]?5v0?|vdd[_+\\-]?5v0?|usb_5v|12v)$
 type PinOpts = Partial<Omit<PinDatasheetRule, 'pinNameRegex' | 'severity' | 'ruleCode' | 'sectionRef' | 'title' | 'requirement' | 'suggestion'>>;
 interface Opts {
   lcsc?: string[]; verified?: [string, NonNullable<DatasheetConstraintProfile['deviceModel']>];
-  xtalCaps?: boolean; fbVrefV?: number; ep?: string; vc?: DatasheetVoltageConstraints;
+  xtalCaps?: boolean; fbVrefV?: number; ep?: string; optPwr?: string; vc?: DatasheetVoltageConstraints;
   ioRails?: number[]; digitalPinSpecs?: DigitalPinSpec[]; mosfet?: MosfetDeviceModel;
   pins?: PinDatasheetRule[]; ldo?: LinearRegulatorThermalRule;
 }
@@ -41,6 +41,7 @@ function mp(profileId: string, partNumberRegex: string, summary: string, o: Opts
   if (o.xtalCaps) p.hasInternalXtalLoadCaps = true;
   if (o.fbVrefV !== undefined) p.fbVrefV = o.fbVrefV;
   if (o.ep) Object.assign(p, { epConnection: 'GND', epSectionRef: o.ep });
+  if (o.optPwr) p.optionalPowerPinRegex = o.optPwr;
   if (o.vc) p.voltageConstraints = o.vc;
   if (o.ioRails) p.compatibleIoRails = o.ioRails;
   if (o.digitalPinSpecs) p.digitalPinSpecs = o.digitalPinSpecs;
@@ -270,7 +271,7 @@ export const BUILTIN_DATASHEET_PROFILES: DatasheetConstraintProfile[] = [
   mp('MP9943-BUCK', '^MP9943', 'MPS MP9943 36V 3A 高效同步降压 DC-DC：VIN 4.0V~36V（极限 40V）。', { fbVrefV: 0.8, vc: vc(4.0, 36.0, 'MPS MP9943 Datasheet §Recommended Operating Conditions (VIN 4V~36V)', 40.0, 'MPS MP9943 Datasheet §Absolute Maximum Ratings (VIN 40V)') }),
   mp('RT9193-LDO', '^RT9193', 'Richtek RT9193 300mA 低噪声 LDO：VIN 2.5V~5.5V（极限 6.0V）。', { vc: vc(2.5, 5.5, 'Richtek RT9193 Datasheet §Recommended Operating Conditions (VIN 2.5V~5.5V)', 6.0, 'Richtek RT9193 Datasheet §Absolute Maximum Ratings (VIN 6.0V)') }),
   mp('AP2210-LDO', '^AP2210', 'Diodes AP2210 300mA LDO：VIN 2.5V~13.2V（极限 16V）。', { vc: vc(2.5, 13.2, 'Diodes AP2210 Datasheet §Recommended Operating Conditions (VIN 2.5V~13.2V)', 16.0, 'Diodes AP2210 Datasheet §Absolute Maximum Ratings (VIN 16V)') }),
-  mp('FD6288-GATE-DRIVER', '^FD6288', '峰岹 FD6288 三相半桥栅极驱动器：VCC 5.5V~20V（极限 25V），EP 须接 GND。', { ep: 'Fortior FD6288Q Datasheet §Pin Configuration (EP -> GND)', vc: vc(5.5, 20.0, 'Fortior FD6288Q Datasheet §Recommended Operating Conditions (VCC 5.5V~20V)', 25.0, 'Fortior FD6288Q Datasheet §Absolute Maximum Ratings (VCC 25V)') }),
+  mp('FD6288-GATE-DRIVER', '^FD6288', '峰岹 FD6288 三相半桥栅极驱动器：VCC 5.5V~20V（极限 25V），HIN/LIN 输入兼容 3.3V/5V TTL 电平，EP 须接 GND。', { ep: 'Fortior FD6288Q Datasheet §Pin Configuration (EP -> GND)', ioRails: [3.3, 5.0], vc: vc(5.5, 20.0, 'Fortior FD6288Q Datasheet §Recommended Operating Conditions (VCC 5.5V~20V)', 25.0, 'Fortior FD6288Q Datasheet §Absolute Maximum Ratings (VCC 25V)') }),
   mp('INA139-CURRENT', '^INA13[89]', 'TI INA139 高边电流分流监测器：供电 2.7V~40V（极限 40V）。', { vc: vc(2.7, 40.0, 'TI INA139 Datasheet §6.3 Recommended Operating Conditions (V+ 2.7V~40V)', 40.0, 'TI INA139 Datasheet §6.1 Absolute Maximum Ratings (V+ 40V)') }),
   mp('L78L12-LDO', '^(?:L|LM|UA)?78L?12', '78L12 / 7812 12V 线性稳压器：推荐输入 14.5V~35V（注意压差 >=2.5V）。', { vc: vc(14.5, 35.0, 'ST L78L12 Datasheet §Electrical Characteristics (VI 14.5V~35V)', 35.0, 'ST L78L12 Datasheet §Absolute Maximum Ratings (VI 35V)') }),
   mp('XC6220-LDO', '^XC6220', 'Torex XC6220 1A 超低静态电流 LDO：输入 1.6V~6.0V（极限 6.5V）。', { vc: vc(1.6, 6.0, 'Torex XC6220 Datasheet §Electrical Characteristics (VIN 1.6V~6.0V)', 6.5, 'Torex XC6220 Datasheet §Absolute Maximum Ratings (VIN 6.5V)') }),
@@ -280,4 +281,12 @@ export const BUILTIN_DATASHEET_PROFILES: DatasheetConstraintProfile[] = [
   mp('AO3400A-MOSFET', '^AO3400A?', 'AOS AO3400A 逻辑电平 N-MOSFET：VDS≤30V，VGS≤±12V，2.5V 栅极驱动即可可靠导通（RDS(on)≤52mΩ@2.5V）。', { lcsc: ['C20917'], verified: ['Alpha & Omega Semiconductor', 'mosfet'], mosfet: mos(30, 12, 2.5, 0.052, 5.7, 125, 'AOS AO3400A Datasheet §Absolute Maximum Ratings & Electrical Characteristics (VDS 30V, VGS ±12V, RDS(on) @ VGS=2.5V)') }),
   mp('IRLZ44N-MOSFET', '^IRLZ44N?', 'IRLZ44N 逻辑电平 N-MOSFET：VDS≤55V，VGS≤±16V，RDS(on) 在 VGS=4.0V/5.0V 下保证导通（3.3V 直驱存在导通不足风险）。', { verified: ['Infineon / IR', 'mosfet'], mosfet: mos(55, 16, 4.0, 0.035, 47, 62, 'Infineon IRLZ44N Datasheet §Absolute Maximum Ratings & Static Characteristics (VDS 55V, VGS ±16V, RDS(on) @ VGS=4.0V)') }),
   mp('IRF540N-MOSFET', '^IRF540N?', 'IRF540N 标准栅压 N-MOSFET：VDS≤100V，VGS≤±20V，RDS(on) 仅在 VGS=10V 下保证导通（严禁仅凭 VGS(th) 用 3.3V/5V MCU 直驱大负载）。', { verified: ['Infineon / IR', 'mosfet'], mosfet: mos(100, 20, 10.0, 0.044, 33, 62, 'Infineon IRF540N Datasheet §Absolute Maximum Ratings & Static Characteristics (VDS 100V, VGS ±20V, RDS(on) @ VGS=10V)') }),
+  mp('SCT2650-BUCK', '^SCT2650', '芯洲 SCT2650 60V 5A 同步降压 DC-DC：推荐输入 4.5V~60V（绝对最大 65V），基准 VREF=0.8V，散热焊盘 EP 须接 GND。', { fbVrefV: 0.8, ep: 'SCT2650 Datasheet §Pin Configuration (Exposed Pad -> GND)', vc: vc(4.5, 60.0, 'SCT2650 Datasheet §Recommended Operating Conditions (VIN 4.5V~60V)', 65.0, 'SCT2650 Datasheet §Absolute Maximum Ratings (VIN 65V)') }),
+  mp('IP5355-POWERBANK', '^IP535[56]', '英集芯 IP5355/IP5356 22.5W 双 C 口 PD 3.0 移动电源 SoC：VBUS/VIN 耐压 16V（工作 3.0V~14V），EPAD 须接 GND；未使用的独立 VIN 充电子口在双 C 口方案中允许悬空。', { ep: 'Injoinic IP5355 Datasheet §Pin Configuration (EPAD -> GND)', optPwr: '^VIN$', vc: vc(3.0, 14.0, 'Injoinic IP5355 Datasheet §Electrical Characteristics (VBUS/VIN 5V~12V PD/QC)', 16.0, 'Injoinic IP5355 Datasheet §Absolute Maximum Ratings (VBUS/VIN 16V)') }),
+  mp('XB8886-LI-PROT', '^XB8886', '赛芯微 XB8886A 单节锂电一体化保护 IC：工作电压 VDD 1.5V~5.5V（绝对最大 6.0V）。', { vc: vc(1.5, 5.5, 'XySemi XB8886A Datasheet §Electrical Characteristics (VDD 1.5V~5.5V)', 6.0, 'XySemi XB8886A Datasheet §Absolute Maximum Ratings (VDD 6.0V)') }),
+  mp('ME6214-3V3-LDO', '^ME6214[AC]?33', '微盟 ME6214C33 18V 高耐压 3.3V LDO：推荐输入 4.0V~18V（极限 20V），适合 12V 转 3.3V 低功耗供电。', { vc: vc(4.0, 18.0, 'Microne ME6214 Datasheet §Electrical Characteristics (VIN 4.0V~18V for 3.3V out)', 20.0, 'Microne ME6214 Datasheet §Absolute Maximum Ratings (VIN 20V)', null), ldo: ldo(3.3, 0.4, 8.0, 200, 0.1, 'Microne ME6214 Datasheet §Thermal Characteristics (SOT23-5 RθJA≈200°C/W)') }),
+  mp('CH32V203-MCU', '^CH32V203', '沁恒 CH32V203 RISC-V MCU：推荐 VDD 2.4V~3.6V（极限 4.0V）；BOOT0 上电采样脚禁止悬空，须下拉至 GND 以从用户闪存启动。', {
+    vc: vc(2.4, 3.6, 'WCH CH32V203 Datasheet §Electrical Characteristics (VDD 2.4V~3.6V)', 4.0, 'WCH CH32V203 Datasheet §Absolute Maximum Ratings (VDD 4.0V)'),
+    pins: [pr('^BOOT0$', 'high', 'DS-CH32V203-BOOT0-FLOAT', 'WCH CH32V203 Reference Manual §Boot Configuration (BOOT0)', 'CH32V203 BOOT0 启动模式选择脚悬空', '上电复位时采样 BOOT0 电平决定从主闪存还是系统引导区启动，悬空将导致随机无法运行固件。', '将 BOOT0 经 10kΩ 下拉电阻接至 GND（需要串口/USB 烧录时可加按键上拉至 3V3）。', { mustNotFloat: true })],
+  }),
 ];

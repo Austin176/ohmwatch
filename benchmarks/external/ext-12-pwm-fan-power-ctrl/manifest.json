@@ -1,0 +1,29 @@
+{
+  "schemaVersion": "1.1",
+  "batch": "batch-2",
+  "split": "holdout",
+  "frozenAt": "2026-12-16",
+  "caseId": "ext-12-pwm-fan-power-ctrl",
+  "title": "HomeAssistant 4-Channel PWM Fan Controller v2.0",
+  "boardClass": "power-management",
+  "targetDomains": ["multi-rail-smps", "pwm-motor-fan", "mcu-control"],
+  "provenance": {
+    "designedByOhmWatchAuthor": false,
+    "author": "YUAXI",
+    "sourcePlatform": "github",
+    "sourceUrl": "https://github.com/YUAXI/HomeAssistant-PWM-Fan-Controlx4",
+    "sourceFile": "hardware/v2.0/pcb/project.epro2",
+    "revisionOrCommit": "13a1422f20ddb5e96cdafb5e9264a4addbd5ed9a",
+    "license": "MIT",
+    "convertedFrom": "epro2",
+    "sourceFileSha256": "bf5d39467f7808c3478d505631ac348dd0cbe12f329dc0f849ca653bec7c185b",
+    "sourceFileBytes": 2082822,
+    "retrievedAt": "2026-12-16"
+  },
+  "project": {
+    "localSourcePath": "source/pwm-fan-ctrl-v2.epro2",
+    "excludedFromGit": true
+  },
+  "knownErrata": [],
+  "groundTruthStatus": "pending_independent_review"
+}

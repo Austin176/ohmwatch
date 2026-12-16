@@ -172,6 +172,8 @@ export function computeLedSeriesResistor(params: {
 
 export type UsbCRole = 'sink' | 'source' | 'drp' | 'controller_managed' | 'unknown';
 
+export const BIDIR_DRP_POWER_IC_RE = /\b(?:ip53\d+|ip55\d+|sw61\d+|sw62\d+|sw35\d+|sc88\d+|bq257\d+|tps257\d+|tps6598\d)\w*/i;
+
 export function inferUsbCRole(usbComp: ProjectComponent, snapshot: ProjectSnapshot): UsbCRole {
   const labelText = `${usbComp.designator} ${usbComp.partNumber} ${usbComp.displayName} ${usbComp.description ?? ''}`;
   if (/\b(source|dfp|host)\b/i.test(labelText)) return 'source';
@@ -180,12 +182,20 @@ export function inferUsbCRole(usbComp: ProjectComponent, snapshot: ProjectSnapsh
   for (const netName of ccNets) {
     for (const other of snapshot.components) {
       if (other === usbComp || !other.pins.some((p) => p.net === netName)) continue;
+      if (BIDIR_DRP_POWER_IC_RE.test(`${other.partNumber} ${other.displayName}`)) return 'drp';
       if (/(fusb302|ch224|ip2721|tusb320|husb238|ucpd|stusb)/i.test(other.partNumber)) return 'controller_managed';
       if (isResistor(other)) {
         const otherEnd = other.pins.find((p) => p.net && p.net !== netName)?.net;
         if (otherEnd && isPositivePowerRailNet(otherEnd)) return 'source';
         if (otherEnd && GROUND_NET_RE.test(otherEnd.trim())) return 'sink';
       }
+    }
+  }
+  const vbusNets = usbComp.pins.filter((p) => /^vbus/i.test(p.name)).map((p) => p.net).filter(Boolean);
+  for (const netName of vbusNets) {
+    for (const other of snapshot.components) {
+      if (other === usbComp || !other.pins.some((p) => p.net === netName)) continue;
+      if (BIDIR_DRP_POWER_IC_RE.test(`${other.partNumber} ${other.displayName}`)) return 'drp';
     }
   }
   const vbusPin = usbComp.pins.find((p) => /^vbus$/i.test(p.name) && p.net);

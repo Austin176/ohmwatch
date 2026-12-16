@@ -10,6 +10,7 @@ import {
   isLed,
   isMechanicalOrMountingPart,
   isResistor,
+  isSinglePinBomAccessoryPlaceholder,
   isTwoPinDiode,
   isTwoPinPassiveForOpenCheck,
 } from './componentClassifiers.ts';
@@ -91,7 +92,7 @@ export function runPassiveAndDfmRules(ctx: PassiveAndDfmContext): void {
       const positiveSwitchNodes = new Map<string, string>();
       for (const c of snapshot.components) {
         if (isUncertainComp(c)) continue;
-        if (!isMechanicalOrMountingPart(c) && c.pins.length > 0 && c.pins.every((p) => !p.net)) isolated.push(c);
+        if (!isMechanicalOrMountingPart(c) && !isSinglePinBomAccessoryPlaceholder(c) && c.pins.length > 0 && c.pins.every((p) => !p.net)) isolated.push(c);
         if (isIcOrActive(c) && c.pins.some((p) => Boolean(p.net) && /^(vin|in|vbus|vbat|vcc|vdd|boot|bst|btst)$/i.test(p.name))) {
           for (const p of c.pins) if (p.net && /^(sw|ph|lx|phase|sw\d+)$/i.test(p.name)) positiveSwitchNodes.set(p.net, `${formatCompLabel(c)}.${p.name}(#${p.number})`);
         }

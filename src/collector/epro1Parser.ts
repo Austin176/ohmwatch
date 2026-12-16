@@ -190,6 +190,7 @@ export function parseEpro1Archive(
 ): Epro1ArchiveResult {
   let projectName: string | undefined;
   const symbols = new Map<string, V1Symbol>();
+  const devices = new Map<string, Map<string, string>>();
   const footprints = new Map<string, V1Footprint>();
   const eschEntries: Array<{ name: string; text: string }> = [];
   const epcbEntries: Array<{ name: string; text: string }> = [];
@@ -198,10 +199,26 @@ export function parseEpro1Archive(
     const lower = ent.name.toLowerCase();
     if (lower === 'project.json' || lower.endsWith('/project.json')) {
       try {
-        const meta = JSON.parse(ent.text) as { schematics?: Record<string, { name?: string }>; pcbs?: Record<string, string> };
+        const meta = JSON.parse(ent.text) as {
+          schematics?: Record<string, { name?: string }>;
+          pcbs?: Record<string, string>;
+          devices?: Record<string, { title?: string; attributes?: Record<string, unknown> }>;
+        };
         const schName = Object.values(meta.schematics ?? {}).find((s) => s?.name)?.name;
         const pcbName = Object.values(meta.pcbs ?? {}).find((p) => typeof p === 'string' && p.trim());
         if (schName || pcbName) projectName = (schName || pcbName || '').trim();
+        for (const [devUuid, devObj] of Object.entries(meta.devices ?? {})) {
+          if (!devObj || typeof devObj !== 'object') continue;
+          const map = new Map<string, string>();
+          if (typeof devObj.title === 'string' && devObj.title.trim()) map.set('__title', devObj.title.trim());
+          if (devObj.attributes && typeof devObj.attributes === 'object') {
+            for (const [k, v] of Object.entries(devObj.attributes)) {
+              const txt = str(v);
+              if (txt) map.set(k, txt);
+            }
+          }
+          devices.set(devUuid, map);
+        }
       } catch { /* ignore */ }
     } else if (lower.endsWith('.esym')) {
       const uuid = ent.name.split('/').pop()!.replace(/\.esym$/i, '');
@@ -283,7 +300,8 @@ export function parseEpro1Archive(
     let hitPos = 0, hitNeg = 0;
     for (const c of rawComps.values()) {
       if (c.rot % 180 === 0) continue;
-      const sym = symbols.get(c.attrs.get('Symbol') ?? '');
+      const dev = devices.get(c.attrs.get('Device') ?? '');
+      const sym = symbols.get(c.attrs.get('Symbol') || dev?.get('Symbol') || '');
       if (!sym) continue;
       for (const pin of sym.pins.values()) {
         const p1 = transformV1Pin(c.x, c.y, c.rot, c.mirror, pin, 1);
@@ -305,7 +323,8 @@ export function parseEpro1Archive(
     const solverPins: Array<{ designator: string; pinNumber: string; pos: { x: number; y: number } | null; missingSymbol: boolean }> = [];
 
     for (const c of rawComps.values()) {
-      const sym = symbols.get(c.attrs.get('Symbol') ?? '');
+      const dev = devices.get(c.attrs.get('Device') ?? '');
+      const sym = symbols.get(c.attrs.get('Symbol') || dev?.get('Symbol') || '');
       const isNetMarker = Boolean(
         (sym?.symbolType !== null && sym?.symbolType !== undefined && NET_MARKER_SYMBOL_DOCTYPES.has(sym.symbolType)) ||
         c.attrs.has('Global Net Name'),
@@ -355,33 +374,57 @@ export function parseEpro1Archive(
     for (const entry of compEntries) {
       const c = entry.comp;
       const des = entry.designator;
+      const d = devices.get(c.attrs.get('Device') ?? '') ?? new Map<string, string>();
       if (!entry.sym || c.attrs.get('Reuse Block')) uncertainDesignators.add(des.trim().toUpperCase());
       const uniqueId = c.attrs.get('Unique ID') || c.id;
-      const partNumber = c.attrs.get('Manufacturer Part') || c.partId.replace(/\.\d+$/, '') || c.attrs.get('Name') || des;
-      const displayName = c.attrs.get('LCSC Part Name') ?? c.attrs.get('Name') ?? partNumber;
-      const bomTxt = (c.attrs.get('Add into BOM') ?? 'yes').toLowerCase();
+      const rawPartIdBase = c.partId.replace(/\.\d+$/, '');
+      const meaningfulPartId = rawPartIdBase && !/^\d+$/.test(rawPartIdBase) ? rawPartIdBase : '';
+      const partNumber =
+        d.get('Manufacturer Part') ||
+        c.attrs.get('Manufacturer Part') ||
+        d.get('Name') ||
+        d.get('__title') ||
+        meaningfulPartId ||
+        c.attrs.get('Name') ||
+        des;
+      const displayName =
+        d.get('LCSC Part Name') ??
+        d.get('Name') ??
+        d.get('__title') ??
+        c.attrs.get('Name') ??
+        partNumber;
+      const bomTxt = (d.get('Add into BOM') ?? c.attrs.get('Add into BOM') ?? 'yes').toLowerCase();
       const rawFp = c.attrs.get('Footprint') ?? '';
       const fpFromMap = HEX_UUID_RE.test(rawFp) ? footprints.get(rawFp)?.name : undefined;
-      const footprint = (!HEX_UUID_RE.test(rawFp) && rawFp) || c.attrs.get('Supplier Footprint') || fpFromMap || rawFp;
+      const footprint =
+        (!HEX_UUID_RE.test(rawFp) && rawFp) ||
+        d.get('Supplier Footprint') ||
+        c.attrs.get('Supplier Footprint') ||
+        d.get('Footprint Name') ||
+        d.get('Footprint') ||
+        fpFromMap ||
+        rawFp;
       const pins = entry.pins.map((pin, idx) => ({
         number: pin.number || pin.name || pin.id,
         name: pin.name || pin.number || pin.id,
         net: solved.pinNets[entry.pinStartIdx + idx] ?? '',
       }));
 
-      const lcsc = c.attrs.get('Supplier Part');
-      const ds = c.attrs.get('Datasheet');
-      const val = c.attrs.get('Value') || (c.attrs.get('Name') && c.attrs.get('Name') !== partNumber ? c.attrs.get('Name') : undefined);
-      const rv = c.attrs.get('Voltage Rating') || c.attrs.get('Rated Voltage') || c.attrs.get('Voltage - Rated');
+      const lcsc = d.get('Supplier Part') || c.attrs.get('Supplier Part');
+      const ds = d.get('Datasheet') || c.attrs.get('Datasheet');
+      const val = d.get('Value') || c.attrs.get('Value') || (c.attrs.get('Name') && c.attrs.get('Name') !== partNumber ? c.attrs.get('Name') : undefined);
+      const rv = d.get('Voltage Rating') || c.attrs.get('Voltage Rating') || d.get('Rated Voltage') || c.attrs.get('Rated Voltage') || d.get('Voltage - Rated') || c.attrs.get('Voltage - Rated');
+      const mfr = d.get('Manufacturer') || c.attrs.get('Manufacturer');
+      const partClass = d.get('JLCPCB Part Class') || c.attrs.get('JLCPCB Part Class');
       components.push({
         uniqueId,
         designator: des,
         partNumber,
         displayName,
-        ...(c.attrs.get('Manufacturer') ? { manufacturer: c.attrs.get('Manufacturer') } : {}),
+        ...(mfr ? { manufacturer: mfr } : {}),
         ...(lcsc && /^C\d+$/i.test(lcsc) ? { lcscId: lcsc } : {}),
         ...(footprint ? { footprint } : {}),
-        ...(c.attrs.get('JLCPCB Part Class') ? { partClass: c.attrs.get('JLCPCB Part Class') } : {}),
+        ...(partClass ? { partClass } : {}),
         ...(ds && /^https?:\/\//i.test(ds) ? { datasheetUrl: ds } : {}),
         ...(val ? { value: val } : {}),
         ...(rv ? { ratedVoltage: rv } : {}),

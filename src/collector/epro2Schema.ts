@@ -163,7 +163,10 @@ export function parseEpro2SchematicRecordStream(text: string): Epro2SchematicPar
     }
     if (r.docType === 'DEVICE' && curDev) {
       if (r.type === 'META') {
-        const attrs = asRecord(r.body.attributes), target = devices.get(curDev);
+        const target = devices.get(curDev);
+        const title = textValue(r.body.title);
+        if (title && target && !target.has('__title')) target.set('__title', title);
+        const attrs = asRecord(r.body.attributes);
         if (attrs && target) for (const [k, v] of Object.entries(attrs)) { const t = textValue(v); if (t) target.set(k, t); }
       }
       continue;
@@ -219,7 +222,8 @@ export function parseEpro2SchematicRecordStream(text: string): Epro2SchematicPar
     const solverPins: Array<{ designator: string; pinNumber: string; pos: { x: number; y: number } | null; missingSymbol: boolean }> = [];
 
     for (const c of page.components) {
-      const sym = symbols.get(c.attrs.get('Symbol') ?? '');
+      const dev = devices.get(c.attrs.get('Device') ?? '');
+      const sym = symbols.get(c.attrs.get('Symbol') || dev?.get('Symbol') || '');
       const isNetMarker = Boolean((sym?.docType !== null && sym?.docType !== undefined && NET_MARKER_SYMBOL_DOCTYPES.has(sym.docType)) || c.attrs.has('Global Net Name'));
       if (isNetMarker) {
         const label = c.attrs.get('Global Net Name') || c.attrs.get('Name') || '';
@@ -282,8 +286,22 @@ export function parseEpro2SchematicRecordStream(text: string): Epro2SchematicPar
       const designator = entry.designator;
       if (!entry.sym || entry.reuseBlock) uncertainDesignators.add(designator.trim().toUpperCase());
       const d = devices.get(c.attrs.get('Device') ?? '') ?? new Map<string, string>();
-      const partNumber = d.get('Manufacturer Part') || c.attrs.get('Manufacturer Part') || textValue(c.body.partId).replace(/\.\d+$/, '') || c.attrs.get('Name') || designator;
-      const displayName = d.get('LCSC Part Name') ?? d.get('Name') ?? c.attrs.get('Name') ?? partNumber;
+      const rawPartIdBase = textValue(c.body.partId).replace(/\.\d+$/, '');
+      const meaningfulPartId = rawPartIdBase && !/^\d+$/.test(rawPartIdBase) ? rawPartIdBase : '';
+      const partNumber =
+        d.get('Manufacturer Part') ||
+        c.attrs.get('Manufacturer Part') ||
+        d.get('Name') ||
+        d.get('__title') ||
+        c.attrs.get('Name') ||
+        meaningfulPartId ||
+        designator;
+      const displayName =
+        d.get('LCSC Part Name') ??
+        d.get('Name') ??
+        d.get('__title') ??
+        c.attrs.get('Name') ??
+        partNumber;
       const bomTxt = (d.get('Add into BOM') ?? c.attrs.get('Add into BOM') ?? 'yes').toLowerCase();
       const uniqueId = c.attrs.get('Unique ID') || c.id;
       const pins = entry.pins.map(({ pin }, idx) => ({

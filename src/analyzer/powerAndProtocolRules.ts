@@ -108,7 +108,7 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
     // Rule 1: PROTO-USBC-CC-PULLDOWN
     if (/type[-_ ]?c|usbc/i.test(`${c.designator} ${c.partNumber}`)) {
       const role = usbcRoleOverride === 'auto' ? inferUsbCRole(c, snapshot) : usbcRoleOverride === 'drp' ? 'controller_managed' : usbcRoleOverride;
-      if (role !== 'controller_managed' && role !== 'source') {
+      if (role !== 'controller_managed' && role !== 'source' && role !== 'drp') {
         const ccPins = c.pins.filter((p) => /^cc[12]$/i.test(p.name));
         const openCc = ccPins.filter((p) => !p.net);
         if (ccPins.length > 0 && openCc.length > 0) {
@@ -213,7 +213,17 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
         (snapshot.uncertainDesignators ?? []).some((d) => d.trim().toUpperCase() === c.designator.trim().toUpperCase());
       if (isUncertainComp) continue;
       const hasCorePwr = c.pins.some((p) => CORE_POWER_PIN_RE.test(p.name) && Boolean(p.net) && !/^VBAT(_RTC)?$/i.test(p.name));
-      const floatingCore = c.pins.filter((p) => CORE_POWER_PIN_RE.test(p.name) && !p.net && !(hasCorePwr && /^VBAT(_RTC)?$/i.test(p.name)));
+      const optionalPowerRe = dsProfile?.optionalPowerPinRegex ? new RegExp(dsProfile.optionalPowerPinRegex, 'i') : null;
+      const hasAnyConnectedSupply =
+        hasCorePwr ||
+        c.pins.some((p) => Boolean(p.net) && /^(?:vbus\d*|vsys|vbat|bat|vout\d*)$/i.test(p.name.trim()));
+      const floatingCore = c.pins.filter(
+        (p) =>
+          CORE_POWER_PIN_RE.test(p.name) &&
+          !p.net &&
+          !(hasCorePwr && /^VBAT(_RTC)?$/i.test(p.name)) &&
+          !(hasAnyConnectedSupply && optionalPowerRe?.test(p.name.trim())),
+      );
       const floatingEp = c.pins.filter((p) => EXPOSED_PAD_PIN_RE.test(p.name) && !p.net);
       const mandatedEp = dsProfile?.epConnection === 'GND' ? floatingEp : [];
       const unknownEp = dsProfile?.epConnection === undefined ? floatingEp : [];
@@ -727,16 +737,19 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
   }
 
   // Rule 15: PROTO-USB-VBUS-CAP-EXCEEDED (USB 2.0 §7.2.4.1 <= 10 uF device VBUS inrush cap limit; > 12 uF threshold)
-  if (hasNetlist && usbcRoleOverride !== 'source') {
+  if (hasNetlist && usbcRoleOverride !== 'source' && usbcRoleOverride !== 'drp') {
     const USB_DEVICE_CONN_RE = /type[-_ ]?c|usbc|micro[-_ ]?usb|mini[-_ ]?usb|usb[-_ ]?b/i;
     const USB_HOST_CONN_RE = /usb[-_ ]?a|host|dfp/i;
-    const USB_HUB_OR_SOURCE_IC_RE = /\b(?:sl2\.1a|fe1\.1|fe2\.1|ch334|tusb[24]\d+|gl850|usb251\d|tps20\d+|sy6280|ap21[45]\d)\b|usb[-_ ]?hub/i;
+    const USB_HUB_OR_SOURCE_IC_RE = /\b(?:sl2\.1a|fe1\.1|fe2\.1|ch334|tusb[24]\d+|gl850|usb251\d|tps20\d+|sy6280|ap21[45]\d|ip53\d+|ip55\d+|sw61\d+|sw62\d+|sw35\d+|sc88\d+|bq257\d+|tps257\d+|tps6598\d)\w*\b|usb[-_ ]?hub|power[-_ ]?bank/i;
     const checkedVbusNets = new Set<string>();
     for (const c of snapshot.components) {
       if (c.addIntoBom === false || isIcOrActive(c)) continue;
       const connText = `${c.designator} ${c.partNumber} ${c.displayName} ${c.footprint ?? ''}`;
       if (!USB_DEVICE_CONN_RE.test(connText) || USB_HOST_CONN_RE.test(connText)) continue;
-      if (/type[-_ ]?c|usbc/i.test(connText) && inferUsbCRole(c, snapshot) === 'source') continue;
+      if (/type[-_ ]?c|usbc/i.test(connText)) {
+        const inferredRole = inferUsbCRole(c, snapshot);
+        if (inferredRole === 'source' || inferredRole === 'drp') continue;
+      }
       const vbusPins = c.pins.filter((p) => p.net && !GROUND_NET_RE.test(p.net.trim()) && (/^vbus/i.test(p.name.trim()) || /^vbus\b|usb_?vbus/i.test(p.net.trim())));
       for (const vp of vbusPins) {
         const vbusNet = vp.net.trim();
@@ -842,6 +855,188 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
 
       if (!checkDirection(netA, peersA, netB, peersB)) {
         checkDirection(netB, peersB, netA, peersA);
+      }
+    }
+
+    // Rule 17: ELEC-BOOTSTRAP-CAP-MISSING
+    const BOOT_PIN_RE = /^(?:boot|bst|btst)(\d+)?$|^vb(\d+)?$/i;
+    const SW_PIN_RE = /^(?:sw|ph|lx|phase|vs)(\d+)?$/i;
+    const reachableViaSmallResistor = (startNet: string): Set<string> => {
+      const reach = new Set<string>([startNet]);
+      for (const peer of netToComponents.get(startNet) ?? []) {
+        if (peer.addIntoBom === false || !isResistor(peer) || peer.pins.length !== 2) continue;
+        const ohms = parseResistanceOhms(peer);
+        if (ohms === null || ohms < 0 || ohms > 47) continue;
+        for (const p of peer.pins) {
+          const n = p.net?.trim();
+          if (n && !GROUND_NET_RE.test(n)) reach.add(n);
+        }
+      }
+      return reach;
+    };
+
+    for (const c of snapshot.components) {
+      if (c.addIntoBom === false || !isIcOrActive(c)) continue;
+      const label = formatCompLabel(c);
+      const swPins = c.pins
+        .map((p) => ({ pin: p, m: SW_PIN_RE.exec(p.name.trim()) }))
+        .filter((x): x is { pin: typeof x.pin; m: RegExpExecArray } => Boolean(x.m));
+      const bootPins = c.pins
+        .map((p) => ({ pin: p, m: BOOT_PIN_RE.exec(p.name.trim()) }))
+        .filter((x): x is { pin: typeof x.pin; m: RegExpExecArray } => Boolean(x.m));
+      if (swPins.length === 0 || bootPins.length === 0) continue;
+
+      for (const bp of bootPins) {
+        const ch = bp.m[1] ?? bp.m[2] ?? '';
+        const isVbPin = /^vb/i.test(bp.pin.name.trim());
+        const swMatch = ch
+          ? swPins.find((sp) => (sp.m[1] ?? '') === ch && (!isVbPin || /^vs/i.test(sp.pin.name.trim()))) ??
+            swPins.find((sp) => (sp.m[1] ?? '') === ch)
+          : swPins.length === 1
+            ? swPins[0]
+            : swPins.find((sp) => !isVbPin || /^vs/i.test(sp.pin.name.trim()));
+        const swNet = swMatch?.pin.net?.trim() ?? '';
+        if (!swNet || GROUND_NET_RE.test(swNet)) continue;
+
+        const bootNet = bp.pin.net?.trim() ?? '';
+        if (!bootNet) {
+          findings.push({
+            ruleId: 'ELEC-BOOTSTRAP-CAP-MISSING', category: 'electrical', severity: 'high', authority: 'L1', conclusion: 'FAIL',
+            factSources: ['eda_direct'],
+            title: `自举供电引脚悬空缺失自举电容：${label}.${bp.pin.name}`,
+            designators: [label], componentIds: COMP_IDS(c), nets: [`${label}.${bp.pin.name}(#${bp.pin.number})`, swNet],
+            evidence: `器件 ${label}(${c.partNumber}) 开关节点 ${swMatch!.pin.name}(${swNet}) 已连接，但对应的自举引脚 ${bp.pin.name}(#${bp.pin.number}) 悬空未连接自举电容。`,
+            suggestion: `请在 ${label}.${bp.pin.name}(#${bp.pin.number}) 与 ${swMatch!.pin.name}(${swNet}) 之间就近串联 100nF (0.1µF) 陶瓷自举电容。`,
+            autoFixable: false, reviewStatus: 'CONFIRMED',
+          });
+          continue;
+        }
+        if (GROUND_NET_RE.test(bootNet) || bootNet === swNet) {
+          findings.push({
+            ruleId: 'ELEC-BOOTSTRAP-CAP-MISSING', category: 'electrical', severity: 'critical', authority: 'L1', conclusion: 'FAIL',
+            factSources: ['eda_direct'],
+            title: `自举引脚接错：${label}.${bp.pin.name} 直接短接至 ${bootNet}`,
+            designators: [label], componentIds: COMP_IDS(c), nets: [bootNet, swNet],
+            evidence: `器件 ${label}(${c.partNumber}) 的自举引脚 ${bp.pin.name}(#${bp.pin.number}) 直接接到了 ${bootNet}，无法在 ${swMatch!.pin.name}(${swNet}) 上建立浮地自举驱动电压。`,
+            suggestion: `请移除 ${bp.pin.name} 到 ${bootNet} 的直连，并在 ${bp.pin.name} 与 ${swMatch!.pin.name}(${swNet}) 之间串联 100nF 陶瓷自举电容。`,
+            autoFixable: false, reviewStatus: 'CONFIRMED',
+          });
+          continue;
+        }
+
+        const bootReach = reachableViaSmallResistor(bootNet);
+        const swReach = reachableViaSmallResistor(swNet);
+        let hasBootCap = false;
+        for (const rn of bootReach) {
+          for (const peer of netToComponents.get(rn) ?? []) {
+            if (peer.addIntoBom === false || !isCapacitor(peer)) continue;
+            const peerNets = peer.pins.map((p) => p.net?.trim()).filter((n): n is string => Boolean(n));
+            if (peerNets.some((n) => bootReach.has(n)) && peerNets.some((n) => swReach.has(n))) {
+              hasBootCap = true;
+              break;
+            }
+          }
+          if (hasBootCap) break;
+        }
+        if (!hasBootCap) {
+          findings.push({
+            ruleId: 'ELEC-BOOTSTRAP-CAP-MISSING', category: 'electrical', severity: 'high', authority: 'L1', conclusion: 'FAIL',
+            factSources: ['eda_direct'],
+            title: `自举供电回路缺失电容：${label}.${bp.pin.name}(${bootNet}) ↔ ${swMatch!.pin.name}(${swNet})`,
+            designators: [label], componentIds: COMP_IDS(c), nets: [bootNet, swNet],
+            evidence: `器件 ${label}(${c.partNumber}) 的自举引脚 ${bp.pin.name}(${bootNet}) 与开关节点 ${swMatch!.pin.name}(${swNet}) 之间未检测到跨接 BOM 电容，高边开关管无法可靠导通。`,
+            suggestion: `请在 ${bootNet} 与 ${swNet} 之间就近跨接 100nF (0.1µF) 陶瓷自举电容（可串联 ≤10Ω 阻尼电阻）。`,
+            autoFixable: false, reviewStatus: 'CONFIRMED',
+          });
+        }
+      }
+    }
+
+    // Rule 18: ELEC-ISOLATION-GROUND-SHORT
+    const ISO_GND1_RE = /^(?:gnd1|gnda|vss1|vssa|gnd_in|gnd_p|pgnd1|gnd_pri|agnd1)$/i;
+    const ISO_GND2_RE = /^(?:gnd2|gndb|vss2|vssb|gnd_out|gnd_s|pgnd2|gnd_sec|gnd_iso|agnd2)$/i;
+    const ISO_PWR1_RE = /^(?:vdd1|vcc1|vdda|vin_iso|v_in)$/i;
+    const ISO_PWR2_RE = /^(?:vdd2|vcc2|vddb|vout_iso|v_out)$/i;
+    const ISOLATOR_PART_RE = /(?:adum|iso1\d{3}|iso3\d{3}|iso7\d{3}|ca-?is|nsi\d{4}|si86|adm2[45]|b0505|b1205|tja105\d.*iso|pc817|el817|tlp\d{3})/i;
+
+    for (const c of snapshot.components) {
+      if (c.addIntoBom === false || !isIcOrActive(c)) continue;
+      const label = formatCompLabel(c);
+      const gnd1Pins = c.pins.filter((p) => p.net?.trim() && ISO_GND1_RE.test(p.name.trim()));
+      const gnd2Pins = c.pins.filter((p) => p.net?.trim() && ISO_GND2_RE.test(p.name.trim()));
+      const hasIsoGroundPair = gnd1Pins.length > 0 && gnd2Pins.length > 0;
+      const gnd1Nets = new Map(gnd1Pins.map((p) => [p.net.trim(), p]));
+      let bridgedGnd = false;
+      for (const p2 of gnd2Pins) {
+        const n2 = p2.net.trim();
+        const p1 = gnd1Nets.get(n2);
+        if (p1) {
+          bridgedGnd = true;
+          findings.push({
+            ruleId: 'ELEC-ISOLATION-GROUND-SHORT', category: 'electrical', severity: 'critical', authority: 'L0', conclusion: 'FAIL',
+            factSources: ['eda_direct'],
+            title: `隔离器件原副边参考地被短接：${label} (${p1.name} ↔ ${p2.name} 同接 ${n2})`,
+            designators: [label], componentIds: COMP_IDS(c), nets: [n2],
+            evidence: `隔离器件 ${label}(${c.partNumber}) 的原边参考地 ${p1.name}(#${p1.number}) 与副边参考地 ${p2.name}(#${p2.number}) 共同连接到了同一网络 ${n2}，隔离栅已完全失效。`,
+            suggestion: `请将 ${p1.name} 与 ${p2.name} 拆分至独立的原边地与副边隔离地网络（如 GND 与 GND_ISO），切勿跨隔离带直接短接。`,
+            autoFixable: false, reviewStatus: 'CONFIRMED',
+          });
+          break;
+        }
+      }
+
+      if (!bridgedGnd && (hasIsoGroundPair || ISOLATOR_PART_RE.test(`${c.partNumber} ${c.displayName}`))) {
+        const pwr1Pins = c.pins.filter((p) => p.net?.trim() && ISO_PWR1_RE.test(p.name.trim()));
+        const pwr2Pins = c.pins.filter((p) => p.net?.trim() && ISO_PWR2_RE.test(p.name.trim()));
+        const pwr1Nets = new Map(pwr1Pins.map((p) => [p.net.trim(), p]));
+        for (const p2 of pwr2Pins) {
+          const n2 = p2.net.trim();
+          const p1 = pwr1Nets.get(n2);
+          if (p1) {
+            findings.push({
+              ruleId: 'ELEC-ISOLATION-GROUND-SHORT', category: 'electrical', severity: 'critical', authority: 'L0', conclusion: 'FAIL',
+              factSources: ['eda_direct'],
+              title: `隔离器件原副边电源轨被短接：${label} (${p1.name} ↔ ${p2.name} 同接 ${n2})`,
+              designators: [label], componentIds: COMP_IDS(c), nets: [n2],
+              evidence: `隔离器件 ${label}(${c.partNumber}) 的原边供电 ${p1.name}(#${p1.number}) 与副边供电 ${p2.name}(#${p2.number}) 同接至 ${n2}，跨隔离带供电失去电气隔离。`,
+              suggestion: `请为 ${p1.name} 与 ${p2.name} 配置相互隔离的原边电源与副边电源网络。`,
+              autoFixable: false, reviewStatus: 'CONFIRMED',
+            });
+            break;
+          }
+        }
+      }
+    }
+
+    // Rule 19: PROTO-SPI-CS-CONFLICT (SHADOW lifecycle until holdout zero-FP verification)
+    const SPI_CS_PIN_RE = /^(?:n?cs|n?ss|spi\d*_?n?(?:cs|ss)|cs_?n|ss_?n|csb)$/i;
+    const SPI_MCU_MASTER_RE = /(?:stm32|esp32|esp8266|rp2040|atmega|attiny|ch32|gd32|nrf5\d|mspm0|f280\d|samd|pic\d+|lpc\d+|ra[246])/i;
+    const SPI_DAISY_CHAIN_RE = /(?:74hc595|max7219|ws2812|tmc\d+)/i;
+
+    for (const net of snapshot.nets) {
+      if (isPositivePowerRailNet(net.name) || resolveVoltage(net.name) !== null || GROUND_NET_RE.test(net.name.trim())) continue;
+      const csSlaves = new Map<string, string>();
+      for (const pinRef of net.pins) {
+        const comp = (pinRef.uniqueId ? compByUid.get(pinRef.uniqueId) : undefined) ?? compByDes.get(pinRef.designator);
+        if (!comp || comp.addIntoBom === false || !isIcOrActive(comp)) continue;
+        const pName = (pinRef.pinName || '').trim();
+        if (!pName || !SPI_CS_PIN_RE.test(pName)) continue;
+        const idText = `${comp.partNumber} ${comp.displayName}`;
+        if (SPI_MCU_MASTER_RE.test(idText) || SPI_DAISY_CHAIN_RE.test(idText)) continue;
+        const key = comp.uniqueId || comp.designator;
+        csSlaves.set(key, `${formatCompLabel(comp)}.${pName}`);
+      }
+      if (csSlaves.size >= 2) {
+        const refs = Array.from(csSlaves.values());
+        findings.push({
+          ruleId: 'PROTO-SPI-CS-CONFLICT', category: 'protocol', severity: 'medium', authority: 'L2', conclusion: 'RISK', lifecycle: 'SHADOW',
+          factSources: ['eda_direct'],
+          title: `多颗 SPI 从器件共用同一片选信号（${net.name}）`,
+          designators: Array.from(new Set(refs.map((r) => r.split('.')[0]))), nets: [net.name],
+          evidence: `信号网络 ${net.name} 同时连接了 ${csSlaves.size} 颗非主控芯片的 SPI 片选引脚（${refs.join('、')}），同时片选将在总线上引发 MISO 驱动冲突与命令串扰。`,
+          suggestion: '请为每颗独立 SPI 从器件分配单独的 MCU GPIO 片选线（如 CS_FLASH、CS_IMU），若确为菊花链器件可忽略或豁免。',
+          autoFixable: false, reviewStatus: 'REVIEW_REQUIRED',
+        });
       }
     }
   }

@@ -1,0 +1,29 @@
+{
+  "schemaVersion": "1.1",
+  "batch": "batch-2",
+  "split": "dev",
+  "frozenAt": "2026-12-16",
+  "caseId": "ext-07-rs485-power-hat",
+  "title": "drDRO Power HAT (Wide-Input DC-5V SMPS + RS-485 Raspberry Pi HAT)",
+  "boardClass": "power-management",
+  "targetDomains": ["rs485", "multi-rail-smps", "raspberry-pi-hat"],
+  "provenance": {
+    "designedByOhmWatchAuthor": false,
+    "author": "bartei",
+    "sourcePlatform": "github",
+    "sourceUrl": "https://github.com/bartei/drdro-powercom",
+    "sourceFile": "power-hat-project.epro2",
+    "revisionOrCommit": "a626332f47c26c204540ea5e357034641d7a4439",
+    "license": "GPL-3.0",
+    "convertedFrom": "epro2",
+    "sourceFileSha256": "7908c7609ad93ae7b1f9a018f1aa356246867174b2e9100c33e9b0329e9ad386",
+    "sourceFileBytes": 504496,
+    "retrievedAt": "2026-12-16"
+  },
+  "project": {
+    "localSourcePath": "source/power-hat-project.epro2",
+    "excludedFromGit": true
+  },
+  "knownErrata": [],
+  "groundTruthStatus": "pending_independent_review"
+}

@@ -1,0 +1,29 @@
+{
+  "schemaVersion": "1.1",
+  "batch": "batch-2",
+  "split": "holdout",
+  "frozenAt": "2026-12-16",
+  "caseId": "ext-11-attiny-rs485-encoder",
+  "title": "ATtiny1616 + H485EIDQ RS-485 Encoder Module",
+  "boardClass": "protocol-interface",
+  "targetDomains": ["rs485", "mcu-control"],
+  "provenance": {
+    "designedByOhmWatchAuthor": false,
+    "author": "NaohiroIIDA",
+    "sourcePlatform": "github",
+    "sourceUrl": "https://github.com/NaohiroIIDA/ATtiny1616_RS485_Module",
+    "sourceFile": "hardware/pcb/ProPrj_encoder_V4_2026-10-08.epro2",
+    "revisionOrCommit": "6877efa8dcc45efe2f28dd9774373532c362c929",
+    "license": "MIT",
+    "convertedFrom": "epro2",
+    "sourceFileSha256": "2f5be9819f65b88ee513c1d8c513c5923860fe539cd9580e87eda21561e51f51",
+    "sourceFileBytes": 793494,
+    "retrievedAt": "2026-12-16"
+  },
+  "project": {
+    "localSourcePath": "source/attiny1616-rs485-encoder.epro2",
+    "excludedFromGit": true
+  },
+  "knownErrata": [],
+  "groundTruthStatus": "pending_independent_review"
+}
