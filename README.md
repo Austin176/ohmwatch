@@ -23,7 +23,7 @@
   <a href="https://github.com/Austin176/ohmwatch/actions/workflows/ci.yml"><img src="https://github.com/Austin176/ohmwatch/actions/workflows/ci.yml/badge.svg" alt="Offline CI" /></a>
   <a href="https://github.com/Austin176/ohmwatch/releases/tag/v1.1.0"><img src="https://img.shields.io/badge/release-v1.1.0-0EA5E9?style=flat-square" alt="Release v1.1.0" /></a>
   <img src="https://img.shields.io/badge/MCP-18%20Read--Only%20Tools-6366F1?style=flat-square" alt="18 Read-Only MCP Tools" />
-  <img src="https://img.shields.io/badge/Built--In%20IC%20Families-86%20Profiles-10B981?style=flat-square" alt="86 Built-In IC Family Profiles" />
+  <img src="https://img.shields.io/badge/Built--In%20IC%20Families-90%20Profiles-10B981?style=flat-square" alt="90 Built-In IC Family Profiles" />
   <img src="https://img.shields.io/badge/Windows%20x64-Desktop%20%2B%20CLI-0284C7?style=flat-square" alt="Windows x64 Desktop + CLI" />
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22.18%20(Zero%20Core%20Deps)-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 22.18" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only%20%2B%20Commercial-F59E0B?style=flat-square" alt="AGPL-3.0-only + Commercial" /></a>
@@ -36,7 +36,7 @@
   <a href="#see-it-in-action"><b>Showcase</b></a> ·
   <a href="#why-frontier-ai-needs-ohmwatch"><b>Why OhmWatch</b></a> ·
   <a href="#download-v110"><b>Download v1.1.0</b></a> ·
-  <a href="#86-built-in-ic-family-profiles--audit-rules"><b>86 ICs</b></a> ·
+  <a href="#86-built-in-ic-family-profiles--audit-rules"><b>90 ICs</b></a> ·
   <a href="#real-benchmark--verification"><b>Benchmarks</b></a> ·
   <a href="#controlled-safe-repair-loop"><b>Safe Repair</b></a>
 </p>
@@ -53,9 +53,9 @@
 
 ## Engineering rules in this working tree
 
-[Guide, references and policy inputs](docs/ENGINEERING.md) · [Example policy](docs/engineering.example.json)
+[Engineering guide, references and policy inputs](docs/ENGINEERING.md) ([example](docs/engineering.example.json)) · [Hardware design guide](docs/HARDWARE_DESIGN.md) ([example](docs/ohmwatch.hardware.example.json)) · [Interface compatibility guide](docs/INTERFACE_RULES.md) ([example](docs/ohmwatch.i2c.example.json))
 
-This unreleased update includes 87 built-in profiles, 24 operating-point and topology checks, and ADS address-pin validation. The v1.1.0 figures below describe the published baseline. Use `scan --offline --project board.epro2 --json` to collect without native EDA. Read `coverage.engineeringResults` for individual limits and missing inputs. No result grants manufacturing approval.
+This unreleased update includes 90 built-in profiles (`audit-builtin`: 16 verified with SHA-256 provenance, 74 cited, 0 physics conflicts), 24 operating-point and topology checks (`docs/ENGINEERING.md`), 5 hardware design checks (`docs/HARDWARE_DESIGN.md`), interface compatibility checks (`docs/INTERFACE_RULES.md`), ADS address-pin validation, and explicit bidi control-character rejection (`U+202A–U+202E`, `U+2066–U+2069`) in engineering operating-condition strings. The v1.1.0 figures below describe the published baseline. Use `scan --offline --project board.epro2 --json` (or `node scripts/check-interfaces.mjs --hardware --project board.epro2 --policy docs/ohmwatch.hardware.example.json`) to collect without native EDA. Read `coverage.engineeringResults` for individual limits and missing inputs. No result grants manufacturing approval.
 
 ## What's New in v1.1.0
 

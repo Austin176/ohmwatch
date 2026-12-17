@@ -23,7 +23,7 @@
   <a href="https://github.com/Austin176/ohmwatch/actions/workflows/ci.yml"><img src="https://github.com/Austin176/ohmwatch/actions/workflows/ci.yml/badge.svg" alt="Offline CI" /></a>
   <a href="https://github.com/Austin176/ohmwatch/releases/tag/v1.1.0"><img src="https://img.shields.io/badge/版本-v1.1.0-0EA5E9?style=flat-square" alt="版本 v1.1.0" /></a>
   <img src="https://img.shields.io/badge/MCP-18%20只读工具-6366F1?style=flat-square" alt="18 个只读 MCP 工具" />
-  <img src="https://img.shields.io/badge/内置芯片系列档案-86%20个已核验-10B981?style=flat-square" alt="86 个内置已核验芯片系列档案（正则覆盖多型号变体）" />
+  <img src="https://img.shields.io/badge/内置芯片系列档案-90%20个已核验-10B981?style=flat-square" alt="90 个内置已核验芯片系列档案（正则覆盖多型号变体）" />
   <img src="https://img.shields.io/badge/Windows%20x64-桌面端%20%2B%20CLI-0284C7?style=flat-square" alt="Windows x64 桌面端 + CLI" />
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22.18%20(核心零依赖)-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 22.18" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/授权协议-AGPL--3.0--only%20%2B%20Commercial-F59E0B?style=flat-square" alt="AGPL-3.0-only + Commercial" /></a>
@@ -36,7 +36,7 @@
   <a href="#真实产品演示"><b>真实演示</b></a> ·
   <a href="#为什么强-ai-需要-ohmwatch"><b>为什么需要它</b></a> ·
   <a href="#下载-v110"><b>下载 v1.1.0</b></a> ·
-  <a href="#86-个内置芯片系列档案与审查规则"><b>86 款芯片</b></a> ·
+  <a href="#86-个内置芯片系列档案与审查规则"><b>90 款芯片</b></a> ·
   <a href="#真实评测与验证记录"><b>评测数据</b></a> ·
   <a href="#受控安全修复闭环"><b>安全修复</b></a>
 </p>
@@ -53,9 +53,9 @@
 
 ## 当前源码的工程规则更新
 
-[使用指南、出处和规则对照](docs/ENGINEERING.md) · [示例策略](docs/engineering.example.json)
+[工程规则指南、出处与示例策略](docs/ENGINEERING.md)（[示例](docs/engineering.example.json)）· [硬件设计规则指南](docs/HARDWARE_DESIGN.md)（[示例](docs/ohmwatch.hardware.example.json)）· [接口兼容性规则指南](docs/INTERFACE_RULES.md)（[示例](docs/ohmwatch.i2c.example.json)）
 
-未发布的工作树包含 87 个内置档案、24 项工况与拓扑检查及 ADS 地址脚校验。下文 v1.1.0 统计属于原发布版本。可用 `scan --offline --project board.epro2 --json` 离线采集，在 `coverage.engineeringResults` 查看逐项证据和未执行原因。任何结果均不授予打板许可。
+未发布的工作树包含 90 个内置档案（`audit-builtin`：16 个含全文 SHA-256 校验、74 个已附出处引用、0 物理冲突）、24 项工况与拓扑检查（`docs/ENGINEERING.md`）、5 项硬件设计检查（`docs/HARDWARE_DESIGN.md`）、接口兼容性检查（`docs/INTERFACE_RULES.md`）、ADS 地址脚校验，以及工况字段显式双向控制符（`U+202A–U+202E`、`U+2066–U+2069`）拒绝加固。下文 v1.1.0 统计属于原发布版本。可用 `scan --offline --project board.epro2 --json`（或 `node scripts/check-interfaces.mjs --hardware --project board.epro2 --policy docs/ohmwatch.hardware.example.json`）离线采集，在 `coverage.engineeringResults` 查看逐项证据和未执行原因。任何结果均不授予打板许可。
 
 ## v1.1.0 核心升级亮点
 
