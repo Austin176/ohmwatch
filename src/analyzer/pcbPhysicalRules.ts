@@ -2,9 +2,10 @@
 import type { PcbCopperAreaSummary, PcbPadSummary, PcbTraceSegment, PcbViaRecord, ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import type { BoardPolicy } from '../policy/boardPolicy.ts';
 import type { CircuitContext } from './circuitContext.ts';
-import { isCapacitor, isIcOrActive } from './componentClassifiers.ts';
+import { isCapacitor, isIcOrActive, isPopulated } from './componentClassifiers.ts';
 import { SpatialGrid2D, segmentCoordsDist } from './geometry2d.ts';
-import { EXPOSED_PAD_PIN_RE, isGroundNet, isPositivePowerRailNet, parseCapacitanceUf, parseVoltageFromNetName } from './netParsers.ts';
+import { EXPOSED_PAD_PIN_RE, isGroundNet, isPositivePowerRailNet, parseCapacitanceUf, parsePotentialFromNetName, parseVoltageFromNetName } from './netParsers.ts';
+import { copperDistanceMil, copperFeatures, referencePlaneGap, type CopperFeature } from './pcbCopperGeometry.ts';
 import type { AuditFinding } from './types.ts';
 
 const MIL_PER_MM = 39.3701;
@@ -16,8 +17,6 @@ const XTAL_PIN_RE = /^(?:osc|xtal|x(?:in|out)|xi|xo|hse|lse)/i;
 
 const milToMm = (mil: number): number => Number((mil / MIL_PER_MM).toFixed(2));
 const segLenMil = (s: PcbTraceSegment): number => Math.hypot(s.x2Mil - s.x1Mil, s.y2Mil - s.y1Mil);
-const pointInBbox = (x: number, y: number, b: NonNullable<PcbCopperAreaSummary['bboxMil']>): boolean =>
-  x >= b.minX && x <= b.maxX && y >= b.minY && y <= b.maxY;
 const segmentsMinDistMil = (a: PcbTraceSegment, b: PcbTraceSegment): number =>
   Math.max(0, segmentCoordsDist(a.x1Mil, a.y1Mil, a.x2Mil, a.y2Mil, b.x1Mil, b.y1Mil, b.x2Mil, b.y2Mil) - (a.widthMil + b.widthMil) / 2);
 
@@ -26,7 +25,7 @@ function isAdjacentCopperLayer(l1: number, l2: number, layerCount: number): bool
   if (layerCount <= 2) return (l1 === 1 && l2 === 2) || (l1 === 2 && l2 === 1);
   if ((l1 === 1 && l2 === 15) || (l2 === 1 && l1 === 15)) return true;
   const lastInner = 15 + Math.max(0, layerCount - 3);
-  return (l1 === 2 && l2 === lastInner) || (l2 === 2 && l1 === lastInner) || Math.abs(l1 - l2) === 1;
+  return (l1 === 2 && l2 === lastInner) || (l2 === 2 && l1 === lastInner) || (l1 >= 15 && l2 >= 15 && Math.abs(l1 - l2) === 1);
 }
 
 function buildPointGrid<T>(items: T[], getX: (t: T) => number, getY: (t: T) => number, cellSize: number): SpatialGrid2D {
@@ -93,7 +92,7 @@ function groupInto<K, V>(map: Map<K, V[]>, key: K, item: V): void {
 export function runPcbPhysicalRules(
   snapshot: ProjectSnapshot,
   findings: AuditFinding[],
-  options?: { policy?: BoardPolicy; circuitContext?: CircuitContext },
+  options?: { policy?: BoardPolicy; circuitContext?: CircuitContext; evaluated?: Set<string>; uncertain?: Set<string> },
 ): void {
   const segments = snapshot.pcbTraceSegments ?? [];
   const vias = snapshot.pcbVias ?? [];
@@ -135,6 +134,7 @@ export function runPcbPhysicalRules(
       if (snapshot.netlistSource !== 'jlceda_netlist_v2' && uncertainDesSet.has(comp.designator.trim().toUpperCase())) continue;
       const compPads = padsByDes.get(comp.designator);
       if (!compPads?.length) continue;
+      if (comp.pins.some((p) => p.net && p.number)) options?.evaluated?.add('PCB-FOOTPRINT-PIN-MISMATCH');
       const padPinNums = new Set(compPads.map((p) => (p.pinNumber ?? '').trim().toUpperCase()));
       const missingPins = comp.pins.filter((p) => Boolean(p.net) && (p.number ?? '').trim() && !padPinNums.has((p.number ?? '').trim().toUpperCase()));
       if (missingPins.length > 0) {
@@ -171,6 +171,7 @@ export function runPcbPhysicalRules(
     }
     for (const [net, netSegs] of segsByNet.entries()) {
       if (!isPowerNet(net)) continue;
+      options?.evaluated?.add('PCB-POWER-BOTTLENECK');
       const netLayers = new Set<number>();
       let maxW = 0;
       let minNarrowSeg: PcbTraceSegment | null = null;
@@ -251,16 +252,21 @@ export function runPcbPhysicalRules(
   // 3. PCB-DECOUPLING-LOOP-DISTANCE (SpatialGrid2D + worst-pad per rail so pad order never masks un-decoupled pins)
   if (pads.length > 0 && snapshot.netlistSource !== 'canvas_fallback') {
     type DecapEntry = { capDes: string; railPad: PcbPadSummary };
+    const railKey = (rail: string, ground: string) => JSON.stringify([rail, ground]);
     const decapPadsByRail = new Map<string, DecapEntry[]>();
     for (const c of snapshot.components) {
-      if (!isCapacitor(c) || c.addIntoBom === false) continue;
+      if (!isCapacitor(c) || !isPopulated(c)) continue;
       const capUf = parseCapacitanceUf(c);
       if (capUf !== null && capUf > 2.2) continue;
       const cPads = padsByDes.get(c.designator);
       if (!cPads || cPads.length < 2) continue;
       const gndPad = cPads.find((p) => p.net && isGroundNet(p.net));
       const railPad = cPads.find((p) => p.net && isPowerNet(p.net));
-      if (gndPad && railPad) groupInto(decapPadsByRail, railPad.net, { capDes: c.designator, railPad });
+      if (gndPad && railPad) {
+        const entry = { capDes: c.designator, railPad };
+        groupInto(decapPadsByRail, railKey(railPad.net, gndPad.net), entry);
+        groupInto(decapPadsByRail, railKey(railPad.net, ''), entry); // Preserve the original distance check for ambiguous domains.
+      }
     }
     const decapThresholdMil = 10 * MIL_PER_MM;
     const decapGrids = new Map<string, SpatialGrid2D>();
@@ -268,15 +274,19 @@ export function runPcbPhysicalRules(
       if (list.length > 8) decapGrids.set(rail, buildPointGrid(list, (d) => d.railPad.xMil, (d) => d.railPad.yMil, decapThresholdMil));
     }
     for (const ic of snapshot.components) {
-      if (!isIcOrActive(ic)) continue;
+      if (!isIcOrActive(ic) || !isPopulated(ic)) continue;
       const icPads = padsByDes.get(ic.designator);
       if (!icPads?.length) continue;
+      const grounds = new Set(icPads.map((pad) => pad.net).filter((net) => net && isGroundNet(net)));
+      const ground = grounds.size === 1 ? [...grounds][0] : '';
       const worstByRail = new Map<string, { pad: PcbPadSummary; distMil: number; cap: DecapEntry }>();
       for (const p of icPads) {
         if (!p.net || !isPowerNet(p.net)) continue;
-        const railDecaps = decapPadsByRail.get(p.net);
+        const key = railKey(p.net, ground);
+        const railDecaps = decapPadsByRail.get(key);
         if (!railDecaps?.length) continue;
-        const nearest = findNearestViaOrPad(railDecaps, decapGrids.get(p.net) ?? null, p.xMil, p.yMil, decapThresholdMil, (d) => d.railPad.xMil, (d) => d.railPad.yMil);
+        options?.evaluated?.add('PCB-DECOUPLING-LOOP-DISTANCE');
+        const nearest = findNearestViaOrPad(railDecaps, decapGrids.get(key) ?? null, p.xMil, p.yMil, decapThresholdMil, (d) => d.railPad.xMil, (d) => d.railPad.yMil);
         if (nearest.within || !nearest.bestItem || nearest.bestDist <= decapThresholdMil) continue;
         const prev = worstByRail.get(p.net);
         if (!prev || nearest.bestDist > prev.distMil) worstByRail.set(p.net, { pad: p, distMil: nearest.bestDist, cap: nearest.bestItem });
@@ -311,7 +321,7 @@ export function runPcbPhysicalRules(
   const gndVias = vias.filter((v) => v.net && isGroundNet(v.net));
   const viaRadiusMil = 3.0 * MIL_PER_MM;
   const gndViaGrid = gndVias.length > 8 ? buildPointGrid(gndVias, (v) => v.xMil, (v) => v.yMil, viaRadiusMil) : null;
-  const gndPours = copperAreas.filter((a) => a.net && isGroundNet(a.net) && a.bboxMil);
+  const gndPours = copperAreas.filter((a) => a.net && isGroundNet(a.net));
   const adjPoursByLayer = new Map<number, PcbCopperAreaSummary[]>();
 
   for (const [net, netSegs] of segsByNet.entries()) {
@@ -319,6 +329,7 @@ export function runPcbPhysicalRules(
     const netLayers = new Set(netSegs.map((s) => s.layer));
     if (netLayers.size >= 2 && vias.length > 0) {
       for (const sv of viasByNet.get(net) ?? []) {
+        options?.evaluated?.add('PCB-HIGH-SPEED-RETURN-PATH');
         const nearest = findNearestViaOrPad(gndVias, gndViaGrid, sv.xMil, sv.yMil, viaRadiusMil, (v) => v.xMil, (v) => v.yMil);
         if (!nearest.within && nearest.bestDist > viaRadiusMil) {
           const distDesc = Number.isFinite(nearest.bestDist) ? `${milToMm(nearest.bestDist)} mm` : '整板无 GND 过孔';
@@ -344,43 +355,39 @@ export function runPcbPhysicalRules(
         }
       }
     }
-    if (gndPours.length > 0) {
-      for (const seg of netSegs) {
-        const segLen = segLenMil(seg);
-        if (segLen < 4 * MIL_PER_MM) continue;
-        let adjPours = adjPoursByLayer.get(seg.layer);
-        if (!adjPours) {
-          adjPours = gndPours.filter((p) => p.layer !== seg.layer && isAdjacentCopperLayer(seg.layer, p.layer, layerCount));
-          adjPoursByLayer.set(seg.layer, adjPours);
-        }
-        if (adjPours.length === 0) continue;
-        if (!adjPours.some((p) => pointInBbox(seg.x1Mil, seg.y1Mil, p.bboxMil!)) && !adjPours.some((p) => pointInBbox(seg.x2Mil, seg.y2Mil, p.bboxMil!))) continue;
-        const samples = Math.max(3, Math.min(16, Math.ceil(segLen / (2 * MIL_PER_MM))));
-        let uncovered: { x: number; y: number } | null = null;
-        for (let k = 1; k < samples; k++) {
-          const t = k / samples, sx = seg.x1Mil + (seg.x2Mil - seg.x1Mil) * t, sy = seg.y1Mil + (seg.y2Mil - seg.y1Mil) * t;
-          if (!adjPours.some((p) => pointInBbox(sx, sy, p.bboxMil!))) { uncovered = { x: sx, y: sy }; break; }
-        }
-        if (uncovered) {
-          findings.push({
-            ruleId: 'PCB-HIGH-SPEED-RETURN-PATH', category: 'electrical', severity: 'high', authority: 'L2', conclusion: 'RISK',
-            factSources: ['eda_direct', 'deterministic_formula'], autoFixable: false, reviewStatus: 'REVIEW_REQUIRED',
-            title: `高速信号疑似跨越参考地平面分割缝：${net}（第 ${seg.layer} 层）`,
-            designators: [], nets: [net],
-            evidence: `高速网络 ${net} 在第 ${seg.layer} 层的走线段 (${milToMm(seg.x1Mil)}mm, ${milToMm(seg.y1Mil)}mm)→(${milToMm(seg.x2Mil)}mm, ${milToMm(seg.y2Mil)}mm) 中点未落入相邻层 GND 参考铜箔包络内，疑似跨分割走线（基于铜皮包络的静态几何检测，非 SI/EMC 仿真）。`,
-            suggestion: `请调整 ${net} 走线使其全程位于完整连续的 GND 参考平面上方，或桥接/合并相邻层参考地平面。`,
-            structuredEvidence: {
-              target: `Trace ${seg.id || net} on layer ${seg.layer}`,
-              actualValue: `Segment midpoint (${milToMm(uncovered.x)}mm, ${milToMm(uncovered.y)}mm) outside adjacent GND reference pour`,
-              allowedValue: 'Continuous adjacent GND reference plane along entire high-speed trace',
-              basis: 'Adjacent-layer GND copper-pour continuity check (not an SI/EMC simulation)',
-              applicability: 'High-speed / clock / differential traces >= 4 mm with adjacent GND pour geometry',
-              impact: 'Reference plane split forces return current detour, causing impedance jump and EMI',
-              remediation: `Reroute ${net} over solid GND plane or remove the split beneath it`,
-            },
-          });
-          break;
-        }
+    for (const seg of netSegs) {
+      const segLen = segLenMil(seg);
+      if (segLen < 4 * MIL_PER_MM) continue;
+      let adjPours = adjPoursByLayer.get(seg.layer);
+      if (!adjPours) {
+        adjPours = gndPours.filter((p) => p.layer !== seg.layer && isAdjacentCopperLayer(seg.layer, p.layer, layerCount));
+        adjPoursByLayer.set(seg.layer, adjPours);
+      }
+      const uncovered = referencePlaneGap(seg, adjPours);
+      if (uncovered === 'unknown') {
+        options?.uncertain?.add('PCB-HIGH-SPEED-RETURN-PATH');
+        continue;
+      }
+      options?.evaluated?.add('PCB-HIGH-SPEED-RETURN-PATH');
+      if (uncovered) {
+        findings.push({
+          ruleId: 'PCB-HIGH-SPEED-RETURN-PATH', category: 'electrical', severity: 'high', authority: 'L2', conclusion: 'RISK',
+          factSources: ['eda_direct', 'deterministic_formula'], autoFixable: false, reviewStatus: 'REVIEW_REQUIRED',
+          title: `高速信号疑似跨越参考地平面分割缝：${net}（第 ${seg.layer} 层）`,
+          designators: [], nets: [net],
+          evidence: `高速网络 ${net} 在第 ${seg.layer} 层的走线段 (${milToMm(seg.x1Mil)}mm, ${milToMm(seg.y1Mil)}mm)→(${milToMm(seg.x2Mil)}mm, ${milToMm(seg.y2Mil)}mm) 在 (${milToMm(uncovered.xMil)}mm, ${milToMm(uncovered.yMil)}mm) 处未被相邻层已知地铜覆盖，疑似跨分割走线（静态几何检查，非 SI/EMC 仿真）。`,
+          suggestion: `请调整 ${net} 走线使其全程位于完整连续的 GND 参考平面上方，或桥接/合并相邻层参考地平面。`,
+          structuredEvidence: {
+            target: `Trace ${seg.id || net} on layer ${seg.layer}`,
+            actualValue: `Uncovered point (${milToMm(uncovered.xMil)}mm, ${milToMm(uncovered.yMil)}mm) outside adjacent GND reference pour`,
+            allowedValue: 'Continuous adjacent GND reference plane along entire high-speed trace',
+            basis: 'Adjacent-layer GND copper-pour continuity check (not an SI/EMC simulation)',
+            applicability: 'High-speed / clock / differential traces >= 4 mm with adjacent GND pour geometry',
+            impact: 'Reference plane split forces return current detour, causing impedance jump and EMI',
+            remediation: `Reroute ${net} over solid GND plane or remove the split beneath it`,
+          },
+        });
+        break;
       }
     }
   }
@@ -412,6 +419,7 @@ export function runPcbPhysicalRules(
             (idx) => {
               const sens = sensSegs[idx], pairKey = `${sw.net}|${sens.net}`;
               if (!isAdjacentCopperLayer(sw.layer, sens.layer, layerCount) || reportedSwPairs.has(pairKey)) return;
+              options?.evaluated?.add('PCB-SWITCHING-NOISE-PROXIMITY');
               const distMil = segmentsMinDistMil(sw, sens);
               if (distMil < swThresholdMil) {
                 reportedSwPairs.add(pairKey);
@@ -477,20 +485,25 @@ export function runPcbPhysicalRules(
   }
 
   // 6. PCB-ISOLATION-CLEARANCE (Layer-partitioned SpatialGrid2D + exact crossing check)
-  if (segments.length > 0) {
-    const hvSegs: Array<{ seg: PcbTraceSegment; voltageV: number | null }> = [];
-    const lvByLayer = new Map<number, Array<{ seg: PcbTraceSegment; voltageV: number }>>();
-    for (const s of segments) {
-      const v = resolveVoltage(s.net);
-      if (v !== null && v >= 48) hvSegs.push({ seg: s, voltageV: v });
-      else if (v === null && HIGH_VOLTAGE_HINT_RE.test(s.net)) hvSegs.push({ seg: s, voltageV: null });
-      else if (isGroundNet(s.net) || (v !== null && v <= 24)) groupInto(lvByLayer, s.layer, { seg: s, voltageV: v ?? 0 });
+  const potential = (net: string) => options?.circuitContext ? options.circuitContext.resolveNetPotential(net) : parsePotentialFromNetName(net);
+  const isHighVoltage = ({ net }: { net: string }) => {
+    const v = potential(net);
+    return v === null ? HIGH_VOLTAGE_HINT_RE.test(net) : Math.abs(v) >= 48;
+  };
+  if (segments.some(isHighVoltage) || vias.some(isHighVoltage) || pads.some(isHighVoltage)) {
+    const label = (f: CopperFeature) => (f.kind === 'via' ? '过孔' : f.kind === 'pad' ? '焊盘' : '走线') + (f.id ? ' ' + f.id : '');
+    const hvSegs: Array<{ seg: CopperFeature; voltageV: number | null }> = [];
+    const lvByLayer = new Map<number, Array<{ seg: CopperFeature; voltageV: number }>>();
+    for (const s of copperFeatures(segments, pads, vias, layerCount)) {
+      const v = potential(s.net);
+      if (isHighVoltage(s)) hvSegs.push({ seg: s, voltageV: v });
+      else if (isGroundNet(s.net) || (v !== null && Math.abs(v) <= 24)) groupInto(lvByLayer, s.layer, { seg: s, voltageV: v ?? 0 });
     }
     if (hvSegs.length > 0) {
       const hvLayers = new Set(hvSegs.filter((h) => h.voltageV !== null).map((h) => h.seg.layer));
-      const lvGridsByLayer = new Map<number, { items: Array<{ seg: PcbTraceSegment; voltageV: number }>; lvNetCount: number; grid: SpatialGrid2D; maxHalfW: number }>();
+      const lvGridsByLayer = new Map<number, { items: Array<{ seg: CopperFeature; voltageV: number }>; incomplete: boolean; lvNetCount: number; grid: SpatialGrid2D; maxHalfW: number }>();
       for (const [layer, items] of lvByLayer.entries()) {
-        if (hvLayers.has(layer)) lvGridsByLayer.set(layer, { items, lvNetCount: new Set(items.map((x) => x.seg.net)).size, ...buildSegmentGrid(items.map((x) => x.seg), 100) });
+        if (hvLayers.has(layer)) lvGridsByLayer.set(layer, { items, incomplete: items.some((x) => x.seg.incomplete), lvNetCount: new Set(items.map((x) => x.seg.net)).size, ...buildSegmentGrid(items.map((x) => x.seg), 100) });
       }
       const reportedHvPairs = new Set<string>();
       const reportedByHvLayer = new Map<string, number>();
@@ -512,7 +525,10 @@ export function runPcbPhysicalRules(
         const layerEntry = lvGridsByLayer.get(hv.seg.layer);
         const hvLayerKey = `${hv.seg.layer}|${hv.seg.net}`;
         if (!layerEntry || (reportedByHvLayer.get(hvLayerKey) ?? 0) >= layerEntry.lvNetCount) continue;
-        const requiredMm = hv.voltageV > 300 ? 2.5 : hv.voltageV > 100 ? 1.5 : 0.6;
+        if (hv.seg.incomplete || layerEntry.incomplete) options?.uncertain?.add('PCB-ISOLATION-CLEARANCE');
+        if (hv.seg.incomplete) continue;
+        options?.evaluated?.add('PCB-ISOLATION-CLEARANCE');
+        const requiredMm = Math.abs(hv.voltageV) > 300 ? 2.5 : Math.abs(hv.voltageV) > 100 ? 1.5 : 0.6;
         const requiredMil = requiredMm * MIL_PER_MM;
         const pad = requiredMil + hv.seg.widthMil * 0.5 + layerEntry.maxHalfW;
         layerEntry.grid.query(
@@ -520,8 +536,8 @@ export function runPcbPhysicalRules(
           Math.max(hv.seg.x1Mil, hv.seg.x2Mil) + pad, Math.max(hv.seg.y1Mil, hv.seg.y2Mil) + pad,
           (idx) => {
             const lv = layerEntry.items[idx], pairKey = `${hv.seg.net}|${lv.seg.net}`;
-            if (reportedHvPairs.has(pairKey)) return;
-            const distMil = segmentsMinDistMil(hv.seg, lv.seg);
+            if (lv.seg.incomplete || reportedHvPairs.has(pairKey)) return;
+            const distMil = copperDistanceMil(hv.seg, lv.seg);
             if (distMil < requiredMil) {
               reportedHvPairs.add(pairKey);
               const nextCnt = (reportedByHvLayer.get(hvLayerKey) ?? 0) + 1;
@@ -532,16 +548,16 @@ export function runPcbPhysicalRules(
                 factSources: ['eda_direct', 'deterministic_formula'], autoFixable: false, reviewStatus: 'CONFIRMED',
                 title: `高压/隔离间距不足：${hv.seg.net}(${hv.voltageV}V) ↔ ${lv.seg.net}(${lv.voltageV}V) 仅 ${distMm} mm < ${requiredMm} mm`,
                 designators: [], nets: [hv.seg.net, lv.seg.net],
-                evidence: `第 ${hv.seg.layer} 层高压网络 ${hv.seg.net}(${hv.voltageV}V，坐标 (${milToMm(hv.seg.x1Mil)}mm, ${milToMm(hv.seg.y1Mil)}mm)) 与低压网络 ${lv.seg.net}(${lv.voltageV}V) 走线边缘间距仅 ${distMm} mm，低于 IPC-2221B/IEC 62368-1 裸露外层基础电气间隙参考值 ${requiredMm} mm（实际安规爬电距离还取决于污染等级、CTI 材料组与三防漆）。`,
-                suggestion: `请将 ${hv.seg.net} 与低压侧间距拉大至 ≥${requiredMm} mm 以上，必要时增加开槽（Slot）以满足目标安规标准的爬电距离要求。`,
+                evidence: `第 ${hv.seg.layer} 层 ${hv.seg.net} 的${label(hv.seg)} 与 ${lv.seg.net} 的${label(lv.seg)} 边缘间距仅 ${distMm} mm，低于当前几何规则阈值 ${requiredMm} mm。此项仅比较同层铜形状，不判定整板安规合规性。`,
+                suggestion: `请在第 ${hv.seg.layer} 层核对 ${label(hv.seg)} 与 ${label(lv.seg)} 的实际铜边间距及设计要求。`,
                 structuredEvidence: {
                   target: `${hv.seg.net} (${hv.voltageV}V) <-> ${lv.seg.net} (${lv.voltageV}V) on L${hv.seg.layer}`,
                   actualValue: `${distMm} mm clearance`,
-                  allowedValue: `>= ${requiredMm} mm baseline (IPC-2221B/IEC 62368-1 uncoated external reference for ${hv.voltageV}V)`,
+                  allowedValue: `>= ${requiredMm} mm (configured voltage tier)`,
                   basis: `Voltage-tiered clearance model (${hv.voltageV}V -> >=${requiredMm}mm); verify pollution degree & CTI`,
-                  applicability: 'Same-layer traces between >=48V rail and <=24V/GND rail',
+                  applicability: 'Same-layer traces, vias and pads between >=48V rail and <=24V/GND rail',
                   impact: 'Arcing, dielectric breakdown, or safety-compliance failure',
-                  remediation: `Increase spacing to >= ${requiredMm} mm or add milled isolation slot`,
+                  remediation: `Review spacing against the design requirements`,
                 },
               });
               if (nextCnt >= layerEntry.lvNetCount) return true;
@@ -565,6 +581,7 @@ export function runPcbPhysicalRules(
       if (!epPad) continue;
       const halfW = Math.max(30, (epPad.padWidthMil ?? 80) / 2 + 20);
       const halfH = Math.max(30, (epPad.padHeightMil ?? 80) / 2 + 20);
+      options?.evaluated?.add('PCB-THERMAL-VIA-INSUFFICIENT');
       const matchesVia = (v: PcbViaRecord) => Math.abs(v.xMil - epPad.xMil) <= halfW && Math.abs(v.yMil - epPad.yMil) <= halfH && (!epPad.net || !v.net || v.net === epPad.net);
       let hasThermalVia = false;
       if (viaGrid) {
@@ -651,6 +668,7 @@ export function runPcbPhysicalRules(
           const d = Math.hypot(icPt.xMil - connPt.xMil, icPt.yMil - connPt.yMil);
           if (d < nearestIcDistMil) { nearestIcDistMil = d; nearestIcDes = ic.designator; }
         }
+        options?.evaluated?.add('PCB-USB-ESD-PLACEMENT');
         const behindIc = Number.isFinite(nearestIcDistMil) && distConnEsdMil > nearestIcDistMil + 3 * MIL_PER_MM;
         const tooFarFromConn = distConnEsdMil > 15 * MIL_PER_MM;
         const key = `${conn.designator}|${esd.designator}`;

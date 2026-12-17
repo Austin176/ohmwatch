@@ -117,6 +117,8 @@ export function getProfileCoveredRules(profile?: DatasheetConstraintProfile): st
   if (hasValidCapacitorRatedVoltage(profile)) rules.push('DERATE-CAP-VOLTAGE');
   if (profile.mosfetModel) rules.push('DS-MOSFET-VDS-EXCEEDED', 'DS-MOSFET-VGS-EXCEEDED');
   if (rules.length === 0 && profile.digitalPinSpecs?.length) rules.push('ELEC-CROSS-VOLTAGE-DOMAIN');
+  if (profile.digitalPinSpecs?.some((d) => (d.direction === 'output' && (isFin(d.vohMinV) || isFin(d.volMaxV))) ||
+      (d.direction === 'input' && (isFin(d.vihMinV) || isFin(d.vilMaxV))))) rules.push('ELEC-LOGIC-NOISE-MARGIN');
   return rules;
 }
 
@@ -208,6 +210,15 @@ export function validateProjectDatasheetProfile(
     for (const d of raw.digitalPinSpecs) {
       if (!isObj(d)) return fail('digitalPinSpecs entry must be an object');
       if (typeof d.pinNameRegex !== 'string') return fail('digitalPinSpecs entry missing pinNameRegex');
+      for (const key of ['vohMinV', 'volMaxV', 'vihMinV', 'vilMaxV']) {
+        if (d[key] !== undefined && !isFin(d[key])) return fail(`digitalPinSpecs invalid ${key}`);
+      }
+      if ((isFin(d.vohMinV) && isFin(d.volMaxV) && d.vohMinV <= d.volMaxV) ||
+          (isFin(d.vihMinV) && isFin(d.vilMaxV) && d.vihMinV <= d.vilMaxV)) return fail('digitalPinSpecs high must exceed low');
+      const range = d.supplyRangeV;
+      if (range !== undefined && (!isObj(range) || !isPos(range.min) || !isPos(range.max) || range.min > range.max)) {
+        return fail('invalid digitalPinSpecs supplyRangeV');
+      }
       const pinCheck = validateSafeRegex(d.pinNameRegex, 'pinName');
       if (!pinCheck.ok) return pinCheck;
     }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { CircuitContext } from '../analyzer/circuitContext.ts';
-import { computeI2cPullupBounds, computeLedSeriesResistor, parseCapacitanceUf, parseResistanceOhms } from '../analyzer/netParsers.ts';
+import { computeI2cToolBounds, computeLedSeriesResistor, parseCapacitanceUf, parseResistanceOhms } from '../analyzer/netParsers.ts';
 import { runDeterministicAuditWithCoverage } from '../analyzer/rules.ts';
 import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import { resolveOpenDeviceIdentity } from '../datasheet/deviceIdentity.ts';
@@ -258,7 +258,7 @@ export class HardwareAnalysisToolset {
           const pdW = loadA * loadA * Number(args.rdsOnOhm);
           return { pdW: Number(pdW.toFixed(4)), tjC: Number((Number(args.ambientC ?? 25) + pdW * Number(args.rThetaJaCPerW ?? 62)).toFixed(2)) };
         }
-        if (formula === 'i2c_pullup') return computeI2cPullupBounds({ vPullup: Number(args.vddV ?? 3.3), cbPf: Number(args.busCapPf ?? 100), mode: args.fastMode ? 'fast' : 'standard' });
+        if (formula === 'i2c_pullup') return computeI2cToolBounds(args);
         if (formula === 'led_resistor') {
           const vf = Number(args.vfV ?? 2.0);
           return computeLedSeriesResistor({ vDrive: Number(args.vccV ?? 5), vfMin: vf, vfMax: vf, targetCurrentMa: Number(args.targetMa ?? 10) });

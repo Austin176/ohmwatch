@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { DualEngineReviewResult } from '../ai/dualEngineReview.ts';
-import { assessReviewStatus } from '../analyzer/reviewStatus.ts';
+import { assessReviewStatus, schematicDrcLabel } from '../analyzer/reviewStatus.ts';
 import type { AuditCoverage, AuditFinding } from '../analyzer/rules.ts';
 import { BUILTIN_DATASHEET_PROFILES } from '../datasheet/builtinProfiles.ts';
 import type { UncoveredIcGap } from '../datasheet/draftValidator.ts';
@@ -13,7 +13,7 @@ export interface ScanReportData {
     schDocumentState?: 'available' | 'not_available' | 'unknown';
     formatValidationProblems: number; formatValidationWarnings?: number;
     componentCount: number; netCount: number;
-    schDrcPassed: boolean; schDrcStrictPassed?: boolean; schDrcDegraded?: boolean; schDrcItemCount: number;
+    nativeDrcExecuted?: boolean; schDrcPassed: boolean; schDrcStrictPassed?: boolean; schDrcDegraded?: boolean; schDrcItemCount: number;
     pcbDrcState: string; pcbDrcApiFailures?: string[]; pcbDrcCount: number;
     coverage?: { boardsTotal: number; boardsScanned: number; pagesTotal: number; pagesScanned: number };
   };
@@ -46,10 +46,13 @@ const shortHash = (h?: string) => h?.slice(0, 12) ?? 'N/A';
 
 export function renderScanMarkdown(report: ScanReportData, options?: { verbose?: boolean }): string {
   const { project: proj, coverage: cov, summary: sum } = report;
-  const strictSuffix = proj.schDrcStrictPassed !== undefined ? ` · 严格模式 \`${proj.schDrcStrictPassed ? 'PASS' : 'FAIL'}\`` : '';
-  const schDegradedSuffix = proj.schDrcDegraded ? '（⚠️ 详细模式调用失败，已降级为布尔模式）' : '';
+  const offline = report.mode === 'offline-readonly' || proj.nativeDrcExecuted === false || (proj.netlistSource === 'epro2_schema' && proj.schDrcDegraded);
+  const schDrcLabel = proj.schDocumentState === 'not_available' ? 'NOT_APPLICABLE' : offline ? 'NOT_RUN' : schematicDrcLabel(proj);
+  const hasNativeResult = schDrcLabel === 'PASS' || schDrcLabel === 'FAIL';
+  const strictSuffix = hasNativeResult && proj.schDrcStrictPassed !== undefined ? ` · 严格模式 \`${proj.schDrcStrictPassed ? 'PASS' : 'FAIL'}\`` : '';
+  const schDegradedSuffix = schDrcLabel === 'UNKNOWN' ? ' · 未执行原生 DRC' : hasNativeResult && proj.schDrcDegraded ? '（⚠️ 详细模式调用失败，已降级为布尔模式）' : '';
   const warnSuffix = proj.formatValidationWarnings !== undefined ? ` / 警告 ${proj.formatValidationWarnings} 项` : '';
-  const schDrcLabel = proj.schDocumentState === 'not_available' ? 'NOT_APPLICABLE' : proj.schDrcPassed ? 'PASS' : 'FAIL';
+  const formatLabel = offline ? '格式检查 NOT_RUN' : '格式错误 ' + proj.formatValidationProblems + ' 项' + warnSuffix;
   const review = assessReviewStatus(proj, report.findings, cov);
 
   const lines: string[] = [
@@ -57,7 +60,7 @@ export function renderScanMarkdown(report: ScanReportData, options?: { verbose?:
     `- **工具版本**：\`${report.tool} v${report.version}\` (\`${report.mode}\`)`,
     `- **采集时间**：\`${proj.capturedAt}\``,
     `- **工程规模**：器件 ${proj.componentCount} 个 · 网络 ${proj.netCount} 条（网表源：\`${proj.netlistSource}\`）`,
-    `- **嘉立创原生 DRC**：原理图 \`${schDrcLabel}\` (${proj.schDrcItemCount} 项${strictSuffix}${schDegradedSuffix}) · PCB \`${proj.pcbDrcState}\` (${proj.pcbDrcCount} 项违规) · 格式错误 ${proj.formatValidationProblems} 项${warnSuffix}`,
+    `- **嘉立创原生 DRC**：原理图 \`${schDrcLabel}\` (${proj.schDrcItemCount} 项${strictSuffix}${schDegradedSuffix}) · PCB \`${proj.pcbDrcState === 'skipped' ? 'NOT_RUN' : proj.pcbDrcState}\` (${proj.pcbDrcCount} 项违规) · ${formatLabel}`,
     `- **审查状态**：${REVIEW_LABELS[review.state]}（\`${review.state}\`）`,
     `- **采集缺口**：${review.collectionIssues.join(', ') || '无已知缺口'}`,
     `- **证据缺口**：${review.evidenceGaps.join(', ') || '无已知缺口'}；豁免 ${review.waivedCount} 项`,
@@ -130,7 +133,7 @@ export function renderScanMarkdown(report: ScanReportData, options?: { verbose?:
 
   if (cov) {
     const hasTable = cov.unknownRailNets.length > 0 || cov.unknownSupplySpecs.length > 0 || cov.unknownCapRated.length > 0 || Boolean(cov.unknownMinVoltage?.length);
-    if (cov.netlistUnavailable || hasTable || Boolean(cov.datasheetLoadWarnings?.length)) {
+    if (cov.netlistUnavailable || hasTable || cov.missingOperatingConditions?.length || Boolean(cov.datasheetLoadWarnings?.length)) {
       lines.push('', '## 评估覆盖范围与盲区声明', '');
       if (cov.netlistUnavailable) lines.push('> ⚠️ **网表不可用（`canvas_fallback`）**：已跳过孤立器件检测以避免误报，且电源/跨压域/耐压/I2C 等依赖连通性的规则未评估。', '');
       if (hasTable) {
@@ -185,9 +188,20 @@ export function renderScanMarkdown(report: ScanReportData, options?: { verbose?:
     lines.push(`- **受控自动修复**：${f.autoFixable ? '支持 (`plan -> approve -> apply`)' : '需人工设计决策'}`, '');
   });
 
+  if (cov?.engineeringResults?.length) {
+    const shown = cov.engineeringResults.filter(r => r.conclusion !== 'NOT_RUN');
+    const omitted = cov.engineeringResults.length - shown.length;
+    lines.push('## 工况与拓扑核验', '', '未执行 ' + omitted + ' 项 (NOT_RUN)。各项仅对所列工况有效。', '');
+    for (const r of shown) {
+      lines.push('- `' + r.ruleId + '@' + r.ruleVersion + '` **' + r.conclusion + '** ' + (r.disposition ? r.disposition + ' ' : '') +
+        [...r.designators,...r.nets].join(' / ') + ' — ' + r.detail + ' · ' + r.source +
+        (r.inputs ? ' ' + JSON.stringify(r.inputs) : ''));
+    }
+    lines.push('');
+  }
   if (options?.verbose && cov?.ruleEvaluations?.length) {
-    lines.push('## 详细规则执行矩阵（Verbose）', '', '| 规则 ID | 权威层 | 生命周期 | PASS | FAIL | RISK | UNKNOWN | NOT_APPLICABLE |', '| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |',
-      ...cov.ruleEvaluations.map((re) => `| \`${re.ruleId}\` | ${re.authority} | ${re.lifecycle} | ${re.counts.PASS} | ${re.counts.FAIL} | ${re.counts.RISK} | ${re.counts.UNKNOWN} | ${re.counts.NOT_APPLICABLE} |`), '');
+    lines.push('## 详细规则执行矩阵（Verbose）', '', '| 规则 ID | 权威层 | 生命周期 | 结论 | PASS | FAIL | RISK | UNKNOWN | NOT_APPLICABLE |', '| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |',
+      ...cov.ruleEvaluations.map((re) => `| \`${re.ruleId}\` | ${re.authority} | ${re.lifecycle} | ${re.conclusion ?? 'UNKNOWN'} | ${re.counts.PASS} | ${re.counts.FAIL} | ${re.counts.RISK} | ${re.counts.UNKNOWN} | ${re.counts.NOT_APPLICABLE} |`), '');
   }
   if (options?.verbose && cov?.shadowFindings?.length) {
     lines.push('## 影子规则实验输出（Shadow — 不影响正式结论与自动修复）', '',

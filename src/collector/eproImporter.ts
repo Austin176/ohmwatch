@@ -237,7 +237,7 @@ export async function collectSnapshotFromProject(
               danglingWireEndpoints: snapshot.schRouting?.danglingWireEndpoints ?? [],
               detachedNetLabels: snapshot.schRouting?.detachedNetLabels ?? [],
             },
-            schDrcDegraded: schema.warnings.length > 0,
+            schDrcDegraded: Boolean(snapshot.schDrcDegraded || schema.warnings.length),
           };
         } else if (schema.archiveRecognized && schema.malformedRecordCount === 0 && !schema.warnings.includes('EPRO2_NO_EPRU_DOCUMENT') &&
                    snapshot.netlistSource === 'canvas_fallback' && !snapshot.components.length) {

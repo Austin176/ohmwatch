@@ -51,6 +51,15 @@ export function isResistor(c: ProjectComponent): boolean {
   );
 }
 
+export function isPopulated(c: ProjectComponent): boolean {
+  return c.addIntoBom !== false &&
+    !/(?:^|[\s/,(])(?:DNP|DNI|NM|NC|不贴|不装)(?:$|[\s/),])/i.test(c.value ?? '');
+}
+
+export function isPopulatedResistor(c: ProjectComponent): boolean {
+  return isResistor(c) && isPopulated(c);
+}
+
 export function isInductorOrBead(c: ProjectComponent): boolean {
   if (isCrystalOrOscillator(c)) return false;
   return /^(l|fb)(\d+|\?|_[a-z0-9_]+)$/i.test(c.designator) ||

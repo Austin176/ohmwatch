@@ -3,7 +3,7 @@ import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollec
 import { matchDatasheetProfile } from '../datasheet/profileLoader.ts';
 import type { DatasheetConstraintProfile } from '../datasheet/types.ts';
 import type { BoardPolicy } from '../policy/boardPolicy.ts';
-import { formatCompLabel, isIcOrActive, isInductorOrBead, isResistor } from './componentClassifiers.ts';
+import { formatCompLabel, isIcOrActive, isInductorOrBead, isPopulatedResistor, isResistor } from './componentClassifiers.ts';
 import { GROUND_NET_RE, parsePotentialFromNetName, parseResistanceOhms, parseResistorTolerancePct, parseVoltageFromNetName } from './netParsers.ts';
 import type { FactSource } from './ruleContract.ts';
 import type { DerivedRailTelemetry } from './types.ts';
@@ -50,6 +50,26 @@ export function buildCircuitContext(
       if (!list) { netToComponents.set(net, (list = [])); netToSets.set(net, new Set()); }
       const seen = netToSets.get(net)!;
       if (!seen.has(c)) { seen.add(c); list.push(c); }
+    }
+  }
+
+  // Resolve a case-only spelling difference only when the netlist confirms
+  // an identical physical pin. Distinct declared nets retain their identities.
+  const declared = new Set(snapshot.nets.map((n) => n.name.trim()));
+  const byUid = new Map(snapshot.components.filter((c) => c.uniqueId).map((c) => [c.uniqueId, c]));
+  for (const { name, pins } of snapshot.nets) {
+    const key = name.trim();
+    if (!key || netToComponents.has(key)) continue;
+    const aliases = new Set<string>();
+    for (const pin of pins) {
+      const comp = byUid.get(pin.uniqueId);
+      if (!comp || comp.designator !== pin.designator || !pin.pinNumber) continue;
+      const alias = comp.pins.find((p) => p.number === pin.pinNumber)?.net?.trim();
+      if (alias && !declared.has(alias) && alias.toUpperCase() === key.toUpperCase()) aliases.add(alias);
+    }
+    if (aliases.size === 1) {
+      const peers = netToComponents.get([...aliases][0]);
+      if (peers) netToComponents.set(key, peers);
     }
   }
 
@@ -187,7 +207,7 @@ export function buildCircuitContext(
         peers.push({ comp, viaNet: cur.net, viaSeriesOhms: cur.ohms });
         if (comp.pins.length !== 2 || comp.addIntoBom === false) continue;
         let stepOhms: number | null = null;
-        if (isResistor(comp)) {
+        if (isPopulatedResistor(comp)) {
           const r = parseResistanceOhms(comp);
           if (r !== null && r <= maxSeriesOhms) stepOhms = r;
         } else if (isInductorOrBead(comp) && /bead|fb|磁珠/i.test(`${comp.designator} ${comp.partNumber} ${comp.displayName}`)) {

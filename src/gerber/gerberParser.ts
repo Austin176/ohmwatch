@@ -6,7 +6,7 @@ export interface GerberBBoxMm { minX: number; minY: number; maxX: number; maxY: 
 
 export interface GerberAperture {
   code: number; shape: 'circle' | 'rect' | 'obround' | 'polygon' | 'macro';
-  widthMm: number; heightMm: number; holeDiameterMm?: number; macroName?: string; aperFunction?: string;
+  widthMm: number; heightMm: number; holeDiameterMm?: number; cornerRadiusMm?: number; macroName?: string; aperFunction?: string;
 }
 export interface GerberSegment {
   x1Mm: number; y1Mm: number; x2Mm: number; y2Mm: number; widthMm: number;
@@ -14,7 +14,7 @@ export interface GerberSegment {
 }
 export interface GerberFlash {
   xMm: number; yMm: number; widthMm: number; heightMm: number; shape: GerberAperture['shape'];
-  apertureCode: number; polarity: GerberPolarity; aperFunction?: string; netName?: string;
+  cornerRadiusMm?: number; apertureCode: number; polarity: GerberPolarity; aperFunction?: string; netName?: string;
 }
 export interface GerberRegion {
   points: Array<{ xMm: number; yMm: number }>; polarity: GerberPolarity; bbox: GerberBBoxMm; netName?: string;
@@ -64,10 +64,31 @@ function parseCoord(raw: string, intDigits: number, decDigits: number, trailingZ
 
 interface MacroDefinition { name: string; body: string; hasUnsupportedSyntax: boolean; unsupportedReason?: string }
 
-function evaluateMacroDimensions(macro: MacroDefinition, params: number[], unitScaleMm: number): { widthMm: number; heightMm: number; unsupported?: string } {
+// EasyEDA's axis-aligned round rectangle is a filled four-vertex core with
+// a stroke on each edge and a disk at each corner. Match the actual primitives,
+// not the macro name. $1 is the stroke diameter, not the flash width.
+const corners = ['$2,$3', '$4,$5', '0-$2,0-$3', '0-$4,0-$5'];
+const roundRectBody = [
+  ...corners.map((p) => '1,1,$1,' + p),
+  ...corners.map((p, i) => '20,1,$1,' + p + ',' + corners[(i+1) % 4] + ',0'),
+  '4,1,4,' + corners.join(',') + ',' + corners[0] + ',0',
+].join('*');
+
+function evaluateMacroDimensions(macro: MacroDefinition, params: number[], unitScaleMm: number): { widthMm: number; heightMm: number; cornerRadiusMm?: number; unsupported?: string } {
   const fail = (unsupported: string, w = 0.25, h = 0.25) => ({ widthMm: w, heightMm: h, unsupported });
   if (macro.hasUnsupportedSyntax) return fail(macro.unsupportedReason ?? `Complex macro ${macro.name}`);
   const blocks = macro.body.split('*').map((b) => b.trim()).filter((b) => b.length > 0 && !b.startsWith('0 '));
+  if (blocks.join('*').replace(/\s/g, '') === roundRectBody) {
+    const [d, x1, y1, x2, y2] = params;
+    if (params.length !== 5 || d <= 0 || !((x1 === -x2 && y1 === y2) || (x1 === x2 && y1 === -y2))) {
+      return fail('Unsupported rotated or malformed round rectangle ' + macro.name);
+    }
+    return {
+      widthMm: (2 * Math.abs(x1) + d) * unitScaleMm,
+      heightMm: (2 * Math.abs(y1) + d) * unitScaleMm,
+      cornerRadiusMm: d * unitScaleMm / 2,
+    };
+  }
   let maxW = 0, maxH = 0;
   const resolveVal = (tok: string): number | null => {
     const t = tok.trim();
@@ -228,7 +249,7 @@ export function parseGerberFile(filePath: string, content: string): ParsedGerber
             const macro = macros.get(typeName);
             const ev = macro ? evaluateMacroDimensions(macro, params, unitScaleMm) : { widthMm: 0.25, heightMm: 0.25, unsupported: `Undefined aperture macro "${typeName}" referenced by D${code}.` };
             if (ev.unsupported) recordUnsupported(ev.unsupported);
-            result.apertures[code] = { code, shape: 'macro', widthMm: ev.widthMm, heightMm: ev.heightMm, macroName: typeName, aperFunction: currentAperFunction };
+            result.apertures[code] = { code, shape: 'macro', widthMm: ev.widthMm, heightMm: ev.heightMm, cornerRadiusMm: ev.cornerRadiusMm, macroName: typeName, aperFunction: currentAperFunction };
           }
         }
       }
@@ -307,7 +328,7 @@ export function parseGerberFile(filePath: string, content: string): ParsedGerber
     } else {
       const ap = currentAperture !== null ? result.apertures[currentAperture] : undefined;
       const w = ap?.widthMm ?? 0, h = ap?.heightMm ?? 0;
-      result.flashes.push({ xMm: nextX, yMm: nextY, widthMm: w, heightMm: h, shape: ap?.shape ?? 'circle', apertureCode: currentAperture ?? -1, polarity, aperFunction: ap?.aperFunction, netName: currentNetName });
+      result.flashes.push({ xMm: nextX, yMm: nextY, widthMm: w, heightMm: h, shape: ap?.shape ?? 'circle', cornerRadiusMm: ap?.cornerRadiusMm, apertureCode: currentAperture ?? -1, polarity, aperFunction: ap?.aperFunction, netName: currentNetName });
       result.bbox = updateBBox(result.bbox, nextX, nextY, w / 2, h / 2);
       if (polarity === 'clear') result.clearObjectCount++;
       curX = nextX; curY = nextY;

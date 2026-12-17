@@ -2,7 +2,7 @@
 import { existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { buildCircuitContext } from '../analyzer/circuitContext.ts';
-import { computeI2cPullupBounds, computeLedSeriesResistor } from '../analyzer/netParsers.ts';
+import { computeI2cToolBounds, computeLedSeriesResistor } from '../analyzer/netParsers.ts';
 import type { ReviewStage } from '../analyzer/ruleContract.ts';
 import { runDeterministicAuditWithCoverage, type AuditCoverage } from '../analyzer/rules.ts';
 import { buildDeterministicBoardUnderstanding } from '../ai/boardIntent.ts';
@@ -619,6 +619,7 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
       presetName: { type: 'string', description: `Optional board-type policy preset (${ALL_BOARD_PRESETS.join(', ')}).`, enum: [...ALL_BOARD_PRESETS] },
       policyPath: { type: 'string', description: 'Optional explicit path to ohmwatch.policy.json.' },
       scanMode: { type: 'string', description: 'Scan mode: "quick" (offline deterministic, default) or "dynamic" (with unknown-IC lookup).', enum: ['quick', 'dynamic'] },
+      offline: { type: 'boolean', description: 'Read project files locally with the offline parser in quick mode, without native ERC or PCB DRC.' },
       forceRescan: { type: 'boolean', description: 'Set true to bypass snapshot cache and recollect.' },
     }),
     executionSemantics: { retrySafety: 'IDEMPOTENCY_KEY_REQUIRED', businessSideEffect: 'writes_scan_record', auditSideEffect: 'appends_audit_log' },
@@ -631,6 +632,8 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
         }
         if (!projectPath) throw new Error('Policy error [POLICY_VIOLATION]: Agent scan requires an explicit non-empty projectPath; live-session fallback is forbidden on the Agent channel.');
       }
+      const offline = ctx.channel === 'mcp' && args.offline === true;
+      if (offline && !projectPath) throw new Error('offline requires projectPath');
       if (projectPath || gerberPath) {
         if (projectPath) assertAuthorizedScanTarget(projectPath, ctx);
         const targetPath = projectPath || gerberPath;
@@ -644,7 +647,7 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
         const forceRescan = ctx.channel === 'mcp' ? args.forceRescan === true : undefined;
 
         const scan = await executeScan({
-          projectPath: targetPath,
+          projectPath: targetPath, offline,
           ...(projectPath && gerberPath ? { gerberPath } : {}),
           store: ctx.store,
           allowedRoots: ctx.allowedRoots,
@@ -1030,6 +1033,9 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
       vddV: { type: 'number', description: 'I2C pull-up rail voltage (V, default 3.3).' },
       busCapPf: { type: 'number', description: 'I2C bus capacitance (pF, default 100).' },
       fastMode: { type: 'boolean', description: 'Use I2C 400kHz fast mode bounds when true.' },
+      speedKhz: { type: 'number', description: 'I2C speed in kHz (0 < speed <= 1000), overrides fastMode.' },
+      iolMa: { type: 'number', description: 'Guaranteed I2C sink current in mA at volMaxV.' },
+      volMaxV: { type: 'number', description: 'Guaranteed I2C low voltage in V at iolMa.' },
       vccV: { type: 'number', description: 'LED drive voltage (V, default 5).' },
       vfV: { type: 'number', description: 'LED forward voltage (V, default 2.0).' },
       targetMa: { type: 'number', description: 'Target LED current (mA, default 10).' },
@@ -1089,11 +1095,7 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
           break;
         }
         case 'i2c_pullup':
-          output = computeI2cPullupBounds({
-            vPullup: typeof args.vddV === 'number' ? args.vddV : 3.3,
-            cbPf: typeof args.busCapPf === 'number' ? args.busCapPf : 100,
-            mode: args.fastMode ? 'fast' : 'standard',
-          });
+          output = computeI2cToolBounds(args);
           break;
         case 'led_resistor': {
           const vf = typeof args.vfV === 'number' ? args.vfV : 2.0;

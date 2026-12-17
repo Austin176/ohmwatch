@@ -1,7 +1,7 @@
 {
   "fixtureBase": "examples/case2-mcu-board (temp copy)",
-  "planId": "plan_mxkkf3s6_cc449091ae6c",
-  "planHash": "666fe7e925b1adf8582d4b4b5b60b1947eba86a727ed1921335bfb4ba1437776",
+  "planId": "plan_mxqb5i8y_aa7f46e3d5eb",
+  "planHash": "68f77bd56105a85a9f96721f5dbefd1de0b2da75babfba142b09633cfe3c5685",
   "operationCount": 3,
   "operations": [
     {
@@ -64,7 +64,7 @@
     }
   ],
   "unapprovedRejected": true,
-  "runId": "run_mxkkf3sj_7be741b8fbda",
+  "runId": "run_mxqb5i95_fc33af672886",
   "state": "SUCCEEDED",
   "appliedOperationIds": [
     "op_1",
@@ -75,8 +75,8 @@
   "verifyResult": {
     "status": "PASS",
     "sourceUnchanged": true,
-    "beforeScanId": "scan_mxkkf3rs_89a94ef87f99",
-    "afterScanId": "scan_mxkkfkf1_9ea5b3265b8b",
+    "beforeScanId": "scan_mxqb5i8r_4dcaca7dfaf5",
+    "afterScanId": "scan_mxqb5xk6_c42961b3b671",
     "resolved": [
       "DFM-UNANNOTATED-DESIGNATOR|dfm|?[CL05B104KO5NNNC]|",
       "DS-STM32-BOOT0-FLOAT|electrical|U1|U1.BOOT0(#44)",

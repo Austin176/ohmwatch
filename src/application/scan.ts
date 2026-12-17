@@ -1,19 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, extname, resolve } from 'node:path';
 import { assessReviewStatus } from '../analyzer/reviewStatus.ts';
 import type { ReviewStage } from '../analyzer/ruleContract.ts';
 import { runDeterministicAuditWithCoverage, type AuditFinding } from '../analyzer/rules.ts';
 import { resolveLcedaBinary } from '../cli/lceda.ts';
+import { collectOfflineSnapshotFromProject } from '../collector/offlineEdaParser.ts';
+import { zipEntries } from '../collector/epro2Schema.ts';
 import { resolveEprj3Target } from '../collector/eprj3Loader.ts';
 import { collectSnapshotFromProject, isSupportedArchivePath, resolveEproArchiveTarget } from '../collector/eproImporter.ts';
 import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import { runAdaptiveAudit, type ScanMode } from '../datasheet/dynamicPipeline.ts';
 import type { DatasheetConstraintProfile } from '../datasheet/types.ts';
-import { createStandaloneGerberSnapshot, importGerberPackage, toGerberDataSummary } from '../gerber/gerberImporter.ts';
+import { createStandaloneGerberSnapshot, DEFAULT_GERBER_SECURITY_LIMITS, importGerberPackage, toGerberDataSummary } from '../gerber/gerberImporter.ts';
 import { loadEffectiveBoardPolicy, type BoardPolicy, type BoardPresetName } from '../policy/boardPolicy.ts';
 import { generateId, WorkflowStore, type ScanRecord } from '../security/approval.ts';
+import { resolveTrustedProjectPath } from '../security/pathGuard.ts';
 import { computeDirectoryHash, computeFileHash } from '../security/integrity.ts';
 
 export function findingFingerprint(f: AuditFinding): string {
@@ -31,13 +34,14 @@ export interface ExecuteScanOptions {
   policy?: BoardPolicy; policyPath?: string; presetName?: BoardPresetName; extraTrustedProfiles?: DatasheetConstraintProfile[];
   scanMode?: ScanMode; externalLookupBudgetMs?: number; externalRequestTimeoutMs?: number; maxConcurrentExternalRequests?: number;
   dynamicCacheDir?: string; localDatasheets?: Record<string, string>;
+  offline?: boolean;
   snapshotProvider?: (rootDir: string) => Promise<ProjectSnapshot>;
   cachedScan?: ScanRecord; forceRescan?: boolean; onSnapshotReuse?: (reused: boolean) => void;
   stages?: ReviewStage[]; gerberPath?: string; fabProfileId?: string; signal?: AbortSignal; disabledRuleIds?: string[];
 }
 
-const GERBER_FILE_EXT_RE = /\.(gtl|gbl|gto|gbo|gts|gbs|gtp|gbp|gko|gm\d+|g\d+|gbr|drl|xln|exc|gbrjob)$/i;
-export const SNAPSHOT_CACHE_SCHEMA_VERSION = 2;
+const GERBER_FILE_EXT_RE = /\.(gtl|gbl|gto|gbo|gts|gbs|gtp|gbp|gko|gm\d+|g\d+|gbr|ger|art|drl|xln|ncd|exc|gbrjob)$/i;
+export const SNAPSHOT_CACHE_SCHEMA_VERSION = 3;
 
 export function getEdaBinaryFingerprint(): string | undefined {
   try {
@@ -54,7 +58,24 @@ export function isStandaloneGerberTarget(rawPath: string): boolean {
     if (entries.some((n) => n === 'project.json' || /\.(eprj3|esch2|epcb2|epro|epro2)$/i.test(n))) return false;
     return entries.some((n) => GERBER_FILE_EXT_RE.test(n));
   }
-  return extname(abs).toLowerCase() === '.gbrjob' || GERBER_FILE_EXT_RE.test(abs);
+  if (extname(abs).toLowerCase() === '.zip') {
+    if (statSync(abs).size > DEFAULT_GERBER_SECURITY_LIMITS.maxArchiveBytes) return false;
+    try {
+      // Classify the directory listing only. Project archives can contain CAM exports too.
+      const entries = zipEntries(readFileSync(abs));
+      return !entries.some(({ name }) => /\.(?:eprj3|epru|epro2?|esch2?|epcb2?)$/i.test(name)) &&
+        entries.some(({ name }) => GERBER_FILE_EXT_RE.test(name));
+    } catch { return false; }
+  }
+  return GERBER_FILE_EXT_RE.test(abs);
+}
+
+// An attachment belongs to the current request, not to a reusable project snapshot.
+export function withoutGerberAttachment(snapshot: ProjectSnapshot): ProjectSnapshot {
+  if (!snapshot.gerberData) return snapshot;
+  const source = { ...snapshot };
+  delete source.gerberData;
+  return source;
 }
 
 export function canReuseScanSnapshot(cached: ScanRecord, projectPath: string, sourceHash: string, edaFp?: string): boolean {
@@ -86,7 +107,10 @@ function resolveTarget(options: ExecuteScanOptions, absPath: string, standaloneG
 
 export async function executeScan(options: ExecuteScanOptions): Promise<ExecuteScanResult> {
   if (options.signal?.aborted) throw new Error('SCAN_CANCELLED: scan aborted before start.');
+  if (options.offline && options.scanMode && options.scanMode !== 'quick')
+    throw new Error('Offline collection requires quick mode.');
   const absProjectPath = resolve(options.projectPath);
+  if (extname(absProjectPath).toLowerCase() === '.zip') resolveTrustedProjectPath(absProjectPath, options);
   const standaloneGerber = isStandaloneGerberTarget(absProjectPath);
   const isArchive = !standaloneGerber && isSupportedArchivePath(options.projectPath);
   const target = resolveTarget(options, absProjectPath, standaloneGerber, isArchive);
@@ -103,14 +127,19 @@ export async function executeScan(options: ExecuteScanOptions): Promise<ExecuteS
     snapshot = createStandaloneGerberSnapshot(target.recordPath, { fabProfileId: options.fabProfileId }).snapshot;
     edaExecuted = false;
   } else {
-    const cached = options.cachedScan ?? (!options.forceRescan && !options.snapshotProvider ? store.findLatestScanByHash(target.recordPath, target.sourceHash) ?? undefined : undefined);
-    const reused = Boolean(cached && canReuseScanSnapshot(cached, target.recordPath, target.sourceHash, edaBinaryFingerprint));
+    const cached = options.offline ? undefined : options.cachedScan ?? (!options.forceRescan && !options.snapshotProvider ? store.findLatestScanByHash(target.recordPath, target.sourceHash) ?? undefined : undefined);
+    const reused = Boolean(!options.forceRescan && cached && canReuseScanSnapshot(cached, target.recordPath, target.sourceHash, edaBinaryFingerprint));
     options.onSnapshotReuse?.(reused);
     if (reused && cached) {
       ({ snapshot, edaExecuted, formatValidationProblems, formatValidationWarnings } = cached);
+    } else if (options.offline) {
+      snapshot = collectOfflineSnapshotFromProject(target.recordPath);
+      if (!snapshot.components.length && !snapshot.pcbPads?.length && !snapshot.pcbTraceSegments?.length)
+        throw new Error('OFFLINE_NO_EVIDENCE: no components, pads or traces parsed');
+      edaExecuted = false;
     } else if (options.snapshotProvider) {
       snapshot = await options.snapshotProvider(target.recordPath);
-      edaExecuted = snapshot.pcbDrcState !== 'error' && snapshot.pcbDrcState !== 'apiFailed';
+      edaExecuted = snapshot.nativeDrcExecuted !== false && snapshot.pcbDrcState !== 'skipped' && !snapshot.schDrcDegraded && snapshot.pcbDrcState !== 'error' && snapshot.pcbDrcState !== 'apiFailed';
     } else {
       const loaded = await collectSnapshotFromProject(target.recordPath, {
         stagingBaseDir: options.stagingBaseDir, allowedRoots: options.allowedRoots, enforceAllowedRoots: enforceRoots,
@@ -121,6 +150,7 @@ export async function executeScan(options: ExecuteScanOptions): Promise<ExecuteS
       formatValidationWarnings = loaded.manifest.formatChecks.reduce((s, c) => s + (c.warningCount ?? 0), 0);
       edaExecuted = snapshot.pcbDrcState !== 'error' && snapshot.pcbDrcState !== 'apiFailed';
     }
+    if (reused && !options.gerberPath?.trim()) snapshot = withoutGerberAttachment(snapshot);
     if (options.gerberPath?.trim()) {
       snapshot = { ...snapshot, gerberData: toGerberDataSummary(importGerberPackage(options.gerberPath.trim()), options.fabProfileId) };
     }
@@ -129,7 +159,7 @@ export async function executeScan(options: ExecuteScanOptions): Promise<ExecuteS
   if (options.signal?.aborted) throw new Error('SCAN_CANCELLED: scan aborted after snapshot collection.');
   const effectivePolicy = options.policy ?? loadEffectiveBoardPolicy({ projectPath: target.recordPath, explicitPolicyPath: options.policyPath, presetName: options.presetName }).policy;
   const baseOpts = {
-    projectRootDir: target.datasheetRootDir, store, allowedRoots: options.allowedRoots, policy: effectivePolicy,
+    stageSourcePath: target.recordPath, projectRootDir: target.datasheetRootDir, store, allowedRoots: options.allowedRoots, policy: effectivePolicy,
     extraTrustedProfiles: options.extraTrustedProfiles, stages: effectiveStages, fabProfileId: options.fabProfileId,
     signal: options.signal, disabledRuleIds: options.disabledRuleIds,
   };

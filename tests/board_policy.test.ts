@@ -324,3 +324,19 @@ test('POL-04: auto-discovered ohmwatch.policy.json drives planFix autofix knobs 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('I2C sizing: omit an out-of-range preset from the repair plan without silently substituting a part', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ow-pol-sizing-'));
+  try {
+    const projectPath = makeTempProject(root, 'board');
+    const store = new WorkflowStore(join(root, 'state'));
+    const policy = clonePresetPolicy('mcu-mainboard');
+    policy.operatingConditions = { i2cBusSpeedKhz: { I2C1_SDA: 400, I2C1_SCL: 100 }, i2cBusCapPf: { I2C1_SDA: 100, I2C1_SCL: 100 } };
+    const plan = await executePlanFix({ projectPath, store, policy, scanOptions: {
+      allowedRoots: [root], snapshotProvider: async () => makePolicyTestSnapshot(),
+    } });
+    assert.deepEqual(plan.operations.filter((op) => op.kind === 'add_i2c_pullup').map((op) => op.targetNet), ['I2C1_SCL']);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

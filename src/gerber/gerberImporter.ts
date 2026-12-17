@@ -320,6 +320,24 @@ export function importGerberPackage(inputPath: string, limits = DEFAULT_GERBER_S
   };
 }
 
+// A through-drill export can include a second, via-only view. Keep the raw
+// files intact. Exclude a view only when every hit also occurs in its parent.
+export function physicalDrillFiles(pkg: GerberPackageSummary): ClassifiedGerberFile[] {
+  const files = pkg.files.filter(f => f.format === 'excellon' && f.excellon);
+  const key = (hit: ParsedExcellonFile['hits'][number]) =>
+    [hit.xMm, hit.yMm, hit.diameterMm, hit.plated].join('|');
+  return files.filter(file => {
+    const view = file.excellon!;
+    const parentName = file.relativePath.replace(/_via(?=\.(?:drl|xln|exc)$)/i, '');
+    if (parentName === file.relativePath || !view.plated || !view.hits.length ||
+        view.slots.length || view.errors.length || view.unsupportedFeatures.length) return true;
+    const parent = files.find(other => other.relativePath.toLowerCase() === parentName.toLowerCase())?.excellon;
+    if (!parent?.plated || parent.errors.length || parent.unsupportedFeatures.length) return true;
+    const available = new Set(parent.hits.map(key));
+    return !view.hits.every(hit => available.delete(key(hit)));
+  });
+}
+
 export function toGerberDataSummary(pkg: GerberPackageSummary, fabProfileId?: string): GerberDataSummary {
   const files: GerberFileEntry[] = pkg.files.map((f) => ({
     path: f.relativePath, layerRole: f.role, sha256: f.sha256,
@@ -341,7 +359,8 @@ export function createStandaloneGerberSnapshot(
     snapshot: {
       projectName: basename(pkg.sourcePath), capturedAt: new Date().toISOString(), netlistSource: 'canvas_fallback',
       sourceProvenance: { format: 'gerber', sourcePath: pkg.sourcePath, sourceHash: pkg.sourceSha256, trusted: pkg.securityIssues.length === 0 },
-      components: [], nets: [], schDrcPassed: true, schDrcStrictPassed: true, schDrcDegraded: false,
+      nativeDrcExecuted: false, schDocumentState: 'not_available',
+      components: [], nets: [], schDrcPassed: false, schDrcStrictPassed: false, schDrcDegraded: false,
       schDrcItems: [], pcbDrcState: 'empty', pcbDrcItems: [], gerberData: toGerberDataSummary(pkg, options?.fabProfileId),
     },
   };

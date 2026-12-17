@@ -11,6 +11,7 @@ import type {
   ProjectSnapshot,
 } from '../src/collector/lcedaCollector.ts';
 import { runDeterministicAuditWithCoverage } from '../src/analyzer/rules.ts';
+import { parsePcbRecordStream } from '../src/collector/offlineEdaParser.ts';
 import { clonePresetPolicy } from '../src/policy/boardPolicy.ts';
 
 const MM = 39.3701; // 1 mm in mil
@@ -285,4 +286,76 @@ test('Stage 04: Switching noise proximity, isolation clearance (with UNKNOWN on 
   assert.ok(res.findings.some((f) => f.ruleId === 'PCB-ISOLATION-CLEARANCE' && f.conclusion === 'UNKNOWN'));
   assert.ok(res.findings.some((f) => f.ruleId === 'PCB-THERMAL-VIA-INSUFFICIENT'));
   assert.ok(res.findings.some((f) => f.ruleId === 'PCB-FOOTPRINT-PIN-MISMATCH' && f.conclusion === 'FAIL'));
+});
+
+const track: PcbTraceSegment = { net: 'GND', layer: 1, x1Mil: 0, y1Mil: 0, x2Mil: 500, y2Mil: 0, widthMil: 10 };
+const hvPad: PcbPadSummary = { net: '+400V', designator: 'J1', pinNumber: '1', layer: 1, xMil: 250,
+  yMil: 125, padWidthMil: 70, padHeightMil: 10, shape: 'rect' };
+function isolation(extras: Partial<ProjectSnapshot>) {
+  const res = runDeterministicAuditWithCoverage(makePcbSnapshot([], { pcbTraceSegments: [track], ...extras }), { stages: ['PCB'] });
+  return res.coverage.ruleEvaluations!.find(r => r.ruleId === 'PCB-ISOLATION-CLEARANCE')!.counts;
+}
+
+test('isolation checks rotated pads and oblongs by edge, not by bounding circle', () => {
+  for (const shape of ['rect', 'oval'] as const) {
+    assert.equal(isolation({ pcbPads: [{ ...hvPad, shape }] }).PASS, 1);
+    assert.equal(isolation({ pcbPads: [{ ...hvPad, shape, rotationDeg: 90 }] }).FAIL, 1);
+    assert.equal(isolation({ pcbPads: [{ ...hvPad, shape, rotationDeg: 90, layer: 2 }] }).FAIL, 0);
+  }
+  assert.equal(isolation({ pcbPads: [{ ...hvPad, net: 'GND', rotationDeg: 90 }], pcbTraceSegments: [{ ...track, net: 'NEG_400V' }] }).FAIL, 1);
+});
+
+test('isolation checks pad-to-pad containment and through-layer pads even on an unrouted board', () => {
+  const a = { ...hvPad, layer: 12, padHeightMil: 400, padWidthMil: 400 };
+  const b = { ...hvPad, net: 'GND', layer: 2, designator: 'J2', shape: 'ellipse' as const, padWidthMil: 10 };
+  assert.equal(isolation({ pcbPads: [a, b], pcbTraceSegments: [], pcbRouting: undefined }).FAIL, 1);
+  assert.equal(isolation({ pcbPads: [{ ...a, layer: 1 }, b], pcbTraceSegments: [] }).FAIL, 0);
+});
+
+test('restricted via layers do not short across a different layer and missing pad geometry cannot PASS', () => {
+  const via: PcbViaRecord = { net: '+400V', xMil: 250, yMil: 110, diameterMil: 24, holeDiameterMil: 12 };
+  assert.equal(isolation({ pcbVias: [{ ...via, layers: [2, 16] }] }).FAIL, 0);
+  assert.equal(isolation({ pcbVias: [{ ...via, layers: [1, 15] }] }).FAIL, 1);
+  assert.equal(isolation({ pcbVias: [via], pcbTraceSegments: [{ ...track, layer: 15 }] }).FAIL, 1);
+  const unknown = isolation({ pcbPads: [{ ...hvPad, shape: undefined }] });
+  assert.equal(unknown.UNKNOWN, 1);
+  assert.equal(unknown.PASS, 0);
+  assert.equal(unknown.FAIL, 0);
+});
+
+function plane(areas: PcbCopperAreaSummary[], reverse = false) {
+  const line = { ...track, net: 'USB_DP', x1Mil: reverse ? 500 : 0, x2Mil: reverse ? 0 : 500 };
+  const res = runDeterministicAuditWithCoverage(makePcbSnapshot([], { pcbTraceSegments: [line], pcbCopperAreas: areas }), { stages: ['PCB'] });
+  return res.coverage.ruleEvaluations!.find(r => r.ruleId === 'PCB-HIGH-SPEED-RETURN-PATH')!.counts;
+}
+const boxRing = (lo: number, hi: number) => [[lo,-80], [hi,-80], [hi,80], [lo,80]].map(([xMil, yMil]) => ({ xMil, yMil }));
+
+test('sub-sample voids survive even-odd contour clipping in both directions and a second copper island can cover the gap', () => {
+  const outer = boxRing(-10, 510), hole = boxRing(21, 21.25);
+  const region = { layer: 15, net: 'GND', contoursMil: [outer, hole] };
+  for (const reverse of [true, false]) {
+    assert.equal(plane([region], reverse).RISK, 1);
+    assert.equal(plane([region, { ...region, contoursMil: [hole] }], reverse).PASS, 1);
+    assert.equal(plane([{ ...region, contoursMil: [outer], outlineOnly: true }], reverse).UNKNOWN, 1);
+    assert.equal(plane([region, { ...region, layer: 2, contoursMil: [outer] }], reverse).RISK, 1);
+  }
+});
+
+test('lack of adjacent ground contours is not a passing measurement on a four-layer board', () => {
+  assert.equal(plane([]).UNKNOWN, 1);
+  assert.equal(plane([{ layer: 2, net: 'GND', contoursMil: [boxRing(0, 500)] }]).UNKNOWN, 1);
+  assert.equal(plane([{ layer: 15, net: 'GND', bboxMil: { minX: -10, maxX: 500, minY: -100, maxY: 100 } }]).UNKNOWN, 1);
+});
+
+test('fallback drawing sizes do not certify or reject clearance for an unmeasured via or pad', () => {
+  const pcb = parsePcbRecordStream([
+    ['DOCHEAD', { docType: 'PCB' }],
+    ['VIA', { netName: '+400V', x: 20, y: 10, holeDiameter: 12 }],
+    ['PAD', { netName: '+400V', centerX: 30, centerY: 10, layerId: 1, padType: 'RECT' }],
+  ].map(([type, data]) => JSON.stringify({ type }) + '||' + JSON.stringify(data) + '|').join('\n'));
+  for (const extras of [{ pcbPads: pcb.pads }, { pcbVias: pcb.vias }]) {
+    const counts = isolation(extras);
+    assert.equal(counts.UNKNOWN, 1);
+    assert.equal(counts.PASS + counts.FAIL, 0);
+  }
 });

@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
 import { after, before, describe, it } from 'node:test';
+import type { ExecuteScanResult } from '../src/application/scan.ts';
 
 const REPO_ROOT = resolve('.');
 const CASE1_DIR = join(REPO_ROOT, 'examples', 'case1-555-charger');
@@ -182,6 +183,50 @@ describe('Stage 08: Real Workbench Server & Three-Stage UI Workflow', () => {
       headers: authHeaders(),
     });
     assert.equal(bundleResp.status, 200, 'should allow vector viewer to load tutorial showcase Rev1');
+  });
+
+  const demo = join(REPO_ROOT, 'showcase', 'stm32f103-minidev');
+  const archive = join(demo, 'STM32F103_MiniDev_Rev2.epro2');
+  const zip = join(demo, 'gerber', 'STM32F103_MiniDev_Rev2_Gerber.zip');
+  async function post<T>(route: string, body: object): Promise<T> {
+    const response = await fetch(BASE_URL + route, {
+      method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body),
+    });
+    assert.equal(response.status, 200);
+    return await response.json() as T;
+  }
+
+  it('does not reuse a detached CAM package when reusing the same source snapshot', async () => {
+    const input = { projectPath: archive, engine: 'offline', fabProfileId: 'jlcpcb-fr4' };
+    const first = await post<{scan: ExecuteScanResult}>('/api/scan', { ...input, gerberPath: zip });
+    assert.ok(first.scan.snapshot.gerberData?.parsed);
+    const second = await post<{scan: ExecuteScanResult; reusedSnapshot: boolean}>('/api/scan', input);
+    assert.equal(second.reusedSnapshot, true);
+    assert.equal(Boolean(second.scan.snapshot.gerberData), false);
+    assert.equal(second.scan.stageHashes?.gbrHash, 'NONE');
+    assert.equal(second.scan.stageSummaries?.GBR.conclusion, 'NOT_APPLICABLE');
+    assert.equal(second.scan.edaExecuted, false);
+  });
+
+  it('exports the same coverage gaps as the offline SCH scan', async () => {
+    const { scan } = await post<{scan: ExecuteScanResult}>('/api/scan', { projectPath: archive, stages: ['SCH'] });
+    const { markdown } = await post<{markdown: string}>('/api/report', { projectPath: archive });
+    assert.equal(scan.reviewStatus?.state, 'INCOMPLETE');
+    assert.ok(scan.reviewStatus?.evidenceGaps.includes('UNKNOWN_RULE_EVALUATIONS'));
+    assert.ok(markdown.includes('UNKNOWN_RULE_EVALUATIONS'));
+    assert.ok(markdown.includes('SCHEMATIC_DRC_NOT_RUN'));
+    assert.ok(!markdown.includes('严格模式 `FAIL`'));
+  });
+
+  it('accepts a Gerber ZIP as the sole workbench input without claiming a native pass', async () => {
+    const input = { projectPath: zip };
+    const data = await post<{standaloneGerber: boolean; scan: ExecuteScanResult}>('/api/scan', input);
+    assert.equal(data.standaloneGerber, true);
+    assert.equal(data.scan.stageSummaries?.SCH.runState, 'NOT_RUN');
+    assert.equal(data.scan.stageSummaries?.GBR.runState, 'COMPLETED');
+    const { markdown } = await post<{markdown: string}>('/api/report', input);
+    assert.ok(markdown.includes('原理图 `NOT_APPLICABLE`'));
+    assert.ok(!markdown.includes('严格模式 `PASS`'));
   });
 
   it('runs standalone Gerber-only review without requiring EasyEDA schematic/PCB', async () => {

@@ -56,7 +56,7 @@ function pushFinding(
 
 function checkPinDatasheetRules(
   snapshot: ProjectSnapshot, comp: ProjectComponent, label: string, compSupplyV: number | null,
-  pinRules: PinDatasheetRule[], findings: AuditFinding[], netToComponents?: Map<string, ProjectComponent[]>,
+  pinRules: PinDatasheetRule[], findings: AuditFinding[], netToComponents?: Map<string, ProjectComponent[]>, evaluated?: Set<string>,
 ): void {
   const seen = new Set<string>();
   const hasNetlist = snapshot.netlistSource !== 'canvas_fallback';
@@ -66,6 +66,13 @@ function checkPinDatasheetRules(
     for (const mp of comp.pins.filter((p) => cachedRegex(pr.pinNameRegex).test(p.name))) {
       const pinTag = `${label}.${mp.name}(#${mp.number})`;
       if (pr.mustNotFloat && !mp.net) {
+        // A conflict on another pin must not suppress a reliable open-pin finding.
+        const des = comp.designator.trim().toUpperCase();
+        const uncertain = snapshot.uncertainPinKeys?.filter(k => k.startsWith(des + '.'));
+        if (!hasNetlist || snapshot.schDocumentState === 'unknown' ||
+            (snapshot.coverage && snapshot.coverage.pagesScanned < snapshot.coverage.pagesTotal) ||
+            uncertain?.includes(des + '.' + mp.number.trim().toUpperCase()) ||
+            (!uncertain?.length && snapshot.uncertainDesignators?.includes(des))) continue;
         pushFinding(findings, comp, label, {
           ruleId: pr.ruleCode, severity: pr.severity, title: pr.title, nets: [pinTag],
           evidence: `[${pr.sectionRef}] ${label}(${comp.partNumber}) 的 ${mp.name}(#${mp.number}) 引脚悬空。${pr.requirement}`, suggestion: pr.suggestion,
@@ -84,6 +91,7 @@ function checkPinDatasheetRules(
       if (pr.forbidExternalIcSupply) {
         const code = pr.externalSupplyRuleCode || 'DS-INTERNAL-LDO-EXTERNAL-LOAD';
         if (!seen.has(`ext|${code}|${mp.net}`)) {
+          evaluated?.add(code);
           const supplied = peers.flatMap((o) => {
             if (o === comp || !isIcOrActive(o)) return [];
             const pwr = o.pins.find((p) => p.net === mp.net && (POSITIVE_POWER_PIN_RE.test(p.name) || /^in$/i.test(p.name)));
@@ -110,6 +118,7 @@ function checkPinDatasheetRules(
             .map((cap) => ({ cap, uf: parseCapacitanceUf(cap) })).filter((x): x is { cap: ProjectComponent; uf: number } => x.uf !== null && x.uf > 0)
             .map((x) => ({ cap: x.cap, pf: x.uf * 1e6 }));
           const totalPf = parsed.reduce((s, x) => s + x.pf, 0);
+          if (parsed.length) evaluated?.add(code);
           if (parsed.length && totalPf > pr.maxCapacitiveLoadPf * 1.05) {
             seen.add(`cap|${code}|${mp.net}`);
             pushFinding(findings, comp, label, {
@@ -147,7 +156,7 @@ function checkPinDatasheetRules(
 
 function checkLinearRegulatorRules(
   snapshot: ProjectSnapshot, comp: ProjectComponent, label: string, lr: LinearRegulatorThermalRule,
-  findings: AuditFinding[], ctx?: CircuitContext, policy?: BoardPolicy, hasAnyCapacitor?: boolean,
+  findings: AuditFinding[], ctx?: CircuitContext, policy?: BoardPolicy, hasAnyCapacitor?: boolean, evaluated?: Set<string>,
 ): void {
   const vinPin = comp.pins.find((p) => cachedRegex(lr.vinPinRegex).test(p.name) && p.net);
   const vinV = vinPin ? (ctx ? ctx.resolveNetVoltage(vinPin.net) : parseVoltageFromNetName(vinPin.net)) : null;
@@ -155,6 +164,7 @@ function checkLinearRegulatorRules(
     const dropV = Number((vinV - lr.voutNominal).toFixed(2));
     const userLoad = policy?.operatingConditions?.componentLoads?.[comp.designator];
     const ambientC = policy?.operatingConditions?.ambientTempC ?? 25;
+    evaluated?.add('DS-LDO-DROPOUT-UNDERVOLT');
     if (dropV < lr.minDropoutV) {
       pushFinding(findings, comp, label, {
         ruleId: 'DS-LDO-DROPOUT-UNDERVOLT', severity: 'high', authority: 'L1', conclusion: 'FAIL', nets: [vinPin.net],
@@ -165,6 +175,7 @@ function checkLinearRegulatorRules(
     } else if (userLoad && Number.isFinite(userLoad.currentA) && userLoad.currentA > 0) {
       const pdW = dropV * userLoad.currentA * (userLoad.dutyCycle ?? 1);
       const tjC = ambientC + pdW * lr.rThetaJaCPerW;
+      evaluated?.add('DS-LDO-THERMAL-DISSIPATION');
       if (tjC > 100) {
         const over = tjC > 125;
         pushFinding(findings, comp, label, {
@@ -198,6 +209,7 @@ function checkLinearRegulatorRules(
       totalUf += uf;
       details.push(`${compLabel(cap)}(${fmtUf(uf)})`);
     }
+    if (!unknown) evaluated?.add('DS-LDO-INPUT-CAP-INSUFFICIENT');
     if (!unknown && totalUf < lr.minInputCapUf * 0.95) {
       const disp = fmtUf(totalUf);
       pushFinding(findings, comp, label, {
@@ -214,7 +226,7 @@ function checkLinearRegulatorRules(
 
 function checkMosfetModelRules(
   snapshot: ProjectSnapshot, comp: ProjectComponent, label: string, m: MosfetDeviceModel,
-  findings: AuditFinding[], ctx?: CircuitContext, policy?: BoardPolicy,
+  findings: AuditFinding[], ctx?: CircuitContext, policy?: BoardPolicy, evaluated?: Set<string>,
 ): void {
   if (snapshot.netlistSource === 'canvas_fallback') return;
   const gPin = comp.pins.find((p) => /^(g|gate)$/i.test(p.name.trim()));
@@ -226,6 +238,7 @@ function checkMosfetModelRules(
   const [vg, vd, vs] = [pot(gPin.net), pot(dPin.net), pot(sPin.net)];
   const [dsNets, gsNets] = [[dPin.net, sPin.net].filter(Boolean), [gPin.net, sPin.net].filter(Boolean)];
 
+  if (vd !== null && vs !== null) evaluated?.add('DS-MOSFET-VDS-EXCEEDED');
   if (vd !== null && vs !== null && Math.abs(vd - vs) > m.vdsMaxV) {
     const vds = Math.abs(vd - vs);
     pushFinding(findings, comp, label, {
@@ -249,6 +262,7 @@ function checkMosfetModelRules(
   if (effVg !== null && vs !== null) {
     const absVgs = Math.abs(effVg - vs);
     const drive = m.channel === 'N' ? effVg - vs : vs - effVg;
+    evaluated?.add('DS-MOSFET-VGS-EXCEEDED');
     if (absVgs > m.vgsMaxV) {
       pushFinding(findings, comp, label, {
         ruleId: 'DS-MOSFET-VGS-EXCEEDED', severity: 'critical', authority: 'L0', conclusion: 'FAIL',
@@ -276,6 +290,7 @@ function checkMosfetModelRules(
   if (vd !== null && vs !== null) {
     const isN = m.channel === 'N';
     const [hiV, loV, hiPin, loPin, dir, hiSym, loSym] = isN ? [vs, vd, sPin, dPin, 'S→D', 'Vs', 'Vd'] : [vd, vs, dPin, sPin, 'D→S', 'Vd', 'Vs'];
+    evaluated?.add('DS-MOSFET-BODY-DIODE-REVERSED');
     const isShort = hiV >= 1.5 && loV === 0, isBackfeed = !isShort && hiV > 0 && loV > 0 && hiV - loV > 0.7;
     if (isShort || isBackfeed) {
       const ch = `${m.channel}-MOSFET`;
@@ -307,6 +322,7 @@ function checkMosfetModelRules(
     const ambientC = policy?.operatingConditions?.ambientTempC ?? 25;
     const pdW = userLoad.currentA * userLoad.currentA * m.rdsOnMaxOhm * (userLoad.dutyCycle ?? 1);
     const tjC = ambientC + pdW * m.rThetaJaCPerW;
+    evaluated?.add('DS-MOSFET-THERMAL-RISK');
     if (tjC > 125) {
       pushFinding(findings, comp, label, {
         ruleId: 'DS-MOSFET-THERMAL-RISK', category: 'derating', severity: 'high', authority: 'L2', conclusion: 'RISK',
@@ -323,19 +339,22 @@ function checkMosfetModelRules(
 export function runCrossDatasheetChecks(
   snapshot: ProjectSnapshot,
   profiles: DatasheetConstraintProfile[] = BUILTIN_DATASHEET_PROFILES,
-  options?: { circuitContext?: CircuitContext; policy?: BoardPolicy },
+  options?: { circuitContext?: CircuitContext; policy?: BoardPolicy; evaluated?: Set<string> },
 ): AuditFinding[] {
   const findings: AuditFinding[] = [];
   const hasAnyCapacitor = snapshot.components.some(isCapacitor);
   for (const comp of snapshot.components) {
+    if (comp.addIntoBom === false) continue;
     const profile = matchDatasheetProfile(comp, profiles);
     if (!profile) continue;
     const compSupplyV = getComponentSupplyVoltage(comp, options?.circuitContext);
     const label = compLabel(comp);
-    if (profile.pinRules?.length) checkPinDatasheetRules(snapshot, comp, label, compSupplyV, profile.pinRules, findings, options?.circuitContext?.netToComponents);
+    if (profile.pinRules?.length) checkPinDatasheetRules(snapshot, comp, label, compSupplyV, profile.pinRules, findings, options?.circuitContext?.netToComponents, options?.evaluated);
     if (profile.epConnection === 'GND') {
       for (const ep of comp.pins) {
-        if (!EP_PIN_RE.test(ep.name) || !ep.net || EP_GND_RE.test(ep.net.trim())) continue;
+        if (!EP_PIN_RE.test(ep.name) || !ep.net) continue;
+        options?.evaluated?.add('DS-EP-WRONG-NET');
+        if (EP_GND_RE.test(ep.net.trim())) continue;
         pushFinding(findings, comp, label, {
           ruleId: 'DS-EP-WRONG-NET', severity: 'critical', title: `规格书约束违规：${label} 底部散热焊盘 EP 误接至非地网络 ${ep.net}`,
           nets: [ep.net, `${label}.${ep.name}(#${ep.number})`],
@@ -344,8 +363,8 @@ export function runCrossDatasheetChecks(
         });
       }
     }
-    if (profile.linearRegulator) checkLinearRegulatorRules(snapshot, comp, label, profile.linearRegulator, findings, options?.circuitContext, options?.policy, hasAnyCapacitor);
-    if (profile.mosfetModel) checkMosfetModelRules(snapshot, comp, label, profile.mosfetModel, findings, options?.circuitContext, options?.policy);
+    if (profile.linearRegulator) checkLinearRegulatorRules(snapshot, comp, label, profile.linearRegulator, findings, options?.circuitContext, options?.policy, hasAnyCapacitor, options?.evaluated);
+    if (profile.mosfetModel) checkMosfetModelRules(snapshot, comp, label, profile.mosfetModel, findings, options?.circuitContext, options?.policy, options?.evaluated);
     if (profile.declarativeConstraints?.length) {
       findings.push(...evaluateDeclarativeConstraints({
         snapshot, comp, constraints: profile.declarativeConstraints,

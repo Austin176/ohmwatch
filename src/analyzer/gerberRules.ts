@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
-import type { ClassifiedGerberFile, GerberPackageSummary } from '../gerber/gerberImporter.ts';
+import { physicalDrillFiles, type ClassifiedGerberFile, type GerberPackageSummary } from '../gerber/gerberImporter.ts';
 import type { GerberBBoxMm, GerberFlash, GerberRegion, GerberSegment, ParsedGerberLayer } from '../gerber/gerberParser.ts';
 import { resolveEffectiveFabLimits, resolveFabProcessProfile, type EffectiveFabLimits, type FabProcessConditions, type FabProcessProfile } from '../gerber/processProfile.ts';
 import { SpatialGrid2D, pointToSegmentDist, segmentCoordsDist, segmentsIntersect } from './geometry2d.ts';
@@ -33,25 +33,34 @@ interface Edge2D { x1: number; y1: number; x2: number; y2: number; }
 interface IndexedRegion { region: GerberRegion; edges: Edge2D[]; minX: number; minY: number; maxX: number; maxY: number; }
 type CopperPrim =
   | { kind: 0; seg: GerberSegment; minX: number; minY: number; maxX: number; maxY: number; netName?: string }
-  | { kind: 1; fl: GerberFlash; r: number; minX: number; minY: number; maxX: number; maxY: number; netName?: string }
+  | { kind: 1; fl: GerberFlash; minX: number; minY: number; maxX: number; maxY: number; netName?: string }
   | { kind: 2; ir: IndexedRegion; minX: number; minY: number; maxX: number; maxY: number; netName?: string };
 
 const fmtCoord = (x: number, y: number): string => `(${x.toFixed(3)}mm, ${y.toFixed(3)}mm)`;
 const segmentToSegmentDist = (a: GerberSegment, b: GerberSegment): number => segmentCoordsDist(a.x1Mm, a.y1Mm, a.x2Mm, a.y2Mm, b.x1Mm, b.y1Mm, b.x2Mm, b.y2Mm);
 const flashEffectiveRadius = (f: GerberFlash): number => Math.max(f.widthMm, f.heightMm) / 2;
-const isRectLikeFlash = (f: GerberFlash): boolean => (f.shape === 'rect' || f.shape === 'obround') && Math.abs(f.widthMm - f.heightMm) > EPS;
-const pointToRectDist = (px: number, py: number, cx: number, cy: number, hw: number, hh: number): number =>
-  Math.hypot(Math.max(0, Math.abs(px - cx) - hw), Math.max(0, Math.abs(py - cy) - hh));
-
-function flashToFlashGap(a: GerberFlash, b: GerberFlash): number {
-  const aRect = isRectLikeFlash(a), bRect = isRectLikeFlash(b);
-  if (aRect && bRect) return Math.hypot(Math.max(0, Math.abs(a.xMm - b.xMm) - (a.widthMm + b.widthMm) / 2), Math.max(0, Math.abs(a.yMm - b.yMm) - (a.heightMm + b.heightMm) / 2));
-  if (aRect) return pointToRectDist(b.xMm, b.yMm, a.xMm, a.yMm, a.widthMm / 2, a.heightMm / 2) - flashEffectiveRadius(b);
-  if (bRect) return pointToRectDist(a.xMm, a.yMm, b.xMm, b.yMm, b.widthMm / 2, b.heightMm / 2) - flashEffectiveRadius(a);
-  return Math.hypot(a.xMm - b.xMm, a.yMm - b.yMm) - flashEffectiveRadius(a) - flashEffectiveRadius(b);
+// Minkowski sum of an axis-aligned core and a disk. A circle has a point
+// core, an obround a line, and a sharp rectangle a zero-radius disk.
+function flashCore(f: GerberFlash) {
+  const radius = f.cornerRadiusMm ?? (f.shape === 'rect' ? 0 : f.shape === 'obround'
+    ? Math.min(f.widthMm, f.heightMm) / 2 : flashEffectiveRadius(f));
+  return { hw: Math.max(0, f.widthMm / 2 - radius), hh: Math.max(0, f.heightMm / 2 - radius), radius };
 }
 
-function segmentToRectDist(seg: GerberSegment, cx: number, cy: number, hw: number, hh: number): number {
+function flashToFlashGap(a: GerberFlash, b: GerberFlash): number {
+  const x = flashCore(a), y = flashCore(b);
+  return Math.hypot(Math.max(0, Math.abs(a.xMm - b.xMm) - x.hw - y.hw),
+    Math.max(0, Math.abs(a.yMm - b.yMm) - x.hh - y.hh)) - x.radius - y.radius;
+}
+
+type Line = Pick<GerberSegment, 'x1Mm' | 'x2Mm' | 'y1Mm' | 'y2Mm'>;
+function segmentToFlashDist(seg: Line, f: GerberFlash): number {
+  const { hw, hh, radius } = flashCore(f);
+  if (!hw && !hh) return pointToSegmentDist(f.xMm, f.yMm, seg.x1Mm, seg.y1Mm, seg.x2Mm, seg.y2Mm) - radius;
+  return segmentToRectDist(seg, f.xMm, f.yMm, hw, hh) - radius;
+}
+
+function segmentToRectDist(seg: Line, cx: number, cy: number, hw: number, hh: number): number {
   const minX = cx - hw, maxX = cx + hw, minY = cy - hh, maxY = cy + hh;
   if ((seg.x1Mm >= minX && seg.x1Mm <= maxX && seg.y1Mm >= minY && seg.y1Mm <= maxY) ||
       (seg.x2Mm >= minX && seg.x2Mm <= maxX && seg.y2Mm >= minY && seg.y2Mm <= maxY)) return 0;
@@ -77,11 +86,13 @@ const endpointsTouch = (a: GerberSegment, b: GerberSegment, tol = 0.005): boolea
   Math.hypot(a.x2Mm - b.x1Mm, a.y2Mm - b.y1Mm) <= tol || Math.hypot(a.x2Mm - b.x2Mm, a.y2Mm - b.y2Mm) <= tol;
 
 const segmentEndpointInsideFlash = (s: GerberSegment, f: GerberFlash): boolean => {
-  const rx = f.widthMm / 2 + 0.01, ry = f.heightMm / 2 + 0.01;
-  return (Math.abs(s.x1Mm - f.xMm) <= rx && Math.abs(s.y1Mm - f.yMm) <= ry) || (Math.abs(s.x2Mm - f.xMm) <= rx && Math.abs(s.y2Mm - f.yMm) <= ry);
+  const { hw, hh, radius } = flashCore(f);
+  const inside = (x: number, y: number) => Math.hypot(Math.max(0, Math.abs(x - f.xMm) - hw),
+    Math.max(0, Math.abs(y - f.yMm) - hh)) <= radius + 0.01;
+  return inside(s.x1Mm, s.y1Mm) || inside(s.x2Mm, s.y2Mm);
 };
 
-function indexRegion(region: GerberRegion): IndexedRegion {
+export function indexRegion(region: GerberRegion): IndexedRegion {
   const pts = region.points, edges: Edge2D[] = [];
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (let i = 0; i < pts.length; i++) {
@@ -93,7 +104,7 @@ function indexRegion(region: GerberRegion): IndexedRegion {
   return { region, edges, minX, minY, maxX, maxY };
 }
 
-function pointInRegion(x: number, y: number, ir: IndexedRegion): boolean {
+export function pointInRegion(x: number, y: number, ir: IndexedRegion): boolean {
   if (x < ir.minX - EPS || x > ir.maxX + EPS || y < ir.minY - EPS || y > ir.maxY + EPS) return false;
   const pts = ir.region.points;
   if (pts.length < 3) return false;
@@ -121,9 +132,18 @@ function segmentToRegionGap(seg: GerberSegment, ir: IndexedRegion): number {
 function flashToRegionGap(fl: GerberFlash, ir: IndexedRegion): number {
   if (ir.region.points.length < 3) return Infinity;
   if (pointInRegion(fl.xMm, fl.yMm, ir)) return 0;
+  const { hw, hh, radius } = flashCore(fl);
   let minD = Infinity;
-  for (const e of ir.edges) { const d = pointToSegmentDist(fl.xMm, fl.yMm, e.x1, e.y1, e.x2, e.y2); if (d < minD) minD = d; }
-  return Math.max(0, minD - flashEffectiveRadius(fl));
+  for (const e of ir.edges) {
+    // Reject distant boundary edges before doing a segment-to-box calculation.
+    if (Math.max(e.x1, e.x2) < fl.xMm - hw - minD || Math.min(e.x1, e.x2) > fl.xMm + hw + minD ||
+        Math.max(e.y1, e.y2) < fl.yMm - hh - minD || Math.min(e.y1, e.y2) > fl.yMm + hh + minD) continue;
+    const d = hw || hh ? segmentToRectDist({ x1Mm: e.x1, y1Mm: e.y1, x2Mm: e.x2, y2Mm: e.y2 }, fl.xMm, fl.yMm, hw, hh)
+      : pointToSegmentDist(fl.xMm, fl.yMm, e.x1, e.y1, e.x2, e.y2);
+    if (d <= radius) return 0;
+    minD = Math.min(minD, d);
+  }
+  return Math.max(0, minD - radius);
 }
 
 function regionToRegionGap(a: IndexedRegion, b: IndexedRegion): number {
@@ -189,11 +209,7 @@ function computeSegmentsBBox(segs: GerberSegment[]): GerberBBoxMm | null {
 function copperPrimPairGap(a: CopperPrim, b: CopperPrim): number {
   if (a.kind === 0 && b.kind === 0) return segmentToSegmentDist(a.seg, b.seg) - (a.seg.widthMm + b.seg.widthMm) / 2;
   if (a.kind === 1 && b.kind === 1) return flashToFlashGap(a.fl, b.fl);
-  if (a.kind === 0 && b.kind === 1) {
-    return isRectLikeFlash(b.fl)
-      ? segmentToRectDist(a.seg, b.fl.xMm, b.fl.yMm, b.fl.widthMm / 2, b.fl.heightMm / 2) - a.seg.widthMm / 2
-      : pointToSegmentDist(b.fl.xMm, b.fl.yMm, a.seg.x1Mm, a.seg.y1Mm, a.seg.x2Mm, a.seg.y2Mm) - a.seg.widthMm / 2 - b.r;
-  }
+  if (a.kind === 0 && b.kind === 1) return segmentToFlashDist(a.seg, b.fl) - a.seg.widthMm / 2;
   if (a.kind === 1 && b.kind === 0) return copperPrimPairGap(b, a);
   if (a.kind === 0 && b.kind === 2) return segmentToRegionGap(a.seg, b.ir);
   if (a.kind === 2 && b.kind === 0) return segmentToRegionGap(b.seg, a.ir);
@@ -300,7 +316,7 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
   if (byRole.has('copper_bottom') && !byRole.has('soldermask_bottom')) {
     push('GBR-LAYER-COMPLETENESS', 'RISK', 'medium', '缺少底层阻焊层（Bottom Soldermask）', '存在底层铜箔但未发现底层阻焊文件 (.gbs / Soldermask,Bot)。', '导出底层阻焊层并重新打包。');
   }
-  const drillFiles = pkg.files.filter((f) => f.format === 'excellon' && f.excellon);
+  const drillFiles = physicalDrillFiles(pkg);
   if (copperFiles.length >= 2 && drillFiles.length === 0) {
     push('GBR-LAYER-COMPLETENESS', 'RISK', 'high', '多层板制造包缺少 Excellon 钻孔文件',
       `检测到 ${copperFiles.length} 层铜箔但未发现任何 Excellon 钻孔文件 (.drl/.xln)，双面/多层互连过孔与插件孔无法加工。`,
@@ -346,11 +362,12 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
 
   // Pre-index outer copper flashes ONCE
   const outerFlashes: GerberFlash[] = [];
+  const flashLayer = new Map<GerberFlash, ClassifiedGerberFile>();
   let maxOuterR = 0.5;
   for (const cf of copperFiles) {
     if ((cf.role === 'copper_top' || cf.role === 'copper_bottom') && cf.gerber) {
       for (const fl of cf.gerber.flashes) {
-        if (fl.polarity === 'dark') { outerFlashes.push(fl); const r = flashEffectiveRadius(fl); if (r > maxOuterR) maxOuterR = r; }
+        if (fl.polarity === 'dark') { outerFlashes.push(fl); flashLayer.set(fl, cf); const r = flashEffectiveRadius(fl); if (r > maxOuterR) maxOuterR = r; }
       }
     }
   }
@@ -457,7 +474,7 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
         for (const fl of darkFlashes) {
           if (prims.length >= MAX_CLEARANCE_PRIMITIVES) break;
           const r = flashEffectiveRadius(fl);
-          prims.push({ kind: 1, fl, r, netName: fl.netName, minX: fl.xMm - r, minY: fl.yMm - r, maxX: fl.xMm + r, maxY: fl.yMm + r });
+          prims.push({ kind: 1, fl, netName: fl.netName, minX: fl.xMm - r, minY: fl.yMm - r, maxX: fl.xMm + r, maxY: fl.yMm + r });
         }
         let regionCount = 0;
         for (const reg of darkRegions) {
@@ -527,16 +544,19 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
     let badSlotCnt = 0, worstSlot = '';
     let smallRingCnt = 0, minRingMm = Infinity, worstRing = '';
     let holeCuCnt = 0, minHoleCu = Infinity, worstHoleCu = '';
+    let ambiguousContacts = 0, firstContact = '';
     for (const df of drillFiles) {
       const exc = df.excellon!;
       for (const h of exc.hits) {
         if (h.diameterMm < effectiveLimits.minDrillHoleMm - EPS) {
           smallHoleCnt++; if (h.diameterMm < minHoleMm) { minHoleMm = h.diameterMm; smallHoleLoc = `${df.relativePath} ${h.toolCode} @ ${fmtCoord(h.xMm, h.yMm)}`; }
         }
+        const padsByLayer = new Map<ClassifiedGerberFile, GerberFlash>();
         if (h.plated && outerFlashes.length > 0) {
           let bestPad: GerberFlash | undefined, bestDist = Infinity;
           outerFlashGrid.query(h.xMm, h.yMm, h.xMm, h.yMm, (fi) => {
             const fl = outerFlashes[fi], d = Math.hypot(fl.xMm - h.xMm, fl.yMm - h.yMm);
+            if (d <= 0.02 && Math.min(fl.widthMm, fl.heightMm) >= h.diameterMm) padsByLayer.set(flashLayer.get(fl)!, fl);
             if (d <= flashEffectiveRadius(fl) + 0.02 && d < bestDist) { bestDist = d; bestPad = fl; }
           });
           if (bestPad) {
@@ -549,14 +569,38 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
         }
         const searchR = h.diameterMm / 2 + effectiveLimits.minHoleToCopperMm + 0.01;
         for (const { cf, segs, grid } of copperSegGrids) {
+          const pad = padsByLayer.get(cf);
+          const nearby: Array<{ seg: GerberSegment; gap: number }> = [];
+          const attached: GerberSegment[] = [];
           grid.query(h.xMm - searchR, h.yMm - searchR, h.xMm + searchR, h.yMm + searchR, (si) => {
             const seg = segs[si];
-            if (Math.hypot(seg.x1Mm - h.xMm, seg.y1Mm - h.yMm) <= h.diameterMm / 2 + 0.25 || Math.hypot(seg.x2Mm - h.xMm, seg.y2Mm - h.yMm) <= h.diameterMm / 2 + 0.25) return;
             const gap = pointToSegmentDist(h.xMm, h.yMm, seg.x1Mm, seg.y1Mm, seg.x2Mm, seg.y2Mm) - h.diameterMm / 2 - seg.widthMm / 2;
-            if (gap < effectiveLimits.minHoleToCopperMm - EPS) {
-              holeCuCnt++; if (gap < minHoleCu) { minHoleCu = gap; worstHoleCu = `${df.relativePath} ${h.toolCode} @ ${fmtCoord(h.xMm, h.yMm)} vs ${cf.relativePath}`; }
+            if (gap >= effectiveLimits.minHoleToCopperMm - EPS) return;
+            // Some layers draw a plated connection directly to the drill center
+            // without a separate flash. This does not apply to NPTH or pass-by traces.
+            if (h.plated && !pad && Math.min(Math.hypot(seg.x1Mm - h.xMm, seg.y1Mm - h.yMm),
+              Math.hypot(seg.x2Mm - h.xMm, seg.y2Mm - h.yMm)) <= 0.005) return;
+            if (pad && !(pad.netName && seg.netName && pad.netName !== seg.netName)) {
+              if (pad.netName && pad.netName === seg.netName) return;
+              // A plated hole's own trace can bend just outside its pad. Compare
+              // actual endpoints on this layer rather than waiving a fixed radius.
+              if (segmentEndpointInsideFlash(seg, pad)) { attached.push(seg); return; }
             }
+            nearby.push({ seg, gap });
           });
+          for (const { seg, gap } of nearby) {
+            if (pad && !(pad.netName && seg.netName && pad.netName !== seg.netName)) {
+              if (attached.some((s) => endpointsTouch(s, seg) && !(s.netName && seg.netName && s.netName !== seg.netName))) continue;
+              if (segmentToFlashDist(seg, pad) <= seg.widthMm / 2) {
+                // A mid-span contact without net identity can be a tap or a short.
+                ambiguousContacts++;
+                firstContact ||= `${df.relativePath} ${h.toolCode} @ ${fmtCoord(h.xMm, h.yMm)} vs ${cf.relativePath}`;
+                continue;
+              }
+            }
+            holeCuCnt++;
+            if (gap < minHoleCu) { minHoleCu = gap; worstHoleCu = `${df.relativePath} ${h.toolCode} @ ${fmtCoord(h.xMm, h.yMm)} vs ${cf.relativePath}`; }
+          }
         }
       }
       for (const s of exc.slots) {
@@ -568,6 +612,9 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
     if (smallHoleCnt > 0) push('GBR-DRILL-ANNULAR-RING', 'FAIL', 'high', `钻孔孔径低于 ${effectiveLimits.profileName} 最小钻孔能力`, `检测到 ${smallHoleCnt} 个过小钻孔，最小孔径 ${minHoleMm.toFixed(3)}mm（${smallHoleLoc}），低于最小要求 ${effectiveLimits.minDrillHoleMm.toFixed(3)}mm。`, `增大钻孔直径至 ≥ ${effectiveLimits.minDrillHoleMm.toFixed(3)}mm。`, ['Drill']);
     if (badSlotCnt > 0) push('GBR-DRILL-ANNULAR-RING', 'FAIL', 'high', `金属化槽孔（G85）尺寸不符合 ${effectiveLimits.profileName} 制造能力`, `检测到 ${badSlotCnt} 个不合规槽孔（首个：${worstSlot}），要求最小金属化槽宽 ≥ ${effectiveLimits.minPlatedSlotWidthMm.toFixed(2)}mm 且槽长 ≥ 2×槽宽。`, `加宽金属化槽孔至 ≥ ${effectiveLimits.minPlatedSlotWidthMm.toFixed(2)}mm 并确保长宽比 ≥ 2:1。`, ['PlatedSlot']);
     if (smallRingCnt > 0) push('GBR-DRILL-ANNULAR-RING', 'FAIL', 'high', 'PTH 孔环（Annular Ring）宽度不足', `检测到 ${smallRingCnt} 个焊盘孔环过小，最小单边孔环 ${Math.max(0, minRingMm).toFixed(3)}mm（${worstRing}），低于 ${effectiveLimits.profileName} 最小要求 ${effectiveLimits.minAnnularRingMm.toFixed(3)}mm。`, `增大焊盘外径或减小钻孔直径，确保单边孔环 ≥ ${effectiveLimits.recommendedAnnularRingMm.toFixed(2)}mm（绝对下限 ${effectiveLimits.minAnnularRingMm.toFixed(2)}mm）。`, ['Drill↔Pad']);
+    if (ambiguousContacts > 0) push('GBR-DRILL-ANNULAR-RING', 'UNKNOWN', 'high', '金属化孔焊盘与走线中段接触，网络关系待核实',
+      `检测到 ${ambiguousContacts} 处走线中段接触同层孔焊盘，缺少可确认的网络标识（首处 ${firstContact}）。`,
+      '请对照 PCB 网表复核接触位置是否属于同一网络。', ['Drill↔CopperTrack']);
     if (holeCuCnt > 0) push('GBR-DRILL-ANNULAR-RING', 'FAIL', 'high', '钻孔边到邻近铜线间距不足', `检测到 ${holeCuCnt} 处孔边到铜线间距违规，最小 ${Math.max(0, minHoleCu).toFixed(3)}mm（${worstHoleCu}），低于 ${effectiveLimits.minHoleToCopperMm.toFixed(3)}mm。`, `将邻近铜线避让钻孔边缘 ≥ ${effectiveLimits.minHoleToCopperMm.toFixed(2)}mm，防止钻孔偏位导致破孔短路。`, ['Drill↔CopperTrack']);
   }
 
@@ -597,7 +644,7 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
         const r = flashEffectiveRadius(fl), pad = r + edgeMargin;
         outlineGrid.query(fl.xMm - pad, fl.yMm - pad, fl.xMm + pad, fl.yMm + pad, (oi) => {
           const os = outlineSegments[oi];
-          const gap = pointToSegmentDist(fl.xMm, fl.yMm, os.x1Mm, os.y1Mm, os.x2Mm, os.y2Mm) - r;
+          const gap = segmentToFlashDist(os, fl);
           if (gap < effectiveLimits.minCopperToEdgeMm - EPS) { edgeCnt++; if (gap < minEdge) { minEdge = gap; worstEdge = `${cf.relativePath} pad @ ${fmtCoord(fl.xMm, fl.yMm)}`; } }
         });
       }
@@ -648,7 +695,7 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
             const hw = s.widthMm / 2;
             openingGrid.query(Math.min(s.x1Mm, s.x2Mm) - hw, Math.min(s.y1Mm, s.y2Mm) - hw, Math.max(s.x1Mm, s.x2Mm) + hw, Math.max(s.y1Mm, s.y2Mm) + hw, (oi) => {
               const op = openings[oi];
-              if (pointToSegmentDist(op.xMm, op.yMm, s.x1Mm, s.y1Mm, s.x2Mm, s.y2Mm) < flashEffectiveRadius(op) + hw - 0.01) {
+              if (segmentToFlashDist(s, op) < hw - 0.01) {
                 onPad++; if (!firstOnPad) firstOnPad = `${pair.silk!.relativePath} @ ${fmtCoord(s.x1Mm, s.y1Mm)} 覆盖开窗 ${fmtCoord(op.xMm, op.yMm)}`;
                 return true;
               }

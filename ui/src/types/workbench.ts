@@ -163,6 +163,13 @@ export interface ScanRecord {
   provenance?: AuditProvenance;
   overallReleaseVerdict?: OverallReleaseVerdict;
   missingOperatingConditions?: string[];
+  coverage?: {
+    engineeringResults?: Array<{
+      ruleId: string; ruleVersion: string; designators: string[]; nets: string[];
+      conclusion: UnifiedConclusion | 'NOT_RUN'; detail: string; source: string; disposition?: 'WAIVED' | 'SHADOW';
+      inputs?: Record<string, number>;
+    }>;
+  };
   reviewStatus?: {
     state: 'ISSUES_FOUND' | 'INCOMPLETE' | 'REVIEW_REQUIRED' | 'NO_KNOWN_FINDINGS';
     collectionIssues: string[];

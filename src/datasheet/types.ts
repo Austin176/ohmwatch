@@ -91,6 +91,10 @@ export interface DigitalPinSpec {
   direction?: 'input' | 'output' | 'bidirectional' | 'open_drain';
   fiveVoltTolerant?: boolean;
   maxInputV?: number;
+  /** Guaranteed push-pull levels for the specified operating conditions, never typical values. */
+  vohMinV?: number;
+  volMaxV?: number;
+  supplyRangeV?: { min: number; max: number };
   vihMinV?: number;
   vilMaxV?: number;
   offStateTolerant?: boolean;

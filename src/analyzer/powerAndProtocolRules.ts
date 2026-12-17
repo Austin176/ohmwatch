@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { isPrecisionAnalogPin, precisionKind } from '../datasheet/precisionDevices.ts';
 import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import { hasValidVoltageConstraints, matchDatasheetProfile, type DatasheetConstraintProfile } from '../datasheet/specs.ts';
 import type { BoardPolicy } from '../policy/boardPolicy.ts';
@@ -6,17 +7,19 @@ import type { CircuitContext } from './circuitContext.ts';
 import {
   formatCompLabel,
   isBidirectionalTvsOrSuppressor,
-  isCapacitor,
+  isCapacitor, isPopulated,
   isConnectorOrPassive,
   isFuse,
   isIcOrActive,
   isInductorOrBead,
   isPolarizedCapacitor,
   isResistor,
+  isPopulatedResistor,
   isTwoPinDiode,
 } from './componentClassifiers.ts';
 import {
   CORE_POWER_PIN_RE,
+  I2C_NET_RE,
   EXPOSED_PAD_PIN_RE,
   GROUND_NET_RE,
   POSITIVE_POWER_PIN_RE,
@@ -30,6 +33,7 @@ import {
   parseSupplySpec,
   parseVoltageFromNetName,
 } from './netParsers.ts';
+import { checkTermination } from './termination.ts';
 import type { AuditFinding } from './types.ts';
 
 const NON_LOGIC_POWER_OR_REF_NET_RE = /^(vref|vref[+-]?|vrefhi|vreflo|vbias|vcm|avref|vreg|regn|vout|vsys|sys|bat|vbat)$/i;
@@ -37,8 +41,6 @@ const NON_LOGIC_POWER_OR_REF_PIN_RE =
   /^(vref|vref[+-]?|vrefhi|vreflo|vbias|vcm|vout|vreg|regn|vin|vcc|vdd|vbus|vbat|avdd|dvdd|vdda|vddd|vddio|vccio|vdd5|gnd|vss|agnd|dgnd|pgnd|vssa|vssd)$/i;
 const BOUNDED_TO_RAIL_UNKNOWN_NET_RE = /(?:^|_)(?:fb|vfb|feedback|adj|vsense|sense|comp|ss|softstart|en|enable|rst|reset|pg|pgood|sda|scl|tx|rx|cs|int|irq)(?:$|_|\d)/i;
 const IO_SUPPLY_PIN_RE = /^(vio|vddio|vccio|iovdd|iovcc|vdd_io|vcc_io)$/i;
-const I2C_NET_RE = /(^|_)(sda|scl|i2c_sda|i2c_scl)($|_|\d)/i;
-const INTEGRATED_I2C_PULLUP_IC_RE = /\b(txs010\d|pca9306|tca9517|ltc4311|iso154\d)\b/i;
 const UART_TX_PIN_RE = /^(?:u?art\d*[_-]?|usart\d*[_-]?)?txd?\d*$/i;
 const UART_RX_PIN_RE = /^(?:u?art\d*[_-]?|usart\d*[_-]?)?rxd?\d*$/i;
 const UART_NON_UART_BUS_RE = /can|eth|rf|vtx|spi|i2c|swd|jtag|ir|dmx|rs485|rs232/i;
@@ -49,7 +51,6 @@ const ESD_ARRAY_RE = /(?:esd|tvs|rclamp|usblc|prtr|tpd|srv05)/i;
 const DECOUPLE_PIN_RE = /^(vdd|vcc|vdda|avdd|vddio|vdd3p3)$/i;
 const CAN_RS485_XCVR_RE = /(?:tja10\d{2}|sn65hvd\d+|sit104\d|sit308\d|sit485|mcp2551|mcp2561|mcp2562|max485|sp3485|sp485|max3485|max13487|adm2483|adm258\d|adm305\d|iso1042|iso308\d|thvd\d+|h485\w*|bl3085|tp8485)|(?:rs-?485|can(?:-?fd)?)\s*(?:transceiver|xcvr|收发器)|(?:rs-?485|can(?:-?fd)?).*收发器/i;
 const OPEN_COLLECTOR_COMP_RE = /\b(?:lm393|lm2903|lm339|lm2901|lmv331|lmv393|lmv339|ts393|ncp393|tl331)[a-z0-9_-]*/i;
-const TEMPLATE_PART_RE = /^=\{[^}]+\}$/;
 const BACKFEED_EXEMPT_PIN_RE = /^(fb|vfb|feedback|en|enable|shdn|pg|pgood|sw|ph|lx|boot|bst|comp|ss|prog|stat|chrg|stdby)$/i;
 
 export function compInstanceKey(uid?: string, des?: string): string {
@@ -71,9 +72,11 @@ export interface PowerRuleRunContext {
   unknownSupplySpecsSet: Set<string>;
   unknownCapRatedSet: Set<string>;
   unknownMinVoltageSet: Set<string>;
+  evaluated?: Set<string>;
   bumpSkipped: (ruleId: string) => void;
   policy?: BoardPolicy;
   circuitContext?: CircuitContext;
+  onTerminationPass?: () => void;
 }
 
 const COMP_IDS = (c: ProjectComponent) => (c.uniqueId ? [c.uniqueId] : undefined);
@@ -88,7 +91,6 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
   const resolveVoltage = (net: string): number | null => (circuitContext ? circuitContext.resolveNetVoltage(net) : parseVoltageFromNetName(net));
   const resolvePotential = (net: string): number | null => (circuitContext ? circuitContext.resolveNetPotential(net) : parsePotentialFromNetName(net));
   const capDeratingFactor = policy?.rules.capDeratingFactor ?? 1.5;
-  const i2cPullupPolicy = policy?.rules.i2cPullupPolicy ?? 'required';
   const usbcRoleOverride = policy?.rules.usbcRoleOverride ?? 'auto';
   const hasNetlist = snapshot.netlistSource !== 'canvas_fallback';
 
@@ -183,6 +185,7 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
       const role = usbcRoleOverride === 'auto' ? inferUsbCRole(c, snapshot) : usbcRoleOverride === 'drp' ? 'controller_managed' : usbcRoleOverride;
       if (role !== 'controller_managed' && role !== 'source' && role !== 'drp') {
         const ccPins = c.pins.filter((p) => /^cc[12]$/i.test(p.name));
+        if (ccPins.length) ctx.evaluated?.add('PROTO-USBC-CC-PULLDOWN');
         const openCc = ccPins.filter((p) => !p.net);
         if (ccPins.length > 0 && openCc.length > 0) {
           const isSink = role === 'sink';
@@ -204,6 +207,11 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
 
     // Rule 2: ELEC-POWER-VOLTAGE-RANGE
     const dsProfile = matchDatasheetProfile(c, trustedProfiles);
+    // VBUS is a measurement input on INA current monitors, never the VS supply.
+    const monitor = precisionKind(dsProfile) === 'monitor';
+    const supplyPin = monitor ? /^(?:VS[+]?|VCC|VDD)$/i : POSITIVE_POWER_PIN_RE;
+    const corePin = monitor ? /^(?:VS[+]?|VCC|VDD|GND|VSS)$/i : CORE_POWER_PIN_RE;
+    if (c.addIntoBom === false) continue;
     const parsedAttr = parseSupplySpec(c.supplyVoltage, 'component_attribute');
     const dsVc = hasValidVoltageConstraints(dsProfile) ? dsProfile?.voltageConstraints : undefined;
     if (c.supplyVoltage && parsedAttr.kind === 'unknown' && !dsVc) unknownSupplySpecsSet.add(`${label}:${c.supplyVoltage.trim()}`);
@@ -221,15 +229,31 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
       seenV.add(key);
       findings.push({ ruleId: 'ELEC-POWER-VOLTAGE-RANGE', category: 'electrical', severity, title, designators: [label], componentIds: COMP_IDS(c), nets: [net], evidence, suggestion, autoFixable: false, reviewStatus: 'CONFIRMED' });
     };
-    const hasCorePositivePin = instPins.some((p) => POSITIVE_POWER_PIN_RE.test(p.name) && !IO_SUPPLY_PIN_RE.test(p.name.trim()));
+    const hasCorePositivePin = instPins.some((p) => supplyPin.test(p.name.trim()) && !IO_SUPPLY_PIN_RE.test(p.name.trim()));
     for (const p of c.pins) {
-      if (!p.net || !POSITIVE_POWER_PIN_RE.test(p.name)) continue;
+      if (!p.net || !supplyPin.test(p.name.trim())) continue;
       const netV = resolveVoltage(p.net);
       if (netV === null) {
         if (!GROUND_NET_RE.test(p.net.trim())) { unknownVoltagePowerNets.add(p.net); unknownVoltageDevices.add(label); }
         continue;
       }
+      if (absMax || opRange) ctx.evaluated?.add('ELEC-POWER-VOLTAGE-RANGE');
       const isIoSupplyPin = hasCorePositivePin && IO_SUPPLY_PIN_RE.test(p.name.trim());
+      // The nominal point alone cannot validate a specified supply interval.
+      const corner = policy?.operatingConditions?.railVoltages?.[p.net.trim()];
+      if (corner && precisionKind(dsProfile) && dsVc?.operatingRange) {
+        const low = corner.min ?? corner.nom, high = corner.max ?? corner.nom;
+        const range = dsVc.operatingRange, max = dsVc.absoluteMaximum;
+        const overAbsolute = max && (high > max.max || (max.min !== undefined && low < max.min));
+        if (overAbsolute || low < range.min || high > range.max) {
+          const limits = overAbsolute ? max : range;
+          emitV(p.net + '|supplyInterval', overAbsolute || high > range.max ? 'critical' : 'high', p.net,
+            overAbsolute ? '供电区间超出绝对最大额定值' : '供电区间超出推荐工作范围',
+            `[${limits.source}] ${label}.${p.name} 接 ${p.net}，板级工况 [${low}, ${high}] V，${overAbsolute ? '极限' : '推荐'} [${limits.min ?? '未指定'}, ${limits.max}] V。`,
+            `核对供电容差及负载变化，使稳态电压保持在 ${range.min}–${range.max} V 内。`);
+          continue;
+        }
+      }
       if (absMax && (netV > absMax.max || (!isIoSupplyPin && absMax.min !== undefined && netV < absMax.min))) {
         emitV(`${p.net}|absMax`, 'critical', p.net, '器件供电电压超过绝对最大额定值（Absolute Maximum 击穿烧毁风险）',
           `[${absMax.source}] 器件 ${label} 绝对最大耐压上限为 ${absMax.max}V，但其电源引脚 ${p.name} 接入了 ${p.net} (${netV}V)。`,
@@ -269,7 +293,7 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
       if (!(hasUnknownIoPin && knownIoRails.size === 0) && !compDomainsByKey.has(instKey)) {
         const allRails = new Set<number>(), validRails = new Set<number>();
         for (const p of instPins) {
-          if (!p.net || !POSITIVE_POWER_PIN_RE.test(p.name)) continue;
+          if (!p.net || !supplyPin.test(p.name.trim())) continue;
           const v = resolveVoltage(p.net);
           if (v !== null) { allRails.add(v); if (opMax === undefined || v <= opMax + 0.05) validRails.add(v); }
         }
@@ -287,14 +311,16 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
         snapshot.netlistSource !== 'jlceda_netlist_v2' &&
         (snapshot.uncertainDesignators ?? []).some((d) => d.trim().toUpperCase() === c.designator.trim().toUpperCase());
       if (isUncertainComp) continue;
-      const hasCorePwr = c.pins.some((p) => CORE_POWER_PIN_RE.test(p.name) && Boolean(p.net) && !/^VBAT(_RTC)?$/i.test(p.name));
+      if (c.pins.some((p) => corePin.test(p.name.trim()))) ctx.evaluated?.add('ELEC-IC-UNCONNECTED-POWER');
+      const hasCorePwr = c.pins.some((p) => corePin.test(p.name.trim()) && Boolean(p.net) && !/^VBAT(_RTC)?$/i.test(p.name));
+      if (c.pins.some((p) => EXPOSED_PAD_PIN_RE.test(p.name))) ctx.evaluated?.add('ELEC-EP-CONNECTION-REVIEW');
       const optionalPowerRe = dsProfile?.optionalPowerPinRegex ? new RegExp(dsProfile.optionalPowerPinRegex, 'i') : null;
       const hasAnyConnectedSupply =
         hasCorePwr ||
         c.pins.some((p) => Boolean(p.net) && /^(?:vbus\d*|vsys|vbat|bat|vout\d*)$/i.test(p.name.trim()));
       const floatingCore = c.pins.filter(
         (p) =>
-          CORE_POWER_PIN_RE.test(p.name) &&
+          corePin.test(p.name.trim()) &&
           !p.net &&
           !(hasCorePwr && /^VBAT(_RTC)?$/i.test(p.name)) &&
           !(hasAnyConnectedSupply && optionalPowerRe?.test(p.name.trim())),
@@ -335,7 +361,7 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
       if (pinRef.pinName && NON_LOGIC_POWER_OR_REF_PIN_RE.test(pinRef.pinName.trim())) continue;
       if (!pinRef.uniqueId && (!pinRef.designator || pinRef.designator.includes('?'))) bumpSkipped('ELEC-CROSS-VOLTAGE-DOMAIN');
       const { domain, dedupeKey } = lookupDomain(pinRef.uniqueId, pinRef.designator);
-      if (!domain || !dedupeKey) continue;
+      if (!domain || !dedupeKey || isPrecisionAnalogPin(domain.profile, pinRef.pinName ?? '')) continue;
       if (seenKeys.has(dedupeKey)) {
         const ex = connected.find((d) => compInstanceKey(d.comp.uniqueId, d.comp.designator) === dedupeKey || `des:${d.comp.designator}` === dedupeKey || d.comp === domain.comp);
         if (ex && pinRef.pinName && !ex.pinNames.includes(pinRef.pinName.trim())) ex.pinNames.push(pinRef.pinName.trim());
@@ -345,9 +371,10 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
       connected.push({ ...domain, pinNames: pinRef.pinName ? [pinRef.pinName.trim()] : [] });
     }
     if (connected.length < 2) continue;
+    ctx.evaluated?.add('ELEC-CROSS-VOLTAGE-DOMAIN');
 
     const puRails = (netToComponents.get(net.name) ?? [])
-      .filter(isResistor)
+      .filter((c) => isPopulatedResistor(c) && c.pins.length === 2)
       .flatMap((r) => r.pins.map((p) => (p.net && p.net !== net.name ? resolveVoltage(p.net) : null)))
       .filter((v): v is number => v !== null);
 
@@ -424,6 +451,7 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
       const negPin = c.pins.find((p) => p !== posPin && (p.name === '-' || /^(c|cathode|neg|2)$/i.test(p.name)));
       if (posPin?.net && negPin?.net) {
         const vPos = resolvePotential(posPin.net), vNeg = resolvePotential(negPin.net);
+        if (vPos !== null && vNeg !== null) ctx.evaluated?.add('ELEC-CAP-POLARITY-REVERSED');
         if (vPos !== null && vNeg !== null && vPos < vNeg) {
           findings.push({
             ruleId: 'ELEC-CAP-POLARITY-REVERSED', category: 'electrical', severity: 'critical',
@@ -444,6 +472,7 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
       else unknownNets.push(p.net);
     }
     if (known.length >= 2) {
+      ctx.evaluated?.add('DERATE-CAP-VOLTAGE');
       let bestA = known[0], bestB = known[1], maxDiff = 0;
       for (let i = 0; i < known.length; i++) {
         for (let j = i + 1; j < known.length; j++) {
@@ -484,34 +513,6 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
     }
   }
 
-  // Rule 6: PROTO-I2C-MISSING-PULLUP
-  const extPullups = new Set((policy?.operatingConditions?.externalPullups ?? []).map((n) => n.trim().toUpperCase()));
-  if (i2cPullupPolicy === 'required') {
-    for (const net of snapshot.nets) {
-      if (!I2C_NET_RE.test(net.name)) continue;
-      if (extPullups.has(net.name.trim().toUpperCase())) { bumpSkipped('PROTO-I2C-MISSING-PULLUP'); continue; }
-      const peers = circuitContext
-        ? circuitContext.findConnectedPeersThroughSeries(net.name, 330)
-        : (netToComponents.get(net.name) ?? []).map((comp) => ({ comp, viaNet: net.name, viaSeriesOhms: 0 }));
-      if (peers.some(({ comp }) => INTEGRATED_I2C_PULLUP_IC_RE.test(`${comp.partNumber} ${comp.displayName}`))) continue;
-      const hasPullup = peers.some(({ comp: c, viaNet }) =>
-        isResistor(c) && c.pins.some((p) => p.net === viaNet) &&
-        c.pins.some((p) => p.net && p.net !== viaNet && (isPositivePowerRailNet(p.net) || resolveVoltage(p.net) !== null)),
-      );
-      if (!hasPullup) {
-        findings.push({
-          ruleId: 'PROTO-I2C-MISSING-PULLUP', category: 'protocol', severity: 'medium', conclusion: 'RISK', authority: 'L1',
-          title: 'I2C 总线网络未检测到上拉电阻', designators: net.pins.map((p) => p.designator), nets: [net.name],
-          evidence: `检测到 I2C 信号网络 ${net.name}，但未发现两端分别连接该信号（含串联保护电阻后）与合法 I/O 正电源轨的上拉电阻。`,
-          suggestion: '请确认总线 I/O 电压域、速率模式与总线电容 Cb 后，按 NXP UM10204 公式 Rp_min=(Vpullup-VOLmax)/IOL、Rp_max=tr/(0.8473*Cb) 选型上拉电阻（未知电源域切勿盲目接 3.3V）；若由外部模块提供上拉可在 policy 中配置。',
-          autoFixable: false, reviewStatus: 'REVIEW_REQUIRED',
-        });
-      }
-    }
-  } else {
-    bumpSkipped('PROTO-I2C-MISSING-PULLUP');
-  }
-
   if (!hasNetlist) return;
 
   // Rules 11, 11b, 11c, 13, 14, 15
@@ -521,7 +522,7 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
 
   for (const c of snapshot.components) {
     const label = formatCompLabel(c);
-    if (isCapacitor(c) && c.addIntoBom !== false) {
+    if (isCapacitor(c) && isPopulated(c)) {
       totalCapsOnBoard += 1;
       const nets = c.pins.map((p) => p.net?.trim()).filter((n): n is string => Boolean(n));
       if (nets.some((n) => GROUND_NET_RE.test(n))) for (const n of nets) if (!GROUND_NET_RE.test(n)) decoupledRails.add(n);
@@ -558,6 +559,7 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
               const vCalc = dsProfile.fbVrefV * (1 + top.ohms / bot.ohms);
               const vMin = dsProfile.fbVrefV * (1 - vrefTol) * (1 + (top.ohms * (1 - rTopTol)) / (bot.ohms * (1 + rBotTol)));
               const vMax = dsProfile.fbVrefV * (1 + vrefTol) * (1 + (top.ohms * (1 + rTopTol)) / (bot.ohms * (1 - rBotTol)));
+              ctx.evaluated?.add('ELEC-BUCK-FB-VOUT-MISMATCH');
               const absErr = Math.abs(vCalc - top.vTarget);
               if (absErr / top.vTarget > 0.15 && absErr >= 0.35) {
                 const vSwap = dsProfile.fbVrefV * (1 + bot.ohms / top.ohms);
@@ -597,6 +599,7 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
         const swNets = Array.from(new Set(c.pins.filter((p) => Boolean(p.net) && /^(sw|ph|lx|phase|sw\d+)$/i.test(p.name.trim())).map((p) => p.net.trim())));
         for (const swNet of swNets) {
           const peers = netToComponents.get(swNet) ?? [];
+          ctx.evaluated?.add('ELEC-DCDC-INDUCTOR-MISSING');
           if (peers.some((o) => o !== c && isInductorOrBead(o) && o.addIntoBom !== false)) continue;
           const swIsDc = GROUND_NET_RE.test(swNet) || isPositivePowerRailNet(swNet) || resolveVoltage(swNet) !== null;
           const hasOtherIc = peers.some((o) => o !== c && isIcOrActive(o));
@@ -621,35 +624,10 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
       }
 
       // Rule 15: PROTO-CAN-RS485-TERMINATION
-      if (CAN_RS485_XCVR_RE.test(`${c.partNumber} ${c.displayName} ${c.description ?? ''}`)) {
+      if (c.addIntoBom !== false && CAN_RS485_XCVR_RE.test(`${c.partNumber} ${c.displayName} ${c.description ?? ''}`)) {
         const posPin = c.pins.find((p) => p.net && /^(canh|can_h|a|d\+|tx\+)$/i.test(p.name.trim()));
         const negPin = c.pins.find((p) => p !== posPin && p.net && /^(canl|can_l|b|d-|tx-)$/i.test(p.name.trim()));
         if (posPin?.net && negPin?.net && posPin.net !== negPin.net) {
-          const findBridgingResistors = (netA: string, netB: string) =>
-            (netToComponents.get(netA) ?? []).filter((o) => {
-              if (!isResistor(o) || o.pins.length !== 2 || o.addIntoBom === false) return false;
-              const ns = o.pins.map((p) => p.net?.trim());
-              return ns.includes(netA) && ns.includes(netB);
-            });
-          const hasSplitTermination = (netA: string, netB: string) => {
-            const halfResA = (netToComponents.get(netA) ?? []).filter((o) => {
-              if (!isResistor(o) || o.pins.length !== 2 || o.addIntoBom === false) return false;
-              const ohms = parseResistanceOhms(o);
-              return ohms !== null && ohms >= 45 && ohms <= 75;
-            });
-            for (const rA of halfResA) {
-              const mid = rA.pins.find((p) => p.net?.trim() !== netA)?.net?.trim();
-              if (!mid || mid === netB || GROUND_NET_RE.test(mid)) continue;
-              const hasPartner = (netToComponents.get(netB) ?? []).some((rB) => {
-                if (rB === rA || !isResistor(rB) || rB.pins.length !== 2 || rB.addIntoBom === false) return false;
-                const ohms = parseResistanceOhms(rB);
-                return ohms !== null && ohms >= 45 && ohms <= 75 && rB.pins.some((p) => p.net?.trim() === mid);
-              });
-              if (hasPartner) return true;
-            }
-            return false;
-          };
-
           const netPairs: Array<[string, string]> = [[posPin.net, negPin.net]];
           for (const peer of netToComponents.get(posPin.net) ?? []) {
             if (!isInductorOrBead(peer) || peer.pins.length !== 4 || peer.addIntoBom === false) continue;
@@ -658,50 +636,10 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
             if (otherNets.length === 2) netPairs.push([otherNets[0], otherNets[1]]);
           }
 
-          const bridgingResistors = netPairs.flatMap(([na, nb]) => findBridgingResistors(na, nb));
-          const hasValidSplit = netPairs.some(([na, nb]) => hasSplitTermination(na, nb));
           const busType = /can/i.test(`${posPin.name} ${negPin.name}`) ? 'CAN' : 'RS-485';
-
-          if (bridgingResistors.length === 0 && !hasValidSplit) {
-            findings.push({
-              ruleId: 'PROTO-CAN-RS485-TERMINATION', category: 'protocol', severity: 'low', authority: 'L3', conclusion: 'RISK', factSources: ['eda_direct'],
-              title: `${busType} 收发器差分总线未检测到终端匹配电阻（终端节点需 120Ω）`, designators: [label], componentIds: COMP_IDS(c), nets: [posPin.net, negPin.net],
-              evidence: `检测到 ${busType} 收发器 ${label}(${c.partNumber}) 的差分引脚 ${posPin.name}(${posPin.net}) 与 ${negPin.name}(${negPin.net}) 之间未跨接终端电阻。若本板位于总线端点，缺少 120Ω 端接将导致信号反射。`,
-              suggestion: `若本板为 ${busType} 总线终端节点，请在 ${posPin.net} 与 ${negPin.net} 之间跨接 120Ω 终端电阻（或预留跳帽/DNP 焊盘）；若为总线中间节点可豁免。`,
-              autoFixable: false, reviewStatus: 'REVIEW_REQUIRED',
-            });
-          } else if (bridgingResistors.length > 0 && !hasValidSplit) {
-            const parsedList = bridgingResistors.map((r) => ({
-              comp: r,
-              ohms: parseResistanceOhms(r),
-              isTemplate: TEMPLATE_PART_RE.test((r.partNumber || '').trim()),
-            }));
-            const validOhms = parsedList.filter((x) => x.ohms !== null && x.ohms > 0).map((x) => x.ohms!);
-            const parallelOhms = validOhms.length > 0 ? 1 / validOhms.reduce((acc, r) => acc + 1 / r, 0) : null;
-            const ohmsOutOfRange = parallelOhms !== null && (parallelOhms < 90 || parallelOhms > 150);
-            const templateItems = parsedList.filter((x) => x.isTemplate);
-            if (ohmsOutOfRange || templateItems.length > 0) {
-              const badLabels = parsedList.map((x) => formatCompLabel(x.comp));
-              const details = parsedList.map((x) =>
-                `${formatCompLabel(x.comp)}(阻值=${x.ohms !== null ? `${x.ohms}Ω` : x.comp.value || '未知'}, partNumber="${x.comp.partNumber}")`,
-              );
-              findings.push({
-                ruleId: 'PROTO-CAN-RS485-TERMINATION', category: 'protocol',
-                severity: 'medium', authority: ohmsOutOfRange ? 'L1' : 'L2',
-                conclusion: ohmsOutOfRange ? 'FAIL' : 'RISK',
-                factSources: ['eda_direct'],
-                title: ohmsOutOfRange
-                  ? `${busType} 终端匹配电阻阻值异常（实测 ${parallelOhms!.toFixed(0)}Ω ≠ 标准 120Ω）${templateItems.length > 0 ? '且存在未解析模板料号' : ''}`
-                  : `${busType} 终端电阻料号为未解析模板（${templateItems.map((x) => x.comp.partNumber).join(', ')}）`,
-                designators: Array.from(new Set([label, ...badLabels])),
-                componentIds: [c.uniqueId, ...parsedList.map((x) => x.comp.uniqueId)].filter(Boolean),
-                nets: [posPin.net, negPin.net],
-                evidence: `${busType} 收发器 ${label}(${c.partNumber}) 差分线 ${posPin.net} ↔ ${negPin.net} 跨接电阻 ${details.join('、')}：${ohmsOutOfRange ? `等效端接阻值 ${parallelOhms!.toFixed(1)}Ω 严重偏离标准 120Ω 特征阻抗（90Ω~150Ω），将导致反射或总线阻抗失配` : ''}${ohmsOutOfRange && templateItems.length > 0 ? '；同时 ' : ''}${templateItems.length > 0 ? `器件型号为未解析模板占位符 ${templateItems.map((x) => `"${x.comp.partNumber}"`).join('/')}，BOM 采购与 SMT 贴片无法匹配具体物料` : ''}。`,
-                suggestion: `${ohmsOutOfRange ? '请将终端匹配电阻更换为标准 120Ω（1%）；若本板非终端节点请改为 DNP 或移除；' : ''}请为 BOM 器件补全具体可下单型号（替换 \`={Value}\` 模板占位符）。`,
-                autoFixable: false, reviewStatus: ohmsOutOfRange ? 'CONFIRMED' : 'REVIEW_REQUIRED',
-              });
-            }
-          }
+          const finding = checkTermination(c, busType, netPairs, netToComponents, resolveVoltage);
+          if (finding) findings.push(finding);
+          else ctx.onTerminationPass?.();
         }
       }
     }
@@ -746,8 +684,9 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
             const domain = lookupDomain(ic.uniqueId, ic.designator).domain;
             if (!domain || domain.rails.length === 0) continue;
             const icMaxRail = Math.max(...domain.rails);
+            ctx.evaluated?.add('ELEC-BACKFEED-PATH');
             if (railV <= icMaxRail + 0.6) continue;
-            const icPins = ic.pins.filter((p) => p.net?.trim() === sigNet && !NON_LOGIC_POWER_OR_REF_PIN_RE.test(p.name.trim()));
+            const icPins = ic.pins.filter((p) => p.net?.trim() === sigNet && !NON_LOGIC_POWER_OR_REF_PIN_RE.test(p.name.trim()) && !isPrecisionAnalogPin(domain.profile, p.name));
             if (icPins.length === 0) continue;
             const allTol = icPins.every((p) => {
               const pn = p.name.trim();
@@ -756,19 +695,19 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
             if (allTol) continue;
             const icLbl = formatCompLabel(ic), pinList = icPins.map((p) => p.name).join('/');
             findings.push({
-              ruleId: 'ELEC-BACKFEED-PATH', category: 'electrical', severity: 'high', authority: 'L1', conclusion: 'FAIL', factSources: ['eda_direct', 'deterministic_formula'],
+              ruleId: 'ELEC-BACKFEED-PATH', category: 'electrical', severity: 'high', authority: 'L2', conclusion: 'RISK', factSources: ['eda_direct', 'conditional_inference'],
               title: `上拉电阻跨压域倒灌风险（${label} 将 ${icLbl}.${pinList} 上拉至 ${railNet}=${railV}V > 供电 ${icMaxRail}V）`,
               designators: [label, icLbl], componentIds: [c.uniqueId, ic.uniqueId].filter(Boolean), nets: [sigNet, railNet],
-              evidence: `上拉电阻 ${label}(${c.value || `${ohms}Ω`}) 将信号网络 ${sigNet} 上拉至 ${railNet}(${railV}V)，但所连芯片 ${icLbl}（供电域 ${icMaxRail}V）的引脚 ${pinList} 未被证实支持 ${railV}V 耐压，电流将经芯片内部 ESD 钳位二极管倒灌至 ${icMaxRail}V 电源轨。`,
-              suggestion: `请将上拉电阻 ${label} 改接至 ${icLbl} 同域电源轨（≤${icMaxRail}V），或增加电平转换/隔离器件。`,
+              evidence: `上拉电阻 ${label}(${c.value || `${ohms}Ω`}) 将信号网络 ${sigNet} 上拉至 ${railNet}(${railV}V)，但所连芯片 ${icLbl}（供电域 ${icMaxRail}V）的引脚 ${pinList} 未被证实支持 ${railV}V 耐压，若存在对电源的钳位通路，可能倒灌至 ${icMaxRail}V 电源轨。`,
+              suggestion: `先核实该引脚的工作及断电容限和注入电流。必要时将上拉电阻 ${label} 改接至 ${icLbl} 同域电源轨（≤${icMaxRail}V），或增加电平转换/隔离器件。`,
               structuredEvidence: {
                 target: `${label} -> ${sigNet} -> ${icLbl}.${pinList}`, actualValue: `Pull-up rail ${railNet}=${railV}V > IC supply ${icMaxRail}V`,
-                allowedValue: `<= ${icMaxRail}V (or verified tolerant pin)`, basis: 'CMOS ESD clamp diode forward conduction when Vin > VDD + 0.6V',
+                allowedValue: `<= ${icMaxRail}V (or verified tolerant pin)`, basis: 'Conditional screen for possible input clamps. A 0.6 V gap is not a device rating.',
                 applicability: 'Pull-up resistor (<=100kΩ) tying signal net to higher rail than connected IC supply',
                 impact: 'Back-feeding through IC ESD diode can latch up or damage the lower-voltage rail',
                 remediation: `Re-terminate ${label} to ${icLbl}'s ${icMaxRail}V supply rail or add level shifting`,
               },
-              autoFixable: false, reviewStatus: 'CONFIRMED',
+              autoFixable: false, reviewStatus: 'REVIEW_REQUIRED',
             });
           }
         }
@@ -779,6 +718,7 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
     if (!ESD_ARRAY_RE.test(`${c.partNumber} ${c.displayName}`)) {
       const dpPin = c.pins.find((p) => p.net && USB_DP_PIN_RE.test(p.name.trim()));
       const dmPin = c.pins.find((p) => p.net && USB_DM_PIN_RE.test(p.name.trim()));
+      if (dpPin?.net && dmPin?.net) ctx.evaluated?.add('PROTO-USB-DP-DM-ERROR');
       if (dpPin?.net && dmPin?.net && dpPin.net === dmPin.net) {
         findings.push({
           ruleId: 'PROTO-USB-DP-DM-ERROR', category: 'protocol', severity: 'critical',
@@ -833,6 +773,7 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
       if (UART_TX_PIN_RE.test(pName)) txIcs.set(key, desc);
       else if (UART_RX_PIN_RE.test(pName)) rxIcs.set(key, desc);
     }
+    if (txIcs.size + rxIcs.size >= 2) ctx.evaluated?.add('ELEC-UART-TX-RX-CONFLICT');
     if (txIcs.size >= 2 && rxIcs.size === 0) {
       const refs = Array.from(txIcs.values());
       findings.push({
@@ -856,12 +797,14 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
   if (snapshot.components.length >= 6 && totalCapsOnBoard >= 1) {
     const missingByRail = new Map<string, Set<string>>();
     for (const c of snapshot.components) {
-      if (!isIcOrActive(c) || c.pins.length < 12) continue;
+      if (!isIcOrActive(c) || !isPopulated(c) || c.pins.length < 12) continue;
       const label = formatCompLabel(c);
       for (const p of c.pins) {
         if (!p.net || !DECOUPLE_PIN_RE.test(p.name.trim())) continue;
         const netName = p.net.trim();
-        if (netName.startsWith('$') || (!isPositivePowerRailNet(netName) && resolveVoltage(netName) === null) || decoupledRails.has(netName)) continue;
+        if (netName.startsWith('$') || (!isPositivePowerRailNet(netName) && resolveVoltage(netName) === null)) continue;
+        ctx.evaluated?.add('ELEC-IC-DECOUPLING-MISSING');
+        if (decoupledRails.has(netName)) continue;
         let set = missingByRail.get(netName);
         if (!set) missingByRail.set(netName, (set = new Set()));
         set.add(label);
@@ -911,6 +854,7 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
           totalUf += uf;
           capLabels.push(`${formatCompLabel(peer)}(${uf}µF)`);
         }
+        if (totalUf > 0) ctx.evaluated?.add('PROTO-USB-VBUS-CAP-EXCEEDED');
         if (totalUf > 12) {
           const totalRounded = Number(totalUf.toFixed(2));
           findings.push({
@@ -968,6 +912,7 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
         if (conns.length === 0 || inIcs.length > 0 || protIcs.length === 0) return false;
         const tvsOnIn = inPeers.filter((p) => isShuntTvsOnNet(p, inNet));
         const tvsOnProt = protPeers.filter((p) => isShuntTvsOnNet(p, protNet));
+        if (tvsOnIn.length || tvsOnProt.length) ctx.evaluated?.add('ELEC-POWER-PROTECTION-ORDER');
         if (tvsOnIn.length === 0 || tvsOnProt.length > 0) return false;
 
         const key = `${fuse.designator}|${inNet}|${protNet}`;
@@ -1081,6 +1026,7 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
           }
           if (hasBootCap) break;
         }
+        ctx.evaluated?.add('ELEC-BOOTSTRAP-CAP-MISSING');
         if (!hasBootCap) {
           findings.push({
             ruleId: 'ELEC-BOOTSTRAP-CAP-MISSING', category: 'electrical', severity: 'high', authority: 'L1', conclusion: 'FAIL',
@@ -1119,6 +1065,7 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
       const gnd1Pins = c.pins.filter((p) => p.net?.trim() && ISO_GND1_RE.test(p.name.trim()));
       const gnd2Pins = c.pins.filter((p) => p.net?.trim() && ISO_GND2_RE.test(p.name.trim()));
       const gnd1Nets = new Map(gnd1Pins.map((p) => [p.net.trim(), p]));
+      if (gnd1Pins.length && gnd2Pins.length) ctx.evaluated?.add('ELEC-ISOLATION-GROUND-SHORT');
       let bridgedGnd = false;
       for (const p2 of gnd2Pins) {
         const n2 = p2.net.trim();

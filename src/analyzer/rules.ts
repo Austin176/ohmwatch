@@ -7,10 +7,15 @@ import {
   validateProjectDatasheetProfile,
 } from '../datasheet/specs.ts';
 import { applyPolicyWaivers, HARD_SAFETY_FLOOR_RULES } from '../policy/boardPolicy.ts';
+import { definitions } from './engineering/catalog.ts';
+import { runEngineering, type EngineeringResult } from './engineering/run.ts';
 import { buildCircuitContext } from './circuitContext.ts';
 import { isIcOrActive } from './componentClassifiers.ts';
 import { ALL_SYNC_RULE_IDS, runCrossStageSyncRules, type SyncRuleExecutionResult } from './crossStageSyncRules.ts';
 import { ALL_GERBER_RULE_IDS, runGerberRules, type GerberRuleExecutionResult } from './gerberRules.ts';
+import { auditI2cPullups, I2C_MISSING, I2C_SIZING } from './i2cPullups.ts';
+import { auditLogicMargins, LOGIC_MARGIN } from './logicMargin.ts';
+import { auditHardwareSchematic, auditSignalEdges, HARDWARE_RULES } from './hardwareDesign.ts';
 import { runPassiveAndDfmRules } from './passiveAndDfmRules.ts';
 import { runPowerAndProtocolRules } from './powerAndProtocolRules.ts';
 import {
@@ -66,6 +71,11 @@ export function runDeterministicAuditWithCoverage(
   const unknownSupplySpecsSet = new Set<string>();
   const unknownCapRatedSet = new Set<string>();
   const unknownMinVoltageSet = new Set<string>();
+  // A clean stage is not evidence for every rule registered in the catalog.
+  const evaluated = new Set<string>(), uncertain = new Set<string>();
+  const termination = 'PROTO-CAN-RS485-TERMINATION';
+  const measuredPasses = new Map<string, number>([[I2C_MISSING, 0], [I2C_SIZING, 0], [LOGIC_MARGIN, 0], [termination, 0]]);
+  for (const id of HARDWARE_RULES) measuredPasses.set(id, 0);
   const skippedByRule: Record<string, number> = {};
   const bumpSkipped = (ruleId: string): void => { skippedByRule[ruleId] = (skippedByRule[ruleId] ?? 0) + 1; };
 
@@ -96,6 +106,13 @@ export function runDeterministicAuditWithCoverage(
   const stageErrors: Partial<Record<ReviewStage, string>> = {};
   const stageNotes: Partial<Record<ReviewStage, string>> = {};
 
+  const engineeringResults: EngineeringResult[] = [];
+  const evaluateEngineering = (stage: 'SCH' | 'PCB') => {
+    const result = runEngineering(stage, snapshot, circuitContext, trustedProfiles, disabledSet, options);
+    engineeringResults.push(...result.records);
+    findings.push(...result.findings);
+  };
+
   // Stage 1: SCH
   if (requestedStages.has('SCH') && snapshot.schDocumentState === 'not_available') {
     stageNotes.SCH = '源工程归档已解析，未包含原理图页面；SCH 阶段按 NOT_APPLICABLE 处理，不伪造 PASS。';
@@ -105,13 +122,19 @@ export function runDeterministicAuditWithCoverage(
       stageNotes.SCH = '原理图审查在执行前被取消。';
     } else {
       try {
+        if (netlistAvailable) auditHardwareSchematic(snapshot, circuitContext, options?.policy?.operatingConditions, findings, measuredPasses);
+        const passes = auditI2cPullups(snapshot, circuitContext, options?.policy, findings, bumpSkipped);
+        measuredPasses.set(I2C_MISSING, passes[I2C_MISSING]);
+        measuredPasses.set(I2C_SIZING, passes[I2C_SIZING]);
+        if (netlistAvailable) measuredPasses.set(LOGIC_MARGIN, auditLogicMargins(snapshot, trustedProfiles, circuitContext, findings));
         runPowerAndProtocolRules({
+          onTerminationPass: () => measuredPasses.set(termination, measuredPasses.get(termination)! + 1),
           snapshot, trustedProfiles, netToComponents, findings,
           unknownVoltagePowerNets, unknownVoltageDevices, unknownSupplySpecsSet,
-          unknownCapRatedSet, unknownMinVoltageSet, bumpSkipped, policy: options?.policy, circuitContext,
+          unknownCapRatedSet, unknownMinVoltageSet, bumpSkipped, policy: options?.policy, circuitContext, evaluated,
         });
-        runPassiveAndDfmRules({ snapshot, netlistAvailable, netToComponents, findings, policy: options?.policy, circuitContext, bumpSkipped, includeSch: true, includePcb: false });
-        runRoutingRules(snapshot, findings, { policy: options?.policy, trustedProfiles, circuitContext, includePcb: false, includeSch: true });
+        runPassiveAndDfmRules({ snapshot, netlistAvailable, netToComponents, findings, policy: options?.policy, circuitContext, bumpSkipped, evaluated, includeSch: true, includePcb: false });
+        runRoutingRules(snapshot, findings, { policy: options?.policy, trustedProfiles, circuitContext, evaluated, uncertain, includePcb: false, includeSch: true });
         if (unknownVoltagePowerNets.size > 0) {
           const netsList = Array.from(unknownVoltagePowerNets).sort();
           findings.push({
@@ -123,7 +146,8 @@ export function runDeterministicAuditWithCoverage(
             autoFixable: false, reviewStatus: 'REVIEW_REQUIRED',
           });
         }
-        findings.push(...runCrossDatasheetChecks(snapshot, profiles, { circuitContext, policy: options?.policy }));
+        findings.push(...runCrossDatasheetChecks(snapshot, profiles, { circuitContext, policy: options?.policy, evaluated }));
+        evaluateEngineering('SCH');
       } catch (err) {
         stageStates.SCH = 'ERROR';
         stageErrors.SCH = err instanceof Error ? err.message : String(err);
@@ -138,8 +162,10 @@ export function runDeterministicAuditWithCoverage(
       stageNotes.PCB = 'PCB 物理审查在执行前被取消。';
     } else {
       try {
-        runPassiveAndDfmRules({ snapshot, netlistAvailable, netToComponents, findings, policy: options?.policy, circuitContext, bumpSkipped, includeSch: false, includePcb: true });
-        runRoutingRules(snapshot, findings, { policy: options?.policy, trustedProfiles, circuitContext, includePcb: true, includeSch: false });
+        auditSignalEdges(snapshot, options?.policy?.operatingConditions, findings, measuredPasses);
+        runPassiveAndDfmRules({ snapshot, netlistAvailable, netToComponents, findings, policy: options?.policy, circuitContext, bumpSkipped, evaluated, includeSch: false, includePcb: true });
+        runRoutingRules(snapshot, findings, { policy: options?.policy, trustedProfiles, circuitContext, evaluated, uncertain, includePcb: true, includeSch: false });
+        evaluateEngineering('PCB');
       } catch (err) {
         stageStates.PCB = 'ERROR';
         stageErrors.PCB = err instanceof Error ? err.message : String(err);
@@ -179,7 +205,7 @@ export function runDeterministicAuditWithCoverage(
 
   // Stage 4: SYNC
   let syncResult: SyncRuleExecutionResult | undefined;
-  const stageHashes = computeProjectStageHashes({ projectPath: options?.projectRootDir, snapshot, policy: options?.policy, disabledRuleIds: options?.disabledRuleIds });
+  const stageHashes = computeProjectStageHashes({ projectPath: options?.stageSourcePath ?? options?.projectRootDir, snapshot, policy: options?.policy, disabledRuleIds: options?.disabledRuleIds });
   if (requestedStages.has('SYNC')) {
     if (options?.signal?.aborted) {
       stageStates.SYNC = 'CANCELLED';
@@ -205,8 +231,11 @@ export function runDeterministicAuditWithCoverage(
   const shadowRuleIds = new Set(options?.shadowRuleIds ?? []);
   const { activeFindings: lifecycleActive, shadowFindings } = partitionFindingsByLifecycle(filteredFindings, { shadowRuleIds });
   const { activeFindings, waivedFindings } = applyPolicyWaivers(lifecycleActive, options?.policy);
-  if (!netlistAvailable && requestedStages.has('SCH') && stageStates.SCH === 'COMPLETED') {
-    for (const rid of CANVAS_FALLBACK_SKIPPED_RULES) bumpSkipped(rid);
+  if (!netlistAvailable && snapshot.schDocumentState !== 'not_available' && requestedStages.has('SCH') && stageStates.SCH === 'COMPLETED') {
+    for (const rid of CANVAS_FALLBACK_SKIPPED_RULES) {
+      bumpSkipped(rid);
+      uncertain.add(rid);
+    }
   }
 
   // Device coverage telemetry
@@ -248,17 +277,45 @@ export function runDeterministicAuditWithCoverage(
   for (const rid of RULE_CONTRACTS.keys()) ensureEval(rid);
   for (const f of activeFindings) {
     const rec = ensureEval(f.ruleId);
-    const concl = f.conclusion ?? 'FAIL';
+    const concl = f.conclusion ?? 'UNKNOWN';
     rec.counts[concl] = (rec.counts[concl] ?? 0) + 1;
   }
-  for (const [rid, count] of Object.entries(skippedByRule)) ensureEval(rid).counts.NOT_APPLICABLE += count;
-  for (const rid of disabledSet) ensureEval(rid).counts.NOT_APPLICABLE += 1;
+  for (const r of engineeringResults) {
+    const rec = ensureEval(r.ruleId);
+    if (rec.lifecycle === 'SHADOW') r.disposition = 'SHADOW';
+    else if (waivedFindings.some(f => f.ruleId === r.ruleId && f.designators.join(',') === r.designators.join(','))) r.disposition = 'WAIVED';
+    if (r.conclusion === 'NOT_RUN') rec.runState = 'NOT_RUN';
+    else if (r.conclusion === 'UNKNOWN') {
+      rec.counts.UNKNOWN++;
+      (rec.missingFacts ??= []).push(r.detail);
+    } else if (r.conclusion !== 'RISK' && r.conclusion !== 'FAIL') rec.counts[r.conclusion]++;
+  }
+  const waived = new Set(waivedFindings.map((f) => f.ruleId));
+  for (const [rid, count] of Object.entries(skippedByRule)) {
+    if (!disabledSet.has(rid) && !uncertain.has(rid)) ensureEval(rid).counts.NOT_APPLICABLE += count;
+  }
 
-  if (stageStates.SCH === 'COMPLETED') {
+  const noSchematic = snapshot.schDocumentState === 'not_available';
+  if (stageStates.SCH === 'COMPLETED' && noSchematic) {
+    for (const rec of evalMap.values()) {
+      if (rec.stage === 'SCH') rec.counts.NOT_APPLICABLE = 1;
+    }
+  } else if (stageStates.SCH === 'COMPLETED') {
     if (unknownVoltagePowerNets.size > 0) ensureEval('ELEC-POWER-COVERAGE-NOTICE').counts.UNKNOWN += unknownVoltagePowerNets.size;
     if (unknownCapRatedSet.size > 0) ensureEval('DERATE-CAP-VOLTAGE').counts.UNKNOWN += unknownCapRatedSet.size;
     if (unknownSupplySpecsSet.size > 0) ensureEval('ELEC-POWER-VOLTAGE-RANGE').counts.UNKNOWN += unknownSupplySpecsSet.size;
-    if (snapshot.schDrcDegraded) ensureEval('ELEC-SCH-DRC-ERROR').counts.UNKNOWN += 1;
+    const drc = ensureEval('ELEC-SCH-DRC-ERROR').counts;
+    if (snapshot.nativeDrcExecuted === false || snapshot.schDrcDegraded || snapshot.schDrcStrictPassed === undefined) drc.UNKNOWN += 1;
+    else if (!snapshot.schDrcPassed || !snapshot.schDrcStrictPassed) drc.FAIL ||= 1;
+    else evaluated.add('ELEC-SCH-DRC-ERROR');
+    if (snapshot.nativeDrcExecuted === false && snapshot.schRouting) {
+      // Offline parsers only count wires. Their two empty arrays are placeholders.
+      uncertain.add('SCH-DETACHED-NET-LABEL');
+      uncertain.add('SCH-DANGLING-WIRE');
+    } else if (snapshot.schRouting) {
+      evaluated.add('SCH-DETACHED-NET-LABEL');
+      evaluated.add('SCH-DANGLING-WIRE');
+    }
     if (!snapshot.schRouting) {
       ensureEval('SCH-DETACHED-NET-LABEL').counts.NOT_APPLICABLE += 1;
       ensureEval('SCH-DANGLING-WIRE').counts.NOT_APPLICABLE += 1;
@@ -268,41 +325,46 @@ export function runDeterministicAuditWithCoverage(
   const pcbCollectionFailed = snapshot.pcbDrcState === 'apiFailed' || snapshot.pcbDrcState === 'error' || (snapshot.pcbDrcApiFailures?.length ?? 0) > 0;
   if (stageStates.PCB === 'COMPLETED') {
     const hasRouting = Boolean(snapshot.pcbRouting?.hasRouting);
-    const missingBucket = pcbCollectionFailed ? 'UNKNOWN' : 'NOT_APPLICABLE';
-    if (!hasRouting) {
-      for (const rid of [...PCB_ROUTING_RULES, ...PCB_TRACE_GEOM_RULES, ...PCB_PAD_GEOM_RULES]) ensureEval(rid).counts[missingBucket] += 1;
-    } else {
-      const markAbsent = (rids: readonly string[]) => {
-        for (const rid of rids) {
-          const rec = ensureEval(rid);
-          if (rec.counts.FAIL + rec.counts.RISK + rec.counts.UNKNOWN + rec.counts.NOT_APPLICABLE === 0) rec.counts[missingBucket] += 1;
-        }
-      };
-      if (!(snapshot.pcbTraceSegments?.length ?? 0)) markAbsent(PCB_TRACE_GEOM_RULES);
-      if (!(snapshot.pcbPads?.length ?? 0)) markAbsent(PCB_PAD_GEOM_RULES);
-    }
-    if (pcbCollectionFailed) ensureEval('DFM-PCB-DRC-VIOLATION').counts.UNKNOWN += 1;
-    else if (snapshot.pcbDrcState === 'empty' || snapshot.pcbDrcState === 'notChecked') ensureEval('DFM-PCB-DRC-VIOLATION').counts.NOT_APPLICABLE += 1;
-    if (
-      typeof snapshot.pcbStackup?.enabledCopperLayerCount !== 'number' ||
-      typeof snapshot.pcbStackup?.physicalCopperLayerCount !== 'number'
-    ) {
-      const rec = ensureEval('PCB-STACKUP-LAYER-MISMATCH');
-      if (rec.counts.FAIL + rec.counts.RISK + rec.counts.UNKNOWN + rec.counts.NOT_APPLICABLE === 0) {
-        rec.counts.NOT_APPLICABLE += 1;
+    const noBoard = snapshot.pcbDrcState === 'empty' && !hasRouting && !snapshot.pcbPads?.length && !snapshot.pcbTraceSegments?.length && !snapshot.pcbVias?.length;
+    const missing = (ids: readonly string[]) => {
+      for (const id of ids) {
+        if (evaluated.has(id) || uncertain.has(id)) continue;
+        const rec = ensureEval(id);
+        if (Object.values(rec.counts).some(Boolean)) continue;
+        if (pcbCollectionFailed) rec.counts.UNKNOWN++;
+        else if (noBoard) rec.counts.NOT_APPLICABLE++;
       }
+    };
+    if (!hasRouting) missing(PCB_ROUTING_RULES);
+    if (!snapshot.pcbTraceSegments?.length) missing(PCB_TRACE_GEOM_RULES);
+    if (!snapshot.pcbPads?.length) missing(PCB_PAD_GEOM_RULES);
+    if (hasRouting && snapshot.pcbRouting?.unroutedRatlineCount == null && snapshot.nativeDrcExecuted === false) {
+      uncertain.add('PCB-UNROUTED-RATLINE');
     }
+    const drc = ensureEval('DFM-PCB-DRC-VIOLATION').counts;
+    if (pcbCollectionFailed || snapshot.pcbDrcState === 'skipped') drc.UNKNOWN += 1;
+    else if (noBoard) drc.NOT_APPLICABLE += 1;
+    else if (['fail', 'failed'].includes(snapshot.pcbDrcState)) {
+      if (drc.FAIL === 0 && !snapshot.pcbDrcItems.length) drc.FAIL = 1;
+    } else if (!['clean', 'pass', 'passed'].includes(snapshot.pcbDrcState)) drc.UNKNOWN += 1;
+    else evaluated.add('DFM-PCB-DRC-VIOLATION');
+    if ((snapshot.pcbStackup?.enabledCopperLayerCount ?? 0) > 0 && (snapshot.pcbStackup?.physicalCopperLayerCount ?? 0) > 0) {
+      evaluated.add('PCB-STACKUP-LAYER-MISMATCH');
+    } else if (noBoard) ensureEval('PCB-STACKUP-LAYER-MISMATCH').counts.NOT_APPLICABLE++;
   }
 
   if (stageStates.GBR === 'COMPLETED') {
     if (!snapshot.gerberData?.packageData) {
       for (const rid of ALL_GERBER_RULE_IDS) ensureEval(rid).counts.NOT_APPLICABLE += 1;
     } else if (gerberResult) {
+      // Both engines return exhaustive partitions of their own rule IDs.
+      for (const rid of ALL_GERBER_RULE_IDS) evaluated.add(rid);
       for (const rid of gerberResult.unknownRules) ensureEval(rid).counts.UNKNOWN += 1;
       for (const rid of gerberResult.naRules) ensureEval(rid).counts.NOT_APPLICABLE += 1;
     }
   }
   if (stageStates.SYNC === 'COMPLETED' && syncResult) {
+    for (const rid of ALL_SYNC_RULE_IDS) evaluated.add(rid);
     for (const rid of syncResult.unknownRules) ensureEval(rid).counts.UNKNOWN += 1;
     for (const rid of syncResult.naRules) ensureEval(rid).counts.NOT_APPLICABLE += 1;
   }
@@ -315,7 +377,34 @@ export function runDeterministicAuditWithCoverage(
     const st = stageStates[stage];
     rec.runState = st;
     if (st === 'CANCELLED' || st === 'ERROR') rec.counts.UNKNOWN += 1;
-    else if (st === 'COMPLETED' && rec.counts.FAIL + rec.counts.RISK + rec.counts.UNKNOWN + rec.counts.NOT_APPLICABLE === 0) rec.counts.PASS = 1;
+    else if (st === 'COMPLETED' && measuredPasses.has(rec.ruleId)) {
+      // Unconfigured or unmatched rules must never be promoted to PASS.
+      if (rec.lifecycle === 'SHADOW' || disabledSet.has(rec.ruleId)) {
+        rec.runState = 'NOT_RUN';
+        rec.counts = { PASS: 0, FAIL: 0, RISK: 0, UNKNOWN: 0, NOT_APPLICABLE: 0 };
+      } else if (stage === 'SCH' && !netlistAvailable && snapshot.schDocumentState !== 'not_available' && rec.ruleId !== I2C_SIZING) {
+        rec.counts.NOT_APPLICABLE = 0;
+        rec.counts.UNKNOWN = 1;
+      } else {
+        rec.counts.PASS = measuredPasses.get(rec.ruleId)!;
+        if (!Object.values(rec.counts).some(Boolean)) rec.runState = 'NOT_RUN';
+      }
+    } else if (st === 'COMPLETED') {
+      if (disabledSet.has(rec.ruleId) || rec.lifecycle === 'SHADOW' || rec.lifecycle === 'DEPRECATED') {
+        rec.runState = 'NOT_RUN';
+        rec.counts = { PASS: 0, FAIL: 0, RISK: 0, UNKNOWN: 0, NOT_APPLICABLE: 0 };
+      } else if (!Object.values(rec.counts).some(Boolean)) {
+        if (uncertain.has(rec.ruleId)) rec.counts.UNKNOWN = 1;
+        else if (evaluated.has(rec.ruleId) && !waived.has(rec.ruleId)) rec.counts.PASS = 1;
+        else rec.runState = 'NOT_RUN';
+      }
+    }
+    if (rec.runState === 'NOT_RUN') {
+      rec.conclusion = 'NOT_RUN';
+    } else {
+      const c = rec.counts;
+      rec.conclusion = c.FAIL ? 'FAIL' : c.RISK ? 'RISK' : c.UNKNOWN ? 'UNKNOWN' : c.PASS ? 'PASS' : c.NOT_APPLICABLE ? 'NOT_APPLICABLE' : 'UNKNOWN';
+    }
     stageEvals[stage].push(rec);
   }
   for (const f of activeFindings) stageFindingCounts[f.stage ?? inferRuleStage(f.ruleId)] += 1;
@@ -335,9 +424,9 @@ export function runDeterministicAuditWithCoverage(
       conclusion = 'UNKNOWN'; releaseImpact = 'UNVERIFIED_STAGE';
     } else if (runState === 'STALE') {
       conclusion = 'UNKNOWN'; releaseImpact = 'STALE_RESULTS';
-    } else if (counts.FAIL > 0 || (stage === 'SCH' && snapshot.schDocumentState !== 'not_available' && snapshot.schDrcStrictPassed === false)) {
+    } else if (counts.FAIL > 0 || (stage === 'SCH' && !noSchematic && snapshot.nativeDrcExecuted !== false && !snapshot.schDrcDegraded && (!snapshot.schDrcPassed || snapshot.schDrcStrictPassed === false))) {
       conclusion = 'FAIL'; releaseImpact = 'BLOCKING';
-    } else if (stage === 'SCH' && snapshot.schDocumentState !== 'not_available' && (snapshot.schDrcDegraded || snapshot.schDrcStrictPassed === undefined)) {
+    } else if (stage === 'SCH' && !noSchematic && (snapshot.schDrcDegraded || snapshot.schDrcStrictPassed === undefined)) {
       conclusion = 'UNKNOWN'; releaseImpact = 'UNVERIFIED_STAGE';
     } else if (counts.UNKNOWN > 0) {
       conclusion = 'UNKNOWN'; releaseImpact = 'UNVERIFIED_STAGE';
@@ -348,8 +437,9 @@ export function runDeterministicAuditWithCoverage(
     } else {
       conclusion = 'NOT_APPLICABLE';
     }
+    const executedRules = evals.filter((r) => r.runState === 'COMPLETED' && (r.counts.PASS + r.counts.UNKNOWN + r.counts.RISK + r.counts.FAIL > 0)).length;
     return {
-      stage, runState, conclusion, executedRules: runState === 'COMPLETED' ? evals.length : 0, counts,
+      stage, runState, conclusion, executedRules, counts,
       findingsCount: stageFindingCounts[stage],
       ...(stageNotes[stage] ? { coverageNote: stageNotes[stage] } : {}),
       releaseImpact,
@@ -364,6 +454,17 @@ export function runDeterministicAuditWithCoverage(
   const missingOperatingConditions: string[] = [];
   if (unknownVoltagePowerNets.size > 0) missingOperatingConditions.push(`railVoltages: ${Array.from(unknownVoltagePowerNets).sort().join(', ')}`);
   if (unknownCapRatedSet.size > 0) missingOperatingConditions.push(`capacitorRatedVoltage: ${Array.from(unknownCapRatedSet).sort().join(', ')}`);
+  for (const r of engineeringResults) {
+    if (r.conclusion === 'UNKNOWN' && ensureEval(r.ruleId).lifecycle !== 'SHADOW')
+      missingOperatingConditions.push([r.ruleId, ...r.designators, r.detail].join(' '));
+  }
+  for (const d of definitions.values()) {
+    const rec = ensureEval(d.ruleId);
+    if (!engineeringResults.some(r => r.ruleId === d.ruleId)) {
+      engineeringResults.push({ ruleId: d.ruleId, ruleVersion: d.ruleVersion, designators: [], nets: [],
+        conclusion: rec.conclusion ?? 'NOT_RUN', source: d.provenance, detail: stageNotes[d.stage!] ?? rec.runState ?? 'NOT_RUN' });
+    }
+  }
   const derivedRails = circuitContext.getDerivedRailTelemetry();
 
   const blockingStages: ReviewStage[] = [];
@@ -374,9 +475,21 @@ export function runDeterministicAuditWithCoverage(
     if (sum.releaseImpact === 'BLOCKING' || sum.conclusion === 'FAIL') blockingStages.push(st);
     else if (sum.runState !== 'COMPLETED' || sum.conclusion === 'UNKNOWN' || sum.releaseImpact === 'UNVERIFIED_STAGE' || sum.releaseImpact === 'STALE_RESULTS') unverifiedStages.push(st);
   }
-  const hasBlockingRisk = activeFindings.some((f) => f.conclusion === 'RISK' && (f.severity === 'critical' || f.severity === 'high'));
+  if ([...requestedStages].every(stage => stageSummaries[stage].conclusion === 'NOT_APPLICABLE')) {
+    unverifiedStages.push(...requestedStages);
+  }
+  if (requestedStages.has('SCH') && !blockingStages.includes('SCH') && !unverifiedStages.includes('SCH') &&
+      (unmatched || datasheetLoadWarnings.length || unknownMinVoltageSet.size || !netlistAvailable || snapshot.schDocumentState === 'unknown')) {
+    unverifiedStages.push('SCH');
+  }
+  for (const f of activeFindings) {
+    if (f.conclusion !== 'RISK' || (f.severity !== 'critical' && f.severity !== 'high')) continue;
+    const stage = f.stage ?? inferRuleStage(f.ruleId);
+    if (!blockingStages.includes(stage)) blockingStages.push(stage);
+    stageSummaries[stage].releaseImpact = 'BLOCKING';
+  }
   const overallReleaseVerdict: AuditCoverage['overallReleaseVerdict'] =
-    blockingStages.length > 0 || hasBlockingRisk
+    blockingStages.length > 0
       ? { status: 'BLOCKED', message: `存在阻断性失败或高危风险（阶段：${blockingStages.join(', ') || 'RISK'}），不满足审核放行条件。`, blockingStages, unverifiedStages, guaranteesFabricationSuccess: false }
       : unverifiedStages.length > 0
         ? { status: 'INCOMPLETE', message: `存在未完成、已过期或含关键 UNKNOWN 的审查阶段（${unverifiedStages.join(', ')}），暂未满足完整审核条件。`, blockingStages, unverifiedStages, guaranteesFabricationSuccess: false }
@@ -391,11 +504,11 @@ export function runDeterministicAuditWithCoverage(
     unknownSupplySpecs: Array.from(unknownSupplySpecsSet).sort(),
     unknownCapRated: Array.from(unknownCapRatedSet).sort(),
     ...(unknownMinVoltageSet.size > 0 ? { unknownMinVoltage: Array.from(unknownMinVoltageSet).sort() } : {}),
-    ...(netlistAvailable || snapshot.schDocumentState === 'not_available' ? {} : { netlistUnavailable: true, skippedRules: [...CANVAS_FALLBACK_SKIPPED_RULES] }),
+    ...(!requestedStages.has('SCH') || netlistAvailable || snapshot.schDocumentState === 'not_available' ? {} : { netlistUnavailable: true, skippedRules: [...CANVAS_FALLBACK_SKIPPED_RULES] }),
     ...(Object.keys(skippedByRule).length > 0 ? { skippedByRule } : {}),
     ...(datasheetLoadWarnings.length > 0 ? { datasheetLoadWarnings } : {}),
     ...(waivedFindings.length > 0 ? { waivedFindings } : {}),
-    ruleEvaluations: Array.from(evalMap.values()),
+    engineeringResults, ruleEvaluations: Array.from(evalMap.values()),
     ...(shadowFindings.length > 0 ? { shadowFindings } : {}),
     deviceCoverage,
     ...(missingOperatingConditions.length > 0 ? { missingOperatingConditions } : {}),

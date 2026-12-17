@@ -755,6 +755,20 @@ export function FindingsView(props: FindingsViewProps) {
               </div>
             </div>
 
+            {!!scan.coverage?.engineeringResults?.length && (
+              <details className="mt-2 rounded-xl border border-[var(--border)] px-3 py-1.5 text-[11px]">
+                <summary className="cursor-pointer font-semibold">
+                  {t('工况与拓扑核验', 'Operating points and topology')} · {t('未执行', 'Not run')} {scan.coverage.engineeringResults.filter(r => r.conclusion === 'NOT_RUN').length}
+                </summary>
+                {scan.coverage.engineeringResults.map((r, i) => (
+                  <div className="mt-2 break-words" key={r.ruleId + i}>
+                    <b>{r.conclusion}</b> {r.disposition} · {r.ruleId}@{r.ruleVersion} · {[...r.designators, ...r.nets].join(' / ')}
+                    <div>{r.detail}</div>
+                    {r.conclusion !== 'NOT_RUN' && <div className="opacity-75">{r.source} {r.inputs && JSON.stringify(r.inputs)}</div>}
+                  </div>
+                ))}
+              </details>
+            )}
             {scan.missingOperatingConditions && scan.missingOperatingConditions.length > 0 && (
               <div className="mt-2 rounded-xl border border-[var(--warn-border)] bg-[var(--warn-soft)]/50 px-3 py-1.5 text-[11px] text-[var(--warn)]">
                 <span className="font-semibold">{t('缺失工况影响提示：', 'Missing operating conditions: ')}</span>

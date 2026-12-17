@@ -1,0 +1,210 @@
+[
+  {
+    "file": "ext-01-mppt-charger.epro",
+    "repo": "keith06388/mpptcharger2",
+    "rev": "c7ef67d47617e23de25e3df828b02223a032a58c",
+    "path": "ProPrj_Solar MPPT Charger v4_2026-03-31.epro",
+    "license": "UNSPECIFIED_IN_REPO",
+    "sha256": "997b9f21b87754949b544eda3ff1ab2f7d0ea87c89de1ecc617e8b4bc19ade60"
+  },
+  {
+    "file": "ext-02-usbhub.epro",
+    "repo": "FrankYanhanSun/USBhub",
+    "rev": "b6d9aa4fc8fd8bd505d763ea789c7845a8b9f0bd",
+    "path": "usbhub.epro",
+    "license": "UNSPECIFIED_IN_REPO",
+    "sha256": "3897868ed48d9ada1011438fd9b549250befe343d580aa8193cebaf255733a72"
+  },
+  {
+    "file": "ext-03-dsp-power.epro2",
+    "repo": "Epiphany-Leave/Switching-power-experimental-platform",
+    "rev": "1e0df006834c15b9d7408d29e9a520b8d47c0362",
+    "path": "01_Hardware/DSP_C2000.epro2",
+    "license": "GPL",
+    "sha256": "41e26a5220972bcbb4c3070cff504d89953375995a5cbab1005d6a0179560a4c"
+  },
+  {
+    "file": "ext-04-mindpaw.epro2",
+    "repo": "ace-trump-tech/MindPaw",
+    "rev": "21c549252a60126a80874738626f1b8c36efc38c",
+    "path": "SCH&PCB/MindPaw_SCH&PCB.epro2",
+    "license": "CUSTOM_IN_REPO",
+    "sha256": "fb029387bcc64fab98c92c9015770b35fa2566bf83a0069f68977150e8d3b486"
+  },
+  {
+    "file": "ext-05-f4-fc.epro2",
+    "repo": "0xC0FFEE-ZY/Hardware-F4_Flight-Controller-ESC",
+    "rev": "ab27cc37ec2a04f84c1d4e00aea3e7ea3aafd4fa",
+    "path": "嘉立创EDAPro-飞控.epro2",
+    "license": "UNSPECIFIED_IN_REPO",
+    "sha256": "a6c61ec5332b979c0556939141b162811459c621ab856f969e21879182509ced"
+  },
+  {
+    "file": "ext-06-flarm-usb.epro",
+    "repo": "rikvdb229/FLARM-USB-Updater",
+    "rev": "f8a57d0c92b17d8cf69a88e4d9365f54a2f488d6",
+    "path": "EDA/ProPrj_USB_FLARM_UPDATER_2026-05-29.epro",
+    "license": "CERN-OHL-S-2.0",
+    "sha256": "ed40d02033f715c7446a7c4b6f4454a03a80f21e273e85012808ca2197b9cc88"
+  },
+  {
+    "file": "ext-07-rs485-power-hat.epro2",
+    "repo": "bartei/drdro-powercom",
+    "rev": "a626332f47c26c204540ea5e357034641d7a4439",
+    "path": "power-hat-project.epro2",
+    "license": "GPL-3.0",
+    "sha256": "7908c7609ad93ae7b1f9a018f1aa356246867174b2e9100c33e9b0329e9ad386"
+  },
+  {
+    "file": "ext-08-bldc-single-esc.epro2",
+    "repo": "012345kxy/ch32v203-single-esc",
+    "rev": "b4a936a55d4166fb7bdf9a490850019078b9f746",
+    "path": "ProPrj_CH32v203 jlc又打样 优化三项供电路径，烧录点_2026-08-23.epro2",
+    "license": "CERN-OHL-P-2.0",
+    "sha256": "691c1cbe006b2f0caa55e680e94ba35b4f26dee1b6403ffa654d44e8b7884daf"
+  },
+  {
+    "file": "ext-09-usbc-pd-powerbank.epro",
+    "repo": "Picomicro/Ultralight-waterproof-22.5W-10000mAh-Dual-USB-C-carbon-fiber-power-bank-with-PD3.0-QC4-support",
+    "rev": "344dc7fea628b4d036c839a14c93fa43316d6e2d",
+    "path": "Design files/EasyEDA_Pro_IP5355_ABCC V1.0.epro",
+    "license": "CC-BY-SA-4.0",
+    "sha256": "bdb29a968291419aa53b317d8311f2dbad2d30797d5315823bf425dde4a57821"
+  },
+  {
+    "file": "ext-10-usbpd-can-analyzer.epro2",
+    "repo": "AugetyYoYo/YoYo-USBPD-CAN-Analyzer",
+    "rev": "8d633838a82a52ebfe8ef3bf56a5cf0d83c056c5",
+    "path": "hardware/YoYo_USB-PD-CAN双总线分析仪.epro2",
+    "license": "MIT",
+    "sha256": "b751e1a29b65537ea1d63c7e166bc7840cf09656e5882440885222d72aba5714"
+  },
+  {
+    "file": "ext-11-attiny-rs485-encoder.epro2",
+    "repo": "NaohiroIIDA/ATtiny1616_RS485_Module",
+    "rev": "6877efa8dcc45efe2f28dd9774373532c362c929",
+    "path": "hardware/pcb/ProPrj_encoder_V4_2026-10-08.epro2",
+    "license": "MIT",
+    "sha256": "2f5be9819f65b88ee513c1d8c513c5923860fe539cd9580e87eda21561e51f51"
+  },
+  {
+    "file": "ext-12-pwm-fan-power-ctrl.epro2",
+    "repo": "YUAXI/HomeAssistant-PWM-Fan-Controlx4",
+    "rev": "13a1422f20ddb5e96cdafb5e9264a4addbd5ed9a",
+    "path": "hardware/v2.0/pcb/project.epro2",
+    "license": "MIT",
+    "sha256": "bf5d39467f7808c3478d505631ac348dd0cbe12f329dc0f849ca653bec7c185b"
+  },
+  {
+    "file": "mcu.epro2",
+    "repo": "mnblzs/stm32f4-dev-board",
+    "rev": "7f797d9c326c1beea044d924e67c2d4ed59f77e9",
+    "path": "hardware/stm32F4开发板7.0.1.epro2",
+    "license": "CERN-OHL-S-2.0",
+    "sha256": "2377262a98d1c4cc6be2ec10b27bc530601b23a7b2e90ab17f29d855d4b7093a"
+  },
+  {
+    "file": "sensor.epro2",
+    "repo": "chilly23/GD32-Based-Temperature-and-Humidity-Detection-Board",
+    "rev": "aedd35b7fd25df1aad62aeed92af49277fc4c7bb",
+    "path": "src.epro2",
+    "license": "MIT",
+    "sha256": "efabeab68050d4abe56123e99588af3cf7e6e3bd91b650346f575b9fb214bfda"
+  },
+  {
+    "file": "tof.epro2",
+    "repo": "Rau7han/VL53L9-breakout-hardware-design",
+    "rev": "cb9ba7befd1cc1f0a5be37bae2fa44116af93ea6",
+    "path": "easyeda/vl53l9cx-breakout-editable.epro2",
+    "license": "GPL-3.0",
+    "sha256": "4ffd2ace8ca1810df82f23a467ce08aa511dd445112996067ee76da1488e1438"
+  },
+  {
+    "file": "pir.epro2",
+    "repo": "ahoang205/Mach_Khuech_Dai_PIR",
+    "rev": "5d38fcb21a94c62b108815561a6a468457cb12bc",
+    "path": "hardware/easyeda_source/ProPrj_mach_khuech_dai_tin_hieu_cam_bien_PIR_2026-09-04.epro2",
+    "license": "MIT",
+    "sha256": "bb555e9bcc0a0178569852a292fa068307cacc0b75b1b341569dcc683384e37b"
+  },
+  {
+    "file": "ppg.epro2",
+    "repo": "BruceKe365/STM32F411-PPG-Pulse-Monitor",
+    "rev": "2744e22508797b580f71305abe37a0ea150bd2b5",
+    "path": "PCB板文件/脉搏测试仪主板（不带电源）.epro2",
+    "license": "MIT",
+    "sha256": "bcda08f9eb0030ec6216fb33b9f2d1728e353a5d6e14935bad76b5e97cc2d2f1"
+  },
+  {
+    "file": "pulsefoundry0.epro2",
+    "repo": "pulsefoundry/Aster-CSA",
+    "path": "hardware/Aster-CSA-RevD-EasyEDA-Pro.epro2",
+    "license": "MIT",
+    "sha256": "363c95f0b3957e7eed630d9df479d6926cb433580457fa77e955b2452f5cf4dc",
+    "rev": "edfae06a5de08db229375ddd864dd73cc0b29bd0"
+  },
+  {
+    "file": "bear10230.epro2",
+    "repo": "bear1023/fire-alarm",
+    "path": "hardware/easyeda/消防报警器.epro2",
+    "license": "MIT",
+    "sha256": "1331735fc485226f79e0481a356c6f2139303f711bfeaf3dcd5eb5023d676869",
+    "rev": "54628be2f31c233d3512fae650da68e738b9b991"
+  },
+  {
+    "file": "base-carrier-v0.2.epro",
+    "repo": "Thesada/thesada-hw",
+    "rev": "691463ded8bf0e0976a07d0c50ff56212e6d8638",
+    "path": "base-carrier-v0.2/base-carrier-v0.2.epro",
+    "license": "CERN-OHL-P-2.0",
+    "sha256": "d85cc10feb6546ae93d07320bae5f0ea2474e3fbb8d049b25b3b773ffb8d0bc9"
+  },
+  {
+    "file": "CH32X035_DemoBoard.epro2",
+    "repo": "TKWTL/CH32X035_DemoBoard",
+    "rev": "0646410e3b36bfab23bede8e1a84802387d705cb",
+    "path": "Hardware/source/CH32X035_DemoBoard.epro2",
+    "license": "AGPL-3.0",
+    "sha256": "0072ed44098903775e072e3130fa95fc055627472d3740022a4ae55dba13d739"
+  },
+  {
+    "file": "Quad_03_PWR.epro2",
+    "repo": "gridinwork/Power-Module-PDB-Current-Sensor",
+    "rev": "9663f2dfca30d00f807c8939e32a82a29913f054",
+    "path": "hardware/EasyEDA/Quad_03_PWR.epro2",
+    "license": "CERN-OHL-P-2.0",
+    "sha256": "a18cda30f6492da372b5425c8aa5b73134f9818305be92655f412191e26c7045"
+  },
+  {
+    "file": "Schematic.epro2",
+    "repo": "IvanVillarrealRojas/biostim-platform",
+    "rev": "6f37737cbb237d05e013860909f81b78d184b190",
+    "path": "hardware/Schematic.epro2",
+    "license": "MIT",
+    "sha256": "bf922c3e4020c9d97437e1abfe96e5db727f731f6c8f0a23a5d735e4c2b449c0"
+  },
+  {
+    "file": "SylvaEcho_rev0.3.epro",
+    "repo": "amithgopakumar/sylvaecho-lora-tree-sensor",
+    "rev": "babc7d248ad67facab1783be09639cfb66f05caa",
+    "path": "PCB/BME280_rev0.3/easyeda/SylvaEcho_rev0.3.epro",
+    "license": "Apache-2.0",
+    "sha256": "95861dcb2256e265700e44b60dea365ca5bf4ae7292a18584e0ee31dced31f04"
+  },
+  {
+    "file": "SylvaEcho_rev0.4_BME680.epro",
+    "repo": "amithgopakumar/sylvaecho-lora-tree-sensor",
+    "rev": "babc7d248ad67facab1783be09639cfb66f05caa",
+    "path": "PCB/BME680_rev0.4/easyeda/SylvaEcho_rev0.4_BME680.epro",
+    "license": "Apache-2.0",
+    "sha256": "3ecec33ee6342c93761e197932ae9020eae2f90d223f473b08e5771a1ef908ab"
+  },
+  {
+    "file": "SylvaEcho_SC1_v0.3.epro2",
+    "repo": "amithgopakumar/sylvaecho-lora-tree-sensor",
+    "rev": "babc7d248ad67facab1783be09639cfb66f05caa",
+    "path": "PCB/Companion_SC1/easyeda/SylvaEcho_SC1_v0.3.epro2",
+    "license": "Apache-2.0",
+    "sha256": "136f3b89abb66fa9ebdb162af64cb7252730f0764e05ec0bb0012aebc7f49bcc"
+  }
+]

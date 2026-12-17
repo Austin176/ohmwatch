@@ -50,21 +50,26 @@ export interface PcbStackupInfo {
 }
 export interface PcbCopperAreaSummary {
   id?: string; net: string; layer: number; areaMm2?: number; pourType?: string;
+  // Even-odd contours within one filled region. Different regions are additive.
+  contoursMil?: Array<Array<{ xMil: number; yMil: number }>>;
+  outlineOnly?: boolean;
   bboxMil?: { minX: number; minY: number; maxX: number; maxY: number };
 }
 export interface PcbTraceSegment {
+  estimatedSize?: boolean;
   id?: string; net: string; layer: number; x1Mil: number; y1Mil: number; x2Mil: number; y2Mil: number; widthMil: number;
 }
-export interface PcbViaRecord { id?: string; net: string; xMil: number; yMil: number; holeDiameterMil: number; diameterMil: number; layers?: number[] }
+export interface PcbViaRecord { estimatedSize?: boolean; id?: string; net: string; xMil: number; yMil: number; holeDiameterMil: number; diameterMil: number; layers?: number[] }
 export interface PcbComponentPlacement {
   designator: string; footprint?: string; layer: number; xMil: number; yMil: number; rotationDeg?: number; mirrored?: boolean;
 }
 export interface PcbPadSummary {
+  estimatedSize?: boolean;
   id?: string; designator: string; pinNumber: string; net: string; layer: number;
   xMil: number; yMil: number; drillMil?: number; padWidthMil?: number; padHeightMil?: number;
   shape?: 'rect' | 'ellipse' | 'oval' | 'polygon';
   rotationDeg?: number;
-  slotLengthMil?: number;
+  slotLengthMil?: number; slotAngleDeg?: number;
   isMountingHole?: boolean;
 }
 export type PcbVectorPath =
@@ -88,9 +93,12 @@ export interface ProjectSnapshot {
   netlistSource: 'jlceda_netlist_v2' | 'epro2_schema' | 'canvas_fallback';
   schDocumentState?: 'available' | 'not_available' | 'unknown';
   components: ProjectComponent[]; nets: ProjectNet[];
+  /** False when no native schematic DRC result was obtained. Ignore legacy booleans in that case. */
+  nativeDrcExecuted?: boolean;
   schDrcPassed: boolean; schDrcStrictPassed: boolean; schDrcDegraded?: boolean; schDrcItems: SchDrcItem[];
   pcbDrcState: string; pcbDrcApiFailures?: string[]; pcbDrcItems: PcbDrcItem[];
   pcbRouting?: PcbRoutingSummary; pcbStackup?: PcbStackupInfo; pcbCopperAreas?: PcbCopperAreaSummary[];
+  pcbRoundCutouts?: Array<{ xMil: number; yMil: number; diameterMil: number }>;
   pcbPads?: PcbPadSummary[]; pcbTraceSegments?: PcbTraceSegment[]; pcbVias?: PcbViaRecord[];
   pcbComponents?: PcbComponentPlacement[]; pcbBoardOutlineMil?: { minX: number; minY: number; maxX: number; maxY: number };
   pcbOutlinePaths?: PcbVectorPath[]; pcbSilkscreenPaths?: PcbSilkscreenPath[];
@@ -300,15 +308,15 @@ const nets = Array.from(netMap.entries()).map(([name, pins]) => ({ name, pins })
 let schDrcItems = [], schDrcStrictPassed = true, schDrcPassed = true, schDrcDegraded = false;
 try {
   const verbose = await eda.sch_Drc.check(true, false, true);
-  if (Array.isArray(verbose)) {
-    schDrcItems = verbose.map((v) => ({ type: String(v?.type || 'warn'), rule: String(v?.rule || 'SCH_DRC'), net: v?.net ? String(v.net) : undefined, primitiveCount: Array.isArray(v?.primitives) ? v.primitives.length : 0 }));
-    schDrcStrictPassed = schDrcItems.length === 0;
-    schDrcPassed = !schDrcItems.some((i) => i.type === 'fatalError' || i.type === 'error');
-  }
+  if (!Array.isArray(verbose)) throw new Error('No detailed schematic DRC result');
+  schDrcItems = verbose.map((v) => ({ type: String(v?.type || 'warn'), rule: String(v?.rule || 'SCH_DRC'), net: v?.net ? String(v.net) : undefined, primitiveCount: Array.isArray(v?.primitives) ? v.primitives.length : 0 }));
+  schDrcStrictPassed = schDrcItems.length === 0;
+  schDrcPassed = !schDrcItems.some((i) => i.type === 'fatalError' || i.type === 'error');
 } catch {
   schDrcDegraded = true;
-  schDrcStrictPassed = Boolean(await eda.sch_Drc.check(false, false, false).catch(() => false));
-  schDrcPassed = schDrcStrictPassed;
+  const fallback = await eda.sch_Drc.check(false, false, false).catch(() => undefined);
+  if (typeof fallback === 'boolean') schDrcPassed = schDrcStrictPassed = fallback;
+  else schDrcPassed = schDrcStrictPassed = undefined;
 }
 
 let pcbDrcState = 'notChecked', pcbTotalTraceSegments = 0, pcbTotalVias = 0, pcbUnroutedRatlineCount = 0;
@@ -430,16 +438,13 @@ try {
         if (isCopperLayer(layer)) usedCopperLayers.add(layer);
         if (!net || !isCopperLayer(layer) || pcbCopperAreaRecords.length >= 500) continue;
         const poly = pour.getState_Polygon?.(), pts = Array.isArray(poly) ? poly : (Array.isArray(poly?.points) ? poly.points : []);
-        let bboxMil;
-        if (pts.length >= 4) {
-          let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-          for (let i = 0; i + 1 < pts.length; i += 2) {
-            const px = Number(pts[i]), py = Number(pts[i + 1]);
-            if (Number.isFinite(px) && Number.isFinite(py)) { if (px < minX) minX = px; if (py < minY) minY = py; if (px > maxX) maxX = px; if (py > maxY) maxY = py; }
-          }
-          if (Number.isFinite(minX) && Number.isFinite(maxX)) bboxMil = { minX: r2(minX), minY: r2(minY), maxX: r2(maxX), maxY: r2(maxY) };
+        const area = { id: String(pour.getState_PrimitiveId?.() || '').trim() || undefined, net, layer, outlineOnly: true };
+        if (pts.length >= 6 && pts.length % 2 === 0 && pts.every(Number.isFinite)) {
+          const ring = [];
+          for (let i = 0; i < pts.length; i += 2) ring.push({ xMil: pts[i], yMil: pts[i+1] });
+          area.contoursMil = [ring];
         }
-        pcbCopperAreaRecords.push({ id: String(pour.getState_PrimitiveId?.() || '').trim() || undefined, net, layer, bboxMil });
+        pcbCopperAreaRecords.push(area);
       } catch {}
     }
     for (const v of pcbVias) {
@@ -488,7 +493,8 @@ const r1 = (n) => Number(n.toFixed(1));
 return {
   projectName: proj?.friendlyName || 'Untitled', projectUuid: proj?.uuid, boardName: boards[0]?.name,
   capturedAt: new Date().toISOString(), netlistSource, components, nets,
-  schDrcPassed, schDrcStrictPassed, schDrcDegraded, schDrcItems,
+  ...(schDrcPassed === undefined ? { nativeDrcExecuted: false } : {}),
+  schDrcPassed: schDrcPassed ?? false, schDrcStrictPassed: schDrcStrictPassed ?? false, schDrcDegraded, schDrcItems,
   pcbDrcState, pcbDrcApiFailures: pcbDrcApiFailures.length > 0 ? pcbDrcApiFailures : undefined, pcbDrcItems,
   pcbRouting: {
     hasRouting: pcbTotalTraceSegments > 0 || pcbTotalVias > 0, copperLayerCount, totalTraceSegments: pcbTotalTraceSegments,

@@ -2,6 +2,9 @@
 import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import { isCapacitor, isResistor } from './componentClassifiers.ts';
 
+// Accept delimited aliases (e.g. I2C1_SDA/PB7), not substrings such as SCLK or SDA_EN.
+export const I2C_NET_RE = /(?:^|[_./-])(?:i2c\d*[_-]?)?s(?:da|cl)\d*(?=$|[_./-])(?![_-](?:EN|ENABLE|SEL|TEST|CTRL|DIR)$)/i;
+
 export const CORE_POWER_PIN_RE = /^(vcc|vdd|vin|vbus|vbat|avdd|dvdd|vdda|vddd|vddio|vccio|vio|vdd5|gnd|vss|agnd|dgnd|pgnd)$/i;
 export const EXPOSED_PAD_PIN_RE = /^(ep|pad|thermal_pad|exposed_pad|epd)$/i;
 export const POSITIVE_POWER_PIN_RE = /^(vcc|vdd|vin|vbus|vbat|avdd|dvdd|vdda|vddd|vddio|vccio|vio|vdd5)$/i;
@@ -24,7 +27,7 @@ const parseMatchedDecimal = (m: RegExpMatchArray): number =>
 
 export function parseVoltageFromNetName(netName: string): number | null {
   const upper = netName.trim().toUpperCase();
-  if (!upper || GROUND_NET_RE.test(upper)) return null;
+  if (!upper || GROUND_NET_RE.test(upper) || /^NEG[_-]\d/.test(upper)) return null;
   if (/(SENSE|ADC|EN|PG|PGOOD|FAULT|FB|CTRL|PWM|DET)$/.test(upper)) return null;
   if (NON_RAIL_PREFIX_RE.test(upper) || NON_RAIL_SUFFIX_RE.test(upper)) return null;
   if (/^(?:\+)?(VBUS|VUSB|5V0?|VCC[_+\-]?5V0?|VDD[_+\-]?5V0?|USB[_+\-]?5V0?|SYS[_+\-]?5V0?|VBUS[_-](?:5V0?|IN|USB|PWR)|5P0V|V5P0)$/i.test(upper)) return 5.0;
@@ -52,16 +55,17 @@ export function isPositivePowerRailNet(netName: string): boolean {
 
 export function parseResistanceOhms(c: ProjectComponent): number | null {
   const parseToken = (raw: string, allowBare: boolean): number | null => {
-    const s = raw.trim();
+    const s = raw.trim().replace(/Ω/g, 'Ω').replace(/ohms?\b/gi, 'Ω');
+    if (!allowBare && s.toLowerCase() === c.designator.toLowerCase()) return null;
     if (!s) return null;
     let m: RegExpMatchArray | null;
     if ((m = s.match(/(?:^|[\s,;:/(])(\d+(?:\.\d+)?)\s*m(?:Ω|ω|[oO][hH][mM]|[rR])(?=$|[\s,;:/)%±])/))) return Number(m[1]) * 1e-3;
     if ((m = s.match(/(?:^|[\s,;:/(])(\d+(?:\.\d+)?)\s*M(?:Ω|ω|[oO][hH][mM]|[rR])?(?=$|[\s,;:/)%±])/))) return Number(m[1]) * 1e6;
-    if ((m = s.match(/(?:^|[\s,;:/(])(\d+)M(\d+)(?=$|[\s,;:/)%±])/))) return Number(`${m[1]}.${m[2]}`) * 1e6;
+    if ((m = s.match(/(?:^|[\s,;:/(])(\d+)M(\d+)(?:Ω|ω)?(?=$|[\s,;:/)%±])/))) return Number(`${m[1]}.${m[2]}`) * 1e6;
     if ((m = s.match(/(?:^|[\s,;:/(])(\d+(?:\.\d+)?)\s*[kK](?:Ω|ω|ohm|r)?(?=$|[\s,;:/)%±])/))) return Number(m[1]) * 1e3;
-    if ((m = s.match(/(?:^|[\s,;:/(])(\d+)[kK](\d+)(?=$|[\s,;:/)%±])/))) return Number(`${m[1]}.${m[2]}`) * 1e3;
+    if ((m = s.match(/(?:^|[\s,;:/(])(\d+)[kK](\d+)(?:Ω|ω)?(?=$|[\s,;:/)%±])/))) return Number(`${m[1]}.${m[2]}`) * 1e3;
     if ((m = s.match(/(?:^|[\s,;:/(])[rR](\d+)(?=$|[\s,;:/)%±])/))) return Number(`0.${m[1]}`);
-    if ((m = s.match(/(?:^|[\s,;:/(])(\d+)[rR](\d+)(?=$|[\s,;:/)%±])/))) return Number(`${m[1]}.${m[2]}`);
+    if ((m = s.match(/(?:^|[\s,;:/(])(\d+)[rR](\d+)(?:Ω|ω)?(?=$|[\s,;:/)%±])/))) return Number(`${m[1]}.${m[2]}`);
     if ((m = s.match(/(?:^|[\s,;:/(])(\d+(?:\.\d+)?)\s*(?:Ω|ω|ohm|[rR])(?=$|[\s,;:/)%±])/i))) return Number(m[1]);
     return allowBare && /^\d+(?:\.\d+)?$/.test(s) ? Number(s) : null;
   };
@@ -75,7 +79,11 @@ export function parseResistanceOhms(c: ProjectComponent): number | null {
 
 export function parseCapacitanceUf(c: ProjectComponent): number | null {
   if (!isCapacitor(c)) return null;
-  for (const src of [c.value ?? '', c.displayName, c.partNumber]) {
+  // RKM and abbreviated SI tokens are meaningful in a value field, not inside a part number.
+  const value = (c.value ?? '').trim()
+    .replace(/^(\d+)([pnuµμ])(\d+)[fF]?(?=$|[\s,;:/)%±])/, '$1.$3$2F')
+    .replace(/^(\d+(?:\.\d+)?)\s*([pnuµμ])(?=$|[\s,;:/)%±])/, '$1$2F');
+  for (const src of [value, c.displayName, c.partNumber]) {
     const m = src.trim().match(/(?:^|[\s,;:/(])(\d+(?:\.\d+)?)\s*(p|n|u|µ|μ|m)f(?=$|[\s,;:/)%±])/i);
     if (m) {
       const val = Number(m[1]);
@@ -105,7 +113,7 @@ export function parsePotentialFromNetName(netName: string): number | null {
   const upper = netName.trim().toUpperCase();
   if (GROUND_NET_RE.test(upper)) return 0;
   if (/(SENSE|ADC|EN|PG|PGOOD|FAULT|FB|CTRL|PWM|DET)$/.test(upper)) return null;
-  const neg = upper.match(/^(?:VEE_|VSS_)?-(\d+)(?:V(\d+)|\.(\d+)V|V)$/);
+  const neg = upper.match(/^(?:(?:VEE_|VSS_)?-|NEG[_-])(\d+)(?:V(\d+)|\.(\d+)V|V)$/);
   if (neg) return -parseMatchedDecimal(neg);
   return parseVoltageFromNetName(netName);
 }
@@ -151,12 +159,35 @@ export function computeI2cPullupBounds(params: {
   if (!params.vPullup || !Number.isFinite(params.vPullup) || params.vPullup <= 0 || !params.mode || !params.cbPf || !Number.isFinite(params.cbPf) || params.cbPf <= 0) {
     return { status: 'INCOMPLETE_PARAMS', sourceRef };
   }
-  const volMax = params.volMaxV ?? (params.vPullup > 2.0 ? 0.4 : 0.2 * params.vPullup);
-  const iolA = (params.iolMa ?? (params.mode === 'fast-plus' ? 20 : 3)) / 1000;
+  // UM10204 electrical characteristics: VOL2 is a 2 mA test point for Fm/Fm+ only.
+  const lowSupply = params.vPullup <= 2;
+  if (lowSupply && params.mode === 'standard' && (params.iolMa === undefined || params.volMaxV === undefined)) {
+    return { status: 'INCOMPLETE_PARAMS', sourceRef };
+  }
+  const volMax = params.volMaxV ?? (lowSupply ? 0.2 * params.vPullup : 0.4);
+  const iolA = (params.iolMa ?? (lowSupply ? 2 : params.mode === 'fast-plus' ? 20 : 3)) / 1000;
+  if (!Number.isFinite(volMax) || volMax < 0 || volMax >= params.vPullup || !Number.isFinite(iolA) || iolA <= 0) {
+    return { status: 'INCOMPLETE_PARAMS', sourceRef };
+  }
   const trSec = params.mode === 'standard' ? 1000e-9 : params.mode === 'fast' ? 300e-9 : 120e-9;
   const rpMinOhm = (params.vPullup - volMax) / iolA;
   const rpMaxOhm = trSec / (0.8473 * params.cbPf * 1e-12);
   return { status: rpMinOhm > rpMaxOhm ? 'CONFLICT' : 'OK', rpMinOhm, rpMaxOhm, sourceRef };
+}
+
+export function i2cModeForSpeed(khz: number): 'standard' | 'fast' | 'fast-plus' | undefined {
+  if (!Number.isFinite(khz) || khz <= 0 || khz > 1000) return undefined;
+  return khz <= 100 ? 'standard' : khz <= 400 ? 'fast' : 'fast-plus';
+}
+
+// Preserve legacy fastMode and calculator defaults. The board audit never assumes a bus capacitance.
+export function computeI2cToolBounds(args: Record<string, unknown>) {
+  return computeI2cPullupBounds({
+    vPullup: Number(args.vddV ?? 3.3), cbPf: Number(args.busCapPf ?? 100),
+    mode: args.speedKhz === undefined ? (args.fastMode ? 'fast' : 'standard') : i2cModeForSpeed(Number(args.speedKhz)),
+    iolMa: args.iolMa === undefined ? undefined : Number(args.iolMa),
+    volMaxV: args.volMaxV === undefined ? undefined : Number(args.volMaxV),
+  });
 }
 
 export function computeLedSeriesResistor(params: {

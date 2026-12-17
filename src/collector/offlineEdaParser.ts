@@ -46,8 +46,10 @@ interface RawFootprintPad {
   widthMil: number;
   heightMil: number;
   shape: PcbPadSummary['shape'];
+  estimatedSize?: boolean;
   drillMil?: number;
   slotLengthMil?: number;
+  slotAngleDeg?: number;
 }
 
 interface RawFootprintPoly {
@@ -59,6 +61,7 @@ interface RawFootprintPoly {
 interface FootprintDef {
   uuid: string;
   name?: string;
+  roundCutouts: NonNullable<ProjectSnapshot['pcbRoundCutouts']>;
   pads: RawFootprintPad[];
   polys: RawFootprintPoly[];
 }
@@ -79,6 +82,7 @@ interface ParsedPcbData {
   boardCount: number;
   traceSegments: PcbTraceSegment[];
   vias: PcbViaRecord[];
+  roundCutouts?: NonNullable<ProjectSnapshot['pcbRoundCutouts']>;
   pads: PcbPadSummary[];
   copperAreas: PcbCopperAreaSummary[];
   components: PcbComponentPlacement[];
@@ -159,7 +163,8 @@ export function tessellateEasyEdaPath(
   while (i < path.length) {
     const cmd = typeof path[i] === 'string' ? (path[i] as string).toUpperCase() : 'L';
     if (cmd === 'L') {
-      i++;
+      if (typeof path[i] === 'string') i++;
+      if (i + 1 >= path.length || typeof path[i] !== 'number') return null;
       while (i + 1 < path.length && typeof path[i] === 'number') {
         cx = num(path[i]); cy = num(path[i + 1]);
         pts.push(transform(cx, cy));
@@ -228,35 +233,102 @@ function computeOutlineBounds(paths: PcbVectorPath[]): { minX: number; minY: num
   return Number.isFinite(minX) && maxX > minX && maxY > minY ? { minX, minY, maxX, maxY } : undefined;
 }
 
+type Ring = NonNullable<PcbCopperAreaSummary['contoursMil']>[number];
+
+function regionContours(raw: unknown, scale: number, stroke = 0): Ring[] | undefined {
+  if (!Array.isArray(raw) || !raw.length) return;
+  const rings: Ring[] = [];
+  for (const path of Array.isArray(raw[0]) ? raw : [raw]) {
+    if (!Array.isArray(path) || path.some((v) => !Number.isFinite(v) && !['L', 'ARC', 'Z', 'R', 'CIRCLE'].includes(v))) return;
+    const vec = tessellateEasyEdaPath(path, 0);
+    if (!vec) return;
+    const point = (x: number, y: number) => ({ xMil: x * scale, yMil: y * scale });
+    if (stroke > 0) {
+      // Solid thermal relief spokes in POURED. Preserve their round ends.
+      if (vec.kind !== 'polyline' || vec.points.length !== 2) return;
+      const [a, b] = vec.points;
+      const angle = Math.atan2(b.yMil - a.yMil, b.xMil - a.xMil);
+      const ring: Ring = [];
+      for (const [end, center] of [b, a].entries()) {
+        for (let i = 0; i <= 12; i++) {
+          const theta = angle + (end - 0.5 + i / 12) * Math.PI;
+          ring.push(point(center.xMil + stroke / 2 * Math.cos(theta), center.yMil + stroke / 2 * Math.sin(theta)));
+        }
+      }
+      rings.push(ring);
+    } else if (vec.kind === 'polyline') {
+      if (vec.points.length < 3 || !vec.closed) return;
+      rings.push(vec.points.map((pt) => point(pt.xMil, pt.yMil)));
+    } else if (vec.kind === 'rect') {
+      if (path[5] || vec.cornerRadiusMil) return;
+      const { xMil: x, yMil: y, widthMil: w, heightMil: h } = vec;
+      rings.push([point(x, y), point(x+w, y), point(x+w, y+h), point(x, y+h)]);
+    } else {
+      rings.push(Array.from({ length: 48 }, (_, i) => {
+        const theta = Math.PI * i / 24;
+        return point(vec.cxMil + vec.radiusMil * Math.cos(theta), vec.cyMil + vec.radiusMil * Math.sin(theta));
+      }));
+    }
+  }
+  return rings.length ? rings : undefined;
+}
+
+// POURED stores computed copper in 10 mil units. Only accept the conversion
+// when the owner's bounds corroborate it. A design outline alone cannot prove coverage.
+function computedPour(area: PcbCopperAreaSummary, fills: unknown): PcbCopperAreaSummary[] {
+  const bounds = area.bboxMil;
+  if (!bounds || !Array.isArray(fills) || !fills.length) return [area];
+  const result: PcbCopperAreaSummary[] = [];
+  for (const fill of fills) {
+    if (!fill || (!fill.fill && !(fill.strokeWidth > 0))) return [area];
+    const rings = regionContours(fill.path, 10, fill.fill ? 0 : fill.strokeWidth);
+    if (!rings) return [area];
+    const bboxMil = computeOutlineBounds(rings.map((points) => ({ kind: 'polyline', points })));
+    if (!bboxMil || bboxMil.minX < bounds.minX - 1 || bboxMil.minY < bounds.minY - 1 ||
+        bboxMil.maxX > bounds.maxX + 1 || bboxMil.maxY > bounds.maxY + 1) return [area];
+    result.push({ id: area.id, net: area.net, layer: area.layer, pourType: 'poured', bboxMil, contoursMil: rings });
+  }
+  return result;
+}
+
 function parsePadRecord(id: string, body: Record<string, unknown>): RawFootprintPad {
   const defaultPad = body.defaultPad && typeof body.defaultPad === 'object' ? (body.defaultPad as Record<string, unknown>) : undefined;
   const hole = body.hole && typeof body.hole === 'object' ? (body.hole as Record<string, unknown>) : undefined;
-  const w = num(defaultPad?.width ?? body.width ?? body.sizeX, 30);
-  const h = num(defaultPad?.height ?? body.height ?? body.sizeY, w);
+  const w = num(defaultPad?.width ?? body.width ?? body.sizeX);
+  const padType = str(defaultPad?.padType ?? body.padType ?? body.shape).toUpperCase();
+  const h = num(defaultPad?.height ?? body.height ?? body.sizeY, w || 30);
   const holeW = optNum(hole?.width ?? body.holeDiameter ?? body.drill);
   const holeH = optNum(hole?.height);
   const isSlot = str(hole?.holeType).toUpperCase() === 'SLOT' && holeW !== undefined && holeH !== undefined && holeW > 0 && holeH > 0;
+  const padAngle = num(body.padAngle ?? body.angle ?? body.rotation, 0);
   return {
     id,
     num: str(body.num ?? body.number ?? body.padNumber),
     layerId: num(body.layerId ?? body.layer, 1),
     centerX: num(body.centerX ?? body.x),
     centerY: num(body.centerY ?? body.y),
-    padAngle: num(body.padAngle ?? body.angle ?? body.rotation, 0),
+    padAngle,
     widthMil: w > 0 ? w : 30,
     heightMil: h > 0 ? h : 30,
-    shape: normalizePadShape(defaultPad?.padType ?? body.padType ?? body.shape),
+    shape: normalizePadShape(padType),
+    ...(!(w > 0 && h > 0) || !/^(RECT|RECTANGLE|ELLIPSE|CIRCLE|OVAL|OBLONG|POLYGON)$/.test(padType) ||
+      (padType !== 'CIRCLE' && !num(defaultPad?.height ?? body.height ?? body.sizeY)) ? { estimatedSize: true } : {}),
     ...(holeW !== undefined && holeW > 0 ? { drillMil: isSlot ? Math.min(holeW, holeH!) : holeW } : {}),
-    ...(isSlot ? { slotLengthMil: Math.max(holeW!, holeH!) } : {}),
+    ...(isSlot ? {
+      slotLengthMil: Math.max(holeW!, holeH!),
+      slotAngleDeg: padAngle + num(body.relativeAngle) + (holeH! > holeW! ? 90 : 0),
+    } : {}),
   };
 }
 
 export function parsePcbRecordStream(text: string): ParsedPcbData {
   const traceSegments: PcbTraceSegment[] = [], vias: PcbViaRecord[] = [], pads: PcbPadSummary[] = [];
   const copperAreas: PcbCopperAreaSummary[] = [], copperLayerIds = new Set<number>();
+  const pours = new Map<string, PcbCopperAreaSummary>(), computed = new Map<string, unknown>();
   const outlinePaths: PcbVectorPath[] = [], silkscreenPaths: PcbSilkscreenPath[] = [];
   const warnings: string[] = [];
 
+  const roundCutouts: NonNullable<ProjectSnapshot['pcbRoundCutouts']> = [];
   const footprintDefs = new Map<string, FootprintDef>();
   const rawComps = new Map<string, RawPcbComponent>();
   const padNetByCompAndPadId = new Map<string, string>();
@@ -282,7 +354,7 @@ export function parsePcbRecordStream(text: string): ParsedPcbData {
       else if (curDocType === 'FOOTPRINT') {
         const uuid = str(body.uuid);
         if (uuid) {
-          curFp = { uuid, pads: [], polys: [] };
+          curFp = { uuid, pads: [], polys: [], roundCutouts: [] };
           footprintDefs.set(uuid, curFp);
         }
       }
@@ -295,6 +367,13 @@ export function parsePcbRecordStream(text: string): ParsedPcbData {
         if (val) curFp.name = val;
       } else if (type === 'PAD') {
         curFp.pads.push(parsePadRecord(id, body));
+      } else if (type === 'FILL' && num(body.layerId) === 12 && !body.netName && Array.isArray(body.path)) {
+        // Unnetted all-layer circular cutouts are candidates, not electrical pads.
+        for (const path of body.path) {
+          if (Array.isArray(path) && path[0] === 'CIRCLE' && path.length === 4 && path.slice(1).every(Number.isFinite) && path[3] > 0) {
+            curFp.roundCutouts.push({ xMil: path[1], yMil: path[2], diameterMil: 2 * path[3] });
+          }
+        }
       } else if (type === 'POLY') {
         const layerId = num(body.layerId ?? body.layer, 3);
         if (layerId === 3 || layerId === 4 || layerId === 13 || layerId === 48 || layerId === 49) {
@@ -310,11 +389,11 @@ export function parsePcbRecordStream(text: string): ParsedPcbData {
       const layer = num(body.layerId ?? body.layer, 1);
       if (isCopperLayer(layer)) {
         copperLayerIds.add(layer);
-        const w = num(body.width ?? body.lineWidth ?? body.strokeWidth, 10);
+        const w = num(body.width ?? body.lineWidth ?? body.strokeWidth);
         const x1 = num(body.startX ?? body.x1), y1 = num(body.startY ?? body.y1);
         const x2 = num(body.endX ?? body.x2), y2 = num(body.endY ?? body.y2);
         if (x1 !== x2 || y1 !== y2) {
-          traceSegments.push({ id: id || undefined, net: str(body.netName ?? body.net), layer, x1Mil: x1, y1Mil: y1, x2Mil: x2, y2Mil: y2, widthMil: w > 0 ? w : 10 });
+          traceSegments.push({ id: id || undefined, net: str(body.netName ?? body.net), layer, x1Mil: x1, y1Mil: y1, x2Mil: x2, y2Mil: y2, widthMil: w > 0 ? w : 10, ...(w > 0 ? {} : { estimatedSize: true }) });
         }
       }
     } else if (type === 'POLY') {
@@ -325,8 +404,8 @@ export function parsePcbRecordStream(text: string): ParsedPcbData {
       }
     } else if (type === 'VIA') {
       const hole = num(body.holeDiameter ?? body.drill ?? (body.holeRadius ? num(body.holeRadius) * 2 : 12), 12);
-      const dia = num(body.diameter ?? body.outerDiameter ?? (body.radius ? num(body.radius) * 2 : 24), 24);
-      vias.push({ id: id || undefined, net: str(body.netName ?? body.net), xMil: num(body.x ?? body.centerX), yMil: num(body.y ?? body.centerY), holeDiameterMil: hole > 0 ? hole : 12, diameterMil: dia > 0 ? dia : 24 });
+      const dia = num(body.viaDiameter ?? body.diameter ?? body.outerDiameter ?? (body.radius ? num(body.radius) * 2 : 0));
+      vias.push({ id: id || undefined, net: str(body.netName ?? body.net), xMil: num(body.x ?? body.centerX), yMil: num(body.y ?? body.centerY), holeDiameterMil: hole > 0 ? hole : 12, diameterMil: dia > 0 ? dia : 24, ...(dia > 0 ? {} : { estimatedSize: true }) });
     } else if (type === 'PAD') {
       const parsed = parsePadRecord(id, body);
       if (parsed.layerId === 1 || parsed.layerId === 2) copperLayerIds.add(parsed.layerId);
@@ -342,9 +421,10 @@ export function parsePcbRecordStream(text: string): ParsedPcbData {
         padWidthMil: parsed.widthMil,
         padHeightMil: parsed.heightMil,
         shape: parsed.shape,
+        ...(parsed.estimatedSize ? { estimatedSize: true } : {}),
         rotationDeg: parsed.padAngle,
         ...(parsed.drillMil !== undefined ? { drillMil: parsed.drillMil } : {}),
-        ...(parsed.slotLengthMil !== undefined ? { slotLengthMil: parsed.slotLengthMil } : {}),
+        ...(parsed.slotLengthMil !== undefined ? { slotLengthMil: parsed.slotLengthMil, slotAngleDeg: parsed.slotAngleDeg } : {}),
         isMountingHole: !des && (parsed.layerId === 12 || (parsed.drillMil ?? 0) >= 60),
       });
     } else if (type === 'PAD_NET') {
@@ -359,11 +439,24 @@ export function parsePcbRecordStream(text: string): ParsedPcbData {
           }
         } catch { /* skip malformed PAD_NET key */ }
       }
-    } else if (type === 'POUR' || type === 'POURED' || type === 'FILL') {
+    } else if (type === 'POURED' && Array.isArray(body.pourFill)) {
+      try {
+        const key = JSON.parse(id);
+        if (Array.isArray(key) && key[0] === 'POURED') computed.set(boardCount + ':' + key[1], body.pourFill);
+      } catch { /* Unlinked cached fills are not independent copper primitives. */ }
+    } else if (type === 'POUR' || type === 'FILL' || type === 'POURED') {
       const layer = num(body.layerId ?? body.layer, 1);
       if (isCopperLayer(layer)) {
         copperLayerIds.add(layer);
-        copperAreas.push({ id: id || undefined, net: str(body.netName ?? body.net), layer, pourType: type.toLowerCase() });
+        const paths = Array.isArray(body.path) && Array.isArray(body.path[0]) ? body.path : [body.path];
+        const vectors = paths.map((path) => tessellateEasyEdaPath(path, 0)).filter((v): v is PcbVectorPath => !!v);
+        const bboxMil = vectors.length === paths.length ? computeOutlineBounds(vectors) : undefined;
+        const area: PcbCopperAreaSummary = {
+          id: id || undefined, net: str(body.netName ?? body.net), layer, pourType: type.toLowerCase(),
+          bboxMil, contoursMil: regionContours(body.path, 1), outlineOnly: type === 'POUR',
+        };
+        if (type === 'POUR' && id) pours.set(boardCount + ':' + id, area);
+        else copperAreas.push(area);
       }
     } else if (type === 'COMPONENT' && id) {
       const layer = num(body.layerId ?? body.layer, 1);
@@ -390,6 +483,8 @@ export function parsePcbRecordStream(text: string): ParsedPcbData {
     }
   }
 
+  for (const [key, area] of pours) copperAreas.push(...computedPour(area, computed.get(key)));
+
   // Transform every embedded component footprint into world PCB coordinates
   const components: PcbComponentPlacement[] = [];
   for (const comp of rawComps.values()) {
@@ -398,6 +493,9 @@ export function parsePcbRecordStream(text: string): ParsedPcbData {
     const xf = makeComponentTransform(comp);
 
     if (fpDef) {
+      for (const hole of fpDef.roundCutouts) {
+        roundCutouts.push({ ...xf(hole.xMil, hole.yMil), diameterMil: hole.diameterMil });
+      }
       for (const fpPad of fpDef.pads) {
         const pt = xf(fpPad.centerX, fpPad.centerY);
         const mappedLayer = fpPad.layerId === 12 ? 12 : comp.mirrored ? (fpPad.layerId === 1 ? 2 : 1) : fpPad.layerId;
@@ -420,9 +518,13 @@ export function parsePcbRecordStream(text: string): ParsedPcbData {
           padWidthMil: fpPad.widthMil,
           padHeightMil: fpPad.heightMil,
           shape: fpPad.shape,
+          ...(fpPad.estimatedSize ? { estimatedSize: true } : {}),
           rotationDeg: padRot,
           ...(fpPad.drillMil !== undefined ? { drillMil: fpPad.drillMil } : {}),
-          ...(fpPad.slotLengthMil !== undefined ? { slotLengthMil: fpPad.slotLengthMil } : {}),
+          ...(fpPad.slotLengthMil !== undefined ? {
+            slotLengthMil: fpPad.slotLengthMil,
+            slotAngleDeg: comp.rotationDeg + (comp.mirrored ? -1 : 1) * fpPad.slotAngleDeg!,
+          } : {}),
         });
       }
 
@@ -460,6 +562,7 @@ export function parsePcbRecordStream(text: string): ParsedPcbData {
 
   return {
     boardCount,
+    roundCutouts,
     traceSegments,
     vias,
     pads,
@@ -537,6 +640,7 @@ function mergePcbResults(results: ParsedPcbData[]): ParsedPcbData {
     merged.traceSegments.push(...r.traceSegments);
     merged.vias.push(...r.vias);
     merged.pads.push(...r.pads);
+    if (r.roundCutouts?.length) (merged.roundCutouts ??= []).push(...r.roundCutouts);
     merged.copperAreas.push(...r.copperAreas);
     merged.components.push(...r.components);
     merged.outlinePaths.push(...r.outlinePaths);
@@ -641,13 +745,14 @@ export function collectOfflineSnapshotFromProject(inputPath: string): ProjectSna
     schDocumentState: sch.schematicAvailable ? 'available' : 'not_available',
     sourceProvenance: { format: sourceFormat, sourcePath: abs, trusted: true },
     components: sch.components, nets: sch.nets,
-    schDrcPassed: false, schDrcStrictPassed: false, schDrcDegraded: true, schDrcItems: [],
+    nativeDrcExecuted: false, schDrcPassed: false, schDrcStrictPassed: false, schDrcDegraded: true, schDrcItems: [],
     pcbDrcState: hasPcbLayout ? 'skipped' : 'empty', pcbDrcItems: [],
     pcbRouting, pcbStackup: { layerCount: pcbRouting?.copperLayerCount ?? 2 },
     ...(pcb.traceSegments.length ? { pcbTraceSegments: pcb.traceSegments } : {}),
-    ...(pcb.vias.length ? { pcbVias: pcb.vias } : {}),
+    ...(hasPcbLayout ? { pcbVias: pcb.vias } : {}),
+    ...(pcb.roundCutouts?.length ? { pcbRoundCutouts: pcb.roundCutouts } : {}),
     ...(pcb.pads.length ? { pcbPads: pcb.pads } : {}),
-    ...(pcb.copperAreas.length ? { pcbCopperAreas: pcb.copperAreas } : {}),
+    ...(hasPcbLayout ? { pcbCopperAreas: pcb.copperAreas } : {}),
     ...(pcb.components.length ? { pcbComponents: pcb.components } : {}),
     ...(pcb.boardOutlineMil ? { pcbBoardOutlineMil: pcb.boardOutlineMil } : {}),
     ...(pcb.outlinePaths.length ? { pcbOutlinePaths: pcb.outlinePaths } : {}),

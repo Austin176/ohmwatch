@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { parseOperatingPoints, type OperatingPoint } from '../analyzer/engineering/catalog.ts';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { isIcOrActive } from '../analyzer/componentClassifiers.ts';
-import { parseVoltageFromNetName } from '../analyzer/netParsers.ts';
+import { I2C_NET_RE, parseVoltageFromNetName } from '../analyzer/netParsers.ts';
 import type { AuditFinding, Severity } from '../analyzer/types.ts';
 import type { CheckConclusion, RuleAuthority } from '../analyzer/ruleContract.ts';
 import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
@@ -25,10 +26,16 @@ export interface PolicyWaiver { ruleId: string; target: string; reason: string; 
 export interface BoardRulesPolicy { capDeratingFactor: number; i2cPullupPolicy: I2cPullupPolicyMode; smtExtendedCheck: boolean; usbcRoleOverride: UsbcRolePolicyMode; }
 export interface BoardAutofixPolicy { allowedKinds: FixOperationKind[]; preferredPackage: 'auto' | PassivePackage; i2cPullupValue: I2cPullupValueMode; placementMode: PlacementPolicyMode; }
 export interface OperatingConditionsPolicy {
+  engineering?: OperatingPoint[];
   ambientTempC?: number; pcbCopperOz?: number; pcbLayers?: number;
   railVoltages?: Record<string, { min?: number; nom: number; max?: number }>;
   componentLoads?: Record<string, { currentA: number; dutyCycle?: number }>;
   externalPullups?: string[]; i2cBusSpeedKhz?: Record<string, number>;
+  i2cBusCapPf?: Record<string, number>;
+  railTransients?: Record<string, { returnNet: string; stepA: number; holdUs: number; maxDroopMv: number; esrMohm: number; effectiveUf: Record<string, number> }>;
+  gateDrives?: Record<string, { switchingKhz: number; driveV: number; maxAverageMa: number; gateChargeNc: Record<string, number> }>;
+  signalEdges?: Record<string, { riseNs: number; fallNs: number; delayPsPerMm: number; reviewFraction?: number }>;
+  i2cSinkLimits?: Record<string, { volMaxV: number; iolMa: number }>;
 }
 export interface BoardPolicy {
   schemaVersion: 1; preset?: BoardPresetName; description?: string;
@@ -166,6 +173,10 @@ export function validateBoardPolicy(raw: unknown): PolicyValidationResult {
           const rv: NonNullable<OperatingConditionsPolicy['railVoltages']> = {};
           for (const [net, spec] of Object.entries(ocRaw.railVoltages)) {
             if (!isObj(spec)) { errors.push(`operatingConditions.railVoltages["${net}"] 必须是对象。`); continue; }
+            // Empty or boolean placeholders must never certify a zero-volt rail.
+            if ([spec.nom, spec.min, spec.max].some(v => v !== undefined && typeof v !== 'number' && !(typeof v === 'string' && v.trim()))) {
+              errors.push(`operatingConditions.railVoltages["${net}"] 需要明确电压值。`); continue;
+            }
             const nom = Number(spec.nom), min = spec.min !== undefined ? Number(spec.min) : undefined, max = spec.max !== undefined ? Number(spec.max) : undefined;
             if (!Number.isFinite(nom)) { errors.push(`operatingConditions.railVoltages["${net}"].nom 必须是有限数值。`); continue; }
             if (min !== undefined && (!Number.isFinite(min) || min > nom)) { errors.push(`operatingConditions.railVoltages["${net}"].min 非法（必须 <= nom）。`); continue; }
@@ -205,6 +216,61 @@ export function validateBoardPolicy(raw: unknown): PolicyValidationResult {
           oc.i2cBusSpeedKhz = sp;
         }
       }
+      if (ocRaw.i2cBusCapPf !== undefined) {
+        if (!isObj(ocRaw.i2cBusCapPf)) errors.push('operatingConditions.i2cBusCapPf 必须按网络填写总电容 (pF)。');
+        else {
+          const caps: Record<string, number> = {};
+          for (const [net, v] of Object.entries(ocRaw.i2cBusCapPf)) {
+            if (!net.trim() || typeof v !== 'number' || !Number.isFinite(v) || v <= 0) errors.push(`i2cBusCapPf["${net}"] 必须为正数 (pF)。`);
+            else caps[net] = v;
+          }
+          oc.i2cBusCapPf = caps;
+        }
+      }
+      if (ocRaw.i2cSinkLimits !== undefined) {
+        if (!isObj(ocRaw.i2cSinkLimits)) errors.push('operatingConditions.i2cSinkLimits 必须按网络填写。');
+        else {
+          const limits: NonNullable<OperatingConditionsPolicy['i2cSinkLimits']> = {};
+          for (const [net, v] of Object.entries(ocRaw.i2cSinkLimits)) {
+            if (!net.trim() || !isObj(v) || typeof v.volMaxV !== 'number' || !Number.isFinite(v.volMaxV) || v.volMaxV < 0 ||
+                typeof v.iolMa !== 'number' || !Number.isFinite(v.iolMa) || v.iolMa <= 0) errors.push(`i2cSinkLimits["${net}"] 需要 volMaxV ≥ 0 和 iolMa > 0。`);
+            else limits[net] = { volMaxV: v.volMaxV, iolMa: v.iolMa };
+          }
+          oc.i2cSinkLimits = limits;
+        }
+      }
+      const positive = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0;
+      const byPart = (entries: unknown): entries is Record<string, number> => isObj(entries) && Object.keys(entries).length > 0 &&
+        Object.entries(entries).every(([id, n]) => id.trim() !== '' && id.trim() === id && positive(n));
+      for (const key of ['railTransients', 'gateDrives', 'signalEdges'] as const) {
+        const group = ocRaw[key];
+        if (group === undefined) continue;
+        if (!isObj(group)) { errors.push(`operatingConditions.${key} 必须按网络填写。`); continue; }
+        for (const [net, v] of Object.entries(group)) {
+          const where = `operatingConditions.${key}["${net}"]`;
+          if (!net.trim() || net.trim() !== net || !isObj(v)) { errors.push(`${where} 请填写准确网名和参数对象。`); continue; }
+          if (key === 'railTransients') {
+            const { returnNet, stepA, holdUs, maxDroopMv, esrMohm, effectiveUf } = v;
+            if (typeof returnNet !== 'string' || !returnNet.trim() || returnNet !== returnNet.trim() || returnNet === net ||
+                !positive(stepA) || !positive(holdUs) || !positive(maxDroopMv) || typeof esrMohm !== 'number' ||
+                !Number.isFinite(esrMohm) || esrMohm < 0 || !byPart(effectiveUf)) {
+              errors.push(`${where} 需要不同的 returnNet、正数 stepA/holdUs/maxDroopMv、非负 esrMohm 和按位号填写的有效电容 effectiveUf。`);
+            } else (oc.railTransients ??= Object.create(null))[net] = { returnNet, stepA, holdUs, maxDroopMv, esrMohm, effectiveUf };
+          } else if (key === 'gateDrives') {
+            const { switchingKhz, driveV, maxAverageMa, gateChargeNc } = v;
+            if (!positive(switchingKhz) || !positive(driveV) || !positive(maxAverageMa) || !byPart(gateChargeNc)) {
+              errors.push(`${where} 需要正数 switchingKhz/driveV/maxAverageMa 和按位号填写的栅极电荷 gateChargeNc。`);
+            } else (oc.gateDrives ??= Object.create(null))[net] = { switchingKhz, driveV, maxAverageMa, gateChargeNc };
+          } else {
+            const { riseNs, fallNs, delayPsPerMm, reviewFraction } = v;
+            if (!positive(riseNs) || !positive(fallNs) || !positive(delayPsPerMm) ||
+                (reviewFraction !== undefined && (!positive(reviewFraction) || reviewFraction > 0.5))) {
+              errors.push(`${where} 需要正数 riseNs/fallNs/delayPsPerMm，可选 reviewFraction 的范围为 (0, 0.5]。`);
+            } else (oc.signalEdges ??= Object.create(null))[net] = { riseNs, fallNs, delayPsPerMm, ...(reviewFraction === undefined ? {} : { reviewFraction }) };
+          }
+        }
+      }
+      if (ocRaw.engineering !== undefined) oc.engineering = parseOperatingPoints(ocRaw.engineering, errors);
       base.operatingConditions = oc;
     }
   }
@@ -271,7 +337,7 @@ const MCU_DSP_RE = /STM32|ESP32|ESP-?12|RP2040|ATMEGA|ATTINY|TMS320|F2800|AT32|G
 export function profileBoardFromSnapshot(snapshot: ProjectSnapshot): BoardProfileRecommendation {
   const activeIcs = snapshot.components.filter((c) => c.addIntoBom !== false && isIcOrActive(c) && c.pins.length >= 4);
   const hasMcuOrDsp = activeIcs.some((c) => MCU_DSP_RE.test(`${c.partNumber} ${c.displayName}`));
-  const hasI2c = snapshot.nets.some((n) => /(^|_)(sda|scl|i2c_sda|i2c_scl)($|_|\d)/i.test(n.name));
+  const hasI2c = snapshot.nets.some((n) => I2C_NET_RE.test(n.name));
   const hasUsbC = snapshot.components.some((c) => /type-?c|usb-?c/i.test(`${c.partNumber} ${c.displayName} ${c.footprint ?? ''}`));
   const maxVoltage = snapshot.nets.reduce<number | null>((mx, n) => { const v = parseVoltageFromNetName(n.name); return v !== null && (mx === null || v > mx) ? v : mx; }, null);
   const pkgInfo = detectDominantSmdPackage(snapshot);

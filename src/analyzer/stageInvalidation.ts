@@ -114,28 +114,36 @@ function classifyProjectFile(rootDir: string, absPath: string): 'SCH' | 'PCB' | 
 
 const hashSnapshotSch = (s: ProjectSnapshot): string => sha256Canonical({
   netlistSource: s.netlistSource, schDocumentState: s.schDocumentState, components: s.components, nets: s.nets,
-  schDrcPassed: s.schDrcPassed, schDrcStrictPassed: s.schDrcStrictPassed, schDrcDegraded: s.schDrcDegraded,
+  nativeDrcExecuted: s.nativeDrcExecuted, schDrcPassed: s.schDrcPassed, schDrcStrictPassed: s.schDrcStrictPassed, schDrcDegraded: s.schDrcDegraded,
   schDrcItems: s.schDrcItems, schRouting: s.schRouting, unannotatedFromSource: s.unannotatedFromSource,
 });
 
 function hashSnapshotPcb(s: ProjectSnapshot): string {
-  if (s.pcbDrcState === 'empty' && !s.pcbRouting?.hasRouting && s.pcbDrcItems.length === 0 && !s.pcbStackup &&
+  if (s.pcbDrcState === 'empty' && !s.pcbRoundCutouts?.length && !s.pcbRouting?.hasRouting && s.pcbDrcItems.length === 0 && !s.pcbStackup &&
       !s.pcbCopperAreas?.length && !s.pcbPads?.length && !s.pcbVias?.length && !s.pcbComponents?.length && !s.pcbTraceSegments?.length) return 'NONE';
   return sha256Canonical({
     pcbDrcState: s.pcbDrcState, pcbDrcApiFailures: s.pcbDrcApiFailures, pcbDrcItems: s.pcbDrcItems, pcbRouting: s.pcbRouting,
     pcbStackup: s.pcbStackup, pcbCopperAreas: s.pcbCopperAreas, pcbPads: s.pcbPads, pcbVias: s.pcbVias,
-    pcbComponents: s.pcbComponents, pcbTraceSegments: s.pcbTraceSegments,
+    pcbComponents: s.pcbComponents, pcbRoundCutouts: s.pcbRoundCutouts, pcbTraceSegments: s.pcbTraceSegments,
   });
 }
 
-const hashSnapshotGbr = (s: ProjectSnapshot): string => (!s.gerberData || s.gerberData.files.length === 0 ? 'NONE' : sha256Canonical(s.gerberData));
+function hashSnapshotGbr(s: ProjectSnapshot): string {
+  const data = s.gerberData;
+  if (!data) return 'NONE';
+  const pkg = data.packageData as { sourceSha256?: string } | undefined;
+  // Importer digests cover the actual attachment, independent of its containing directory.
+  return pkg?.sourceSha256 || sha256Canonical(data);
+}
 
 export function computeProjectStageHashes(params: {
   projectPath?: string; snapshot?: ProjectSnapshot; policy?: BoardPolicy; disabledRuleIds?: readonly string[];
 }): StageDependencyHashes {
   let schHash = 'NONE', pcbHash = 'NONE', gbrHash = 'NONE';
   const projectPath = params.projectPath ? resolve(params.projectPath) : undefined;
-  if (projectPath && existsSync(projectPath) && lstatSync(projectPath).isDirectory()) {
+  if (params.snapshot?.sourceProvenance?.format === 'gerber') {
+    gbrHash = hashSnapshotGbr(params.snapshot);
+  } else if (projectPath && existsSync(projectPath) && lstatSync(projectPath).isDirectory()) {
     const schFiles: string[] = [], pcbFiles: string[] = [], gbrFiles: string[] = [];
     for (const f of walkRegularFiles(projectPath)) {
       const k = classifyProjectFile(projectPath, f);
@@ -143,7 +151,7 @@ export function computeProjectStageHashes(params: {
     }
     schHash = schFiles.length > 0 ? hashFileList(projectPath, schFiles) : params.snapshot ? hashSnapshotSch(params.snapshot) : 'NONE';
     pcbHash = pcbFiles.length > 0 ? hashFileList(projectPath, pcbFiles) : params.snapshot ? hashSnapshotPcb(params.snapshot) : 'NONE';
-    gbrHash = gbrFiles.length > 0 ? hashFileList(projectPath, gbrFiles) : params.snapshot ? hashSnapshotGbr(params.snapshot) : 'NONE';
+    gbrHash = params.snapshot ? hashSnapshotGbr(params.snapshot) : hashFileList(projectPath, gbrFiles);
   } else if (params.snapshot) {
     schHash = hashSnapshotSch(params.snapshot);
     pcbHash = hashSnapshotPcb(params.snapshot);

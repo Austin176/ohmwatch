@@ -23,7 +23,7 @@
   <a href="https://github.com/Austin176/ohmwatch/actions/workflows/ci.yml"><img src="https://github.com/Austin176/ohmwatch/actions/workflows/ci.yml/badge.svg" alt="Offline CI" /></a>
   <a href="https://github.com/Austin176/ohmwatch/releases/tag/v1.1.0"><img src="https://img.shields.io/badge/release-v1.1.0-0EA5E9?style=flat-square" alt="Release v1.1.0" /></a>
   <img src="https://img.shields.io/badge/MCP-18%20Read--Only%20Tools-6366F1?style=flat-square" alt="18 Read-Only MCP Tools" />
-  <img src="https://img.shields.io/badge/Built--In%20IC%20Families-83%20Verified%20Profiles-10B981?style=flat-square" alt="83 Verified Built-In IC Family Profiles" />
+  <img src="https://img.shields.io/badge/Built--In%20IC%20Families-86%20Profiles-10B981?style=flat-square" alt="86 Built-In IC Family Profiles" />
   <img src="https://img.shields.io/badge/Windows%20x64-Desktop%20%2B%20CLI-0284C7?style=flat-square" alt="Windows x64 Desktop + CLI" />
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22.18%20(Zero%20Core%20Deps)-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 22.18" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only%20%2B%20Commercial-F59E0B?style=flat-square" alt="AGPL-3.0-only + Commercial" /></a>
@@ -36,7 +36,7 @@
   <a href="#see-it-in-action"><b>Showcase</b></a> ·
   <a href="#why-frontier-ai-needs-ohmwatch"><b>Why OhmWatch</b></a> ·
   <a href="#download-v110"><b>Download v1.1.0</b></a> ·
-  <a href="#83-built-in-ic-family-profiles--audit-rules"><b>83 ICs</b></a> ·
+  <a href="#86-built-in-ic-family-profiles--audit-rules"><b>86 ICs</b></a> ·
   <a href="#real-benchmark--verification"><b>Benchmarks</b></a> ·
   <a href="#controlled-safe-repair-loop"><b>Safe Repair</b></a>
 </p>
@@ -50,6 +50,12 @@
 > **Engineering Honesty (`guaranteesFabricationSuccess: false`):** OhmWatch is a pre-tapeout verification aid, **not** a manufacturing sign-off authority. Every stage (`SCH`, `PCB`, `GBR`, `SYNC`) separates `PASS`, `FAIL`, `RISK`, `UNKNOWN`, and `NOT_APPLICABLE` so incomplete inputs, missing datasheets, or unsupported Gerber syntax are never disguised as green checkmarks. Zero findings does not certify hardware safety.
 
 ---
+
+## Engineering rules in this working tree
+
+[Guide, references and policy inputs](docs/ENGINEERING.md) · [Example policy](docs/engineering.example.json)
+
+This unreleased update includes 87 built-in profiles, 24 operating-point and topology checks, and ADS address-pin validation. The v1.1.0 figures below describe the published baseline. Use `scan --offline --project board.epro2 --json` to collect without native EDA. Read `coverage.engineeringResults` for individual limits and missing inputs. No result grants manufacturing approval.
 
 ## What's New in v1.1.0
 
@@ -132,7 +138,7 @@ cd ohmwatch
 npm ci
 npm ci --prefix ui
 
-# Doctor check, build web UI & run all 698 offline unit tests (no EasyEDA required)
+# Doctor check, build web UI & run all 759 offline unit tests (no EasyEDA required)
 npm run doctor
 npm run build --prefix ui
 npm test
@@ -190,7 +196,7 @@ The stdio MCP server (`npm run mcp`) is strictly **read-only / plan-only** — `
 |---|---|---|
 | **Scan &amp; Brief** | `ohmwatch_doctor` · `ohmwatch_scan` · `ohmwatch_investigation_brief` · `ohmwatch_explain` · `ohmwatch_design_brief` | Detect `lceda-pro`; run `SCH/PCB/GBR/SYNC` audits returning `coverage` &amp; `uncoveredIcs`; emit board-level divider/uncovered-IC/anomaly investigation leads; build pre-design guardrail briefs |
 | **Circuit &amp; Math** | `ohmwatch_query_circuit` · `ohmwatch_compute_math` | Zero-rescan queries (`overview`, `component`, `net`, `power_tree`, `subcircuit`, `pcb_geometry`, `gerber`, `minimal_repro`, `device_identity`, `lcsc_lookup`) and exact formulas (`voltage_divider`, `buck_fb_vout`, `ldo_thermal`, `mosfet_conduction`, `i2c_pullup`, `led_resistor`, `cap_derating`) |
-| **Datasheet &amp; Policy** | `ohmwatch_datasheet_gaps` · `ohmwatch_validate_datasheet_draft` · `ohmwatch_policy_tool` | List uncovered ICs outside the 83 built-in family profiles; validate PDF-grounded JSON drafts with pin dry-run &amp; `strictQuotes`; propose/validate board policies &amp; `unknownRailNets` |
+| **Datasheet &amp; Policy** | `ohmwatch_datasheet_gaps` · `ohmwatch_validate_datasheet_draft` · `ohmwatch_policy_tool` | List uncovered ICs outside the 86 built-in family profiles; validate PDF-grounded JSON drafts with pin dry-run &amp; `strictQuotes`; propose/validate board policies &amp; `unknownRailNets` |
 | **Lie-Detector** | `ohmwatch_verify_candidates` · `ohmwatch_validate_findings` | Objective topology, PCB geometry, Gerber layer, datasheet spec-limit, duplicate &amp; prompt-injection verifier (`VERIFIED` / `SUPPORTED_RISK` / `HYPOTHESIS` / `REJECTED`) |
 | **Locate, Visual &amp; Plan** | `ohmwatch_locate` · `ohmwatch_export_visual` · `ohmwatch_plan_fix` · `ohmwatch_get_plan` · `ohmwatch_verify` · `ohmwatch_report` | Live EasyEDA Pro highlight/zoom; isolated read-only schematic PNG export for multimodal review; frozen Tier-1 `FixPlan` &amp; verification reports |
 
@@ -209,7 +215,7 @@ The stdio MCP server (`npm run mcp`) is strictly **read-only / plan-only** — `
 
 | Stage | What It Checks | Explicit Boundary |
 |---|---|---|
-| **SCH** (Schematic & Cross-Datasheet) | Operating vs. AbsMax rails, cross-voltage-domain IO, backfeed paths, MOSFET body-diode/Vgs drive, DC-DC inductor/FB/bootstrap envelope, isolation ground shorts, open BJT emitters, resistor steady-state power, differential cap derating, USB-C/I2C/UART/CAN rules, **83 built-in IC profiles** + dynamic datasheet verification | Unnamed voltage nets (e.g., `VDD`, `VBAT`) emit explicit coverage notices instead of fake passes |
+| **SCH** (Schematic & Cross-Datasheet) | Operating vs. AbsMax rails, cross-voltage-domain IO, backfeed paths, MOSFET body-diode/Vgs drive, DC-DC inductor/FB/bootstrap envelope, isolation ground shorts, open BJT emitters, resistor steady-state power, differential cap derating, USB-C/I2C/UART/CAN rules, **86 built-in IC profiles** + dynamic datasheet verification | Unnamed voltage nets (e.g., `VDD`, `VBAT`) emit explicit coverage notices instead of fake passes |
 | **PCB** (Physical Implementation) | Aggregates native EasyEDA Pro PCB DRC plus footprint pin-pad mismatch, power bottleneck/single-via checks, decoupling loop distance, USB ESD placement order, high-speed return-path vias, switching-noise proximity, HV isolation clearance, thermal vias | Never auto-edits existing PCB layouts; routing/layout fixes stay structured human guidance |
 | **GBR** (Gerber / CAM Manufacturing) | Zero-dependency TypeScript RS-274X + Excellon DRL engine (JLCPCB Standard FR-4 baseline): board outline closure, same-net copper-pour merge & foreign-net clearance, annular ring, G85 slot ratio, drill-to-copper clearance, solder mask dam, silkscreen width/over-pad | Negative-polarity layers (`%LPC*%`) or unexpanded macro expressions stay `UNKNOWN` |
 | **SYNC** (Cross-Stage Consistency) | `SCH ↔ PCB` (missing/extra components, netlist & footprint consistency) and `PCB ↔ Gerber` (layer count, drill coordinates, board outline with origin/rotation tolerance) | Reports incomplete inputs explicitly rather than assuming match |
@@ -289,11 +295,15 @@ Pre-built **Windows x64** desktop packages bundle the standalone UI, audit engin
 
 ---
 
-## 83 Built-In IC Family Profiles & Audit Rules
+## 86 Built-In IC Family Profiles & Audit Rules
 
-> **Not limited to 83 single chips:** The **83 built-in entries** are regex-matched **verified IC family profiles** (`partNumberRegex`) covering many SKU suffixes and packages. In addition, all **generic electrical rules** (USB-C, I2C, UART, CAN/RS-485, bootstrap cap, isolation ground short, BJT open emitter, cap derating, resistor shorts, etc.), **PCB physical checks**, **Gerber/CAM**, **`SCH↔PCB↔Gerber` sync**, and real-geometry parsing work on **any EasyEDA Pro board**, and unlisted ICs can be added dynamically via `--mode dynamic`, `--local-pdf`, or AI-assisted PDF compilation.
+See [interface checks](docs/INTERFACE_RULES.md) and the [sample policy](docs/ohmwatch.i2c.example.json) for offline use. The source tree includes three more profiles than the published v1.1.0 builds.
 
-### Verified Built-In Datasheet Family Profiles ([`src/datasheet/builtinProfiles.ts`](src/datasheet/builtinProfiles.ts) — 83 Family Profiles)
+[Hardware design checks](docs/HARDWARE_DESIGN.md) cover amplifier bias paths, decoupling returns, rail transients, MOSFET gate charge and PCB flight time. Use the [example policy](docs/ohmwatch.hardware.example.json) with the offline --hardware option.
+
+> **Not limited to 86 single chips:** The **86 built-in entries** are regex-matched **verified IC family profiles** (`partNumberRegex`) covering many SKU suffixes and packages. In addition, all **generic electrical rules** (USB-C, I2C, UART, CAN/RS-485, bootstrap cap, isolation ground short, BJT open emitter, cap derating, resistor shorts, etc.), **PCB physical checks**, **Gerber/CAM**, **`SCH↔PCB↔Gerber` sync**, and real-geometry parsing work on **any EasyEDA Pro board**, and unlisted ICs can be added dynamically via `--mode dynamic`, `--local-pdf`, or AI-assisted PDF compilation.
+
+### Verified Built-In Datasheet Family Profiles ([`src/datasheet/builtinProfiles.ts`](src/datasheet/builtinProfiles.ts) — 86 Family Profiles)
 
 | Category | Verified Built-In ICs | Representative Constraints Checked |
 |---|---|---|
@@ -303,8 +313,9 @@ Pre-built **Windows x64** desktop packages bundle the standalone UI, audit engin
 | **USB, CAN, RS-232/485 &amp; ESD (15)** | `CH340`, `CH343`, `CH224K`, `CP2102N`, `FT232R`, `SL2.1A`, `TUSB320`, `MAX3232`, `TJA1050`, `TJA1051`/`TJA1051-3`, `SN65HVD230`, `SP3485`, `USBLC6`, `RCLAMP0854P` | Discrete 3.3V/5V rails, dual-supply `VIO`, `CH340.V3` &amp; `SL2.1A.VDD33/18` decoupling, CAN/RS485 termination &amp; rails, ESD clamping placement |
 | **Motor / Gate Drivers &amp; MOSFETs (6)** | `DRV8833`, `TB6612FNG`, `FD6288`, `AO3400A`, `IRLZ44N`, `IRF540N` | Gate drive `Vgs` headroom, body-diode orientation, bootstrap/VM bulk caps, thermal pad grounding |
 | **Sensors, Current, OSD, Flash &amp; Timers (12)** | `MPU-6500`, `ICM-42688-P`, `BMP280`, `DPS310`, `IST8310`, `INA226`, `INA139`, `AT7456E`, `MAX7456`, `W25Q`, `NE555`, `TLC555` | `REGOUT` decoupling &amp; no-external-load, strict 3.3V/3.45V rails, shunt Kelvin sense, `NE555.RESET` float/tie checks |
+| **Digital logic (3)** | `SN74LS04`, `SN74HCT04`, `CD4001B` | [DC noise margins, supply limits and I²C example](docs/INTERFACE_RULES.md) |
 
-> **Need an IC outside the 83 built-in family profiles?** Use `--mode dynamic` / `--local-pdf <mpn=file.pdf>`, or let your strong AI call `ohmwatch_datasheet_gaps` → read the real official PDF → validate a JSON draft via `ohmwatch_validate_datasheet_draft(strictQuotes=true)` → run one-time human `datasheet approve` (SHA-256 PDF lock).
+> **Need an IC outside the 86 built-in family profiles?** Use `--mode dynamic` / `--local-pdf <mpn=file.pdf>`, or let your strong AI call `ohmwatch_datasheet_gaps` → read the real official PDF → validate a JSON draft via `ohmwatch_validate_datasheet_draft(strictQuotes=true)` → run one-time human `datasheet approve` (SHA-256 PDF lock).
 
 ### Board-Type Policy & Disclosed Waivers (`ohmwatch.policy.json`)
 
@@ -316,7 +327,7 @@ Ships 5 built-in presets (`mcu-mainboard`, `sensor-breakout`, `power-industrial`
 
 | Validation Dimension | Scope & Measured Result | Details |
 |---|---|---|
-| **Offline Automated Suite (current tree)** | **`698 / 698` unit &amp; regression tests PASS** (`0` fail), core &amp; UI `typecheck`, Vite + desktop server bundle, release metadata check | `npm test` / `npm run release:check` |
+| **Offline Automated Suite (current tree)** | **`759 / 759` unit &amp; regression tests PASS** (`0` fail), core &amp; UI `typecheck`, Vite + desktop server bundle, release metadata check | `npm test` / `npm run release:check` |
 | **Real Headless EDA Integration** | `npm run test:integration` PASS (`case1`, `case2`, `case3` scans + `case2` controlled fix idempotent loop, source SHA-256 unchanged) | [`evidence/stage-f/manifest.json`](evidence/stage-f/manifest.json) |
 | **Batch 2 Blind Benchmark &amp; 5-Model Dual-Engine Eval (`v1.1.0`)** | **6 unseen GitHub boards** (`ext-07..09` Dev `10 TP / 0 FP = 100.0%`; `ext-10..12` one-shot Holdout `24 TP / 8 FP = 75.0%`); `deepseek-v4.1-flash` reached **`88.9%` (`8/9`) precision** with **5 real blindspot catches**; `qwen3.8-flash` **`3/3` complete**; `qwen3.8-max` caught **`7/8` `ext-10` FPs** in cross-review | [`benchmarks/external/BATCH2_EXTERNAL_BENCHMARK_SUMMARY.md`](benchmarks/external/BATCH2_EXTERNAL_BENCHMARK_SUMMARY.md) |
 | **Independent Real Open-Source Evaluation** | **18 independent open-source boards** (6 `dev_validation` + 12 unseen `blind_test`, incl. 4 real Gerber ZIPs) + **5 complete (+1 partial) GitHub issue/errata fix pairs**; **32 independently confirmed real defects** (`29 TP / 3 FN / 0 FP`, 90.6% recall; unconfirmed blind alerts isolated strictly as `unconfirmed alerts`, never counted as TP/FP) | [`docs/BENCHMARK.md`](docs/BENCHMARK.md) · [`docs/BLIND_BENCHMARK_PROTOCOL.md`](docs/BLIND_BENCHMARK_PROTOCOL.md) |

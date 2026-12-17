@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollector.ts';
-import type { GerberPackageSummary } from '../gerber/gerberImporter.ts';
+import { indexRegion, pointInRegion } from './gerberRules.ts';
+import { physicalDrillFiles, type GerberPackageSummary } from '../gerber/gerberImporter.ts';
 import { isCapacitor, isFuse, isInductorOrBead, isResistor, isTantalumOrElectrolyticCapacitor } from './componentClassifiers.ts';
 import { SpatialGrid2D } from './geometry2d.ts';
 import type { CheckConclusion } from './ruleContract.ts';
@@ -106,7 +107,7 @@ function isSymmetricNonPolarTwoPinPassive(comp: ProjectComponent): boolean {
   return false;
 }
 
-interface Pt2D { x: number; y: number; diam?: number; layerSide?: 'top' | 'bottom'; netName?: string; }
+interface Pt2D { x: number; y: number; diam?: number; slotLength?: number; slotAngle?: number; plated?: boolean; layerSide?: 'top' | 'bottom'; netName?: string; }
 interface RigidTransform { name: string; apply: (x: number, y: number) => { x: number; y: number }; dx: number; dy: number; }
 
 // Full 8-element dihedral group D4 of 90-degree rotations and reflections
@@ -148,6 +149,16 @@ function matchPointsWithTransform(
     gbrGrid.query(tx - tolMm, ty - tolMm, tx + tolMm, ty + tolMm, (j) => {
       if (usedGbr[j]) return;
       const g = gbrPts[j];
+      if (p.plated !== undefined && g.plated !== undefined && p.plated !== g.plated) return;
+      if ((p.slotLength === undefined) !== (g.slotLength === undefined)) return;
+      if (p.slotLength !== undefined && g.slotLength !== undefined) {
+        if (Math.abs(p.slotLength - g.slotLength) > DIAM_TOL_MM) return;
+        if (p.slotAngle !== undefined && g.slotAngle !== undefined) {
+          const end = apply(p.x + Math.cos(p.slotAngle), p.y + Math.sin(p.slotAngle));
+          const angle = Math.atan2(end.y - ty, end.x - tx);
+          if (Math.abs(Math.sin(angle - g.slotAngle)) * (p.slotLength - (p.diam ?? 0)) / 2 > tolMm) return;
+        }
+      }
       if (p.layerSide && g.layerSide && p.layerSide !== g.layerSide) return;
       const dx = tx - g.x;
       const dy = ty - g.y;
@@ -509,14 +520,26 @@ export function runCrossStageSyncRules(
     }
 
     const pcbDrills: Pt2D[] = [];
-    for (const v of snapshot.pcbVias ?? []) pcbDrills.push({ x: v.xMil * MIL_TO_MM, y: v.yMil * MIL_TO_MM, diam: v.holeDiameterMil * MIL_TO_MM });
-    for (const p of snapshot.pcbPads ?? []) if (p.drillMil && p.drillMil > 0) pcbDrills.push({ x: p.xMil * MIL_TO_MM, y: p.yMil * MIL_TO_MM, diam: p.drillMil * MIL_TO_MM });
+    for (const v of snapshot.pcbVias ?? []) pcbDrills.push({ x: v.xMil * MIL_TO_MM, y: v.yMil * MIL_TO_MM, diam: v.holeDiameterMil * MIL_TO_MM, plated: true });
+    for (const p of snapshot.pcbPads ?? []) {
+      if (!p.drillMil || p.drillMil <= 0) continue;
+      if (p.slotLengthMil && p.slotAngleDeg === undefined) unknownRules.add('SYNC-PCB-GBR-DRILLS');
+      pcbDrills.push({
+        x: p.xMil * MIL_TO_MM, y: p.yMil * MIL_TO_MM, diam: p.drillMil * MIL_TO_MM,
+        slotLength: p.slotLengthMil ? p.slotLengthMil * MIL_TO_MM : undefined,
+        slotAngle: p.slotAngleDeg !== undefined ? p.slotAngleDeg * Math.PI / 180 : undefined,
+      });
+    }
 
     const gbrDrills: Pt2D[] = [];
-    for (const f of gbrPkg.files) {
-      if (f.format === 'excellon' && f.excellon) {
-        for (const h of f.excellon.hits) gbrDrills.push({ x: h.xMm, y: h.yMm, diam: h.diameterMm });
-      }
+    for (const f of physicalDrillFiles(gbrPkg)) {
+      const exc = f.excellon!;
+      if (exc.errors?.length || exc.unsupportedFeatures?.length) unknownRules.add('SYNC-PCB-GBR-DRILLS');
+      for (const h of exc.hits) gbrDrills.push({ x: h.xMm, y: h.yMm, diam: h.diameterMm, plated: h.plated });
+      for (const s of exc.slots) gbrDrills.push({
+        x: (s.x1Mm + s.x2Mm) / 2, y: (s.y1Mm + s.y2Mm) / 2, diam: s.widthMm, plated: s.plated,
+        slotLength: s.lengthMm, slotAngle: Math.atan2(s.y2Mm - s.y1Mm, s.x2Mm - s.x1Mm),
+      });
     }
 
     let alignedTransform: RigidTransform | undefined;
@@ -531,6 +554,21 @@ export function runCrossStageSyncRules(
     } else {
       const align = findBestRigidAlignment(pcbDrills, gbrDrills, COORD_TOL_MM);
       alignedTransform = align.transform;
+      // Corroborate NPTH geometry only after registration. A circular FILL alone
+      // cannot establish manufacturing intent or justify a passing result.
+      if (snapshot.pcbRoundCutouts?.length && align.matchedCount > 0) {
+        const holes = snapshot.pcbRoundCutouts.map(h => ({
+          ...align.transform.apply(h.xMil * MIL_TO_MM, h.yMil * MIL_TO_MM), diam: h.diameterMil * MIL_TO_MM,
+        }));
+        unknownRules.add('SYNC-PCB-GBR-DRILLS');
+        align.unmatchedGbr = align.unmatchedGbr.filter(g => {
+          if (g.plated !== false || g.slotLength !== undefined || g.diam === undefined) return true;
+          const i = holes.findIndex(h => Math.hypot(g.x - h.x, g.y - h.y) <= COORD_TOL_MM && Math.abs(g.diam! - h.diam) <= DIAM_TOL_MM);
+          if (i < 0) return true;
+          holes.splice(i, 1);
+          return false;
+        });
+      }
       if (align.unmatchedPcb.length > 0 || align.unmatchedGbr.length > 0) {
         verifiedGraphicsMatch = false;
         pushFinding('SYNC-PCB-GBR-DRILLS', 'FAIL', 'critical',
@@ -556,6 +594,8 @@ export function runCrossStageSyncRules(
     }));
     const gbrCuPads: Pt2D[] = [];
     const gbrMaskPads: Pt2D[] = [];
+    const uncertainMaskSides = new Set<string>();
+    const maskRegions: { side: string; geometry: ReturnType<typeof indexRegion> }[] = [];
     for (const f of gbrPkg.files) {
       if (!f.gerber) continue;
       if (f.role === 'copper_top' || f.role === 'copper_bottom') {
@@ -563,6 +603,13 @@ export function runCrossStageSyncRules(
         for (const fl of f.gerber.flashes) if (fl.polarity === 'dark') gbrCuPads.push({ x: fl.xMm, y: fl.yMm, layerSide: side, netName: fl.netName });
       } else if (f.role === 'soldermask_top' || f.role === 'soldermask_bottom') {
         const side = f.role === 'soldermask_bottom' ? 'bottom' : 'top';
+        if (f.gerber.hasNegativePolarity || f.gerber.unsupportedFeatures?.length || f.gerber.errors?.length) {
+          unknownRules.add('SYNC-PCB-GBR-COPPER-MASK');
+          uncertainMaskSides.add(side);
+        }
+        for (const reg of f.gerber.regions) {
+          if (reg.polarity === 'dark' && reg.points.length >= 3) maskRegions.push({ side, geometry: indexRegion(reg) });
+        }
         for (const fl of f.gerber.flashes) if (fl.polarity === 'dark') gbrMaskPads.push({ x: fl.xMm, y: fl.yMm, layerSide: side });
       }
     }
@@ -583,11 +630,12 @@ export function runCrossStageSyncRules(
           '重新从当前 PCB 导出全部铜箔与阻焊层，避免将旧版 Gerber 送厂打板。');
       }
 
-      if (gbrMaskPads.length > 0) {
+      if (!gbrMaskPads.length && !maskRegions.length) unknownRules.add('SYNC-PCB-GBR-COPPER-MASK');
+      else {
         const maskTol = PAD_TOL_MM + 0.05;
         const maskTolSq = maskTol * maskTol;
         const maskGrid = buildPtGrid(gbrMaskPads, 0.5);
-        let missingMaskCount = 0;
+        let missingMaskCount = 0, unresolvedMaskCount = 0;
         for (const p of pcbPadPts) {
           const tp = padAlign.transform.apply(p.x, p.y);
           let hasOpening = false;
@@ -597,7 +645,16 @@ export function runCrossStageSyncRules(
             const dx = tp.x - m.x, dy = tp.y - m.y;
             if (dx * dx + dy * dy <= maskTolSq) { hasOpening = true; return true; }
           });
-          if (!hasOpening) missingMaskCount += 1;
+          if (!hasOpening && !maskRegions.some(r => r.side === p.layerSide && pointInRegion(tp.x, tp.y, r.geometry))) {
+            if (p.layerSide && uncertainMaskSides.has(p.layerSide)) unresolvedMaskCount++;
+            else missingMaskCount++;
+          }
+        }
+        if (unresolvedMaskCount) {
+          pushFinding('SYNC-PCB-GBR-COPPER-MASK', 'UNKNOWN', 'medium',
+            '部分阻焊开窗无法核实',
+            `有 ${unresolvedMaskCount} 个焊盘未匹配到开窗，所在阻焊层的几何解析不完整。`,
+            '请在独立 CAM 查看器中核对阻焊层。');
         }
         if (missingMaskCount > 0) {
           verifiedGraphicsMatch = false;
@@ -610,6 +667,7 @@ export function runCrossStageSyncRules(
     }
   }
 
+  if (verifiedGraphicsMatch && [...unknownRules].some(id => id.startsWith('SYNC-PCB-GBR-'))) verifiedGraphicsMatch = null;
   let gerberExportTrust: CrossStageProvenanceSummary['gerberExportTrust'] = 'not_applicable';
   let provenanceNote = '本次审查未包含 Gerber 外部导出包。';
   if (hasGbr) {

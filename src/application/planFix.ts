@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { configuredI2cNets, i2cLimits, isActiveI2cPath, maxI2cBusCapPf } from '../analyzer/i2cPullups.ts';
 import { EXPOSED_PAD_PIN_RE, isGroundNet, isPositivePowerRailNet, parseVoltageFromNetName } from '../analyzer/netParsers.ts';
 import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import { loadProjectDatasheetProfilesWithTrust, matchDatasheetProfile } from '../datasheet/specs.ts';
@@ -30,6 +31,7 @@ function inferUnambiguousI2cPullupRail(snapshot: ProjectSnapshot, i2cNetName: st
 
   for (const pinRef of net.pins) {
     const comp = compById.get(pinRef.uniqueId) ?? compByDes.get(pinRef.designator.trim().toUpperCase());
+    if (comp && isActiveI2cPath(`${comp.partNumber} ${comp.displayName}`)) return null;
     if (!comp || (!/^U\d+/i.test(comp.designator.trim()) && comp.pins.length < 6)) continue;
     for (const p of comp.pins) {
       if (!p.net || isGroundNet(p.net) || !isPositivePowerRailNet(p.net)) continue;
@@ -181,12 +183,22 @@ export async function executePlanFix(options: ExecutePlanFixOptions): Promise<Fi
   // 4) add_i2c_pullup
   if (allowedKindSet.has('add_i2c_pullup') && effectivePolicy.rules.i2cPullupPolicy === 'required') {
     const seenI2c = new Set<string>();
+    const oc = effectivePolicy.operatingConditions;
+    const sized = configuredI2cNets(oc);
     for (const f of sortedFindings) {
-      if (f.ruleId !== 'PROTO-I2C-MISSING-PULLUP') continue;
+      if (f.ruleId !== 'PROTO-I2C-MISSING-PULLUP' || f.conclusion === 'UNKNOWN') continue;
       const netName = f.nets[0]?.trim();
       if (!netName || seenI2c.has(netName)) continue;
       const inferred = inferUnambiguousI2cPullupRail(scan.snapshot, netName);
       if (!inferred) continue;
+      if (sized.has(netName)) {
+        const rail = oc?.railVoltages?.[inferred.railNet];
+        const range = i2cLimits(oc, netName, rail?.max ?? rail?.nom ?? inferred.voltage);
+        const r = i2cPullupRole === 'res_2k2' ? 2200 : 4700;
+        const cb = oc?.i2cBusCapPf?.[netName], speed = oc?.i2cBusSpeedKhz?.[netName];
+        if (!cb || !speed || cb > maxI2cBusCapPf(speed) || range.status !== 'OK' ||
+            r < range.rpMinOhm! || r > range.rpMaxOhm!) continue;
+      }
       seenI2c.add(netName);
       const part = resolvePassivePart(i2cPullupRole, packageInfo.package);
       candidates.push({

@@ -14,7 +14,7 @@ import { isSpawnOwnerFailed, selectInteractiveSession, type LcedaSession } from 
 import {
   parseCapacitanceUf,
   parseResistanceOhms,
-  parseVoltageFromNetName,
+  parseVoltageFromNetName, parsePotentialFromNetName,
 } from '../src/analyzer/netParsers.ts';
 import { sanitizeAndMeasureJsonValue } from '../src/agent/context.ts';
 import { parseSemanticReviewResponse } from '../src/agent/promptProjection.ts';
@@ -2079,9 +2079,13 @@ test('HIDDEN-03 (FIXED): GBR-DRILL-ALIGNMENT detects out-of-board drill inside c
   );
 });
 
-test('HIDDEN-04 (COUNTEREXAMPLE): parseVoltageFromNetName assumes positive-only rails (negative rail polarity loss)', () => {
+test('HIDDEN-04 (FIXED): negative potentials stay signed and never become positive rails', () => {
   assert.equal(parseVoltageFromNetName('-12V'), null);
-  assert.equal(parseVoltageFromNetName('NEG_5V'), 5);
+  assert.equal(parseVoltageFromNetName('NEG_5V'), null);
+  assert.equal(parsePotentialFromNetName('NEG_5V'), -5);
+  assert.equal(parsePotentialFromNetName('NEG_3V3'), -3.3);
+  assert.equal(parsePotentialFromNetName('-12V'), -12);
+  assert.equal(parsePotentialFromNetName('NEG_5V_SENSE'), null);
 });
 
 test('HIDDEN-05 (FIXED): PCB-HIGH-SPEED-RETURN-PATH detects plane splits even when segment midpoint lands on a middle GND island', () => {
@@ -2581,9 +2585,8 @@ test('HIDDEN-08 (FIXED): PCB-DECOUPLING-LOOP-DISTANCE checks ALL power pads of m
   assert.ok(fRev.some((f) => f.ruleId === 'PCB-DECOUPLING-LOOP-DISTANCE' && f.evidence.includes('#25')), 'reversed pad order must also catch pin #25');
 });
 
-test('HIDDEN-09 (COUNTEREXAMPLE): PCB-HIGH-SPEED-RETURN-PATH assumes GND pours are convex rectangles (bboxMil hides L-shaped cutouts)', () => {
+test('HIDDEN-09 (FIXED): PCB-HIGH-SPEED-RETURN-PATH respects L-shaped cutouts even when both ends are inside bboxMil', () => {
   // Real L-shaped GND pour occupies [0..1000, 0..400] U [0..400, 400..1000], leaving [400..1000, 400..1000] EMPTY.
-  // Because PcbCopperAreaSummary only stores bboxMil ({0..1000, 0..1000}), a USB_DP trace flying across the cutout goes undetected:
   const snap = {
     ...makeSeriesSnapshot([]),
     pcbTraceSegments: [{ id: 'usb', net: 'USB_DP', layer: 1, widthMil: 5, x1Mil: 500, y1Mil: 600, x2Mil: 900, y2Mil: 600 }],
@@ -2591,11 +2594,17 @@ test('HIDDEN-09 (COUNTEREXAMPLE): PCB-HIGH-SPEED-RETURN-PATH assumes GND pours a
     pcbVias: [], pcbPads: [],
   } as ProjectSnapshot;
   const findings: AuditFinding[] = [];
-  runPcbPhysicalRules(snap, findings);
+  const uncertain = new Set<string>();
+  runPcbPhysicalRules(snap, findings, { uncertain });
+  assert.ok(uncertain.has('PCB-HIGH-SPEED-RETURN-PATH'));
   assert.equal(findings.filter((f) => f.ruleId === 'PCB-HIGH-SPEED-RETURN-PATH').length, 0);
+  snap.pcbCopperAreas![0].contoursMil = [[[0,0], [1000,0], [1000,400], [400,400], [400,1000], [0,1000]]
+    .map(([xMil, yMil]) => ({ xMil, yMil }))];
+  runPcbPhysicalRules(snap, findings);
+  assert.ok(findings.some((f) => f.ruleId === 'PCB-HIGH-SPEED-RETURN-PATH' && f.conclusion === 'RISK'));
 });
 
-test('HIDDEN-10 (COUNTEREXAMPLE): CircuitContext netToComponents is case-sensitive (+3V3 vs +3v3) while voltage parser is case-insensitive', () => {
+test('HIDDEN-10 (FIXED): a pin-confirmed net alias is resolved without merging separately declared nets', () => {
   const snap = makeSeriesSnapshot([
     { uniqueId: 'u1', designator: 'U1', partNumber: 'STM32F103C8T6', displayName: 'STM32', pins: [{ number: '1', name: 'VDD', net: '+3v3' }] },
   ]);
@@ -2603,12 +2612,16 @@ test('HIDDEN-10 (COUNTEREXAMPLE): CircuitContext netToComponents is case-sensiti
   const ctx = buildCircuitContext(snap, []);
   assert.equal(parseVoltageFromNetName('+3v3'), 3.3);
   assert.equal(parseVoltageFromNetName('+3V3'), 3.3);
-  // Counterexample: '+3V3' lookup misses U1 because pin.net used lowercase '+3v3'
-  assert.equal(ctx.netToComponents.get('+3V3')?.length ?? 0, 0);
+  assert.equal(ctx.netToComponents.get('+3V3')?.[0].uniqueId, 'u1');
+  snap.nets.push({ name: '+3v3', pins: [] });
+  assert.equal(buildCircuitContext(snap, []).netToComponents.has('+3V3'), false);
+  snap.nets.pop();
+  snap.nets[0].pins[0].pinNumber = '2';
+  assert.equal(buildCircuitContext(snap, []).netToComponents.has('+3V3'), false);
   assert.equal(ctx.netToComponents.get('+3v3')?.length ?? 0, 1);
 });
 
-test('HIDDEN-11 (COUNTEREXAMPLE): PCB-ISOLATION-CLEARANCE only inspects same-layer traces and misses HV pads/vias 0.2mm from LV traces', () => {
+test('HIDDEN-11 (FIXED): PCB-ISOLATION-CLEARANCE checks via copper even if a same-net pad has incomplete geometry', () => {
   const snap = {
     ...makeSeriesSnapshot([]),
     pcbTraceSegments: [{ id: 'gnd1', net: 'GND', layer: 1, widthMil: 10, x1Mil: 0, y1Mil: 0, x2Mil: 500, y2Mil: 0 }],
@@ -2618,7 +2631,10 @@ test('HIDDEN-11 (COUNTEREXAMPLE): PCB-ISOLATION-CLEARANCE only inspects same-lay
   } as ProjectSnapshot;
   const findings: AuditFinding[] = [];
   runPcbPhysicalRules(snap, findings);
-  assert.equal(findings.filter((f) => f.ruleId === 'PCB-ISOLATION-CLEARANCE').length, 0);
+  const hits = findings.filter((f) => f.ruleId === 'PCB-ISOLATION-CLEARANCE');
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].conclusion, 'FAIL');
+  assert.match(hits[0].evidence, /hv_via.*gnd1/);
 });
 
 test('HIDDEN-12 (COUNTEREXAMPLE): canonicalJson collides [undefined] with [] instead of standard JSON [null]', () => {

@@ -148,11 +148,15 @@ function makeMockUrlAdapter(docsByUrl: Record<string, string>): DeviceKnowledgeS
 
 test('Phase 1: Builtin profile evidence audit is honest and detects zero physics conflicts', () => {
   const report = auditBuiltinProfileEvidence();
-  assert.equal(report.totalProfiles, 83);
+  assert.equal(report.totalProfiles, 90);
   assert.equal(report.physicsConflictCount, 0);
   assert.equal(report.missingCitationCount, 0);
-  assert.equal(report.verifiedWithProvenanceCount, 8);
-  assert.equal(report.citedPendingHashCount, 75);
+  assert.equal(report.verifiedWithProvenanceCount, 16);
+  for (const id of ['SN74LS04-LOGIC', 'SN74HCT04-LOGIC', 'CD4001B-LOGIC']) {
+    const rec = report.records.find((r) => r.profileId === id);
+    assert.ok(rec?.hasDocumentSha256 && rec.citationCount > 0);
+  }
+  assert.equal(report.citedPendingHashCount, 74);
 });
 
 test('[Test 1 - Ablation / mocked_adapter] Removing builtin AMS1117-3V3-LDO recovers facts dynamically and catches overvoltage', async () => {

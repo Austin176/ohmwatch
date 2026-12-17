@@ -41,6 +41,7 @@ export function runRoutingRules(
     policy?: BoardPolicy;
     trustedProfiles?: DatasheetConstraintProfile[];
     circuitContext?: CircuitContext;
+    evaluated?: Set<string>; uncertain?: Set<string>;
     includePcb?: boolean;
     includeSch?: boolean;
   },
@@ -63,6 +64,7 @@ export function runRoutingRules(
     for (const tr of pcb.netTraces) {
       const sub8 = tr.sub8MilLengthMil ?? tr.narrowLengthMil;
       if (!(isMultilayer && isGroundNet(tr.net))) {
+        if (isPositivePowerRailNet(tr.net) || isGroundNet(tr.net)) options?.evaluated?.add('PCB-POWER-TRACE-TOO-NARROW');
         const triggered = isSixPlusLayer
           ? tr.minWidthMil < 5 && tr.sub5MilLengthMil >= 10 * MIL_PER_MM
           : tr.minWidthMil < 8 && sub8 >= 10 * MIL_PER_MM;
@@ -86,6 +88,7 @@ export function runRoutingRules(
       }
     }
 
+    if (pcb.netTraces.length || pcb.totalVias > 0) options?.evaluated?.add('PCB-JLCPCB-PROCESS-UPCHARGE');
     const powerTraceMinMil = isSixPlusLayer ? 5 : 8;
     for (const item of narrowPowerNets.slice(0, 6)) {
       findings.push({
@@ -102,6 +105,7 @@ export function runRoutingRules(
     const unroutedItems = (snapshot.pcbDrcItems ?? []).filter((d) =>
       /unrouted|incomplete|ratline|未布通|飞线|未连/i.test(`${d.ruleName} ${d.errorType} ${d.explanation}`),
     );
+    if (typeof pcb.unroutedRatlineCount === 'number') options?.evaluated?.add('PCB-UNROUTED-RATLINE');
     const totalUnrouted = Math.max(unroutedItems.length, pcb.unroutedRatlineCount ?? 0);
     if (totalUnrouted > 0) {
       const sampleNets = Array.from(new Set(unroutedItems.map((d) => d.obj1 || d.obj2 || '').filter(Boolean))).slice(0, 8);
@@ -114,6 +118,7 @@ export function runRoutingRules(
       });
     }
 
+    if (pcb.totalVias > 0 && pcb.annularRingVias) options?.evaluated?.add('PCB-VIA-ANNULAR-RING-SMALL');
     const minAnnularMil = isMultilayer ? 1.9 : 3.85;
     const minAnnularMm = (minAnnularMil / MIL_PER_MM).toFixed(2);
     const annularVias = (pcb.annularRingVias ?? []).filter((v) => v.diameterMil > 0 && (v.diameterMil - v.holeDiameterMil) / 2 < minAnnularMil);
@@ -131,6 +136,7 @@ export function runRoutingRules(
 
     for (const { P, N } of pairBuckets.values()) {
       if (!P || !N || P.len < 400 || N.len < 400) continue;
+      options?.evaluated?.add('PCB-DIFF-PAIR-LENGTH-MISMATCH');
       const diffMil = Math.abs(P.len - N.len);
       const maxLen = Math.max(P.len, N.len);
       if (diffMil >= 15 * MIL_PER_MM && diffMil / maxLen > 0.25) {
@@ -207,7 +213,7 @@ export function runRoutingRules(
         autoFixable: false,
       });
     }
-    runPcbPhysicalRules(snapshot, findings, { policy: options?.policy, circuitContext: options?.circuitContext });
+    runPcbPhysicalRules(snapshot, findings, options);
   }
   if (!includeSch) return;
 
@@ -277,6 +283,7 @@ export function runRoutingRules(
         if (!seriesPeers.some(({ comp: peer }) => isCapacitor(peer) && peer.pins.some((pp) => isGroundNet(pp.net)))) missingCapNets.push(sp.net);
       }
 
+      if (connectsToMcu && !hasHighSeriesR && !hasInternalCapsIc) options?.evaluated?.add('ELEC-XTAL-LOAD-CAP-MISSING');
       if (missingCapNets.length > 0 && connectsToMcu && !hasHighSeriesR && !hasInternalCapsIc) {
         findings.push({
           ruleId: 'ELEC-XTAL-LOAD-CAP-MISSING', severity: 'high', category: 'electrical',

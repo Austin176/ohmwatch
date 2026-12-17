@@ -70,6 +70,8 @@ export interface AuditFinding {
 export interface DeterministicAuditOptions {
   /** Optional project root directory used to load custom `<projectRootDir>/datasheets/*.json` profiles. */
   projectRootDir?: string;
+  /** Actual input path for stage hashes, distinct from the directory containing datasheets. */
+  stageSourcePath?: string;
   /** Optional independent WorkflowStore used to verify PROJECT_APPROVED datasheet profiles. */
   store?: WorkflowStore;
   /** Optional PathGuard allowedRoots used when verifying project-bound datasheet approvals. */
@@ -128,6 +130,7 @@ export interface AuditProvenance {
 }
 
 export interface AuditCoverage {
+  engineeringResults?: import('./engineering/run.ts').EngineeringResult[];
   unknownRailNets: string[];
   unknownSupplySpecs: string[];
   unknownCapRated: string[];

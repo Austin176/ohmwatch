@@ -1,8 +1,8 @@
 {
   "summary": {
     "caseId": "case1-555-charger",
-    "scanId": "scan_mxkkeeag_b78b92667e22",
-    "durationMs": 8418,
+    "scanId": "scan_mxqb4twp_49d1ad5366c8",
+    "durationMs": 7963,
     "sourceHashBefore": "f459c87c057190f05437e35e7fb3487005cfb6bba378c36d5c8c14bd6b5ac693",
     "sourceHashAfter": "f459c87c057190f05437e35e7fb3487005cfb6bba378c36d5c8c14bd6b5ac693",
     "sourceUnchanged": true,
@@ -26,36 +26,6 @@
     "allExpectedHit": true
   },
   "findings": [
-    {
-      "ruleId": "PROTO-USBC-CC-PULLDOWN",
-      "category": "protocol",
-      "severity": "high",
-      "title": "Type-C 受电端 (Sink) CC 引脚未连接 5.1kΩ 下拉电阻",
-      "designators": [
-        "USBC1"
-      ],
-      "componentIds": [
-        "gge3"
-      ],
-      "nets": [
-        "USBC1.CC1",
-        "USBC1.CC2"
-      ],
-      "evidence": "检测到 Type-C 受电端口 USBC1 的 CC1, CC2 引脚悬空，C-to-C 线缆供电时无法触发上游 5V 输出。",
-      "suggestion": "若确认为纯 5V 受电端 (Sink/UFP)，请在 CC1 与 CC2 各自独立串联 5.1kΩ (Rd) 电阻至 GND（禁止两脚共用单颗电阻）。",
-      "autoFixable": false,
-      "reviewStatus": "CONFIRMED",
-      "ruleVersion": "1.0.0",
-      "stage": "SCH",
-      "authority": "L1",
-      "conclusion": "FAIL",
-      "lifecycle": "ACTIVE",
-      "factSources": [
-        "eda_direct"
-      ],
-      "fingerprint": "PROTO-USBC-CC-PULLDOWN|protocol|gge3|USBC1.CC1,USBC1.CC2",
-      "findingId": "fnd_d42a1b0b99"
-    },
     {
       "ruleId": "ELEC-POWER-VOLTAGE-RANGE",
       "category": "electrical",
@@ -83,7 +53,7 @@
         "eda_direct"
       ],
       "fingerprint": "ELEC-POWER-VOLTAGE-RANGE|electrical|gge1|3V3",
-      "findingId": "fnd_1794e23157"
+      "findingId": "fnd_32f8106120"
     },
     {
       "ruleId": "ELEC-IC-UNCONNECTED-POWER",
@@ -112,7 +82,37 @@
         "eda_direct"
       ],
       "fingerprint": "ELEC-IC-UNCONNECTED-POWER|electrical|gge2|U2.EP(#9)",
-      "findingId": "fnd_a21a96ae7f"
+      "findingId": "fnd_82f488daa6"
+    },
+    {
+      "ruleId": "PROTO-USBC-CC-PULLDOWN",
+      "category": "protocol",
+      "severity": "high",
+      "title": "Type-C 受电端 (Sink) CC 引脚未连接 5.1kΩ 下拉电阻",
+      "designators": [
+        "USBC1"
+      ],
+      "componentIds": [
+        "gge3"
+      ],
+      "nets": [
+        "USBC1.CC1",
+        "USBC1.CC2"
+      ],
+      "evidence": "检测到 Type-C 受电端口 USBC1 的 CC1, CC2 引脚悬空，C-to-C 线缆供电时无法触发上游 5V 输出。",
+      "suggestion": "若确认为纯 5V 受电端 (Sink/UFP)，请在 CC1 与 CC2 各自独立串联 5.1kΩ (Rd) 电阻至 GND（禁止两脚共用单颗电阻）。",
+      "autoFixable": false,
+      "reviewStatus": "CONFIRMED",
+      "ruleVersion": "1.0.0",
+      "stage": "SCH",
+      "authority": "L1",
+      "conclusion": "FAIL",
+      "lifecycle": "ACTIVE",
+      "factSources": [
+        "eda_direct"
+      ],
+      "fingerprint": "PROTO-USBC-CC-PULLDOWN|protocol|gge3|USBC1.CC1,USBC1.CC2",
+      "findingId": "fnd_1d19c1e433"
     },
     {
       "ruleId": "ELEC-LED-CURRENT-LIMIT",
@@ -170,23 +170,23 @@
       "findingId": "fnd_ea28a5789e"
     },
     {
-      "ruleId": "DS-NE555-RESET-FLOAT",
       "category": "electrical",
-      "severity": "medium",
-      "title": "规格书约束违规：555 定时器低有效 RESET 引脚悬空",
       "designators": [
         "U1"
       ],
       "componentIds": [
         "gge1"
       ],
+      "datasheetUrl": "https://www.ti.com/cn/lit/ds/symlink/ne555.pdf",
+      "autoFixable": false,
+      "ruleId": "DS-NE555-RESET-FLOAT",
+      "severity": "medium",
+      "title": "规格书约束违规：555 定时器低有效 RESET 引脚悬空",
       "nets": [
         "U1.RESET(#4)"
       ],
       "evidence": "[TI NE555 Datasheet §7.4 Functional Modes (Pin 4 RESET)] U1(NE555P) 的 RESET(#4) 引脚悬空。RESET 引脚阈值约 0.7V，悬空易误复位，误接 GND 将强制永久复位导致无法起振。",
       "suggestion": "不使用外部复位时，请将 RESET(#4) 直接连接至 VCC。",
-      "datasheetUrl": "https://www.ti.com/cn/lit/ds/symlink/ne555.pdf",
-      "autoFixable": false,
       "ruleVersion": "1.0.0",
       "stage": "SCH",
       "authority": "L1",
@@ -199,23 +199,23 @@
       "findingId": "fnd_748539f126"
     },
     {
-      "ruleId": "DS-TP4056-PROG-OPEN",
       "category": "electrical",
-      "severity": "high",
-      "title": "规格书约束违规：TP4056 PROG 充电电流设定脚悬空",
       "designators": [
         "U2"
       ],
       "componentIds": [
         "gge2"
       ],
+      "datasheetUrl": "https://item.szlcsc.com/datasheet/TP4056-42-ESOP8/17264.html",
+      "autoFixable": false,
+      "ruleId": "DS-TP4056-PROG-OPEN",
+      "severity": "high",
+      "title": "规格书约束违规：TP4056 PROG 充电电流设定脚悬空",
       "nets": [
         "U2.PROG(#2)"
       ],
       "evidence": "[TP4056 Datasheet §Pin Description (Pin 2 PROG)] U2(TP4056-42-ESOP8) 的 PROG(#2) 引脚悬空。PROG 引脚通过 Rprog 对地电阻设定恒流充电电流 I_BAT = 1200V / Rprog，悬空或误接电源将导致无法正常充电或芯片异常。",
       "suggestion": "在 PROG(#2) 与 GND 之间串联 1.2kΩ（1A）~ 10kΩ（130mA）精度 1% 电阻。",
-      "datasheetUrl": "https://item.szlcsc.com/datasheet/TP4056-42-ESOP8/17264.html",
-      "autoFixable": false,
       "ruleVersion": "1.0.0",
       "stage": "SCH",
       "authority": "L1",

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { precisionProfiles } from './precisionDevices.ts';
 import type { DatasheetConstraintProfile, DatasheetVoltageConstraints, DigitalPinSpec, LinearRegulatorThermalRule, MosfetDeviceModel, PinDatasheetRule } from './types.ts';
 
 const DS = '规格书约束违规：';
@@ -54,6 +55,43 @@ function mp(profileId: string, partNumberRegex: string, summary: string, o: Opts
 
 /** Built-in verified datasheet constraint profiles (BUILTIN_VERIFIED). */
 export const BUILTIN_DATASHEET_PROFILES: DatasheetConstraintProfile[] = [
+  // Guaranteed DC levels only. Exact ordering families, not generic "04" or all CMOS.
+  {
+    ...mp('SN74LS04-LOGIC', '^SN74LS04(?:N|D|DR|NSR|DBR)?$', 'SN74LS04 六反相器，4.75–5.25 V。按额定负载检查直流逻辑电平。', {
+      verified: ['Texas Instruments', 'digital_ic'],
+      vc: { operatingRange: { min: 4.75, max: 5.25, source: 'TI SDLS029C p.6 Recommended operating conditions' } },
+      digitalPinSpecs: [
+        { pinNameRegex: '^(?:[1-6]?Y|Y[1-6])$', direction: 'output', vohMinV: 2.7, volMaxV: 0.5,
+          sectionRef: 'TI SDLS029C p.6 SN74LS04, VCC(min), IOH=-0.4 mA, IOL=8 mA' },
+        { pinNameRegex: '^(?:[1-6]?A|A[1-6])$', direction: 'input', vihMinV: 2, vilMaxV: 0.8,
+          sectionRef: 'TI SDLS029C p.6 SN74LS04 VIH/VIL' },
+      ],
+    }),
+    documentSource: 'https://www.ti.com/lit/ds/symlink/sn74ls04.pdf', documentRevision: 'SDLS029C',
+    documentSha256: '2bb2aab44ff4f4f885726f6fe2e45c54ad8e4a3270d81103a6b9af34116e9c23',
+  },
+  {
+    ...mp('SN74HCT04-LOGIC', '^SN74HCT04(?:N|D|DR|NSR|DBR|PW|PWR)?$', 'SN74HCT04 六反相器，4.5–5.5 V，TTL 兼容输入。', {
+      verified: ['Texas Instruments', 'digital_ic'],
+      vc: { operatingRange: { min: 4.5, max: 5.5, source: 'TI SCLS042F §5.2' } },
+      digitalPinSpecs: [
+        { pinNameRegex: '^(?:[1-6]?A|A[1-6])$', direction: 'input', vihMinV: 2, vilMaxV: 0.8, sectionRef: 'TI SCLS042F §5.2 SN74HCT04' },
+        { pinNameRegex: '^(?:[1-6]?Y|Y[1-6])$', direction: 'output', vohMinV: 3.84, volMaxV: 0.33,
+          sectionRef: 'TI SCLS042F §5.4 SN74HCT04, IOH=-4 mA at 4.5 V / IOL=4 mA at 5.5 V' },
+      ],
+    }),
+    documentSource: 'https://www.ti.com/lit/ds/symlink/sn74hct04.pdf', documentRevision: 'SCLS042F',
+    documentSha256: '75bcfed061ffcf32d8fb46b04d59b35f7ee6c1c73a6314bd11161795fd4fbc1b',
+  },
+  {
+    ...mp('CD4001B-LOGIC', '^CD4001B(?:E|F3A|M|M96|NSR|PW|PWR)?$', 'CD4001B 四路或非门，仅收录 VDD=5 V 的输入门限。', {
+      verified: ['Texas Instruments', 'digital_ic'],
+      digitalPinSpecs: [{ pinNameRegex: '^(?:[A-H]|[1-4][AB]|[AB][1-4])$', direction: 'input', vihMinV: 3.5, vilMaxV: 1.5,
+        supplyRangeV: { min: 5, max: 5 }, sectionRef: 'TI SCHS015C p.1 Static electrical characteristics, VDD=5 V' }],
+    }),
+    documentSource: 'https://www.ti.com/lit/ds/symlink/cd4001b.pdf', documentRevision: 'SCHS015C',
+    documentSha256: 'e8e0eb77343a8ffe45b292163b277874004eadc322f8f20e928d33591dae5519',
+  },
   mp('TP4056-CHARGER', '^TP4056', '1A 线性锂电充电管理：PROG 须接 1.2kΩ~10kΩ 设定充电电流；不用 NTC 时 TEMP 须接 GND；ESOP-8 底部散热焊盘 EP 按手册须接 GND。', {
     lcsc: ['C16581', 'C382139'], ep: 'TP4056 Datasheet §Package Thermal Pad (ESOP-8 Exposed Pad -> GND)',
     vc: vc(4.0, 8.0, 'TP4056 Datasheet §Electrical Characteristics (VCC 4.0V~8.0V)', 8.5, 'TP4056 Datasheet §Absolute Maximum Ratings (VCC -0.3V~8.5V)'),
@@ -240,10 +278,7 @@ export const BUILTIN_DATASHEET_PROFILES: DatasheetConstraintProfile[] = [
   mp('TJA1051-CAN', '^TJA1051(?!.*\\/3)', 'NXP TJA1051T 标准 5V 高速 CAN 收发器（非 /3 型号）：无 VIO 引脚，必须 4.5V~5.5V 供电且数字逻辑为 5V 域。', { verified: ['NXP', 'transceiver'], ep: 'NXP TJA1051 Datasheet §Pinning (HVSON8/VDFN-8 EP -> GND)', vc: vc(4.5, 5.5, 'NXP TJA1051T Datasheet §Limiting Values (VCC 4.5V~5.5V, no VIO pin)', 7.0, 'NXP TJA1051 Datasheet §Limiting Values (VCC max 7.0V)') }),
   mp('SN65HVD230-CAN', '^SN65HVD23[012]', 'TI SN65HVD230/231/232 3.3V CAN 收发器：推荐供电 3.0V~3.6V（勿与 5V TJA1050 混淆接 5V）。', { lcsc: ['C12084'], vc: vc(3.0, 3.6, 'TI SN65HVD230 Datasheet §6.3 Recommended Operating Conditions (VCC 3.0V~3.6V)', 6.0, 'TI SN65HVD230 Datasheet §6.1 Absolute Maximum Ratings (VCC 6.0V)') }),
   mp('SP3485-RS485', '^(SP|MAX)3485', 'SP3485/MAX3485 3.3V RS-485 收发器：推荐 3.0V~3.6V 供电（切勿误接 5V）。', { lcsc: ['C8963'], vc: vc(3.0, 3.6, 'MaxLinear SP3485 Datasheet §Recommended Operating Conditions (VCC 3.0V~3.6V)', 6.0, 'MaxLinear SP3485 Datasheet §Absolute Maximum Ratings (VCC 6.0V)') }),
-  mp('INA226-CURRENT', '^INA2(19|26)', 'TI INA226/INA219 I2C 电流功率检测芯片：供电 VS 2.7V~5.5V（绝对最大 6.0V）；地址脚 A0/A1 严禁悬空。', {
-    lcsc: ['C48914', 'C87469'], vc: vc(2.7, 5.5, 'TI INA226/INA219 Datasheet §6.3 Recommended Operating Conditions (VS 2.7V~5.5V)', 6.0, 'TI INA226/INA219 Datasheet §6.1 Absolute Maximum Ratings (VS 6.0V)'),
-    pins: [pr('^A[01]$', 'medium', 'DS-INA226-ADDR-FLOAT', 'TI INA226 Datasheet §7.5.5.1 Serial Bus Address (A0, A1)', 'INA226/INA219 I2C 地址引脚 A0/A1 悬空', '地址引脚悬空会导致 I2C 从机地址漂移，通信失败。', '请将 A0、A1 明确连接至 GND、VS、SDA 或 SCL 以固定 I2C 地址。', { mustNotFloat: true })],
-  }),
+  ...precisionProfiles,
   mp('STM32H7-MCU', '^STM32H7', 'ST STM32H7 系列 Cortex-M7 MCU：推荐 VDD/VDDA 1.62V~3.6V（绝对最大 4.0V），多数数字 GPIO 为 5V-Tolerant (FT)。', { vc: vc(1.62, 3.6, 'ST STM32H743xI Datasheet §6.3.1 General Operating Conditions (VDD 1.62V~3.6V)', 4.0, 'ST STM32H743xI Datasheet §6.2 Absolute Maximum Ratings (VDD-VSS 4.0V)') }),
   mp('AT7456E-OSD', '^AT7456E?', 'AT7456E 模拟视频叠加 OSD 芯片：供电 2.7V~5.5V，SPI 数字输入兼容 3.3V/5V 电平。', { ep: 'AT7456E Datasheet §Pin Description (EP -> GND)', ioRails: [3.3, 5.0], vc: vc(2.7, 5.5, 'AT7456E Datasheet (DVDD/AVDD/PVDD 2.7V~5.5V)', 6.0, 'AT7456E Datasheet (Absolute Max 6.0V)') }),
   mp('MAX7456-OSD', '^MAX7456', 'MAX7456 模拟视频叠加 OSD 芯片：供电 4.75V~5.25V，SPI 数字输入兼容 3.3V TTL/CMOS 电平（VIH>=2.0V）。', { ep: 'MAX7456 Datasheet §Pin Description (EP -> GND)', ioRails: [3.3, 5.0], vc: vc(4.75, 5.25, 'MAX7456 Datasheet (DVDD/AVDD/PVDD 4.75V~5.25V)', 6.0, 'MAX7456 Datasheet (Absolute Max 6.0V)') }),

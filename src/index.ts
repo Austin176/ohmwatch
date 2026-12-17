@@ -9,6 +9,7 @@ import { runDualEngineHardwareReview } from './ai/dualEngineReview.ts';
 import { buildInvestigationPacket } from './ai/investigationPacket.ts';
 import { buildCircuitContext } from './analyzer/circuitContext.ts';
 import { runDeterministicAuditWithCoverage, type AuditFinding, type Severity } from './analyzer/rules.ts';
+import { schematicDrcLabel } from './analyzer/reviewStatus.ts';
 import { executeApplyFix, executeCleanupOrphanedRuns } from './application/applyFix.ts';
 import { executePlanFix } from './application/planFix.ts';
 import { executeScan } from './application/scan.ts';
@@ -148,7 +149,7 @@ async function cmdScan(args: string[]): Promise<void> {
   assertKnownFlags(
     args,
     ['--project', '--gerber', '--fab', '--out', '--out-md', '--dump-snapshot', '--policy', '--preset', '--mode', '--external-budget-ms', '--external-request-timeout-ms', '--external-max-concurrency', '--stage', '--local-pdf', '--provider', '--vendor', '--protocol', '--base-url', '--model', '--api-key-env', '--cross-review-model'],
-    ['--json', '--ai', '--ai-brief', '--enable-web-search', '--verbose', '--allow-external-upload', '--force-rescan'],
+    ['--json', '--ai', '--ai-brief', '--enable-web-search', '--verbose', '--allow-external-upload', '--force-rescan', '--offline'],
   );
 
   const projectPath = getArgValue(args, '--project'), gerberPath = getArgValue(args, '--gerber');
@@ -177,6 +178,8 @@ async function cmdScan(args: string[]): Promise<void> {
     ? (localPdfRaw.indexOf('=') > 0 ? { [localPdfRaw.slice(0, localPdfRaw.indexOf('=')).trim()]: localPdfRaw.slice(localPdfRaw.indexOf('=') + 1).trim() } : { '*': localPdfRaw.trim() })
     : undefined;
   const asJson = args.includes('--json'), verbose = args.includes('--verbose'), enableAi = args.includes('--ai');
+  const offline = args.includes('--offline');
+  if (offline && (!projectPath || scanMode !== 'quick' || enableAi)) throw new Error('--offline requires --project and quick mode, without --ai.');
   const includeAiBrief = args.includes('--ai-brief');
   const enableWebSearch = args.includes('--enable-web-search') || process.env.OHMWATCH_LLM_ENABLE_WEB_SEARCH === '1' || process.env.OHMWATCH_LLM_ENABLE_WEB_SEARCH === 'true';
   const crossReviewModel = (getArgValue(args, '--cross-review-model') ?? process.env.OHMWATCH_CROSS_REVIEW_MODEL ?? '').trim() || undefined;
@@ -192,16 +195,17 @@ async function cmdScan(args: string[]): Promise<void> {
   if (projectPath) {
     const isArchive = isEproArchivePath(projectPath);
     modeLabel = isArchive ? 'epro-readonly-stage' : 'eprj3-readonly-stage';
-    if (!asJson) console.log(isArchive ? `[OhmWatch] Loading .epro/.epro2 archive (read-only isolated headless import): ${resolve(projectPath)}` : `[OhmWatch] Loading .eprj3 project (read-only staged headless mode): ${resolve(projectPath)}`);
+    if (offline) modeLabel = 'offline-readonly';
+    if (!asJson && !offline) console.log(isArchive ? `[OhmWatch] Loading .epro/.epro2 archive (read-only isolated headless import): ${resolve(projectPath)}` : `[OhmWatch] Loading .eprj3 project (read-only staged headless mode): ${resolve(projectPath)}`);
     let hasDirect = projectPath.toLowerCase().endsWith('.eprj3') || isSupportedArchivePath(projectPath);
     if (!hasDirect) {
       try { hasDirect = readdirSync(resolve(projectPath), { withFileTypes: true }).some((e) => e.isFile() && e.name.toLowerCase().endsWith('.eprj3')); }
       catch { hasDirect = false; }
     }
-    if (scanMode === 'quick' && hasDirect) {
+    if (scanMode === 'quick' && (offline || hasDirect)) {
       quickResolvedPolicy = loadEffectiveBoardPolicy({ projectPath, explicitPolicyPath: policyPath, presetName });
       quickScanRecord = await executeScan({
-        projectPath, ...(gerberPath ? { gerberPath } : {}), policy: quickResolvedPolicy.policy, scanMode: 'quick',
+        projectPath, offline, ...(gerberPath ? { gerberPath } : {}), policy: quickResolvedPolicy.policy, scanMode: 'quick',
         ...(stages ? { stages } : {}), ...(fabProfileId ? { fabProfileId } : {}),
         forceRescan: args.includes('--force-rescan'), onSnapshotReuse: (r) => { quickScanReused = r; },
       });
@@ -238,6 +242,7 @@ async function cmdScan(args: string[]): Promise<void> {
   if (dumpSnapshotPath) writeFileEnsuringDir(dumpSnapshotPath, JSON.stringify(snapshot, null, 2));
   const resolvedPolicy = quickResolvedPolicy ?? loadEffectiveBoardPolicy({ projectPath: projectPath ?? projectRootDir, explicitPolicyPath: policyPath, presetName });
   const scanOptions = {
+    stageSourcePath: projectPath && isSupportedArchivePath(projectPath) ? projectPath : projectRootDir,
     projectRootDir, policy: resolvedPolicy.policy, scanMode, externalLookupBudgetMs, externalRequestTimeoutMs,
     maxConcurrentExternalRequests, localDatasheets, ...(stages ? { stages } : {}), ...(fabProfileId ? { fabProfileId } : {}),
   };
@@ -276,7 +281,7 @@ async function cmdScan(args: string[]): Promise<void> {
       name: snapshot.projectName, uuid: snapshot.projectUuid, boardName: snapshot.boardName, capturedAt: snapshot.capturedAt,
       netlistSource: snapshot.netlistSource, schDocumentState: snapshot.schDocumentState, formatValidationProblems, formatValidationWarnings,
       componentCount: snapshot.components.length, netCount: snapshot.nets.length,
-      schDrcPassed: snapshot.schDrcPassed, schDrcStrictPassed: snapshot.schDrcStrictPassed, schDrcDegraded: snapshot.schDrcDegraded,
+      nativeDrcExecuted: snapshot.nativeDrcExecuted, schDrcPassed: snapshot.schDrcPassed, schDrcStrictPassed: snapshot.schDrcStrictPassed, schDrcDegraded: snapshot.schDrcDegraded,
       schDrcItemCount: snapshot.schDrcItems.length, pcbDrcState: snapshot.pcbDrcState, pcbDrcApiFailures: snapshot.pcbDrcApiFailures,
       pcbDrcCount: snapshot.pcbDrcItems.length, coverage: snapshot.coverage,
     },
@@ -298,10 +303,14 @@ async function cmdScan(args: string[]): Promise<void> {
   if (asJson) { printJson(report); return; }
 
   console.log(`\n[OhmWatch] Project: ${report.project.name} | Mode: ${modeLabel} | Source: ${report.project.netlistSource} | Components: ${report.project.componentCount} | Nets: ${report.project.netCount}`);
-  console.log(`[OhmWatch] Native DRC: SCH=${report.project.schDrcPassed ? 'PASS' : 'FAIL'} (items=${report.project.schDrcItemCount}) | PCB=${report.project.pcbDrcState} (violations=${report.project.pcbDrcCount}) | FormatProblems=${formatValidationProblems}`);
+  console.log(`[OhmWatch] Native DRC: SCH=${schematicDrcLabel(report.project)} (items=${report.project.schDrcItemCount}) | PCB=${report.project.pcbDrcState === 'skipped' ? 'NOT_RUN' : report.project.pcbDrcState} (violations=${report.project.pcbDrcCount}) | FormatProblems=${offline ? 'NOT_RUN' : formatValidationProblems}`);
   if (coverage.stageSummaries) {
     const ss = coverage.stageSummaries;
     console.log(`[OhmWatch] Stages: ${(['SCH', 'PCB', 'GBR', 'SYNC'] as const).map((k) => `${k}=${ss[k].runState}:${ss[k].conclusion}`).join(' | ')}`);
+  }
+  for (const r of coverage.engineeringResults ?? []) {
+    if (verbose || (r.conclusion !== 'NOT_RUN' && r.conclusion !== 'NOT_APPLICABLE'))
+      console.log('[' + r.conclusion + '] ' + (r.disposition ? r.disposition + ' ' : '') + r.ruleId + ' ' + r.designators.join('/') + ' ' + r.detail);
   }
   if (resolvedPolicy.source !== 'default' || (coverage.waivedFindings?.length ?? 0) > 0) {
     const p = resolvedPolicy.policy;
@@ -697,7 +706,7 @@ function printUsage(): void {
     '  node src/index.ts doctor',
     '  node src/index.ts brief [--chips <list>] [--project <path>] [--preset <name>] [--interfaces <list>] [--layers <2|4|6>] [--out <file.md>] [--json]',
     '  node src/index.ts policy presets | init --project <path> [--preset <name>] [--out <file>] | validate --file <file>',
-    '  node src/index.ts scan [--project <dir|.eprj3|.epro|.epro2>] [--mode quick|dynamic|deep] [--force-rescan] [--ai-brief] [--enable-web-search] [--cross-review-model <id>] [--external-budget-ms <ms>] [--external-request-timeout-ms <ms>] [--external-max-concurrency <1-4>] [--ai (deep only; env config)] [--local-pdf <mpn=file.pdf>] [--policy <file>] [--preset <name>] [--json] [--out <file.json>] [--out-md <file.md>]',
+    '  node src/index.ts scan [--project <dir|.eprj3|.epro|.epro2>] [--mode quick|dynamic|deep] [--force-rescan] [--offline] [--ai-brief] [--enable-web-search] [--cross-review-model <id>] [--external-budget-ms <ms>] [--external-request-timeout-ms <ms>] [--external-max-concurrency <1-4>] [--ai (deep only; env config)] [--local-pdf <mpn=file.pdf>] [--policy <file>] [--preset <name>] [--json] [--out <file.json>] [--out-md <file.md>]',
     '  node src/index.ts knowledge list | clear [--mpn <mpn>] | revalidate [--mpn <mpn>] | audit-builtin [--json]',
     '  node src/index.ts datasheet gaps --project <path> | validate --file <json> [--project <path>] [--strict-quotes] | approve/revoke ...',
     '  node src/index.ts plan --project <dir_or_eprj3> [--policy <file>] [--preset <name>] [--kinds <list>] [--exclude <list>] [--pkg <0402|0603|0805>] [--json]',

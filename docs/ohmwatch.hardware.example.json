@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "preset": "mcu-mainboard",
+  "description": "STM32F103 MiniDev Rev2 假设工况，仅用于演示比较。有效容量、ESR、负载阶跃、边沿和单位延时均非实测。",
+  "operatingConditions": {
+    "railTransients": {
+      "+3V3": {
+        "returnNet": "GND",
+        "stepA": 0.2,
+        "holdUs": 5,
+        "maxDroopMv": 100,
+        "esrMohm": 20,
+        "effectiveUf": { "C3": 6, "C4": 0.08, "C7": 0.08, "C8": 0.08 }
+      }
+    },
+    "signalEdges": {
+      "GPIO_PA2": { "riseNs": 0.14, "fallNs": 0.4, "delayPsPerMm": 6 }
+    }
+  }
+}

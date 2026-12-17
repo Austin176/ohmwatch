@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "preset": "mcu-mainboard",
+  "operatingConditions": {
+    "railVoltages": { "+3V3": { "nom": 3.3, "min": 3.15, "max": 3.45 } },
+    "engineering": [
+      {
+        "ruleId": "PROTO-I2C-PULLUP-WINDOW",
+        "designator": "U3",
+        "net": "AHT20 SDA",
+        "rail": "+3V3",
+        "source": "Hypothetical corner for regression only. Replace with documented board conditions.",
+        "values": { "modeKhz": 400, "busPf": 100, "volMaxV": 0.4, "iolMa": 3, "tolerancePct": 1 }
+      }
+    ]
+  }
+}

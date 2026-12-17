@@ -47,6 +47,7 @@ interface V1FootprintPad {
   widthMil: number;
   heightMil: number;
   shape: PcbPadSummary['shape'];
+  estimatedSize?: boolean;
   drillMil?: number;
   slotLengthMil?: number;
 }
@@ -154,6 +155,7 @@ function parseV1Footprint(uuid: string, text: string): V1Footprint {
       }
       fp.pads.push({
         id, num: padNum, layerId, centerX, centerY, padAngle, widthMil: w, heightMil: h, shape,
+        ...(!shapeArr || num(shapeArr[1]) < 4 || (shapeTag !== 'CIRCLE' && num(shapeArr[2]) < 4) ? { estimatedSize: true } : {}),
         ...(drillMil !== undefined ? { drillMil } : {}),
         ...(slotLengthMil !== undefined ? { slotLengthMil } : {}),
       });
@@ -464,15 +466,16 @@ export function parseEpro1Archive(
         const layer = num(row[4], 1);
         if (isCopperLayer(layer)) {
           copperLayerIds.add(layer);
-          const x1 = num(row[5]), y1 = num(row[6]), x2 = num(row[7]), y2 = num(row[8]), w = num(row[9], 10);
+          const x1 = num(row[5]), y1 = num(row[6]), x2 = num(row[7]), y2 = num(row[8]), w = num(row[9]);
           if (x1 !== x2 || y1 !== y2) {
-            traceSegments.push({ id: str(row[1]) || undefined, net: str(row[3]), layer, x1Mil: x1, y1Mil: y1, x2Mil: x2, y2Mil: y2, widthMil: w > 0 ? w : 10 });
+            traceSegments.push({ id: str(row[1]) || undefined, net: str(row[3]), layer, x1Mil: x1, y1Mil: y1, x2Mil: x2, y2Mil: y2, widthMil: w > 0 ? w : 10, ...(w > 0 ? {} : { estimatedSize: true }) });
           }
         }
       } else if (tag === 'VIA') {
         vias.push({
           id: str(row[1]) || undefined, net: str(row[3]), xMil: num(row[5]), yMil: num(row[6]),
           holeDiameterMil: Math.max(4, num(row[7], 12)), diameterMil: Math.max(8, num(row[8], 24)),
+          ...(num(row[8]) < 8 ? { estimatedSize: true } : {}),
         });
       } else if (tag === 'POLY') {
         const layerId = num(row[4], 0);
@@ -528,6 +531,7 @@ export function parseEpro1Archive(
           pads.push({
             id: `${comp.id}:${fpPad.id}`, designator: comp.designator, pinNumber: fpPad.num, net, layer: mappedLayer,
             xMil: pt.xMil, yMil: pt.yMil, padWidthMil: fpPad.widthMil, padHeightMil: fpPad.heightMil, shape: fpPad.shape,
+            ...(fpPad.estimatedSize ? { estimatedSize: true } : {}),
             rotationDeg: comp.mirrored ? comp.rot - fpPad.padAngle : comp.rot + fpPad.padAngle,
             ...(fpPad.drillMil !== undefined ? { drillMil: fpPad.drillMil } : {}),
             ...(fpPad.slotLengthMil !== undefined ? { slotLengthMil: fpPad.slotLengthMil } : {}),

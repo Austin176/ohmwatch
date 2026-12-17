@@ -1,8 +1,8 @@
 {
   "summary": {
     "caseId": "case3-buck-power",
-    "scanId": "scan_mxkkeudi_776e76908557",
-    "durationMs": 8865,
+    "scanId": "scan_mxqb59ds_28e1afd03d5b",
+    "durationMs": 8237,
     "sourceHashBefore": "c5c43baaababe45ffd73a07b824726f1ffec8512a1098c217f20977d73afcec4",
     "sourceHashAfter": "c5c43baaababe45ffd73a07b824726f1ffec8512a1098c217f20977d73afcec4",
     "sourceUnchanged": true,
@@ -114,8 +114,16 @@
       "findingId": "fnd_af9afa869b"
     },
     {
-      "ruleId": "DS-LDO-THERMAL-DISSIPATION",
       "category": "derating",
+      "designators": [
+        "U1"
+      ],
+      "componentIds": [
+        "gge1"
+      ],
+      "datasheetUrl": "https://item.szlcsc.com/datasheet/AMS1117-3.3/6652.html",
+      "autoFixable": false,
+      "ruleId": "DS-LDO-THERMAL-DISSIPATION",
       "severity": "medium",
       "authority": "L2",
       "conclusion": "RISK",
@@ -124,21 +132,13 @@
         "manufacturer_verified",
         "conditional_inference"
       ],
-      "title": "规格书热降额预警：线性稳压器压差较高（ΔV=8.7V）存在热耗散风险",
-      "designators": [
-        "U1"
-      ],
-      "componentIds": [
-        "gge1"
-      ],
       "nets": [
         "12V"
       ],
+      "reviewStatus": "REVIEW_REQUIRED",
+      "title": "规格书热降额预警：线性稳压器压差较高（ΔV=8.7V）存在热耗散风险",
       "evidence": "[AMS1117 Datasheet §Thermal Considerations (SOT-223 RθJA≈90°C/W)] U1(AMS1117-3.3) 输入 12V、输出 3.3V，压差 8.7V；按简化线性稳压模型 P≈(Vin-Vout)*Iout，假设负载电流 Iout=150mA 且典型热阻 RθJA≈90°C/W 时，估算功耗约 1.30W、估算温升约 +117°C（基于工况假设的理论估算，实际温升取决于真实负载电流与 PCB 敷铜面积）。",
       "suggestion": "请结合真实负载电流与铜皮散热面积复核温升；若持续电流较大，建议改用同步降压 DC-DC 或增加散热过孔阵。",
-      "datasheetUrl": "https://item.szlcsc.com/datasheet/AMS1117-3.3/6652.html",
-      "autoFixable": false,
-      "reviewStatus": "REVIEW_REQUIRED",
       "ruleVersion": "1.1.0",
       "stage": "SCH",
       "lifecycle": "ACTIVE",
@@ -159,7 +159,7 @@
       ],
       "nets": [],
       "evidence": "Safe Spacing[copperThickness1oz] Track↔Track@(1200,1304)mil | Safe Spacing[copperThickness1oz] Board Outline↔Track@(1100,1001)mil | No Connection[Common] Track@(1450,1300)mil | No Connection[Common] Track@(1450,1308)mil | No Connection[Common] Track@(1450,1002)mil（仅显示前 5 项，共 6 项）",
-      "suggestion": "V0.6.1 仅提供 PCB 规则审查建议（不自动推挤高速/阻抗/铜皮/走线），请在嘉立创EDA PCB 编辑器中人工调整线距、线宽或板框间距并重新运行完整 DRC。",
+      "suggestion": "当前仅提供 PCB 规则审查建议（不自动推挤高速/阻抗/铜皮/走线），请在嘉立创EDA PCB 编辑器中人工调整线距、线宽或板框间距并重新运行完整 DRC。",
       "autoFixable": false,
       "truncated": {
         "shown": 5,

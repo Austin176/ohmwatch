@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "preset": "mcu-mainboard",
+  "description": "STM32F103 MiniDev Rev2 演示工况，400 kHz 和每线 100 pF 均为假设值。使用前按实板替换。",
+  "operatingConditions": {
+    "i2cBusSpeedKhz": { "I2C1_SCL": 400, "I2C1_SDA": 400 },
+    "i2cBusCapPf": { "I2C1_SCL": 100, "I2C1_SDA": 100 }
+  }
+}

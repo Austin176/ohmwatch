@@ -31,6 +31,7 @@ export interface PassiveAndDfmContext {
   findings: AuditFinding[];
   policy?: BoardPolicy;
   circuitContext?: CircuitContext;
+  evaluated?: Set<string>;
   bumpSkipped?: (ruleId: string) => void;
   includeSch?: boolean;
   includePcb?: boolean;
@@ -70,6 +71,7 @@ export function runPassiveAndDfmRules(ctx: PassiveAndDfmContext): void {
         continue;
       }
       if (hasPower || hasGnd) {
+        ctx.evaluated?.add('ELEC-LED-CURRENT-LIMIT');
         const signalNet = connectedNets.find((n) => resolveVoltage(n) === null && !GROUND_NET_RE.test(n.trim()));
         if (!signalNet) continue;
         const compsOnSig = (netToComponents.get(signalNet) ?? []).filter((o) => o !== c);
@@ -108,6 +110,7 @@ export function runPassiveAndDfmRules(ctx: PassiveAndDfmContext): void {
         if (group.some(isUncertainComp)) continue;
         if (group.some((c) => isMechanicalOrMountingPart(c) || isSinglePinBomAccessoryPlaceholder(c))) continue;
         const totalPins = group.reduce((sum, c) => sum + c.pins.length, 0);
+        if (totalPins > 0) ctx.evaluated?.add('ELEC-ISOLATED-COMPONENT');
         if (totalPins > 0 && group.every((c) => c.pins.every((p) => !p.net))) isolated.push(group[0]);
       }
 
@@ -128,6 +131,7 @@ export function runPassiveAndDfmRules(ctx: PassiveAndDfmContext): void {
           const bPin = c.pins.find((p) => /^b(?:ase)?$/i.test(p.name.trim()));
           const cPin = c.pins.find((p) => p !== bPin && /^c(?:ollector)?$/i.test(p.name.trim()));
           const ePin = c.pins.find((p) => p !== bPin && p !== cPin && /^e(?:mitter)?$/i.test(p.name.trim()));
+          if (bPin && cPin && ePin && (bPin.net?.trim() || cPin.net?.trim())) ctx.evaluated?.add('ELEC-BJT-OPEN-EMITTER');
           if (bPin && cPin && ePin && !ePin.net?.trim() && (Boolean(bPin.net?.trim()) || Boolean(cPin.net?.trim()))) {
             const label = formatCompLabel(c);
             const connNets = [bPin.net?.trim(), cPin.net?.trim()].filter((n): n is string => Boolean(n));
@@ -145,6 +149,7 @@ export function runPassiveAndDfmRules(ctx: PassiveAndDfmContext): void {
         }
         // 8b: Single-ended open 2-pin passive
         if (isTwoPinPassiveForOpenCheck(c)) {
+          ctx.evaluated?.add('ELEC-PASSIVE-SINGLE-ENDED-OPEN');
           const conn = c.pins.filter((p) => Boolean(p.net));
           const open = c.pins.filter((p) => !p.net);
           if (conn.length === 1 && open.length === 1) {
@@ -173,6 +178,7 @@ export function runPassiveAndDfmRules(ctx: PassiveAndDfmContext): void {
               const vA = resolveVoltage(netA), vB = resolveVoltage(netB);
               const aPos = isPositivePowerRailNet(netA) || (vA !== null && vA > 0);
               const bPos = isPositivePowerRailNet(netB) || (vB !== null && vB > 0);
+              ctx.evaluated?.add('ELEC-POWER-RAIL-SHORT-RESISTOR');
               const p2g = (aPos && bGnd) || (bPos && aGnd);
               const r2r = vA !== null && vB !== null && Math.abs(vA - vB) >= 0.5;
               if (p2g || r2r) {
@@ -195,6 +201,7 @@ export function runPassiveAndDfmRules(ctx: PassiveAndDfmContext): void {
               const pW = dv >= 0.5 ? (dv * dv) / ohms : 0;
               if (pW >= 0.03) {
                 const rated = parseResistorRatedPowerW(c);
+                if (rated !== null) ctx.evaluated?.add('DERATE-RESISTOR-POWER');
                 const recW = (pW / 0.7).toFixed(2);
                 const baseMeta = { ruleId: 'DERATE-RESISTOR-POWER', category: 'derating' as const, designators: [label], componentIds: COMP_IDS(c), nets: [netA, netB], autoFixable: false };
                 if (rated && pW > rated.watts) {
@@ -251,6 +258,7 @@ export function runPassiveAndDfmRules(ctx: PassiveAndDfmContext): void {
             const label = formatCompLabel(c);
             const swOwner = positiveSwitchNodes.get(anodePin.net);
             const anodeV = resolveVoltage(anodePin.net);
+            if (anodeV !== null || swOwner) ctx.evaluated?.add('ELEC-DIODE-POLARITY-REVERSED');
             if (swOwner) {
               findings.push({
                 ruleId: 'ELEC-DIODE-POLARITY-REVERSED', category: 'electrical', severity: 'critical',
@@ -274,6 +282,7 @@ export function runPassiveAndDfmRules(ctx: PassiveAndDfmContext): void {
     }
 
     // Rule 9: DFM-UNANNOTATED-DESIGNATOR
+    if (snapshot.components.length) ctx.evaluated?.add('DFM-UNANNOTATED-DESIGNATOR');
     const unannotatedLabels = Array.from(new Set([
       ...snapshot.components.filter((c) => /\?$/.test(c.designator)).map(formatCompLabel),
       ...(snapshot.unannotatedFromSource ?? []),
@@ -308,6 +317,7 @@ export function runPassiveAndDfmRules(ctx: PassiveAndDfmContext): void {
       if (!map) byAnnotatedDes.set(norm, (map = new Map()));
       if (!map.has(instKey)) map.set(instKey, c);
     }
+    if (byAnnotatedDes.size) ctx.evaluated?.add('DFM-DUPLICATE-DESIGNATOR');
     const duplicateCollisions = Array.from(byAnnotatedDes.entries())
       .filter(([, instMap]) => instMap.size > 1)
       .map(([, instMap]) => Array.from(instMap.values()));
@@ -332,6 +342,7 @@ export function runPassiveAndDfmRules(ctx: PassiveAndDfmContext): void {
 
     // Rule 10: DFM-JLCPCB-SMT-EXTENDED
     if (policy?.rules.smtExtendedCheck !== false) {
+      if (snapshot.components.some((c) => c.partClass && (isResistor(c) || isCapacitor(c)))) ctx.evaluated?.add('DFM-JLCPCB-SMT-EXTENDED');
       const ext = snapshot.components.filter((c) => /extended|扩展库/i.test(c.partClass ?? '') && (isResistor(c) || isCapacitor(c)));
       if (ext.length > 0) {
         findings.push({

@@ -29,7 +29,7 @@ import { createAnthropic } from '@ai-sdk/anthropic';
 import { z } from 'zod';
 
 import { MCP_TOOL_DEFINITIONS } from '../../src/agent/toolRegistry.ts';
-import { executeScan, isStandaloneGerberTarget, type ExecuteScanResult } from '../../src/application/scan.ts';
+import { executeScan, isStandaloneGerberTarget, withoutGerberAttachment, type ExecuteScanResult } from '../../src/application/scan.ts';
 import { collectOfflineSnapshotFromProject } from '../../src/collector/offlineEdaParser.ts';
 import { BUILTIN_FAB_PROFILES } from '../../src/gerber/processProfile.ts';
 import { renderScanMarkdown } from '../../src/report/markdown.ts';
@@ -2169,7 +2169,7 @@ const server = createServer(async (req, res) => {
             cachedScan &&
               currentHashForReuse &&
               cachedScan.sourceHash === currentHashForReuse &&
-              (requestedEngine === 'offline' || cachedScan.edaExecuted) &&
+              (requestedEngine === 'offline' ? cachedScan.snapshot.nativeDrcExecuted === false : cachedScan.edaExecuted) &&
               !cachedScan.snapshot.pcbDrcApiFailures?.length &&
               cachedScan.snapshot.pcbDrcState !== 'error' &&
               cachedScan.snapshot.pcbDrcState !== 'apiFailed',
@@ -2205,7 +2205,7 @@ const server = createServer(async (req, res) => {
             enforceAllowedRoots: false,
             extraTrustedProfiles: getUserDatasheetProfiles(),
             ...(canReuseSessionSnapshot && cachedScan
-              ? { snapshotProvider: async () => cachedScan.snapshot }
+              ? { snapshotProvider: async () => withoutGerberAttachment(cachedScan.snapshot) }
               : offlineSnapshotProvider
                 ? { snapshotProvider: offlineSnapshotProvider }
                 : cachedScan && !body.forceFullRescan && !gerberPath && !standaloneGerber
@@ -2245,7 +2245,6 @@ const server = createServer(async (req, res) => {
               store,
               enforceAllowedRoots: false,
               extraTrustedProfiles: getUserDatasheetProfiles(),
-              cachedScan: scan,
               // Never re-invoke LCEDA Pro on the immediate policy re-evaluation pass; reuse the snapshot just collected ms ago.
               snapshotProvider: async () => firstSnapshot,
             });
@@ -2353,7 +2352,7 @@ const server = createServer(async (req, res) => {
       }
       const policy = latestPoliciesByProject.get(scanKey);
       const snap = scan.snapshot;
-      const isGerberOnly = Boolean(snap.gerberData && snap.components.length === 0);
+      const isGerberOnly = snap.sourceProvenance?.format === 'gerber';
       const markdown = renderScanMarkdown(
         {
           tool: 'OhmWatch',
@@ -2369,6 +2368,7 @@ const server = createServer(async (req, res) => {
             formatValidationProblems: scan.formatValidationProblems ?? 0,
             componentCount: snap.components.length,
             netCount: snap.nets.length,
+            nativeDrcExecuted: snap.nativeDrcExecuted,
             schDrcPassed: snap.schDrcPassed,
             schDrcStrictPassed: snap.schDrcStrictPassed,
             schDrcDegraded: snap.schDrcDegraded,
@@ -2379,19 +2379,7 @@ const server = createServer(async (req, res) => {
             coverage: snap.coverage,
           },
           semanticModel: null,
-          coverage: {
-            netlistUnavailable: snap.schDocumentState !== 'not_available' && snap.netlistSource !== 'jlceda_netlist_v2' && snap.netlistSource !== 'epro2_schema' && !isGerberOnly,
-            unknownRailNets: scan.coverage?.unknownRailNets ?? [],
-            unknownSupplySpecs: scan.coverage?.unknownSupplySpecs ?? [],
-            unknownCapRated: scan.coverage?.unknownCapRated ?? [],
-            ...(scan.coverage?.unknownMinVoltage?.length ? { unknownMinVoltage: scan.coverage.unknownMinVoltage } : {}),
-            ...(scan.coverage?.skippedByRule ? { skippedByRule: scan.coverage.skippedByRule } : {}),
-            stageHashes: scan.stageHashes,
-            stageSummaries: scan.stageSummaries,
-            provenance: scan.provenance,
-            overallReleaseVerdict: scan.overallReleaseVerdict,
-            missingOperatingConditions: scan.missingOperatingConditions,
-          },
+          coverage: scan.coverage,
           activePolicy: policy ? { source: 'default', policy } : undefined,
           summary: {
             total: scan.findings.length,
