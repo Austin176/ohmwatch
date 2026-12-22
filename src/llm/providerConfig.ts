@@ -233,13 +233,31 @@ export interface OpenAiCompatibleProviderConfig {
   readonly trustedCustomHosts?: ReadonlyArray<string>;
 }
 
+const localPorts = new Map([['ollama', 11434], ['lmstudio', 1234], ['vllm', 8000]]);
+
+// Compare before URL parsing so normalization cannot turn alternate hosts or paths into approved ones.
+export function localModelEndpoint(provider: string, endpoint?: string): string | undefined {
+  const port = localPorts.get(provider);
+  if (!port) return undefined;
+  const base = `http://127.0.0.1:${port}/v1`;
+  if (endpoint !== undefined && endpoint !== base && endpoint !== `http://localhost:${port}/v1`) {
+    cfgErr('Local model requires its fixed HTTP loopback endpoint.');
+  }
+  return base;
+}
+
 export function resolveLlmConfigFromEnv(env: NodeJS.ProcessEnv = process.env): OpenAiCompatibleProviderConfig {
   let presetKey = (env.OHMWATCH_LLM_PROVIDER ?? '').trim().toLowerCase();
   if (!presetKey) {
     presetKey = Object.entries(OPENAI_COMPATIBLE_VENDOR_PRESETS).find(([, p]) => env[p.apiKeyEnv]?.trim())?.[0] ?? 'openai-compatible';
   }
+  const local = localModelEndpoint(presetKey, env.OHMWATCH_LLM_ENDPOINT || undefined);
+  if (local) {
+    return { providerId: `openai-compatible:${presetKey}`, endpoint: local,
+      model: validateModelId(env.OHMWATCH_LLM_MODEL ?? ''), apiKey: '' };
+  }
   const preset = OPENAI_COMPATIBLE_VENDOR_PRESETS[presetKey];
-  if (!preset && (presetKey === 'anthropic' || presetKey === 'gemini' || presetKey === 'ollama')) {
+  if (!preset && (presetKey === 'anthropic' || presetKey === 'gemini')) {
     cfgErr(`Phase 4.3.1 currently enables HTTPS OpenAI-compatible providers only (provider "${presetKey}" is not enabled in Phase 4.3.1).`);
   }
 

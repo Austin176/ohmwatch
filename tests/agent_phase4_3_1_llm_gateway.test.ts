@@ -1144,3 +1144,32 @@ test('P4.3.1-37 ~ 42: malicious component/net/datasheet injections, secret exfil
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('local models bind to their own loopback port without credentials or redirects', async () => {
+  for (const [provider, port] of [['ollama', 11434], ['lmstudio', 1234], ['vllm', 8000]] as const) {
+    const env = { OHMWATCH_LLM_PROVIDER: provider, OHMWATCH_LLM_MODEL: 'local-model' };
+    const base = `http://127.0.0.1:${port}/v1`;
+    assert.equal(resolveLlmConfigFromEnv(env).endpoint, base);
+    for (const endpoint of [base.replace(String(port), String(port + 1)), base.replace('127.0.0.1', '192.168.1.1'),
+      base.replace('127.0.0.1', '127.1'), base.replace('http:', 'https:'), base + '/', base + '?x', base.replace('//', '//user@')]) {
+      assert.throws(() => resolveLlmConfigFromEnv({ ...env, OHMWATCH_LLM_ENDPOINT: endpoint }), { code: 'LLM_CONFIG_INVALID' });
+    }
+    let redirect = false;
+    const client = createLlmProviderFromEnv({ ...env, OHMWATCH_LLM_ENDPOINT: base.replace('127.0.0.1', 'localhost') }, {
+      dnsLookupFn: async () => { throw new Error('Unexpected DNS lookup'); },
+      fetchFn: async (url, init) => {
+        assert.equal(String(url), base + '/chat/completions');
+        assert.equal(init?.redirect, 'manual');
+        assert.equal(init?.credentials, 'omit');
+        assert.equal(new Headers(init?.headers).has('authorization'), false);
+        return redirect ? new Response(null, { status: 302 }) : makeOpenAiWireResponse(makeOkJsonPayload());
+      },
+    });
+    assert.ok(client.validateConfig().valid);
+    const generate = () => client.generate({ requestId: 'local', systemPrompt: 'sys', userPrompt: 'usr',
+      timeoutMs: 5000, maxOutputTokens: 256, maxOutputBytes: 4096, responseSchema: {} });
+    assert.equal((await generate()).content, makeOkJsonPayload());
+    redirect = true;
+    await assert.rejects(generate, /REDIRECT_REJECTED/);
+  }
+});

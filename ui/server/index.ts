@@ -23,6 +23,7 @@ import { homedir, userInfo } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 import { convertToModelMessages, generateText, stepCountIs, streamText, tool, type UIMessage } from 'ai';
+import { localModelEndpoint } from '../../src/llm/providerConfig.ts';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createAnthropic } from '@ai-sdk/anthropic';
@@ -415,6 +416,10 @@ const FALLBACK_CATALOG: CatalogProvider[] = [
       { id: 'deepseek-r1:8b', name: 'DeepSeek R1 8B (本地)', toolCall: false, reasoning: true, contextLimit: 32768 },
     ],
   },
+  ...['lmstudio', 'vllm'].map(id => ({
+    id, name: id === 'lmstudio' ? 'LM Studio' : 'vLLM',
+    protocol: 'openai-compatible' as const, baseUrl: localModelEndpoint(id)!, envKey: '', models: [],
+  })),
   {
     id: 'deepseek',
     name: 'DeepSeek',
@@ -552,7 +557,7 @@ async function fetchModelsDevCatalog(forceRefresh = false): Promise<{
       });
     }
 
-    const guaranteedIds = new Set(['teleai', 'ollama']);
+    const guaranteedIds = new Set(['teleai', 'ollama', 'lmstudio', 'vllm']);
     for (const gp of FALLBACK_CATALOG.filter((p) => guaranteedIds.has(p.id))) {
       if (!providers.some((p) => p.id.toLowerCase() === gp.id)) {
         providers.push(gp);
@@ -583,6 +588,19 @@ async function fetchModelsDevCatalog(forceRefresh = false): Promise<{
 
 function buildLanguageModel(cfg: ModelConfigInput) {
   const protocol = cfg.protocol ?? inferProtocol(cfg.provider);
+  const providerId = (cfg.provider || '').trim().toLowerCase();
+  const local = localModelEndpoint(providerId, cfg.baseUrl || undefined);
+  if (local) {
+    if (protocol !== 'openai-compatible' || !cfg.model?.trim()) throw new Error('Local model ID and OpenAI-compatible protocol required.');
+    const compat = createOpenAICompatible({
+      name: providerId, baseURL: local,
+      fetch: (_input, init) => fetch(local + '/chat/completions', {
+        method: 'POST', body: init?.body, signal: init?.signal,
+        headers: { 'Content-Type': 'application/json' }, redirect: 'error', credentials: 'omit',
+      }),
+    });
+    return compat(cfg.model);
+  }
   const envKeyName = cfg.envKey?.trim();
   const envValue = envKeyName ? process.env[envKeyName] : undefined;
 
@@ -599,7 +617,6 @@ function buildLanguageModel(cfg: ModelConfigInput) {
     return anthropic(cfg.model || 'claude-3-5-sonnet-latest');
   }
 
-  const providerId = (cfg.provider || '').trim().toLowerCase();
   const providerFallbackEnv =
     providerId === 'deepseek'
       ? process.env.DEEPSEEK_API_KEY
@@ -612,10 +629,9 @@ function buildLanguageModel(cfg: ModelConfigInput) {
             : !providerId
               ? process.env.DEEPSEEK_API_KEY || process.env.DASHSCOPE_API_KEY || process.env.OPENAI_API_KEY
               : undefined;
-  const providerBaseUrl = cfg.baseUrl?.trim() || (providerId === 'ollama' ? 'http://127.0.0.1:11434/v1' : FALLBACK_CATALOG.find((p) => p.id === providerId)?.baseUrl || 'https://api.deepseek.com/v1');
+  const providerBaseUrl = cfg.baseUrl?.trim() || FALLBACK_CATALOG.find((p) => p.id === providerId)?.baseUrl || 'https://api.deepseek.com/v1';
   const endpoint = new URL(providerBaseUrl);
-  const isLocalOllama = providerId === 'ollama' && ['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname);
-  const apiKey = cfg.apiKey?.trim() || envValue || providerFallbackEnv || (isLocalOllama ? 'ollama' : '');
+  const apiKey = cfg.apiKey?.trim() || envValue || providerFallbackEnv;
   if (!apiKey) {
     throw new Error(
       `未配置 ${cfg.provider || '当前模型'} 的 API Key（${envKeyName || '请在模型设置中填写'}），可先点「预览 PDF」直接查看手册，或在「模型设置」中填写 Key。`,

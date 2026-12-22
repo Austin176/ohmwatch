@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { createHash } from 'node:crypto';
+import { lstat, open, realpath } from 'node:fs/promises';
+import { isAbsolute, join, parse, relative, resolve } from 'node:path';
+import { buildPdfPageIndex, type PdfPageIndex } from '../datasheet/datasheetExtractor.ts';
 import { createInterface } from 'node:readline';
 import { dispatchMcpTool, MCP_TOOL_DEFINITIONS } from '../agent/toolRegistry.ts';
 import type { ToolExecutionContext } from '../agent/types.ts';
@@ -163,13 +167,75 @@ export async function handleMcpRequest(
   }
 }
 
+async function readHostFile(root: string, path: string, limit: number): Promise<Buffer> {
+  const parts = path.split('/');
+  if (parts.length > 8 || parts.some(p => !/^[\p{L}\p{N}_-][\p{L}\p{N}_. -]*$/u.test(p)
+      || /[. ]$/.test(p) || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(p))) throw new Error('Invalid path');
+  let file = root;
+  for (const part of parts) {
+    file = join(file, part);
+    if ((await lstat(file)).isSymbolicLink()) throw new Error('Link rejected');
+  }
+  const canonical = await realpath(file);
+  const rel = relative(root, canonical);
+  if (isAbsolute(rel) || rel.startsWith('..') || canonical !== file) throw new Error('Outside root');
+  const before = await lstat(file);
+  if (!before.isFile() || before.nlink !== 1 || before.size > limit) throw new Error('Invalid file');
+  const handle = await open(file, 'r');
+  try {
+    const stat = await handle.stat();
+    if (stat.dev !== before.dev || stat.ino !== before.ino || stat.size !== before.size ||
+        await realpath(file) !== canonical) throw new Error('File changed');
+    const data = Buffer.alloc(stat.size);
+    let offset = 0;
+    while (offset < data.length) {
+      const { bytesRead } = await handle.read(data, offset, data.length - offset, offset);
+      if (!bytesRead) throw new Error('Short read');
+      offset += bytesRead;
+    }
+    return data;
+  } finally {
+    await handle.close();
+  }
+}
+
+// Host-only OHMWATCH_PDF_ROOT/manifest.json is an array of { pdfIndexId, path, sha256 }.
+// Invalid or unavailable entries stay absent so the registry reports UNKNOWN.
+export async function loadTrustedPdfIndexes(root = process.env.OHMWATCH_PDF_ROOT): Promise<ReadonlyMap<string, PdfPageIndex>> {
+  const indexes = new Map<string, PdfPageIndex>();
+  if (!root || !isAbsolute(root)) return indexes;
+  try {
+    const dir = resolve(root);
+    if (dir === parse(dir).root || (await lstat(dir)).isSymbolicLink() || await realpath(dir) !== dir) return indexes;
+    const entries: unknown = JSON.parse((await readHostFile(dir, 'manifest.json', 65536)).toString('utf8'));
+    if (!Array.isArray(entries) || entries.length > 16 ||
+        new Set(entries.map(entry => entry?.pdfIndexId)).size !== entries.length) return indexes;
+    let remaining = 64 * 1024 * 1024;
+    for (const entry of entries) {
+      const { pdfIndexId, path, sha256 } = entry ?? {};
+      if (typeof pdfIndexId !== 'string' || !/^[\w-]{1,80}$/.test(pdfIndexId) ||
+          typeof path !== 'string' || !/\.pdf$/i.test(path) ||
+          typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)) continue;
+      try {
+        const bytes = await readHostFile(dir, path, Math.min(remaining, 16 * 1024 * 1024));
+        remaining -= bytes.length;
+        if (bytes.subarray(0, 5).toString() !== '%PDF-' || createHash('sha256').update(bytes).digest('hex') !== sha256) continue;
+        const index = await buildPdfPageIndex(bytes);
+        if (index.documentSha256 === sha256) indexes.set(pdfIndexId, index);
+      } catch { /* One unavailable document does not invalidate other entries. */ }
+    }
+  } catch { /* Missing or invalid host manifest disables citation trust. */ }
+  return indexes;
+}
+
 export async function startMcpStdioServer(toolVersion: string): Promise<void> {
+  const trustedPdfIndexes = await loadTrustedPdfIndexes();
   const rl = createInterface({ input: process.stdin, terminal: false });
   for await (const line of rl) {
     const trimmed = line.trim();
     if (!trimmed || !trimmed.startsWith('{')) continue;
     try {
-      const resp = await handleMcpRequest(JSON.parse(trimmed) as JsonRpcRequest, toolVersion);
+      const resp = await handleMcpRequest(JSON.parse(trimmed) as JsonRpcRequest, toolVersion, undefined, { trustedPdfIndexes });
       if (resp) process.stdout.write(JSON.stringify(resp) + '\n');
     } catch (err) {
       process.stdout.write(
