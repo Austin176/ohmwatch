@@ -1,3 +1,4 @@
+import { netKind, overviewLimit, schematicLayout, topologyHit } from '../../lib/fallbackSchematicLayout.ts';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Ban,
@@ -474,30 +475,15 @@ export function StageWorkbenchView({
     };
   }, [draggingSplit]);
 
-  // Deterministic Schematic layout positions (fallback canvas only)
-  const schLayout = useMemo(() => {
-    const cols = Math.max(2, Math.ceil(Math.sqrt(Math.max(1, components.length))));
-    const cellW = 190;
-    const cellH = 120;
-    const boxes = components.map((c, idx) => {
-      const col = idx % cols;
-      const row = Math.floor(idx / cols);
-      return {
-        comp: c,
-        x: col * cellW + 40,
-        y: row * cellH + 40,
-        w: 136,
-        h: Math.max(58, Math.min(92, 42 + Math.ceil((c.pins?.length ?? 2) / 2) * 8)),
-      };
-    });
-    const byDes = new Map(boxes.map((b) => [b.comp.designator, b]));
-    return {
-      boxes,
-      byDes,
-      width: cols * cellW + 80,
-      height: Math.ceil(Math.max(1, components.length) / cols) * cellH + 80,
-    };
-  }, [components]);
+  const topology = !useOfficialViewer && stageMode === 'schematic';
+  const schLayout = useMemo(
+    () => topology ? schematicLayout(components, nets, selectedNet) : schematicLayout([], [], null),
+    [topology, components, nets, selectedNet],
+  );
+  const focused = schLayout.routes.find(r => r.active);
+  const selectedBox = schLayout.byDes.get(selectedDesignator ?? '');
+  const sectionNames = en ? ['Power', 'Core', 'Connectors', 'Discrete / passive'] : ['电源 / 稳压', '核心芯片', '接口 / 连接器', '分立 / 无源'];
+  const netColors = { power: '#D97706', ground: '#0D9488', signal: '#8696AD' };
 
   const worldBounds = useMemo(() => {
     if (stageMode === 'schematic') {
@@ -537,7 +523,7 @@ export function StageWorkbenchView({
   }, [stageMode, schLayout, scan, gerberFiles]);
 
   const hasRenderableData =
-    (stageMode === 'schematic' && components.length > 0) ||
+    (stageMode === 'schematic' && (components.length > 0 || schLayout.boxes.length > 0)) ||
     (stageMode === 'pcb' && Boolean(worldBounds)) ||
     (stageMode === 'gerber' && gerberFiles.length > 0 && Boolean(worldBounds));
 
@@ -589,40 +575,39 @@ export function StageWorkbenchView({
         stageMode === 'schematic' ? cy + (wy - midY) * scale : cy - (wy - midY) * scale;
 
       if (stageMode === 'schematic') {
-        for (const net of nets) {
-          const pins = net.pins ?? [];
-          if (pins.length < 2) continue;
-          const isHl = selectedNet === net.name || (scopedSelectedFinding?.nets.includes(net.name) ?? false);
-          const isPower = /^(vcc|vdd|3v3|5v|12v|vbus|gnd|vss)/i.test(net.name);
-          ctx.strokeStyle = isHl
-            ? isDark ? '#5B8CFF' : '#386DE8'
-            : isPower
-              ? isDark ? 'rgba(35,184,165,0.34)' : 'rgba(22,140,125,0.36)'
-              : isDark ? 'rgba(150,162,178,0.22)' : 'rgba(104,116,135,0.26)';
-          ctx.lineWidth = isHl ? 2.4 : 1;
-          const anchor = schLayout.byDes.get(pins[0].designator);
-          if (!anchor) continue;
-          const ax = toX(anchor.x + anchor.w / 2);
-          const ay = toY(anchor.y + anchor.h / 2);
+        for (const route of schLayout.routes) {
+          const highlight = route.active || (!focused && scopedSelectedFinding?.nets.includes(route.name));
+          ctx.globalAlpha = highlight ? 1 : focused ? 0.12 : 0.6;
+          ctx.strokeStyle = ctx.fillStyle = highlight ? (isDark ? '#5B8CFF' : '#386DE8') : netColors[route.kind];
+          ctx.lineWidth = highlight ? 2.4 : 1;
           ctx.beginPath();
-          for (let i = 1; i < Math.min(pins.length, 16); i++) {
-            const target = schLayout.byDes.get(pins[i].designator);
-            if (!target) continue;
-            const tx = toX(target.x + target.w / 2);
-            const ty = toY(target.y + target.h / 2);
-            ctx.moveTo(ax, ay);
-            ctx.lineTo((ax + tx) / 2, ay);
-            ctx.lineTo((ax + tx) / 2, ty);
-            ctx.lineTo(tx, ty);
+          for (const [a, b] of route.segments) {
+            ctx.moveTo(toX(a.x), toY(a.y));
+            ctx.lineTo(toX(b.x), toY(b.y));
           }
           ctx.stroke();
+          for (const port of route.ports) {
+            ctx.beginPath();
+            ctx.arc(toX(port.x), toY(port.y - 2), Math.min(highlight ? 4 : 3, 4 * scale), 0, 2 * Math.PI);
+            ctx.fill();
+          }
         }
+        let lastSection = -1;
         for (const b of schLayout.boxes) {
           const sx = toX(b.x);
           const sy = toY(b.y);
           const sw = b.w * scale;
           const sh = b.h * scale;
-          const isSel = selectedDesignator === b.comp.designator.toUpperCase() || (scopedSelectedFinding?.designators.includes(b.comp.designator) ?? false);
+          ctx.globalAlpha = 1;
+          if (lastSection !== b.category && sw > 38) {
+            ctx.fillStyle = isDark ? '#96A2B2' : '#687487';
+            ctx.font = `${Math.min(14, 13 * scale)}px sans-serif`;
+            ctx.fillText(sectionNames[b.category], sx, toY(b.y - 62));
+            lastSection = b.category;
+          }
+          const related = focused && b.names.has(focused.name);
+          if (focused && !related) ctx.globalAlpha = 0.32;
+          const isSel = related || selectedDesignator === b.comp.designator.toUpperCase() || (scopedSelectedFinding?.designators.includes(b.comp.designator) ?? false);
           const issue = issueDesignators.get(b.comp.designator.toUpperCase());
           ctx.fillStyle = isDark ? '#161B24' : '#FFFFFF';
           ctx.strokeStyle = isSel
@@ -640,12 +625,13 @@ export function StageWorkbenchView({
           if (sw > 36) {
             ctx.fillStyle = isDark ? '#E8EDF5' : '#1C2430';
             ctx.font = `600 ${Math.max(9, Math.min(13, 11 * scale))}px "SF Mono", Consolas, monospace`;
-            ctx.fillText(b.comp.designator, sx + 8 * scale, sy + 18 * scale);
+            ctx.fillText(b.comp.designator, sx + 8 * scale, sy + 18 * scale, sw - 16 * scale);
             ctx.fillStyle = isDark ? '#96A2B2' : '#687487';
             ctx.font = `${Math.max(8, Math.min(11, 9.5 * scale))}px -apple-system, Segoe UI, sans-serif`;
-            ctx.fillText((b.comp.partNumber || b.comp.value || b.comp.displayName || '').slice(0, 16), sx + 8 * scale, sy + 34 * scale);
+            ctx.fillText(b.comp.partNumber || b.comp.value || b.comp.displayName || '', sx + 8 * scale, sy + 38 * scale, sw - 16 * scale);
           }
         }
+        ctx.globalAlpha = 1;
       } else if (stageMode === 'pcb') {
         const snap = scan?.snapshot;
         if (pcbLayers.outline && snap?.pcbBoardOutlineMil) {
@@ -774,7 +760,7 @@ export function StageWorkbenchView({
     zoom,
     pan,
     schLayout,
-    nets,
+    en,
     selectedDesignator,
     selectedNet,
     scopedSelectedFinding,
@@ -801,13 +787,14 @@ export function StageWorkbenchView({
     const midX = (worldBounds.minX + worldBounds.maxX) / 2;
     const midY = (worldBounds.minY + worldBounds.maxY) / 2;
     return {
+      scale,
       x: midX + (sx - cx) / scale,
       y: stageMode === 'schematic' ? midY + (sy - cy) / scale : midY - (sy - cy) / scale,
     };
   };
 
   const handleCanvasMouseDown = (e: React.MouseEvent) => {
-    if (measureMode) {
+    if (measureMode && !topology) {
       const pt = screenToWorld(e.clientX, e.clientY);
       if (pt) setMeasurePts((prev) => (prev.length >= 2 ? [pt] : [...prev, pt]));
       return;
@@ -816,14 +803,46 @@ export function StageWorkbenchView({
     dragStartRef.current = { x: e.clientX, y: e.clientY, panX: pan.x, panY: pan.y };
   };
 
-  const handleCanvasMouseMove = (e: React.MouseEvent) => {
+  const handleCanvasMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const pt = screenToWorld(e.clientX, e.clientY);
     if (pt) setCursorWorld(pt);
+    if (topology && pt && !dragging) {
+      const box = boxAt(pt);
+      e.currentTarget.title = box ? [box.comp.designator, box.comp.partNumber, box.comp.value, box.comp.displayName, ...box.names].filter(Boolean).join(' · ')
+        : topologyHit(schLayout, pt, Math.min(6, 5 / pt.scale)) ?? '';
+    }
     if (!dragging) return;
     setPan({
       x: dragStartRef.current.panX + (e.clientX - dragStartRef.current.x),
       y: dragStartRef.current.panY + (e.clientY - dragStartRef.current.y),
     });
+  };
+
+  const boxAt = (p: { x: number; y: number }) => schLayout.boxes.find(
+    b => p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h,
+  );
+
+  const openObjects = (tab: 'components' | 'nets') => {
+    if (!rightRailOpen) onToggleRightRail();
+    onRightRailTabChange('objects');
+    setObjTab(tab);
+    setObjQuery('');
+  };
+
+  const selectTopology = (e: React.MouseEvent) => {
+    const start = dragStartRef.current;
+    if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 4) return;
+    const pt = screenToWorld(e.clientX, e.clientY);
+    if (!pt) return;
+    const box = boxAt(pt);
+    const name = topologyHit(schLayout, pt, Math.min(6, 5 / pt.scale));
+    if (name !== undefined) {
+      setSelectedNet(name);
+      openObjects('nets');
+    } else if (box) {
+      setSelectedDesignator(box.comp.designator.toUpperCase());
+      openObjects('components');
+    }
   };
 
   const handleCanvasWheel = (e: React.WheelEvent) => {
@@ -841,7 +860,7 @@ export function StageWorkbenchView({
   const filteredNets = useMemo(() => {
     const q = objQuery.trim().toLowerCase();
     const list = objTab === 'power'
-      ? nets.filter((n) => /^(vcc|vdd|3v3|5v|12v|vbus|gnd|vss|i2c|sda|scl|spi|uart|tx|rx|usb|can)/i.test(n.name))
+      ? nets.filter((n) => netKind(n.name) !== 'signal' || /^(i2c|sda|scl|spi|uart|tx|rx|usb|can)/i.test(n.name))
       : nets;
     if (!q) return list;
     return list.filter((n) => n.name.toLowerCase().includes(q));
@@ -901,6 +920,20 @@ export function StageWorkbenchView({
     <div className="flex h-full min-h-0 w-full overflow-hidden bg-[var(--bg-main)]">
       {/* Main Left Canvas Area (70%+ full height) + 28px CAD Status Bar */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        {topology && hasRenderableData && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--border-subtle)] px-3 py-2 text-[11px] text-[var(--text-secondary)]">
+            <strong>{en ? 'Simplified topology (not the original schematic)' : '简化拓扑视图（非原版图纸）'}</strong>
+            <span>{en ? `${nets.length} nets · ${components.length} parts · ${schLayout.omitted} pin connections omitted`
+              : `${nets.length} 个网络 · ${components.length} 个器件 · 省略 ${schLayout.omitted} 个引脚连接`}</span>
+            {(['power', 'ground', 'signal'] as const).map((kind, i) => (
+              <span key={kind}><span style={{ color: netColors[kind] }}>●</span> {en ? kind : ['电源', '地', '信号'][i]}</span>
+            ))}
+            <button type="button" className="break-all text-[var(--accent)]" onClick={() => openObjects('nets')}>
+              {focused ? `${focused.name} · ${focused.ports.length} ${en ? 'pins' : '个引脚'}` : en ? 'Focus by net' : '按网聚焦'}
+            </button>
+            {focused && <button type="button" onClick={() => { setSelectedNet(null); handleZoomAction('fit'); }}>{en ? 'Clear focus' : '清除聚焦'}</button>}
+          </div>
+        )}
         <div ref={wrapRef} className="relative min-h-0 flex-1 overflow-hidden bg-[var(--canvas-bg)]">
           {/* Keep EasyEdaViewerFrame mounted across schematic <-> pcb switches for instant zero-reload swap */}
           {useOfficialViewer ? (
@@ -935,6 +968,7 @@ export function StageWorkbenchView({
           ) : hasRenderableData ? (
             <canvas
               ref={canvasRef}
+              onClick={topology ? selectTopology : undefined}
               onMouseDown={handleCanvasMouseDown}
               onMouseMove={handleCanvasMouseMove}
               onMouseUp={() => setDragging(false)}
@@ -944,7 +978,7 @@ export function StageWorkbenchView({
                 setZoom(1);
                 setPan({ x: 0, y: 0 });
               }}
-              className={measureMode ? 'cursor-crosshair' : dragging ? 'cursor-grabbing' : 'cursor-grab'}
+              className={measureMode && !topology ? 'cursor-crosshair' : dragging ? 'cursor-grabbing' : 'cursor-grab'}
             />
           ) : (
             <div className="flex h-full flex-col items-center justify-center p-8 text-center">
@@ -1668,6 +1702,26 @@ export function StageWorkbenchView({
                     />
                   </div>
                 </div>
+                <div className="max-h-[45%] shrink-0 overflow-y-auto text-[11px]">
+                  {topology && focused && (
+                    <div className="mb-1 break-all rounded bg-[var(--accent-soft)] p-2 text-[var(--accent)]">
+                      <strong>{focused.name} · {focused.ports.length} {en ? 'pins' : '个引脚'}</strong>
+                      {focused.ports.map(({ pin }, i) => (
+                        <div key={i}>{pin.designator}.{pin.pinNumber} {pin.pinName}</div>
+                      ))}
+                    </div>
+                  )}
+                  {selectedBox && (
+                    <div className="break-all p-2 text-[var(--text-primary)]">
+                      <strong>{selectedBox.comp.designator}</strong>
+                      <div>{[selectedBox.comp.partNumber, selectedBox.comp.value, selectedBox.comp.displayName].filter(Boolean).join(' · ')}</div>
+                      {selectedBox.missing && (en ? 'Missing component record' : '缺少器件记录')}
+                      {[...selectedBox.names].map(name => (
+                        <button type="button" key={name} className="mr-2 text-[var(--accent)]" onClick={() => setSelectedNet(name)}>{name}</button>
+                      ))}
+                    </div>
+                  )}
+                </div>
                 <div className="flex-1 overflow-y-auto p-1 text-[11px]">
                   {objTab === 'components'
                     ? filteredComponents.map((c) => {
@@ -1677,6 +1731,7 @@ export function StageWorkbenchView({
                         return (
                           <button
                             key={c.designator}
+                            title={[c.designator, c.partNumber, c.value, c.displayName].filter(Boolean).join(' · ')}
                             type="button"
                             onClick={() => {
                               setSelectedDesignator(upper);
@@ -1724,7 +1779,12 @@ export function StageWorkbenchView({
                             selectedNet === n.name ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--surface-hover)]'
                           }`}
                         >
-                          <span className="truncate font-mono text-[var(--text-primary)]">{n.name}</span>
+                          <span className={`${topology ? 'min-w-0 break-all' : 'truncate'} font-mono text-[var(--text-primary)]`}>
+                            {topology && <span style={{ color: netColors[netKind(n.name)] }}>● </span>}{n.name}
+                            {topology && selectedNet !== n.name && (n.pins?.length ?? 0) > overviewLimit && (
+                              <small className="block text-[var(--accent)]">{en ? `Click to see all ${n.pins?.length} connections` : `点击该网络查看全部 ${n.pins?.length} 个连接`}</small>
+                            )}
+                          </span>
                           <span className="font-mono text-[10px] text-[var(--text-tertiary)]">{n.pins?.length ?? 0}p</span>
                         </button>
                       ))}
