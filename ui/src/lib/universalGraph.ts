@@ -60,6 +60,7 @@ export type GraphPart = GraphSource & {
   units: GraphSource[];
   endpoints: Endpoint[];
   issues: string[];
+  adjacentModule?: string;
 };
 export type GraphNet = {
   id: string;
@@ -117,7 +118,7 @@ const pinName = (n: string) =>
     .replace(/＋/g, '+');
 function role(name: string) {
   const n = pinName(name);
-  if (groundPin.test(n) && n !== '0') return 'GND';
+  if (n === 'VSS') return 'GND';
   if (/^(VIN|PVIN|AVIN|VCC|VDD|VDDA|DVDD|AVDD|VBUS|VSYS|VDDIO)\d*$/.test(n)) return 'VIN';
   if (/^(SW|LX|PH)\d*$/.test(n)) return 'SW';
   if (/^(VOUT|OUT|VO)\d*$/.test(n)) return 'OUT';
@@ -187,13 +188,23 @@ export function buildUniversalGraph(input: GraphSource[],pads:readonly Pad[]=[])
     if (!units.has(id)) units.set(id, []);
     units.get(id)!.push(p);
   }
+  const padNets = new Map<string, Set<string>>();
+  for (const pad of pads) {
+    if (!pad.pinNumber || !pad.net) continue;
+    const key = JSON.stringify([pad.designator, pad.pinNumber.trim()]);
+    if (!padNets.has(key)) padNets.set(key, new Set());
+    padNets.get(key)!.add(pad.net);
+  }
   const parts: GraphPart[] = [];
   for (const [id, group] of units) {
     const p = group[0],
       issues: string[] = [],
       byNumber = new Map<string, Endpoint>();
     const endpoints: Endpoint[] = [];
+    for (const key of ['footprint', 'libraryFootprint'] as const)
+      if (unique(group.map(u => u[key]?.trim() ?? '')).length > 1) issues.push('UNKNOWN 多单元封装冲突');
     for (const u of group) {
+      const seenNumbers = new Set<string>();
       if (u.partNumber !== p.partNumber || u.value !== p.value || u.fitted !== p.fitted)
         issues.push('多单元属性冲突');
       for (const pin of u.pins ?? []) {
@@ -205,22 +216,28 @@ export function buildUniversalGraph(input: GraphSource[],pads:readonly Pad[]=[])
             : p.boardId || pin.scope || pin.netId
               ? JSON.stringify([p.boardId, pin.scope, pin.netId, key])
               : key;
-        const old = byNumber.get(pin.number);
-        if (!pin.number) issues.push('缺少物理脚号');
+        const number = pin.number?.trim() ?? '';
+        const old = byNumber.get(number);
+        if (!number) issues.push('缺少物理脚号');
+        const mapped = padNets.get(JSON.stringify([p.designator, number]));
+        if (mapped && (mapped.size !== 1 || !mapped.has(pin.net) || !node))
+          issues.push('UNKNOWN 焊盘网络冲突 ' + number);
+        const repeated = seenNumbers.has(number);
+        seenNumbers.add(number);
         if (old) {
-          if (old.node !== node || old.role !== r || group.length === 1)
-            issues.push('重复物理脚 ' + pin.number);
-          continue;
+          if (!repeated && old.node === node && old.role === r && old.net === pin.net) continue;
+          issues.push('UNKNOWN 重复物理脚 ' + number);
         }
         const ep = {
           ...pin,
+          number,
           ref: id,
           node,
           role: r,
           evidence: pin.name || 'UNKNOWN',
           confidence: r ? 0.8 : 0,
         };
-        byNumber.set(pin.number, ep);
+        byNumber.set(number, ep);
         endpoints.push(ep);
       }
     }
@@ -229,6 +246,12 @@ export function buildUniversalGraph(input: GraphSource[],pads:readonly Pad[]=[])
     if (/输出类型[:：]固定/.test(p.description ?? '') && /1117/i.test(p.partNumber ?? '')) {
       for (const ep of endpoints) if (ep.role === 'ADJ/GND' && isGroundNet(ep.net)) ep.role = 'GND';
     }
+    // Existing converter models expect a common GND role only when the
+    // schematic explicitly ties analogue and power returns to the same node.
+    const powerReturns = new Set(endpoints.filter(e => e.role === 'PGND' && e.node).map(e => e.node));
+    const sharedReturns = new Set(endpoints.filter(e => e.role === 'AGND' && powerReturns.has(e.node)).map(e => e.node));
+    for (const ep of endpoints)
+      if ((ep.role === 'AGND' || ep.role === 'PGND') && sharedReturns.has(ep.node)) ep.role = 'GND';
     const pins = endpoints.map((e) => ({ ...e, net: e.node }));
     const fitted =
       !issues.length &&
@@ -270,7 +293,7 @@ export function buildUniversalGraph(input: GraphSource[],pads:readonly Pad[]=[])
       n.pins.push(ep);
       if (!fitted) continue;
       if (n.members.at(-1) !== id) n.members.push(id);
-      if (ep.role === 'GND' || isGroundNet(ep.net)) n.ground = true;
+      if ((ep.role !== '0' && groundPin.test(ep.role)) || /^(ISOGND|GNDISO|GNDS)$/.test(ep.role) || isGroundNet(ep.net)) n.ground = true;
       if (ep.role === 'VIN') n.loads.push(id);
       if (ep.role === 'OUT') n.sources.push(id);
     }
@@ -1157,14 +1180,31 @@ export function buildUniversalGraph(input: GraphSource[],pads:readonly Pad[]=[])
       producers.get(n)!.push(m.id);
     }
   }
+  const byId = new Map(modules.map((m) => [m.id, m]));
+  const converters = new Set(['LDO', 'Buck', 'Boost', 'Buck-Boost', 'Load switch', 'Switching regulator']);
   for (const m of modules) {
     m.shared = m.refs.filter((id) => owners.get(id)!.length > 1);
-    m.dependencies = unique([...m.inputs, ...m.controls].flatMap((n) => producers.get(n) ?? [])).filter(
+    m.dependencies = unique([...m.inputs, ...m.controls].flatMap((n) => {
+      const ids = producers.get(n) ?? [];
+      if (!converters.has(m.type) || n !== m.inputs[0]) return ids;
+      const drivers = unique(netMap.get(n)?.sources ?? []);
+      if (!ids.length && !drivers.length) return [];
+      const source = ids.length === 1 ? byId.get(ids[0]) : undefined;
+      if (source && source !== m && source.outputs[0] === n) {
+        // A converter with separate returns supplies only its secondary domain.
+        const reference = source.type === 'AC-DC port' || source.type === 'Isolated supply'
+          ? source.outputs[1] : converters.has(source.type) ? source.ground : undefined;
+        if (reference && reference === m.ground && drivers.every(ref => ref === source.refs[0]))
+          return [source.id];
+      }
+      m.missing.push('UNKNOWN 上游供电源或参考地不唯一');
+      m.simulatable = false;
+      return [];
+    })).filter(
       (id) => id !== m.id,
     );
   }
   // Kosaraju's two iterative passes avoid recursion on long cascades.
-  const byId = new Map(modules.map((m) => [m.id, m]));
   const rev = new Map(modules.map((m) => [m.id, [] as string[]]));
   const seen = new Set<string>(),
     finish: string[] = [];
@@ -1206,6 +1246,23 @@ export function buildUniversalGraph(input: GraphSource[],pads:readonly Pad[]=[])
   };
   appendBoardPower(graph);
   augmentPoweredSPI(graph);
+  // Label unknown islands from actual signal nets only. Never add inferred edges.
+  const pending = new Set(active.filter(p => p.kind === 'Unknown' && !owners.has(p.id)));
+  const visited = new Set<string>();
+  for (const seed of [...pending]) {
+    if (!pending.delete(seed)) continue;
+    const island = [seed], neighbors = new Set<string>();
+    for (const p of island) for (const node of p.nodes) {
+      const net = netMap.get(node);
+      if (!net || net.ground || powerPorts.has(node) || visited.has(node)) continue;
+      visited.add(node);
+      for (const peer of at(node)) {
+        if (pending.delete(peer)) island.push(peer);
+        for (const owner of owners.get(peer.id) ?? []) neighbors.add(owner);
+      }
+    }
+    for (const p of island) p.adjacentModule = neighbors.size === 1 ? [...neighbors][0] : 'UNKNOWN';
+  }
   return graph;
 }
 

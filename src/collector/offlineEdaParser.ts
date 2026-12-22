@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, extname, join, resolve } from 'node:path';
-import { parseEpro2SchematicRecordStream, readZipEntry, zipEntries, type Epro2SchematicParseResult } from './epro2Schema.ts';
+import { parseEpro2SchematicRecordStream, archivePackages, MAX_EPRO2_ARCHIVE_BYTES, type Epro2SchematicParseResult } from './epro2Schema.ts';
 import { combineBoardSnapshots, summarizeViaIssues } from './lcedaCollector.ts';
 import { partitionBoardSources, partitionLegacySources, type ProjectProfile, type BoardSource } from './boardScopes.ts';
 import { parseEpro1Archive } from './epro1Parser.ts';
@@ -334,6 +334,12 @@ export function parsePcbRecordStream(text: string): ParsedPcbData {
   const roundCutouts: NonNullable<ProjectSnapshot['pcbRoundCutouts']> = [];
   const footprintDefs = new Map<string, FootprintDef>();
   const rawComps = new Map<string, RawPcbComponent>();
+  function recordMapping(map: Map<string, string>, key: string, net: string) {
+    if (map.has(key) && map.get(key) !== net) {
+      if (map.get(key)) warnings.push('PAD_NET_UNKNOWN: ' + key);
+      map.set(key, '');
+    } else map.set(key, net);
+  }
   const padNetByCompAndPadId = new Map<string, string>();
   const padNetByCompAndPinNum = new Map<string, string>();
   let boardCount = 0;
@@ -437,8 +443,8 @@ export function parsePcbRecordStream(text: string): ParsedPcbData {
           const key = JSON.parse(id) as unknown[];
           if (Array.isArray(key) && key.length >= 4) {
             const compId = str(key[1]), pinNum = str(key[2]), padId = str(key[3]);
-            if (compId && padId) padNetByCompAndPadId.set(`${compId}:${padId}`, net);
-            if (compId && pinNum) padNetByCompAndPinNum.set(`${compId}#${pinNum}`, net);
+            if (compId && padId) recordMapping(padNetByCompAndPadId, `${compId}:${padId}`, net);
+            if (compId && pinNum) recordMapping(padNetByCompAndPinNum, `${compId}#${pinNum}`, net);
           }
         } catch { /* skip malformed PAD_NET key */ }
       }
@@ -503,10 +509,11 @@ export function parsePcbRecordStream(text: string): ParsedPcbData {
         const pt = xf(fpPad.centerX, fpPad.centerY);
         const mappedLayer = fpPad.layerId === 12 ? 12 : comp.mirrored ? (fpPad.layerId === 1 ? 2 : 1) : fpPad.layerId;
         if (mappedLayer === 1 || mappedLayer === 2) copperLayerIds.add(mappedLayer);
-        const net =
-          padNetByCompAndPadId.get(`${comp.id}:${fpPad.id}`) ??
-          padNetByCompAndPinNum.get(`${comp.id}#${fpPad.num}`) ??
-          '';
+        const byId = padNetByCompAndPadId.get(`${comp.id}:${fpPad.id}`);
+        const byPin = padNetByCompAndPinNum.get(`${comp.id}#${fpPad.num}`);
+        const conflict = byId !== undefined && byPin !== undefined && byId !== byPin;
+        if (conflict) warnings.push('PAD_NET_UNKNOWN: ' + comp.id + ':' + fpPad.id);
+        const net = conflict ? '' : byId ?? byPin ?? '';
         const padRot = comp.mirrored
           ? (comp.rotationDeg - fpPad.padAngle)
           : (comp.rotationDeg + fpPad.padAngle);
@@ -655,22 +662,16 @@ export function collectOfflineSnapshotFromProject(inputPath: string): ProjectSna
   const abs = resolve(inputPath.trim());
   if (!existsSync(abs)) throw new Error(`工程路径不存在: ${abs}`);
   const st = statSync(abs);
-  let projectName = basename(abs), sourceFormat: 'epro2' | 'eprj3' = 'eprj3';
-  const sources: BoardSource[] = [], v1Entries: BoardSource[] = [];
-  let profile: ProjectProfile | undefined;
+  const projectName = basename(abs);
+  let sourceFormat: 'epro2' | 'eprj3' = 'eprj3';
+  const sources: BoardSource[] = [];
   const loadFile = (name: string) => sources.push({name, text: readFileSync(name, 'utf8')});
-  const loadMeta = (text: string) => {
-    try {
-      const m = JSON.parse(text);
-      projectName = str(m.name || m.title) || projectName;
-      profile = m.profile;
-    } catch { /* retain the archive basename */ }
-  };
+  let packages = [{path: [] as string[], files: sources}];
 
   if (st.isDirectory()) {
     const eprj3Files = collectFilesRecursive(abs, ['.eprj3'], 0);
     const rootDir = eprj3Files.length ? resolve(eprj3Files[0]!, '..') : abs;
-    if (eprj3Files.length) loadMeta(readFileSync(eprj3Files[0]!, 'utf8'));
+    if (eprj3Files.length) loadFile(eprj3Files[0]!);
     for (const f of collectFilesRecursive(rootDir, ['.esch2', '.epcb2'])) loadFile(f);
   } else {
     const ext = extname(abs).toLowerCase();
@@ -678,32 +679,40 @@ export function collectOfflineSnapshotFromProject(inputPath: string): ProjectSna
     if (ext === '.esch2' || ext === '.epcb2') loadFile(abs);
     else if (ext === '.epro2' || ext === '.epro' || ext === '.zip') {
       sourceFormat = 'epro2';
-      const loadArchive = (buf: Buffer, allowNested: boolean) => {
-        for (const ent of zipEntries(buf)) {
-          const lower = ent.name.toLowerCase();
-          if (lower.endsWith('.eprj3') || lower.endsWith('project2.json')) {
-            loadMeta(readZipEntry(buf, ent).toString('utf8'));
-          } else if (/\.(epru|esch2|epcb2)$/.test(lower)) {
-            sources.push({ name: ent.name, text: readZipEntry(buf, ent).toString('utf8') });
-          } else if (lower === 'project.json' || lower.endsWith('/project.json') || lower.endsWith('.esym') || lower.endsWith('.efoo') || lower.endsWith('.esch') || lower.endsWith('.epcb')) {
-            v1Entries.push({ name: ent.name, text: readZipEntry(buf, ent).toString('utf8') });
-          } else if (allowNested && /\.epro2?$/.test(lower)) {
-            loadArchive(readZipEntry(buf, ent), false);
-          }
-        }
-      };
-      loadArchive(readFileSync(abs), true);
+      if (st.size > MAX_EPRO2_ARCHIVE_BYTES) throw new Error('EPRO2_ARCHIVE_SIZE_INVALID');
+      packages = archivePackages(readFileSync(abs), /(?:\.(?:eprj3|epru|esch2?|epcb2?|esym|efoo)|(?:^|\/)project2?\.json)$/i);
+      // A wrapper manifest alone is not a board and cannot name an inner project.
+      const documents = packages.filter(pkg => pkg.files.some(f => /\.(epru|esch2?|epcb2?)$/i.test(f.name)));
+      if (documents.length) packages = documents;
+      if (!packages.length) packages.push({path: [], files: []});
     } else throw new Error(`离线解析暂不支持该文件格式: ${basename(abs)}`);
   }
 
-  const legacy = !sources.length && v1Entries.length > 0;
-  const groups = legacy ? partitionLegacySources(v1Entries) : partitionBoardSources(sources, profile);
-  const snapshots = groups.map(group => {
+  const groups = packages.flatMap(({path, files}) => {
+    let name = path.at(-1) || projectName;
+    let profile: ProjectProfile | undefined;
+    const modern: BoardSource[] = [], legacyFiles: BoardSource[] = [];
+    for (const file of files) {
+      if (/\.eprj3$|(?:^|\/)project2\.json$/i.test(file.name)) {
+        try {
+          const meta = JSON.parse(file.text);
+          name = str(meta.name || meta.title) || name;
+          profile = meta.profile;
+        } catch { /* retain the package name */ }
+      } else if (/\.(epru|esch2|epcb2)$/i.test(file.name)) modern.push(file);
+      else legacyFiles.push(file);
+    }
+    const legacy = !modern.length && legacyFiles.length > 0;
+    const scopes = legacy ? partitionLegacySources(legacyFiles) : partitionBoardSources(modern, profile);
+    return scopes.map(group => ({group, legacy, name, path, single: scopes.length === 1}));
+  });
+  const snapshots = groups.map(({group, legacy, name, path, single}) => {
+    let projectName = name;
     const schResults: Epro2SchematicParseResult[] = [], pcbResults: ParsedPcbData[] = [];
     let unannotatedComponents: UnannotatedSourceComponent[] = [];
     if (legacy) {
       const v1 = parseEpro1Archive(group.sources, tessellateEasyEdaPath);
-      if (v1.projectName && groups.length === 1) projectName = v1.projectName;
+      if (v1.projectName && single) projectName = v1.projectName;
       schResults.push({
         archiveRecognized: true,
         schematicAvailable: v1.schematicAvailable,
@@ -752,8 +761,8 @@ export function collectOfflineSnapshotFromProject(inputPath: string): ProjectSna
       (snapshot.offlineCoverageWarnings ??= []).push('EPRO2_NO_EPRU_DOCUMENT');
     }
     if (groups.length > 1) {
-      snapshot.boardId = group.id;
-      snapshot.boardName = group.name;
+      snapshot.boardId = packages.length > 1 ? JSON.stringify([path, group.id]) : group.id;
+      snapshot.boardName = group.name || projectName;
     }
     if ('uncertain' in group && group.uncertain) {
       (snapshot.offlineCoverageWarnings ??= []).push('BOARD_SCOPE_UNKNOWN: ' + group.name);

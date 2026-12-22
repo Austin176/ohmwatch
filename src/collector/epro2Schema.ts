@@ -7,7 +7,7 @@ import {
   solvePageSchematicNets,
 } from './schematicNetSolver.ts';
 
-const MAX_EPRO2_ARCHIVE_BYTES = 128 * 1024 * 1024;
+export const MAX_EPRO2_ARCHIVE_BYTES = 128 * 1024 * 1024;
 const MAX_EPRU_ENTRY_BYTES = 64 * 1024 * 1024;
 const HEX_UUID_RE = /^[0-9a-f]{16,32}$/i;
 
@@ -37,7 +37,8 @@ const asRecord = (v: unknown): Record<string, unknown> | null =>
 const textValue = (v: unknown): string => (typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '');
 const numberValue = (v: unknown): number | null => { const n = typeof v === 'number' ? v : Number(v); return Number.isFinite(n) ? n : null; };
 
-export function zipEntries(buffer: Buffer): ZipEntry[] {
+const MAX_ENTRIES = 10000;
+export function zipEntries(buffer: Buffer, remaining = MAX_ENTRIES): ZipEntry[] {
   if (buffer.length < 22 || buffer.length > MAX_EPRO2_ARCHIVE_BYTES) throw new Error('EPRO2_ARCHIVE_SIZE_INVALID');
   let eocdOffset = -1;
   for (let i = buffer.length - 22, min = Math.max(0, buffer.length - 0xffff - 22); i >= min; i--) {
@@ -50,6 +51,8 @@ export function zipEntries(buffer: Buffer): ZipEntry[] {
   if (disk !== 0 || dirDisk !== 0 || onDisk !== count || count === 0xffff || dirOff === 0xffffffff || dirOff + dirSize > eocdOffset) {
     throw new Error('EPRO2_ZIP64_OR_MULTI_DISK_UNSUPPORTED');
   }
+  if (count > remaining) throw new Error('EPRO2_ENTRY_LIMIT');
+  const names = new Set<string>();
   const entries: ZipEntry[] = [];
   let offset = dirOff;
   for (let i = 0; i < count; i++) {
@@ -57,12 +60,27 @@ export function zipEntries(buffer: Buffer): ZipEntry[] {
     const nameLen = buffer.readUInt16LE(offset + 28), extraLen = buffer.readUInt16LE(offset + 30), commentLen = buffer.readUInt16LE(offset + 32);
     const nameStart = offset + 46, nameEnd = nameStart + nameLen;
     if (nameEnd + extraLen + commentLen > buffer.length) throw new Error('EPRO2_ZIP_ENTRY_BOUNDS_INVALID');
+    const raw = buffer.subarray(nameStart, nameEnd).toString('utf8').replace(/\\/g, '/');
+    const segments = raw.split('/');
+    const name = segments.filter(p => p && p !== '.').join('/').normalize('NFC');
+    if (!name || raw.startsWith('/') || /^[a-z]:/i.test(name) || segments.includes('..') || raw.includes('\0'))
+      throw new Error('EPRO2_UNSAFE_PATH');
+    const key = name.toLowerCase();
+    if (names.has(key)) throw new Error('EPRO2_DUPLICATE_PATH');
+    names.add(key);
+    const localHeaderOffset = buffer.readUInt32LE(offset + 42);
+    if (localHeaderOffset + 30 > dirOff || buffer.readUInt32LE(localHeaderOffset) !== 0x04034b50)
+      throw new Error('EPRO2_ZIP_LOCAL_HEADER_INVALID');
+    const localName = localHeaderOffset + 30;
+    if (buffer.readUInt16LE(localHeaderOffset + 26) !== nameLen ||
+        !buffer.subarray(localName, localName + nameLen).equals(buffer.subarray(nameStart, nameEnd)))
+      throw new Error('EPRO2_ZIP_NAME_MISMATCH');
     entries.push({
-      name: buffer.subarray(nameStart, nameEnd).toString('utf8').replace(/\\/g, '/'),
+      name: raw.endsWith('/') ? name + '/' : name,
       method: buffer.readUInt16LE(offset + 10),
       compressedSize: buffer.readUInt32LE(offset + 20),
       uncompressedSize: buffer.readUInt32LE(offset + 24),
-      localHeaderOffset: buffer.readUInt32LE(offset + 42),
+      localHeaderOffset,
     });
     offset = nameEnd + extraLen + commentLen;
   }
@@ -78,11 +96,35 @@ export function readZipEntry(buffer: Buffer, entry: ZipEntry): Buffer {
   if (dataEnd > buffer.length || dataEnd < dataStart) throw new Error('EPRO2_ZIP_ENTRY_DATA_BOUNDS_INVALID');
   const slice = buffer.subarray(dataStart, dataEnd);
   let output: Buffer;
-  if (entry.method === 0) output = Buffer.from(slice);
-  else if (entry.method === 8) output = inflateRawSync(slice, { maxOutputLength: MAX_EPRU_ENTRY_BYTES });
+  if (entry.method === 0) output = slice;
+  else if (entry.method === 8) output = inflateRawSync(slice, { maxOutputLength: Math.max(1, entry.uncompressedSize) });
   else throw new Error('EPRO2_ZIP_COMPRESSION_UNSUPPORTED_' + entry.method);
   if (output.length !== entry.uncompressedSize) throw new Error('EPRO2_ZIP_ENTRY_LENGTH_MISMATCH');
   return output;
+}
+
+// Root is depth zero. Charge both the inner archive and its extracted documents.
+export function archivePackages(buffer: Buffer, accepts: RegExp) {
+  const packages: { path: string[]; files: {name: string; text: string}[] }[] = [];
+  let entriesLeft = MAX_ENTRIES, bytesLeft = MAX_EPRO2_ARCHIVE_BYTES;
+  function visit(buf: Buffer, path: string[]) {
+    const entries = zipEntries(buf, entriesLeft);
+    entriesLeft -= entries.length;
+    const files: {name: string; text: string}[] = [];
+    packages.push({ path, files });
+    for (const entry of entries) {
+      const nested = /\.(epro2?|zip)$/i.test(entry.name);
+      if (!nested && !accepts.test(entry.name)) continue;
+      if (nested && path.length >= 3) throw new Error('EPRO2_DEPTH_LIMIT');
+      if (entry.uncompressedSize > bytesLeft) throw new Error('EPRO2_EXPANDED_LIMIT');
+      const data = readZipEntry(buf, entry);
+      bytesLeft -= data.length;
+      if (nested) visit(data, [...path, entry.name]);
+      else files.push({name: entry.name, text: data.toString('utf8')});
+    }
+  }
+  visit(buffer, []);
+  return packages.filter(pkg => pkg.files.length);
 }
 
 export function parseRecordLine(line: string): { type: string; id: string; body: Record<string, unknown> } | null {
@@ -268,7 +310,12 @@ export function parseEpro2SchematicRecordStream(text: string, pageOffset = 0): E
       const allPins = [...(sym?.pins.values() ?? [])];
       const compPartId = textValue(c.body.partId);
       const partMatchedPins = compPartId ? allPins.filter((p) => p.partId === compPartId) : [];
-      const selectedPins = partMatchedPins.length > 0 ? partMatchedPins : allPins;
+      const multiUnit = new Set(allPins.map(pin => pin.partId).filter(Boolean)).size > 1;
+      const selectedPins = multiUnit || partMatchedPins.length ? partMatchedPins : allPins;
+      if (multiUnit && !selectedPins.length) {
+        uncertainDesignators.add(designator.trim().toUpperCase());
+        warnings.push('EPRO2_UNIT_UNKNOWN: ' + designator);
+      }
       const pinStartIdx = solverPins.length;
       const resolvedPins = selectedPins.map((pin) => {
         const pos = transformPin(c, pin, sym, page.yAxisUp);
@@ -387,29 +434,33 @@ export function parseEpro2SchematicRecordStream(text: string, pageOffset = 0): E
 }
 
 export function parseEpro2SchematicArchive(buffer: Buffer): Epro2SchematicParseResult {
-  const epruEntries = zipEntries(buffer).filter((e) => e.name.toLowerCase().endsWith('.epru'));
-  if (!epruEntries.length) {
+  const packages = archivePackages(buffer, /\.epru$/i);
+  if (!packages.length) {
     return { archiveRecognized: true, schematicAvailable: false, pageCount: 0, components: [], nets: [], totalWireSegments: 0, malformedRecordCount: 0, warnings: ['EPRO2_NO_EPRU_DOCUMENT'] };
   }
   const combined: Epro2SchematicParseResult = {
     archiveRecognized: true, schematicAvailable: false, pageCount: 0, components: [], nets: [], totalWireSegments: 0, malformedRecordCount: 0, warnings: [],
   };
   const uncertainDes = new Set<string>(), uncertainPins = new Set<string>();
-  for (const entry of epruEntries) {
-    const p = parseEpro2SchematicRecordStream(readZipEntry(buffer, entry).toString('utf8'), combined.pageCount);
-    combined.schematicAvailable ||= p.schematicAvailable;
-    combined.pageCount += p.pageCount;
-    combined.components.push(...p.components);
-    combined.totalWireSegments += p.totalWireSegments;
-    combined.malformedRecordCount += p.malformedRecordCount;
-    combined.warnings.push(...p.warnings);
-    for (const d of p.uncertainDesignators ?? []) uncertainDes.add(d);
-    for (const k of p.uncertainPinKeys ?? []) uncertainPins.add(k);
-    for (const net of p.nets) {
-      const existing = combined.nets.find((c) => c.name === net.name);
-      if (existing) existing.pins.push(...net.pins);
-      else combined.nets.push({ name: net.name, pins: [...net.pins] });
+  for (const {files} of packages) {
+    const localNets = new Map<string, ProjectNet>();
+    for (const {text} of files) {
+      const p = parseEpro2SchematicRecordStream(text, combined.pageCount);
+      combined.schematicAvailable ||= p.schematicAvailable;
+      combined.pageCount += p.pageCount;
+      combined.components.push(...p.components);
+      combined.totalWireSegments += p.totalWireSegments;
+      combined.malformedRecordCount += p.malformedRecordCount;
+      combined.warnings.push(...p.warnings);
+      for (const d of p.uncertainDesignators ?? []) uncertainDes.add(d);
+      for (const k of p.uncertainPinKeys ?? []) uncertainPins.add(k);
+      for (const net of p.nets) {
+        const existing = localNets.get(net.name);
+        if (existing) existing.pins.push(...net.pins);
+        else localNets.set(net.name, net);
+      }
     }
+    combined.nets.push(...localNets.values());
   }
   if (uncertainDes.size) combined.uncertainDesignators = [...uncertainDes];
   if (uncertainPins.size) combined.uncertainPinKeys = [...uncertainPins];

@@ -213,3 +213,55 @@ test('LDO evidence requires an identified family and supply connections', () => 
     assert.ok(!types([{ ...part('X', { IN: 'a', OUT: 'b' }), partNumber }]).includes('LDO'));
   }
 });
+
+test('numbered returns preserve roles and isolation on arbitrary real nets', () => {
+  const g = analyze([part('U', {VIN:'in', OUT:'out', GND1:'A', GND2:'B'}, 'isolated'),
+    part('X', {AGND:'C', DGND:'D', ISO_GND:'E'})]);
+  assert.deepEqual(g.nets.filter(n => n.ground).map(n => n.id), ['A','B','C','D','E']);
+  assert.deepEqual(g.modules.find(m => m.type === 'Isolated supply')?.outputs, ['out','B']);
+  assert.deepEqual(g.parts[1].endpoints.map(e => e.role), ['AGND','DGND','ISOGND']);
+});
+
+test('regulator inputs require one producer on exactly the same return', () => {
+  const stage = (ref:string, VIN:string, OUT:string, GND:string) => part(ref, {VIN,OUT,GND}, 'LDO');
+  const first = stage('A','raw','mid','AGND'), last = stage('B','mid','low','AGND');
+  const valid = analyze([first,last]);
+  assert.deepEqual(valid.modules[1].dependencies, [valid.modules[0].id]);
+  for (const parts of [[stage('C','raw','mid','DGND'), last], [first,last,stage('D','raw','mid','AGND')]]) {
+    const m = analyze(parts).modules.find(m => m.refs[0] === 'B')!;
+    assert.deepEqual(m.dependencies, []);
+    assert.ok(m.missing.some(s => s.includes('UNKNOWN')));
+  }
+});
+
+test('multi-unit package and pin conflicts retain evidence without active connectivity', () => {
+  const a = {...part('U',{A:'n'}), footprint:'SO8'};
+  const b = {...part('U',{A:'m'}), footprint:'QFN'};
+  const g = analyze([a,b]);
+  assert.equal(g.parts[0].fitted, false);
+  assert.equal(g.parts[0].endpoints.length, 2);
+  assert.ok(g.nets.every(n => !n.members.length));
+  assert.ok(g.parts[0].issues.some(i => i.includes('封装')));
+  const pad = {designator:'U', pinNumber:'1', net:'m', xMil:0,yMil:0,layer:1};
+  assert.equal(analyze([a],[pad]).parts[0].fitted,false);
+});
+
+test('unknown islands use actual signal adjacency only and stay unclassified', () => {
+  const stages = ['a','b'].map(x => part(x,{VIN:'raw', OUT:x, GND:'GND'},'LDO'));
+  const island = [part('X',{X:'a',Y:'link'}), part('Y',{X:'link',Y:'GND'})];
+  const g = analyze([...stages,...island,part('Z',{X:'GND'})]);
+  assert.equal(g.parts[3].adjacentModule,g.modules[0].id);
+  assert.equal(g.parts[4].adjacentModule,'UNKNOWN');
+  assert.ok(g.unclassified.includes('X'));
+  const ambiguous = analyze([...stages,...island,part('W',{X:'link',Y:'b'})]);
+  assert.equal(ambiguous.parts[2].adjacentModule,'UNKNOWN');
+  assert.equal(ambiguous.modules.length,2);
+});
+
+test('an isolated secondary can supply only a regulator with its own return', () => {
+  const supply = part('A', {VIN:'raw', GND1:'pri', OUT:'mid', GND2:'sec'}, 'isolated');
+  for (const GND of ['pri','sec']) {
+    const g = analyze([supply,part('B',{VIN:'mid',OUT:'low',GND},'LDO')]);
+    assert.deepEqual(g.modules[1].dependencies, GND === 'sec' ? [g.modules[0].id] : []);
+  }
+});
