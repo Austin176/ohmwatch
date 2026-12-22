@@ -35,6 +35,7 @@ export interface ExampleItem {
   description?: string;
   role?: 'tutorial-buggy' | 'tutorial-fixed' | 'benchmark';
   pairId?: string;
+  schematicPath?: string;
   pairedFixedPath?: string;
   pairedBuggyPath?: string;
   gerberPath?: string;

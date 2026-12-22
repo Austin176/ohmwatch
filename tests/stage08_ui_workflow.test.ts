@@ -185,6 +185,26 @@ describe('Stage 08: Real Workbench Server & Three-Stage UI Workflow', () => {
     assert.equal(bundleResp.status, 200, 'should allow vector viewer to load tutorial showcase Rev1');
   });
 
+  it('serves only registered schematic PNGs before scanning and rejects traversal aliases', async () => {
+    const response = await fetch(BASE_URL + '/api/examples', { headers: authHeaders() });
+    const { examples } = await response.json() as { examples: Array<{ schematicPath?: string }> };
+    const paths = examples.flatMap(ex => ex.schematicPath ? [ex.schematicPath] : []);
+    assert.ok(paths.length >= 2);
+    const load = (path: string) => fetch(BASE_URL + '/api/image?path=' + encodeURIComponent(path), { headers: authHeaders() });
+    for (const path of paths) {
+      const result = await load(path);
+      assert.equal(result.status, 200);
+      assert.equal(result.headers.get('content-type'), 'image/png');
+      assert.deepEqual(Buffer.from(await result.arrayBuffer()), readFileSync(path));
+    }
+    for (const path of [
+      paths[0].replace(/images(_v2)?([\\/])/, 'images$1$2..$2images$1$2'),
+      join(REPO_ROOT, 'docs', 'assets', 'ui-power-on-rev1-en.png'),
+      join(REPO_ROOT, 'showcase', 'stm32f103-minidev', 'images', '02_rev1_pcb_placement.png'),
+      join(REPO_ROOT, 'README.md'),
+    ]) assert.ok([400, 403, 404].includes((await load(path)).status));
+  });
+
   const demo = join(REPO_ROOT, 'showcase', 'stm32f103-minidev');
   const archive = join(demo, 'STM32F103_MiniDev_Rev2.epro2');
   const zip = join(demo, 'gerber', 'STM32F103_MiniDev_Rev2_Gerber.zip');

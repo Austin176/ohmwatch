@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { listProjectExamples } from './examples.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import {
   buildDefaultAppOpenCommand,
@@ -696,75 +697,6 @@ function sendJson(res: ServerResponse, status: number, payload: unknown) {
     'Cache-Control': 'no-store',
   });
   res.end(body);
-}
-
-interface ExampleItemMeta {
-  label: string;
-  path: string;
-  group: string;
-  title?: string;
-  description?: string;
-  role?: 'tutorial-buggy' | 'tutorial-fixed' | 'benchmark';
-  pairId?: string;
-  pairedFixedPath?: string;
-  pairedBuggyPath?: string;
-  gerberPath?: string;
-  recommended?: boolean;
-}
-
-function listProjectExamples(): ExampleItemMeta[] {
-  const items: ExampleItemMeta[] = [];
-
-  // 1. Full-flow tutorial pair (SCH + PCB + Gerber) comes first so new users walk the entire flow
-  const tutorialBase = join(REPO_ROOT, 'showcase', 'stm32f103-minidev');
-  const rev1Dir = join(tutorialBase, 'rev1');
-  const rev2Dir = join(tutorialBase, 'rev2');
-  const rev1Gerber = join(tutorialBase, 'gerber', 'STM32F103_MiniDev_Rev1_Gerber.zip');
-  const rev2Gerber = join(tutorialBase, 'gerber', 'STM32F103_MiniDev_Rev2_Gerber.zip');
-  if (existsSync(rev1Dir) && statSync(rev1Dir).isDirectory()) {
-    items.push({
-      label: 'tutorial/STM32F103-MiniDev-Rev1',
-      path: rev1Dir,
-      group: 'tutorial',
-      title: 'STM32F103 MiniDev · 教学样板（故障版 Rev1）',
-      description: '含 SCH + PCB + Gerber 全流程，预置真实电气/规格书/PCB 缺陷，支持定位、查看改法、隔离自动修复与切换 Rev2 对照',
-      role: 'tutorial-buggy',
-      pairId: 'stm32f103-minidev',
-      ...(existsSync(rev2Dir) ? { pairedFixedPath: rev2Dir } : {}),
-      ...(existsSync(rev1Gerber) ? { gerberPath: rev1Gerber } : {}),
-      recommended: true,
-    });
-  }
-  if (existsSync(rev2Dir) && statSync(rev2Dir).isDirectory()) {
-    items.push({
-      label: 'tutorial/STM32F103-MiniDev-Rev2',
-      path: rev2Dir,
-      group: 'tutorial',
-      title: 'STM32F103 MiniDev · 教学样板（修复成品 Rev2）',
-      description: '按 OhmWatch 报告逐条完成修复后的完整 2 层板，含 SCH + PCB + Gerber，用于前后对照验收',
-      role: 'tutorial-fixed',
-      pairId: 'stm32f103-minidev',
-      ...(existsSync(rev1Dir) ? { pairedBuggyPath: rev1Dir } : {}),
-      ...(existsSync(rev2Gerber) ? { gerberPath: rev2Gerber } : {}),
-    });
-  }
-
-  // 2. Compact deterministic benchmark fixtures (kept untouched for automated regression tests)
-  const examplesDir = join(REPO_ROOT, 'examples');
-  if (existsSync(examplesDir)) {
-    for (const entry of readdirSync(examplesDir)) {
-      const full = join(examplesDir, entry);
-      if (statSync(full).isDirectory()) {
-        items.push({
-          label: `examples/${entry}`,
-          path: full,
-          group: 'examples',
-          role: 'benchmark',
-        });
-      }
-    }
-  }
-  return items;
 }
 
 function findProjectImages(projectPath: string): string[] {
@@ -1598,7 +1530,11 @@ const server = createServer(async (req, res) => {
         name: p.profileName,
         version: p.version,
       }));
-      return sendJson(res, 200, { examples: listProjectExamples(), presets: BOARD_PRESETS, fabProfiles });
+      const examples = listProjectExamples(REPO_ROOT);
+      for (const { schematicPath } of examples) {
+        if (schematicPath) registeredImages.set(schematicPath, realpathSync(schematicPath));
+      }
+      return sendJson(res, 200, { examples, presets: BOARD_PRESETS, fabProfiles });
     }
 
     if (req.method === 'GET' && url.pathname === '/api/models-catalog') {
@@ -1930,7 +1866,8 @@ const server = createServer(async (req, res) => {
       const resolved = resolve(target);
       const ext = extname(resolved).toLowerCase();
       const allowedExt = ext === '.png' || ext === '.jpg' || ext === '.jpeg' || ext === '.webp';
-      const registered = target && allowedExt ? registeredFilePath(resolved, registeredImages) : null;
+      if (!isAbsolute(target) || target.split(/[\\/]/).includes('..')) return sendJson(res, 400, { error: 'Invalid image path' });
+      const registered = allowedExt ? registeredFilePath(resolved, registeredImages) : null;
       if (!registered) {
         res.writeHead(404);
         return res.end('Not found');
@@ -2202,7 +2139,7 @@ const server = createServer(async (req, res) => {
         return sendJson(res, 400, { error: `Gerber 路径不存在: ${body.gerberPath}` });
       }
       // Auto-attach bundled Gerber ZIP when scanning a built-in tutorial example so all 4 stages execute
-      const matchedExample = listProjectExamples().find(
+      const matchedExample = listProjectExamples(REPO_ROOT).find(
         (ex) => canonicalPathKey(ex.path) === canonicalPathKey(projectPath),
       );
       const gerberPath = explicitGerberPath ?? (matchedExample?.gerberPath && existsSync(matchedExample.gerberPath) ? matchedExample.gerberPath : undefined);
@@ -2348,6 +2285,7 @@ const server = createServer(async (req, res) => {
 
           latestScansByProject.set(projectCacheKey, scan);
           const images = standaloneGerber ? [] : findProjectImages(projectPath);
+          if (!standaloneGerber && matchedExample?.schematicPath) images.unshift(matchedExample.schematicPath);
           scannedProjectRoots.add(rootForImages);
           for (const path of images) registeredImages.set(path, realpathSync(path));
           const datasheetCoverage = computeDatasheetCoverage(scan);
@@ -2566,7 +2504,7 @@ const server = createServer(async (req, res) => {
         return sendJson(res, 200, { status: 'REJECTED', approval });
       }
 
-      const matchedExample = listProjectExamples().find(
+      const matchedExample = listProjectExamples(REPO_ROOT).find(
         (ex) => canonicalPathKey(ex.path) === canonicalPathKey(plan.projectPath),
       );
       const gerberPath = matchedExample?.gerberPath && existsSync(matchedExample.gerberPath) ? matchedExample.gerberPath : undefined;
