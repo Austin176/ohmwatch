@@ -31,8 +31,29 @@ import type { Plot } from '../../lib/spice.ts';
 import type { ViewerMarkerItem } from './EasyEdaViewerFrame.tsx';
 import { measureStep } from '../../lib/stepMetrics.ts';
 import { Scope, fmt } from './CircuitScope.tsx';
+import {
+  buildBalanceTriColumns,
+  classifyModuleRunStatus,
+  classifyRunError,
+  formatNumberCompact,
+  normalizeRigorState,
+  rigorBadgeClass,
+  rigorStateLabel,
+  summarizeAutoLabHeader,
+  summarizeSignoffTrack,
+  type RigorState,
+} from './autoLabDisplay.ts';
 const field =
   'rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 disabled:opacity-50';
+function RigorBadge({ state, label }: { state: RigorState; label?: string }) {
+  return (
+    <span
+      className={`inline-flex shrink-0 items-center rounded border px-1.5 py-[0.5px] font-mono text-[10px] font-semibold leading-tight tracking-wide ${rigorBadgeClass(state)}`}
+    >
+      {label ?? rigorStateLabel(state)}
+    </span>
+  );
+}
 type Run = { job: SimulationJob; plot?: Plot; error?: string };
 function download(name: string, data: string) {
   const link = document.createElement('a');
@@ -214,6 +235,7 @@ export function AutoLab({
   }, [focus, graph]);
   useEffect(() => {
     const reading = probe ? fmt(probe.y[i]) + ' ' + probe.unit : '';
+    const errClass = result?.error ? classifyRunError(result.error) : undefined;
     setOverlay(
       (mod &&
         overlayRefs.map((designator) => ({
@@ -223,8 +245,10 @@ export function AutoLab({
           title: result?.error || skipped.get(mod.id) || job?.assumption || mod.type,
           severity: !readingRefs.has(designator)
             ? 'unknown'
-            : result?.error
-              ? 'fail'
+            : errClass
+              ? errClass.state === 'FAIL'
+                ? 'fail'
+                : 'unknown'
               : probe
                 ? 'risk'
                 : 'unknown',
@@ -233,8 +257,10 @@ export function AutoLab({
             ' · ' +
             (!readingRefs.has(designator) && job
               ? '未参与'
-              : result?.error
-                ? 'FAIL'
+              : errClass
+                ? errClass.state === 'FAIL'
+                  ? 'FAIL'
+                  : 'UNKNOWN（' + errClass.reasonLabel + '）'
                 : reading
                   ? '假设 · ' + probe?.name + ' ' + reading
                   : mod.type + ' UNKNOWN'),
@@ -445,7 +471,16 @@ export function AutoLab({
   const [partFilter, setPartFilter] = useState('');
   const directory = useMemo(() => {
     const solved = new Set(success.flatMap((j) => j.refs));
-    const failed = new Set(runs.flatMap((r) => (r.error ? r.job.refs : [])));
+    const failed = new Set<string>();
+    const unverifiedErr = new Set<string>();
+    for (const r of runs) {
+      if (!r.error) continue;
+      const cls = classifyRunError(r.error);
+      for (const ref of r.job.refs) {
+        if (cls.state === 'FAIL') failed.add(ref);
+        else unverifiedErr.add(ref);
+      }
+    }
     const grouped = new Map<string, string[]>();
     for (const m of graph.modules)
       for (const ref of m.refs) {
@@ -460,28 +495,295 @@ export function AutoLab({
       model: models.get(p.id),
       solved: solved.has(p.id),
       failed: failed.has(p.id),
+      unverifiedErr: !failed.has(p.id) && unverifiedErr.has(p.id),
     }));
   }, [graph, models, runs, success, jobsByRef]);
   const [limit, more] = useState(80);
+  const runErrors = useMemo(() => runs.flatMap((r) => (r.error ? [r.error] : [])), [runs]);
+  const headerSummary = useMemo(
+    () =>
+      summarizeAutoLabHeader({
+        converged: success.length,
+        attempted: runs.length,
+        planned: plan.jobs.length,
+        skipped: plan.skipped.length,
+        diagnostic: diagnostics.size,
+        metrics,
+        runErrors,
+        verified,
+      }),
+    [success.length, runs.length, plan.jobs.length, plan.skipped.length, diagnostics.size, metrics, runErrors, verified],
+  );
+  const signoffSummary = useMemo(
+    () =>
+      proof && proof.owner === plan && proof.life.length > 0
+        ? summarizeSignoffTrack(proof.life, proof.stress)
+        : undefined,
+    [proof, plan],
+  );
+  const balanceTri = useMemo(
+    () =>
+      balance
+        ? buildBalanceTriColumns({
+            watts: balance.watts,
+            current: balance.current,
+            errorW: balance.errorW,
+            beadLoss: balance.beadLoss,
+            portLoss: balance.portLoss,
+            faultW: balance.faultW,
+            domainOhms: domain ? Number(domain) : 1000,
+            loadOhms: load ? Number(load) : 1000,
+            ports: balance.ports,
+            bias: balance.bias,
+            rails: balance.rails,
+          })
+        : undefined,
+    [balance, domain, load],
+  );
+  const activePowerProbe = useMemo(() => {
+    const pTrace = plot?.traces.find((t) => t.unit === 'W');
+    if (!pTrace) return undefined;
+    const peak = pTrace.y.reduce((a, b) => Math.max(a, Math.abs(b)), 0);
+    return `${pTrace.name} 峰值 ${formatNumberCompact(peak)} W`;
+  }, [plot]);
   return (
-    <aside className="space-y-2 text-xs break-words">
-      <div className="flex flex-wrap items-center gap-2">
-        <button
-          className={field + ' font-semibold text-[var(--accent)]'}
-          disabled={busy || !plan.jobs.length}
-          onClick={() => run(plan.jobs)}
-        >
-          自动仿真 · {plan.jobs.length} 工况
-        </button>
-        <button className={field} disabled={busy || !jobs.length} onClick={() => run(jobs)}>
-          仅仿真选中区域
-        </button>
-        {busy && (
-          <button className={field} onClick={() => ctrl.current?.abort()}>
-            停止仿真
-          </button>
-        )}
+    <aside className="space-y-2.5 text-xs break-words">
+      {/* Pinned Top Bar: Actions + Ternary Denominator + 4 Core Coverage Capsules */}
+      <div className="space-y-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              className={field + ' font-semibold text-[var(--accent)]'}
+              disabled={busy || !plan.jobs.length}
+              onClick={() => run(plan.jobs)}
+            >
+              自动仿真 · {plan.jobs.length} 工况
+            </button>
+            <button className={field} disabled={busy || !jobs.length} onClick={() => run(jobs)}>
+              仅仿真选中区域
+            </button>
+            {busy && (
+              <button className={field} onClick={() => ctrl.current?.abort()}>
+                停止仿真
+              </button>
+            )}
+          </div>
+          <div
+            role="status"
+            className="inline-flex flex-wrap items-center gap-1.5 rounded border border-[var(--border-strong)] bg-[var(--bg-panel-subtle)] px-2 py-1 font-mono text-[11px] font-semibold tabular-nums text-[var(--text-primary)]"
+          >
+            <span>{headerSummary.denominator.label}</span>
+            {progress && (
+              <span className="border-l border-[var(--border-subtle)] pl-1.5 font-normal text-[10.5px] text-[var(--text-secondary)]">
+                {progress}
+              </span>
+            )}
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {headerSummary.capsules.map((cap) => (
+            <span
+              key={cap.id}
+              title={cap.detail}
+              className={`inline-flex max-w-full items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[10.5px] leading-tight ${rigorBadgeClass(cap.tone)}`}
+            >
+              <span className="opacity-80">{cap.title}</span>
+              <span className="font-semibold tabular-nums">{cap.value}</span>
+            </span>
+          ))}
+        </div>
       </div>
+
+      {/* Pinned Dual-Track 1000h Endurance Signoff Section (No Double-Collapse) */}
+      {signoffSummary && proof && proof.owner === plan && (
+        <section className="space-y-2 rounded-md border border-[var(--unknown-border)] bg-[var(--bg-panel)] p-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className={`inline-flex items-center rounded border px-2 py-0.5 font-mono text-[10.5px] font-semibold ${rigorBadgeClass(signoffSummary.fullSignoffStatus)}`}>
+                {signoffSummary.bannerLabel}
+              </span>
+              <RigorBadge
+                state={signoffSummary.electricalStatus}
+                label={`1000 h 电激励 ${rigorStateLabel(signoffSummary.electricalStatus)} ${signoffSummary.electricalPass}/${signoffSummary.total}`}
+              />
+              <RigorBadge
+                state={signoffSummary.fullSignoffStatus}
+                label={`全域签核 ${rigorStateLabel(signoffSummary.fullSignoffStatus)} (${signoffSummary.fullSignoffPass}/${signoffSummary.total})`}
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                className={field + ' text-[11px]'}
+                onClick={() => download('life.json', JSON.stringify(proof.life, null, 2))}
+              >
+                导出耐久依据
+              </button>
+              <button
+                className={field + ' text-[11px]'}
+                onClick={async () => {
+                  try {
+                    download('drift-template.json', JSON.stringify(await driftTemplate(graph, proof.life), null, 2));
+                  } catch (err) {
+                    setDrift({ owner: proof, message: String(err) });
+                  }
+                }}
+              >
+                导出阻值漂移模板
+              </button>
+              <button
+                className={field + ' text-[11px]'}
+                onClick={async () => {
+                  try {
+                    download('temperature-template.json', JSON.stringify(await temperatureTemplate(graph, proof.life), null, 2));
+                  } catch (err) {
+                    setTemperature({ owner: proof, message: String(err) });
+                  }
+                }}
+              >
+                导出端点温漂模板
+              </button>
+            </div>
+          </div>
+
+          {/* Energy, Voltage & Non-Electrical Gap Chips */}
+          <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10.5px]">
+            <span className="rounded border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 font-semibold text-[var(--accent)] tabular-nums">
+              {signoffSummary.energyChip}
+            </span>
+            <span className="rounded border border-[var(--border-strong)] bg-[var(--bg-panel-subtle)] px-2 py-0.5 font-semibold text-[var(--text-primary)] tabular-nums">
+              {signoffSummary.voltageChip}
+            </span>
+            {signoffSummary.missingChips.map((gap) => (
+              <span
+                key={gap}
+                className={`rounded border px-2 py-0.5 text-[10px] font-medium ${rigorBadgeClass('UNKNOWN')}`}
+              >
+                缺口 · {gap}
+              </span>
+            ))}
+          </div>
+
+          {/* Per-Component Dual-Track & Tri-Column Dimensional Breakdown (Fits Narrow Sidebar Without Overflow) */}
+          <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)]">
+            <div className="grid grid-cols-3 gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-panel-subtle)] px-2 py-1 font-mono text-[10px] font-semibold text-[var(--text-secondary)]">
+              <span>激励 V/A</span>
+              <span>功率 W/J</span>
+              <span>假设 Ω/%</span>
+            </div>
+            <div className="divide-y divide-[var(--border-subtle)]">
+              {signoffSummary.items.map((item) => (
+                <div key={item.ref} className="space-y-1 px-2 py-1.5 text-[10.5px]">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <span className="font-mono font-semibold text-[var(--text-primary)]" title={`${item.ref} ${item.part}`}>
+                      {item.ref} · {item.cycles} 次
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1">
+                      <RigorBadge state={item.electricalStatus} label={`电:${rigorStateLabel(item.electricalStatus)}`} />
+                      <RigorBadge state={item.fullSignoffStatus} label={`全:${rigorStateLabel(item.fullSignoffStatus)}`} />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5 font-mono text-[10px] tabular-nums leading-snug">
+                    <div className="min-w-0 break-words text-[var(--text-primary)]">
+                      <div>5s {item.stressVoltageText}</div>
+                      <div className="text-[var(--text-secondary)]">1000h 通断</div>
+                    </div>
+                    <div className="min-w-0 break-words border-l border-[var(--border-subtle)] pl-1.5 text-[var(--text-primary)]">
+                      <div>{item.energyText}</div>
+                      <div className="text-[var(--text-secondary)]">5s {item.stressEnergyText}</div>
+                    </div>
+                    <div className="min-w-0 break-words border-l border-[var(--border-subtle)] pl-1.5 text-[var(--text-secondary)]">
+                      <div>70/40°C ±TCR</div>
+                      <div>缺 {item.missing.length} 项非电</div>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <details className="rounded border border-[var(--border-subtle)] bg-[var(--bg-panel-subtle)] px-2 py-1.5 text-[11px]">
+            <summary className="cursor-pointer font-medium text-[var(--text-primary)]">
+              实测漂移与端点温漂 JSON 核对入口（独立样品实测回填）
+            </summary>
+            <div className="mt-2 space-y-2 text-[var(--text-secondary)]">
+              <p>各项使用独立样品。填入样品编号、报告索引、试验前后阻值及漂移不确定度（Ω），核对条件后确认。仅比较所填数据。</p>
+              <label className="block">
+                核对阻值漂移 JSON{' '}
+                <input
+                  type="file"
+                  accept=".json"
+                  onChange={async (event) => {
+                    const file = event.target.files?.[0];
+                    event.target.value = '';
+                    if (!file) return;
+                    try {
+                      if (file.size > 2_000_000) throw Error('文件超过 2 MB');
+                      const out = compareDrift(await driftTemplate(graph, proof.life), await file.text());
+                      const counts = ['PASS', 'FAIL', 'UNKNOWN'].map(
+                        (s) => s + ' ' + out.results.filter((r) => r.status === s).length,
+                      );
+                      setDrift({
+                        owner: proof,
+                        message: '阻值漂移 · ' + counts.join(' · ') + ' · 全域未签核',
+                        data: JSON.stringify(out, null, 2),
+                      });
+                    } catch (err) {
+                      setDrift({ owner: proof, message: String(err) });
+                    }
+                  }}
+                />
+              </label>
+              {drift?.owner === proof && (
+                <p>
+                  {drift.message}{' '}
+                  {drift.data && (
+                    <button className={field} onClick={() => download('drift.json', drift.data!)}>
+                      导出漂移核对结果
+                    </button>
+                  )}
+                </p>
+              )}
+              <p>核对同件 −55、25、125°C 的电阻和温度系数。需填写独立样品与报告编号、阻值和各点绝对误差界（Ω、°C）。</p>
+              <label className="block">
+                核对端点温漂 JSON{' '}
+                <input
+                  type="file"
+                  accept=".json"
+                  onChange={async (event) => {
+                    const file = event.target.files?.[0];
+                    event.target.value = '';
+                    if (!file) return;
+                    try {
+                      if (file.size > 2_000_000) throw Error('文件超过 2 MB');
+                      const out = compareTemperature(await temperatureTemplate(graph, proof.life), await file.text());
+                      const counts = ['PASS', 'FAIL', 'UNKNOWN'].map(
+                        (s) => s + ' ' + out.results.filter((r) => r.status === s).length,
+                      );
+                      setTemperature({
+                        owner: proof,
+                        message: '端点温漂 · ' + counts.join(' · ') + ' · 全域未签核',
+                        data: JSON.stringify(out, null, 2),
+                      });
+                    } catch (err) {
+                      setTemperature({ owner: proof, message: String(err) });
+                    }
+                  }}
+                />
+              </label>
+              {temperature?.owner === proof && (
+                <p>
+                  {temperature.message}{' '}
+                  {temperature.data && (
+                    <button className={field} onClick={() => download('temperature.json', temperature.data!)}>
+                      导出温漂核对结果
+                    </button>
+                  )}
+                </p>
+              )}
+            </div>
+          </details>
+        </section>
+      )}
       {serialChecks.map(({ job, t, n, edge, pixel, levels, mic, oring, display, burst, advanced }) => (
         <div key={job.moduleId + job.scenario}>
           {burst && (
@@ -566,9 +868,11 @@ export function AutoLab({
       {networks.length > 0 && (
         <div className="rounded border border-[var(--border-subtle)] p-2 space-y-2">
           <strong>板级供电联解 · {networks.length} 个独立输入域</strong>
-          <p>
-            只含已确定变比的电源级及接入的支路。同步使能与外部负载为假设。额定参考来自匹配档案或原理图参数，未标明的限值不参与判断。整板功能
-            UNKNOWN。
+          <p className="flex flex-wrap items-center gap-1.5">
+            <span>
+              只含已确定变比的电源级及接入的支路。同步使能与外部负载为假设。额定参考来自匹配档案或原理图参数，未标明的限值不参与判断。整板功能
+            </span>
+            <RigorBadge state="UNKNOWN" />
           </p>
           {networks.some((n) => n.biasNodes?.length) && (
             <label>
@@ -732,7 +1036,7 @@ export function AutoLab({
             <details open={peaks.some((p) => p.over)}>
               <summary>瞬态峰值 · {peaks.filter((p) => p.over).length} 级超过连续电流参考</summary>
               {peaks.map((p) => (
-                <p key={p.ref} className={p.over ? 'text-red-600' : ''}>
+                <p key={p.ref} className={p.over ? 'text-[var(--danger)]' : ''}>
                   {p.ref} · {fmt(p.peak)} A @ {fmt(p.time)} s · 连续参考{' '}
                   {p.limit ? fmt(p.limit) + ' A' : '未知'} {p.over ? '· 需核对浪涌与限流' : ''}
                 </p>
@@ -740,50 +1044,82 @@ export function AutoLab({
             </details>
           )}
           {balance?.violations.map((x) => (
-            <p key={x} className="text-red-600">
+            <p key={x} className="text-[var(--danger)]">
               直流模型越界 · {x}
             </p>
           ))}
-          {balance && (
-            <div>
-              <p>
-                直流功率收支 {balance.balanced ? '闭合' : '偏差过大'} · 输入 {fmt(balance.watts)} W · 电流{' '}
-                {fmt(balance.current)} A · 残差 {fmt(balance.errorW)} W
-              </p>
-              <p>
-                磁珠损耗 {fmt(balance.beadLoss)} W · 供电端口 {fmt(balance.portLoss)} W · 每器件每域假设{' '}
-                {domain || 1000} Ω，非实测芯片功耗
-              </p>
-              {balance.ports.length > 0 && (
-                <details>
-                  <summary>供电端口明细 · {balance.ports.length}</summary>
-                  {balance.ports.map((p) => (
-                    <p key={JSON.stringify([p.ref, p.net])}>
-                      {p.ref} · {p.net} · {fmt(p.volts)} V · {fmt(p.volts / Number(domain || 1000))} A ·{' '}
-                      {fmt(p.watts)} W
-                    </p>
-                  ))}
-                </details>
-              )}
-              {balance.bias.length > 0 && (
-                <details open={!!balance.faultW}>
-                  <summary>
-                    偏置、终端与复位 · {balance.bias.length} 路 · 故障支路 {fmt(balance.faultW)} W
-                  </summary>
-                  {balance.bias.map((b) => (
-                    <p key={b.net}>
-                      {b.pins.join(' ')} {b.net} · {fmt(b.volts)} V · {b.rail} 的{' '}
-                      {b.ratio === undefined ? '未知' : fmt(100 * b.ratio) + '%'} · {b.refs.join('/')} ·{' '}
-                      {fmt(b.watts)} W
-                    </p>
-                  ))}
-                </details>
-              )}
-              {balance.rails.map((r) => (
-                <div key={r.net}>
-                  {r.net} · {fmt(r.volts)} V · 外接负载 {fmt(r.loadW)} W
+          {balance && balanceTri && (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <RigorBadge
+                  state={balance.balanced ? 'PASS' : 'FAIL'}
+                  label={balance.balanced ? '直流收支闭合' : '直流收支偏差过大'}
+                />
+                <span className="text-[11px] text-[var(--text-secondary)]">非实测芯片功耗 · 按量纲分栏</span>
+              </div>
+              <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)]">
+                <div className="grid grid-cols-3 gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-panel-subtle)] px-2 py-1 font-mono text-[10px] font-semibold text-[var(--text-secondary)]">
+                  <span>激励 V/A</span>
+                  <span>功率 W/J</span>
+                  <span>假设 Ω/%</span>
                 </div>
-              ))}
+                {[balanceTri.summary, ...balanceTri.rails].map((row) => (
+                  <div key={row.id} className="space-y-0.5 border-t border-[var(--border-subtle)] px-2 py-1.5 first:border-t-0">
+                    <div className="font-mono text-[10.5px] font-semibold text-[var(--text-primary)]">{row.subject}</div>
+                    <div className="grid grid-cols-3 gap-1.5 font-mono text-[10px] tabular-nums leading-snug">
+                      <span className="min-w-0 break-words text-[var(--text-primary)]">{row.stimulus}</span>
+                      <span className="min-w-0 break-words border-l border-[var(--border-subtle)] pl-1.5 text-[var(--text-primary)]">{row.power}</span>
+                      <span className="min-w-0 break-words border-l border-[var(--border-subtle)] pl-1.5 text-[var(--text-secondary)]">{row.assumption}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              {balanceTri.ports.length > 0 && (
+                <details>
+                  <summary className="cursor-pointer font-medium">供电端口明细 · {balanceTri.ports.length}</summary>
+                  <div className="mt-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)]">
+                    <div className="grid grid-cols-3 gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-panel-subtle)] px-2 py-1 font-mono text-[10px] font-semibold text-[var(--text-secondary)]">
+                      <span>激励 V/A</span>
+                      <span>功率 W/J</span>
+                      <span>假设 Ω/%</span>
+                    </div>
+                    {balanceTri.ports.map((row) => (
+                      <div key={row.id} className="space-y-0.5 border-t border-[var(--border-subtle)] px-2 py-1">
+                        <div className="font-mono text-[10px] font-semibold text-[var(--text-primary)]">{row.subject}</div>
+                        <div className="grid grid-cols-3 gap-1.5 font-mono text-[10px] tabular-nums leading-snug">
+                          <span className="min-w-0 break-words text-[var(--text-primary)]">{row.stimulus}</span>
+                          <span className="min-w-0 break-words border-l border-[var(--border-subtle)] pl-1.5 text-[var(--text-primary)]">{row.power}</span>
+                          <span className="min-w-0 break-words border-l border-[var(--border-subtle)] pl-1.5 text-[var(--text-secondary)]">{row.assumption}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              )}
+              {balanceTri.bias.length > 0 && (
+                <details open={!!balance.faultW}>
+                  <summary className="cursor-pointer font-medium">
+                    偏置、终端与复位 · {balanceTri.bias.length} 路 · 故障支路 {fmt(balance.faultW)} W
+                  </summary>
+                  <div className="mt-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)]">
+                    <div className="grid grid-cols-3 gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-panel-subtle)] px-2 py-1 font-mono text-[10px] font-semibold text-[var(--text-secondary)]">
+                      <span>激励 V/A</span>
+                      <span>功率 W/J</span>
+                      <span>假设 Ω/%</span>
+                    </div>
+                    {balanceTri.bias.map((row) => (
+                      <div key={row.id} className="space-y-0.5 border-t border-[var(--border-subtle)] px-2 py-1">
+                        <div className="font-mono text-[10px] font-semibold text-[var(--text-primary)]">{row.subject}</div>
+                        <div className="grid grid-cols-3 gap-1.5 font-mono text-[10px] tabular-nums leading-snug">
+                          <span className="min-w-0 break-words text-[var(--text-primary)]">{row.stimulus}</span>
+                          <span className="min-w-0 break-words border-l border-[var(--border-subtle)] pl-1.5 text-[var(--text-primary)]">{row.power}</span>
+                          <span className="min-w-0 break-words border-l border-[var(--border-subtle)] pl-1.5 text-[var(--text-secondary)]">{row.assumption}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              )}
             </div>
           )}
         </div>
@@ -841,64 +1177,136 @@ export function AutoLab({
           >
             运行故障与容差 · {variants.length + 1}
           </button>
-          <div className="max-h-48 overflow-auto">
+          <div className="max-h-48 overflow-auto space-y-1">
             {[base, ...variants].map((j, k) => {
               const r = runs.find((r) => r.job === j);
               const bounds = r?.plot && stressRange(j, r.plot);
+              const errClass = r?.error ? classifyRunError(r.error) : undefined;
               return (
                 <button
                   key={k}
                   aria-pressed={job === j}
-                  className={'block text-left ' + (job === j ? 'text-[var(--accent)]' : '')}
+                  className={
+                    'flex w-full flex-wrap items-center gap-1.5 text-left ' +
+                    (job === j ? 'text-[var(--accent)]' : '')
+                  }
                   onClick={() => {
                     pickVariant(k ? j : undefined);
                     setCursor(0);
                   }}
                 >
-                  {k ? j.scenario : '基准'} ·{' '}
-                  {r?.error ||
-                    (bounds
-                      ? fmt(bounds.min) + ' … ' + fmt(bounds.max) + ' ' + bounds.unit
-                      : r
-                        ? 'UNKNOWN'
-                        : '待运行')}
+                  <span>{k ? j.scenario : '基准'}</span>
+                  {errClass ? (
+                    <>
+                      <RigorBadge state={errClass.state} label={`${errClass.state} · ${errClass.reasonLabel}`} />
+                      <span className="truncate text-[10.5px] text-[var(--text-secondary)]">{r?.error}</span>
+                    </>
+                  ) : bounds ? (
+                    <span className="font-mono tabular-nums">
+                      {fmt(bounds.min)} … {fmt(bounds.max)} {bounds.unit}
+                    </span>
+                  ) : r ? (
+                    <RigorBadge state="UNKNOWN" />
+                  ) : (
+                    <span className="text-[var(--text-tertiary)]">待运行</span>
+                  )}
                 </button>
               );
             })}
           </div>
         </details>
       )}
-      <p role="status">
-        {progress} · 收敛 {success.length} / {runs.length} · 未生成工况 {plan.skipped.length} 模块 · 局部诊断{' '}
-        {diagnostics.size} 模块
-      </p>
-      <div className="flex flex-wrap gap-2">
-        {[
-          ['激励 V', voltage, V],
-          ['负载 Ω', load, L],
-          ['采样/压降 A', current, A],
-          ['电源扫载至 A', sweep, setSweep],
-          ['联合每域 Ω', domain, setDomain],
-        ].map(([label, value, set], k) => (
-          <label key={k}>
-            {String(label)}{' '}
-            <input
-              className={field + ' w-20'}
-              type="number"
-              disabled={busy}
-              value={String(value)}
-              placeholder={k === 1 ? '按工况' : k === 3 ? '关闭' : '按工况'}
-              onChange={(e) => {
-                (set as typeof V)(e.target.value);
-                save([]);
-                setProof(undefined);
-                setProgress('');
-              }}
-            />
-          </label>
-        ))}
+      {/* Tri-Column Parameter & Dimensional Readout Grid: 激励 V/A | 功率 W/J | 假设 Ω/% */}
+      <div className="grid grid-cols-3 gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2">
+        <div className="min-w-0 space-y-1.5">
+          <div className="border-b border-[var(--border-subtle)] pb-1 font-mono text-[10.5px] font-semibold text-[var(--text-primary)]">
+            激励 V/A
+          </div>
+          {[
+            ['激励 (V)', voltage, V, '按工况'],
+            ['采样压降 (A)', current, A, '按工况'],
+            ['电源扫载 (A)', sweep, setSweep, '关闭'],
+          ].map(([label, value, set, placeholder], k) => (
+            <label key={k} className="block space-y-0.5 text-[10px] text-[var(--text-secondary)]">
+              <span className="block leading-tight">{String(label)}</span>
+              <input
+                className={field + ' w-full py-0.5 font-mono text-[10.5px] tabular-nums text-[var(--text-primary)]'}
+                type="number"
+                disabled={busy}
+                value={String(value)}
+                placeholder={String(placeholder)}
+                onChange={(e) => {
+                  (set as typeof V)(e.target.value);
+                  save([]);
+                  setProof(undefined);
+                  setProgress('');
+                }}
+              />
+            </label>
+          ))}
+        </div>
+
+        <div className="min-w-0 space-y-1.5 border-l border-[var(--border-subtle)] pl-2">
+          <div className="border-b border-[var(--border-subtle)] pb-1 font-mono text-[10.5px] font-semibold text-[var(--text-primary)]">
+            功率 W/J
+          </div>
+          <div className="space-y-1.5 font-mono text-[10px] tabular-nums text-[var(--text-secondary)]">
+            <div>
+              <div className="leading-tight">板级输入</div>
+              <div className="font-semibold text-[var(--text-primary)]">
+                {balance ? `${formatNumberCompact(balance.watts)} W` : '待求解'}
+              </div>
+            </div>
+            <div>
+              <div className="leading-tight">收支残差</div>
+              <div className="font-semibold text-[var(--text-primary)]">
+                {balance ? `${formatNumberCompact(balance.errorW)} W` : '—'}
+              </div>
+            </div>
+            <div>
+              <div className="leading-tight">耐久电能</div>
+              <div className="break-words font-semibold text-[var(--text-primary)]">
+                {signoffSummary ? signoffSummary.energyChip.replace(/^1000 h 平台电能\s*/, '') : 'UNKNOWN'}
+              </div>
+            </div>
+            {activePowerProbe && (
+              <div className="break-words text-[var(--accent)]">{activePowerProbe}</div>
+            )}
+          </div>
+        </div>
+
+        <div className="min-w-0 space-y-1.5 border-l border-[var(--border-subtle)] pl-2">
+          <div className="border-b border-[var(--border-subtle)] pb-1 font-mono text-[10.5px] font-semibold text-[var(--text-primary)]">
+            假设 Ω/%
+          </div>
+          {[
+            ['负载 (Ω)', load, L, '按工况'],
+            ['联合每域 (Ω)', domain, setDomain, '1000'],
+          ].map(([label, value, set, placeholder], k) => (
+            <label key={k} className="block space-y-0.5 text-[10px] text-[var(--text-secondary)]">
+              <span className="block leading-tight">{String(label)}</span>
+              <input
+                className={field + ' w-full py-0.5 font-mono text-[10.5px] tabular-nums text-[var(--text-primary)]'}
+                type="number"
+                disabled={busy}
+                value={String(value)}
+                placeholder={String(placeholder)}
+                onChange={(e) => {
+                  (set as typeof V)(e.target.value);
+                  save([]);
+                  setProof(undefined);
+                  setProgress('');
+                }}
+              />
+            </label>
+          ))}
+          <div className="space-y-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+            <div className="leading-tight">容差 / 阶跃</div>
+            <div className="font-semibold text-[var(--text-primary)]">±5% / ±2%</div>
+          </div>
+        </div>
       </div>
-      <p className="text-amber-600">局部结构可能重叠，方向和用途需核对。隔离测试不能合计为整板结果。</p>
+      <p className="text-[var(--warn)]">局部结构可能重叠，方向和用途需核对。隔离测试不能合计为整板结果。</p>
       <details>
         <summary className="cursor-pointer">
           覆盖率与证据 · {graph.parts.length} 元件 / {graph.nets.length} 网络
@@ -910,13 +1318,13 @@ export function AutoLab({
           onChange={(e) => setPartFilter(e.target.value)}
         />
         <div className="max-h-52 overflow-auto">
-          {directory.map(({ p, ids, model, solved, failed }) => {
+          {directory.map(({ p, ids, model, solved, failed, unverifiedErr }) => {
             const label = [
               p.id,
               p.partNumber,
               p.kind,
               solved ? '已参与' : '未参与',
-              failed ? '失败' : '',
+              failed ? 'FAIL' : unverifiedErr ? 'UNKNOWN' : '',
               ids.length ? ids.join(' ') : '未分区',
               model?.scope,
               model?.reason,
@@ -924,7 +1332,7 @@ export function AutoLab({
             if (!label.toLowerCase().includes(partFilter.toLowerCase())) return null;
             return (
               <button
-                className="block text-left py-1"
+                className="flex w-full items-center gap-1.5 py-1 text-left"
                 key={p.id}
                 onClick={() => {
                   if (ids.length) locate(p.id, ids[0]);
@@ -940,15 +1348,16 @@ export function AutoLab({
                   ]);
                 }}
               >
-                {label}
+                {(failed || unverifiedErr) && <RigorBadge state={failed ? 'FAIL' : 'UNKNOWN'} />}
+                <span className="truncate">{label}</span>
               </button>
             );
           })}
         </div>
         {Object.entries(metrics).map(([name, { n, d }]) => (
-          <p key={name}>
-            {name === '完整功能模型' ? '完整功能模型（限直流电阻，多器件工况）' : name} ·{' '}
-            {d ? n + '/' + d : 'UNKNOWN'}
+          <p key={name} className="flex items-center gap-1.5">
+            <span>{name === '完整功能模型' ? '完整功能模型（限直流电阻，多器件工况）' : name} ·</span>
+            {d ? <span className="font-mono tabular-nums">{n}/{d}</span> : <RigorBadge state="UNKNOWN" />}
           </p>
         ))}
       </details>
@@ -963,69 +1372,6 @@ export function AutoLab({
           >
             导出核验依据
           </button>
-          {proof && proof.owner === plan && proof.life.length ? (
-            <details>
-              <summary>
-                耐久电激励 · {proof.life.filter((x) => x.status === 'PASS').length}/{proof.life.length} ·
-                全域签核通过 {proof.life.filter((x) => x.fullSignoff === 'PASS').length}
-              </summary>
-              <button
-                className={field}
-                onClick={() => download('life.json', JSON.stringify(proof.life, null, 2))}
-              >
-                导出耐久依据
-              </button>
-              <button className={field} onClick={async () => {
-                try {
-                  download('drift-template.json', JSON.stringify(await driftTemplate(graph, proof.life), null, 2));
-                } catch (err) { setDrift({ owner: proof, message: String(err) }); }
-              }}>导出阻值漂移模板</button>
-              <p>各项使用独立样品。填入样品编号、报告索引、试验前后阻值及漂移不确定度（Ω），核对条件后确认。仅比较所填数据。</p>
-              <label>核对阻值漂移 JSON
-                <input type="file" accept=".json" onChange={async event => {
-                  const file = event.target.files?.[0];
-                  event.target.value = '';
-                  if (!file) return;
-                  try {
-                    if (file.size > 2_000_000) throw Error('文件超过 2 MB');
-                    const out = compareDrift(await driftTemplate(graph, proof.life), await file.text());
-                    const counts = ['PASS', 'FAIL', 'UNKNOWN'].map(s => s + ' ' + out.results.filter(r => r.status === s).length);
-                    setDrift({ owner: proof, message: '阻值漂移 · ' + counts.join(' · ') + ' · 全域未签核', data: JSON.stringify(out, null, 2) });
-                  } catch (err) { setDrift({ owner: proof, message: String(err) }); }
-                }} />
-              </label>
-              {drift?.owner === proof && <p>{drift.message}
-                {drift.data && <button className={field} onClick={() => download('drift.json', drift.data!)}>导出漂移核对结果</button>}
-              </p>}
-              <p>核对同件 −55、25、125°C 的电阻和温度系数。需填写独立样品与报告编号、阻值和各点绝对误差界（Ω、°C）。</p>
-              <button className={field} onClick={async () => {
-                try {
-                  download('temperature-template.json', JSON.stringify(await temperatureTemplate(graph, proof.life), null, 2));
-                } catch (err) { setTemperature({ owner: proof, message: String(err) }); }
-              }}>导出端点温漂模板</button>
-              <label>核对端点温漂 JSON
-                <input type="file" accept=".json" onChange={async event => {
-                  const file = event.target.files?.[0];
-                  event.target.value = '';
-                  if (!file) return;
-                  try {
-                    if (file.size > 2_000_000) throw Error('文件超过 2 MB');
-                    const out = compareTemperature(await temperatureTemplate(graph, proof.life), await file.text());
-                    const counts = ['PASS', 'FAIL', 'UNKNOWN'].map(s => s + ' ' + out.results.filter(r => r.status === s).length);
-                    setTemperature({ owner: proof, message: '端点温漂 · ' + counts.join(' · ') + ' · 全域未签核', data: JSON.stringify(out, null, 2) });
-                  } catch (err) { setTemperature({ owner: proof, message: String(err) }); }
-                }} />
-              </label>
-              {temperature?.owner === proof && <p>{temperature.message}
-                {temperature.data && <button className={field} onClick={() => download('temperature.json', temperature.data!)}>导出温漂核对结果</button>}
-              </p>}
-              {proof.life.map((x) => (
-                <p key={x.ref}>
-                  {x.ref} · {x.cycles} 次 · {x.detail} · {x.missing.join('、')}
-                </p>
-              ))}
-            </details>
-          ) : null}
           {proof?.stress.length ? (
             <details>
               <summary>
@@ -1039,15 +1385,22 @@ export function AutoLab({
                 导出应力依据
               </button>
               {proof.stress.map((x) => (
-                <p key={x.ref}>
-                  {x.ref} · {x.status} · {x.detail}
+                <p key={x.ref} className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-mono font-semibold">{x.ref}</span>
+                  <RigorBadge state={normalizeRigorState(x.status)} />
+                  <RigorBadge state={normalizeRigorState(x.fullSignoff)} label="全域:UNKNOWN" />
+                  <span className="font-mono tabular-nums">{formatNumberCompact(x.volts)} V / {formatNumberCompact(x.joules)} J</span>
+                  <span>· {x.detail}</span>
                 </p>
               ))}
             </details>
           ) : null}
           {verified.map((r) => (
-            <p key={r.ref}>
-              {r.ref} · {r.part} · {r.status} · {r.scope} · {r.reason} · {r.checks} 点{' '}
+            <p key={r.ref} className="flex flex-wrap items-center gap-1.5">
+              <span className="font-mono font-semibold">{r.ref}</span>
+              <span>· {r.part}</span>
+              <RigorBadge state={normalizeRigorState(r.status)} />
+              <span>· {r.scope} · {r.reason} · {r.checks} 点</span>{' '}
               <a href={r.source} rel="noreferrer" target="_blank">
                 厂家资料
               </a>
@@ -1084,27 +1437,31 @@ export function AutoLab({
         onChange={(e) => filter(e.target.value)}
       />
       <div className="max-h-44 overflow-auto rounded border border-[var(--border-subtle)]">
-        {visible.slice(0, limit).map((m) => (
-          <button
-            key={m.id}
-            aria-pressed={m === mod}
-            className={
-              'block w-full truncate text-left px-2 py-1.5 ' +
-              (m === mod ? 'bg-teal-500/15 text-[var(--accent)]' : '')
-            }
-            onClick={() => choose(m.id)}
-          >
-            {diagnostics.has(m.id) && '局部诊断 · '}
-            {m.id} · {m.type} · {m.outputs.join(', ') || m.refs[0]} ·{' '}
-            {runs.some((r) => r.job.moduleId === m.id && r.error)
-              ? 'FAIL'
-              : skipped.has(m.id)
-                ? 'UNKNOWN'
-                : success.some((j) => j.moduleId === m.id)
-                  ? '已求解'
-                  : '可测试'}
-          </button>
-        ))}
+        {visible.slice(0, limit).map((m) => {
+          const modStatus = classifyModuleRunStatus({
+            errors: runs.filter((r) => r.job.moduleId === m.id && r.error).map((r) => r.error!),
+            skipped: skipped.has(m.id),
+            solved: success.some((j) => j.moduleId === m.id),
+            diagnostic: diagnostics.has(m.id),
+          });
+          return (
+            <button
+              key={m.id}
+              aria-pressed={m === mod}
+              className={
+                'flex w-full items-center justify-between gap-2 text-left px-2 py-1.5 ' +
+                (m === mod ? 'bg-[var(--accent-soft)] text-[var(--accent)]' : 'hover:bg-[var(--surface-hover)]')
+              }
+              onClick={() => choose(m.id)}
+            >
+              <span className="min-w-0 truncate">
+                {diagnostics.has(m.id) && '局部诊断 · '}
+                {m.id} · {m.type} · {m.outputs.join(', ') || m.refs[0]}
+              </span>
+              <RigorBadge state={modStatus.state} label={modStatus.label} />
+            </button>
+          );
+        })}
         {visible.length > limit && <button onClick={() => more(limit + 80)}>继续显示</button>}
       </div>
 
@@ -1113,8 +1470,11 @@ export function AutoLab({
           <strong>
             {mod.id} · {mod.type} · 局部结构置信度 {Math.round(mod.confidence * 100)}%
           </strong>
-          <p>
-            {mod.inputs.join(', ') || '?'} → {mod.outputs.join(', ') || '?'} · 参考 {mod.ground || 'UNKNOWN'}
+          <p className="flex flex-wrap items-center gap-1.5">
+            <span>
+              {mod.inputs.join(', ') || '?'} → {mod.outputs.join(', ') || '?'} · 参考
+            </span>
+            {mod.ground ? <span className="font-mono">{mod.ground}</span> : <RigorBadge state="UNKNOWN" />}
           </p>
           <p>
             {mod.evidence.join(' · ')}{' '}
@@ -1134,11 +1494,19 @@ export function AutoLab({
             · 控制 {mod.controls.join(', ') || '—'} {mod.feedback && ' · 反馈环路'}
           </p>
           {job?.diagnostic && (
-            <p className="text-amber-600">局部诊断 · 仅验证下列测试条件，功能状态 UNKNOWN</p>
+            <p className="flex flex-wrap items-center gap-1.5 text-[var(--unknown)]">
+              <RigorBadge state="UNKNOWN" />
+              <span>局部诊断 · 仅验证下列测试条件，功能状态未核实</span>
+            </p>
           )}
-          {skipped.has(mod.id) && <p className="text-amber-600">UNKNOWN · {skipped.get(mod.id)}</p>}
+          {skipped.has(mod.id) && (
+            <p className="flex flex-wrap items-center gap-1.5 text-[var(--unknown)]">
+              <RigorBadge state="UNKNOWN" />
+              <span>{skipped.get(mod.id)}</span>
+            </p>
+          )}
           {jobs.length > 0 && mod.missing.length > 0 && (
-            <p className="text-amber-600">验证边界 · {mod.missing.join(' · ')}</p>
+            <p className="text-[var(--warn)]">验证边界 · {mod.missing.join(' · ')}</p>
           )}
           {job && (
             <p>
@@ -1189,7 +1557,18 @@ export function AutoLab({
                   波形 CSV
                 </button>
               )}
-              {result?.error && <p role="alert">{result.error}</p>}
+              {result?.error && (() => {
+                const errClass = classifyRunError(result.error);
+                return (
+                  <p
+                    role="alert"
+                    className={`flex flex-wrap items-center gap-1.5 rounded border px-2 py-1 ${rigorBadgeClass(errClass.state)}`}
+                  >
+                    <RigorBadge state={errClass.state} label={`${errClass.state} · ${errClass.reasonLabel}`} />
+                    <span>{result.error}</span>
+                  </p>
+                );
+              })()}
               {result && !result.error && !plot && <p>波形缓存已释放，请单独重跑。</p>}
               {probe && (
                 <p className="font-mono">
@@ -1198,10 +1577,19 @@ export function AutoLab({
                 </p>
               )}
               {step && (
-                <p>
-                  阶跃前 {fmt(step.base)} V · 跌落 {fmt(step.droop)} V · 过冲 {fmt(step.overshoot)} V ·
-                  卸载后回到 ±2%{' '}
-                  {step.recovery === undefined ? 'UNKNOWN（观察窗内未确认）' : fmt(step.recovery) + ' s'}
+                <p className="flex flex-wrap items-center gap-1.5">
+                  <span>
+                    阶跃前 {fmt(step.base)} V · 跌落 {fmt(step.droop)} V · 过冲 {fmt(step.overshoot)} V ·
+                    卸载后回到 ±2%
+                  </span>
+                  {step.recovery === undefined ? (
+                    <>
+                      <RigorBadge state="UNKNOWN" />
+                      <span className="text-[var(--unknown)]">观察窗内未确认</span>
+                    </>
+                  ) : (
+                    <span className="font-mono tabular-nums">{fmt(step.recovery)} s</span>
+                  )}
                 </p>
               )}
               {plot &&

@@ -16,6 +16,7 @@ import {
 import { useI18n } from '../../lib/i18n.tsx';
 import type { ExampleItem, Finding, NavTab, RunRecordSummary, ScanRecord } from '../../types/workbench.ts';
 import { ConclusionBadge, StageStatePill } from './StatusBadge.tsx';
+import { rigorBadgeClass, summarizeDashboardConclusions } from './autoLabDisplay.ts';
 
 interface Props {
   mode: 'dashboard' | 'projects';
@@ -56,6 +57,7 @@ export function DashboardView({
   const criticalCount = findings.filter((f) => f.severity === 'critical').length;
   const highCount = findings.filter((f) => f.severity === 'high').length;
   const mediumCount = findings.filter((f) => f.severity === 'medium').length;
+  const conclusionSummary = summarizeDashboardConclusions(findings, scan?.stageSummaries);
 
   const schSummary = scan?.stageSummaries?.SCH;
   const pcbSummary = scan?.stageSummaries?.PCB;
@@ -409,6 +411,54 @@ export function DashboardView({
           ))}
         </div>
 
+        {/* Unified 4-State Conclusion Breakdown (PASS / WARN(RISK) / FAIL / UNKNOWN isolated) */}
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+          {([
+            {
+              key: 'PASS' as const,
+              label: t('PASS 通过', 'PASS'),
+              count: conclusionSummary.pass,
+              sub: t('已证实通过项', 'Verified pass'),
+            },
+            {
+              key: 'RISK' as const,
+              label: t('WARN / RISK 风险', 'WARN / RISK'),
+              count: conclusionSummary.risk,
+              sub: t('需工程复核风险', 'Review risk'),
+            },
+            {
+              key: 'FAIL' as const,
+              label: t('FAIL 失败', 'FAIL'),
+              count: conclusionSummary.fail,
+              sub: t('确定性阻断违例', 'Confirmed fail'),
+            },
+            {
+              key: 'UNKNOWN' as const,
+              label: t('UNKNOWN 未核实', 'UNKNOWN'),
+              count: conclusionSummary.unknown,
+              sub:
+                conclusionSummary.stageUnknown > 0
+                  ? t(`另有 ${conclusionSummary.stageUnknown} 阶段未核实`, `+${conclusionSummary.stageUnknown} stage unverified`)
+                  : t('缺证据/盲区待补', 'Unverified / gap'),
+            },
+          ]).map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() => onNavigate('findings')}
+              className={`flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-left transition-colors hover:brightness-105 ${rigorBadgeClass(item.key)}`}
+            >
+              <div className="min-w-0">
+                <div className="font-mono text-[10.5px] font-semibold tracking-wide">{item.label}</div>
+                <div className="mt-0.5 truncate text-[10px] opacity-80">{item.sub}</div>
+              </div>
+              <span className="shrink-0 font-mono text-[18px] font-bold tabular-nums leading-none">
+                {item.count}
+              </span>
+            </button>
+          ))}
+        </div>
+
         {/* Main 2-Column Overview Grid (Open Issues + Runs | Recent + Built-in Boards) */}
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
           <div className="space-y-4 lg:col-span-7">
@@ -421,10 +471,15 @@ export function DashboardView({
                   </h2>
                 </div>
                 {scan && (
-                  <div className="flex items-center gap-2 font-mono text-[10.5px]">
+                  <div className="flex flex-wrap items-center gap-2 font-mono text-[10.5px]">
                     <span className="text-[var(--danger)]">{t('致命', 'Crit')} {criticalCount}</span>
                     <span className="text-[var(--warn)]">{t('高危', 'High')} {highCount}</span>
                     <span className="text-[var(--text-secondary)]">{t('中危', 'Med')} {mediumCount}</span>
+                    <span
+                      className={`inline-flex items-center rounded border px-1.5 py-[0.5px] text-[10px] font-semibold ${rigorBadgeClass('UNKNOWN')}`}
+                    >
+                      UNKNOWN {conclusionSummary.unknown}
+                    </span>
                     <button type="button" onClick={() => onNavigate('findings')} className="ml-1 text-[var(--accent)] hover:underline">
                       {t(`全部 ${findings.length}`, `All ${findings.length}`)} →
                     </button>

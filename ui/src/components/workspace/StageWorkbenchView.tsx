@@ -38,6 +38,7 @@ import {
 } from './EasyEdaViewerFrame.tsx';
 import { FindingEvidenceDrawer } from './FindingEvidenceDrawer.tsx';
 import { ConclusionBadge } from './StatusBadge.tsx';
+import { rigorBadgeClass } from './autoLabDisplay.ts';
 
 export type WorkbenchStageMode = 'schematic' | 'pcb' | 'gerber';
 export type RightRailTab = 'issues' | 'objects' | 'layers' | 'ai';
@@ -1197,7 +1198,11 @@ export function StageWorkbenchView({
                     className={`rounded px-1 font-mono text-[9.5px] font-semibold ${
                       statusCounts.FAIL > 0
                         ? 'bg-[var(--danger-soft)] text-[var(--danger)]'
-                        : 'bg-[var(--surface-subtle)] text-[var(--text-tertiary)]'
+                        : statusCounts.RISK > 0
+                          ? 'bg-[var(--warn-soft)] text-[var(--warn)]'
+                          : statusCounts.UNKNOWN > 0
+                            ? 'bg-[var(--unknown-soft)] text-[var(--unknown)]'
+                            : 'bg-[var(--surface-subtle)] text-[var(--text-tertiary)]'
                     }`}
                   >
                     {workbenchCounts.stageTotal}
@@ -1278,21 +1283,25 @@ export function StageWorkbenchView({
                       ['NA', 'N/A', statusCounts.NA],
                     ] as const).map(([k, lbl, cnt]) => {
                       const active = issueFilter === k;
+                      const stateCls =
+                        k === 'ALL'
+                          ? active
+                            ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--surface-hover)]'
+                          : active
+                            ? `${rigorBadgeClass(k === 'NA' ? 'NOT_APPLICABLE' : k)} ring-1 ring-current font-semibold`
+                            : cnt > 0
+                              ? `${rigorBadgeClass(k === 'NA' ? 'NOT_APPLICABLE' : k)} opacity-90 hover:opacity-100`
+                              : 'border-transparent text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)]';
                       return (
                         <button
                           key={k}
                           type="button"
                           onClick={() => setIssueFilter(k)}
-                          className={`inline-flex items-center gap-1 rounded px-1.5 py-[2px] font-mono font-medium transition-colors ${
-                            active
-                              ? 'bg-[var(--accent)] text-white'
-                              : cnt > 0
-                                ? 'bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--surface-hover)]'
-                                : 'text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)]'
-                          }`}
+                          className={`inline-flex items-center gap-1 rounded border px-1.5 py-[2px] font-mono font-medium transition-colors ${stateCls}`}
                         >
                           <span>{lbl}</span>
-                          {cnt > 0 && <span className={active ? 'opacity-90' : 'opacity-65'}>{cnt}</span>}
+                          {cnt > 0 && <span className={active ? 'opacity-95' : 'opacity-75'}>{cnt}</span>}
                         </button>
                       );
                     })}
@@ -1681,13 +1690,21 @@ export function StageWorkbenchView({
                               {issue && (
                                 <span
                                   className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                                    issue.severity === 'fail' ? 'bg-[var(--danger)]' : 'bg-[var(--warn)]'
+                                    issue.severity === 'fail'
+                                      ? 'bg-[var(--danger)]'
+                                      : issue.severity === 'risk'
+                                        ? 'bg-[var(--warn)]'
+                                        : 'bg-[var(--unknown)]'
                                   }`}
                                 />
                               )}
                               <span className="font-mono font-semibold text-[var(--text-primary)]">{c.designator}</span>
                               {issue && issue.count > 1 && (
-                                <span className="rounded bg-[var(--danger-soft)] px-1 font-mono text-[9px] font-semibold text-[var(--danger)]">
+                                <span
+                                  className={`rounded border px-1 font-mono text-[9px] font-semibold ${rigorBadgeClass(
+                                    issue.severity === 'fail' ? 'FAIL' : issue.severity === 'risk' ? 'RISK' : 'UNKNOWN',
+                                  )}`}
+                                >
                                   {issue.count}
                                 </span>
                               )}
@@ -1823,7 +1840,15 @@ export function StageWorkbenchView({
                         </div>
                         <div className="mt-1 flex items-center justify-between text-[10px] text-[var(--text-tertiary)]">
                           <span>{f.role}</span>
-                          <span>{f.gerber?.polarity === 'negative' ? 'NEGATIVE (UNKNOWN)' : f.format.toUpperCase()}</span>
+                          {f.gerber?.polarity === 'negative' ? (
+                            <span
+                              className={`rounded border px-1 py-[0.5px] font-mono text-[9px] font-semibold ${rigorBadgeClass('UNKNOWN')}`}
+                            >
+                              NEGATIVE (UNKNOWN)
+                            </span>
+                          ) : (
+                            <span>{f.format.toUpperCase()}</span>
+                          )}
                         </div>
                         <input
                           type="range"
