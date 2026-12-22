@@ -11,7 +11,7 @@ export type Evidence = {
   part: string;
   scope: string;
   source: string;
-  status: 'PASS' | 'FAIL' | 'UNKNOWN';
+  status: 'PASS' | 'FAIL' | 'RISK' | 'UNKNOWN';
   reason: string;
   checks: number;
   cases: string[];
@@ -19,9 +19,24 @@ export type Evidence = {
   hash?: string;
   shared?: boolean;
 };
-export type WaveRun = { job: SimulationJob; plot?: Plot; error?: string };
+export type WaveRun = { job: SimulationJob; plot?: Plot; error?: string; powerBudgetW?: Readonly<Record<string, number>> };
 export type TestSolver = (job: SimulationJob) => Promise<Plot>;
 import { vector, close } from './proofWave.ts';
+// Solver errors carry no measurement evidence, even when their message resembles a failed check.
+export async function solveForProof(solve: TestSolver, job: SimulationJob) {
+  try {
+    return await solve(job);
+  } catch (error) {
+    throw Error('求解异常 · ' + String(error));
+  }
+}
+
+// The shared waveform and domain validators expose plain Errors.
+export function proofStatus(reason: string): 'FAIL' | 'UNKNOWN' {
+  return /^Error: (解析值与仿真不符 |支路非标称阻值|原图工况超出额定|台架超额定|降额功率越界|动态真值\/高阻偏差 |传播延迟超窗 )/.test(reason)
+    ? 'FAIL' : 'UNKNOWN';
+}
+
 function checkBranch(p: GraphPart, s: OhmicSpec, r: WaveRun) {
   const j = r.job,
     id = j.devices[p.id]?.toLowerCase();
@@ -44,15 +59,16 @@ function checkBranch(p: GraphPart, s: OhmicSpec, r: WaveRun) {
   const volt = (n: string) => (n === '0' ? i.map(() => 0) : vector(plot, 'v(' + n + ')'));
   const u = volt(x),
     w = volt(y);
-  let peak = 0;
+  let peak = 0, watts = 0;
   for (let k = 0; k < i.length; k++) {
     const dv = u[k] - w[k];
     close(i[k], dv / s.ohms);
     if (Math.abs(dv) > s.volts || Math.abs(dv * i[k]) > (s.pkg === '0402' ? 1 / 16 : s.watts))
       throw Error('原图工况超出额定电压或功率');
+    watts = Math.max(watts, Math.abs(dv * i[k]));
     peak = Math.max(peak, Math.abs(dv));
   }
-  if (peak > 1e-4) return i.length;
+  if (peak > 1e-4) return { checks: i.length, watts };
 }
 async function qualifyR(p: GraphPart, s: OhmicSpec, solve: TestSolver) {
   let checks = 0;
@@ -102,7 +118,7 @@ async function qualifyR(p: GraphPart, s: OhmicSpec, solve: TestSolver) {
       assumption: '独立双向伏安扫描、容差及温漂端点，未计自热和寄生',
       netlist: lines.join('\n'),
     };
-    const plot = await solve(j);
+    const plot = await solveForProof(solve, j);
     if (t === 25) verified = domain.verify(plot);
     if (plot.x.length !== 21) throw Error('双向扫描不完整');
     for (const [i, [tol, tc]] of corners.entries()) {
@@ -157,12 +173,20 @@ async function resistor(
   )
     return { ...row, reason: '身份、装配、封装、端子或阻值不匹配' };
   try {
+    if (![spec.volts, spec.watts, spec.ohms].every(v => Number.isFinite(v) && v > 0))
+      return { ...row, reason: '缺有效额定阈值' };
+    let risk = '';
     for (const r of runs) {
-      if (r.error) throw Error('关联工况求解失败');
+      if (r.error || !r.plot) throw Error('关联工况求解失败 · ' + (r.error ?? '缺波形'));
       const n = checkBranch(p, spec, r);
       if (n) {
         if (!r.job.diagnostic && r.job.refs.length > 1) row.shared = true;
-        row.checks += n;
+        row.checks += n.checks;
+        const budget = r.powerBudgetW?.[p.id];
+        if (budget !== undefined) {
+          if (!Number.isFinite(budget) || budget < 0) throw Error('缺有效功率预算阈值');
+          if (n.watts > budget) risk = '支路峰值 ' + n.watts + ' W 超出设计预算 ' + budget + ' W';
+        }
         row.cases.push(r.job.moduleId + ' ' + (r.job.scenario ?? r.job.mode));
       }
     }
@@ -176,9 +200,10 @@ async function resistor(
       '°C 降额边界，双向电压、容差与温漂角点' +
       (test.dcDomain.tcrExtrapolated ? '，125°C 以上温漂外推' : '') +
       '，不含自热、寄生、瞬态和寿命';
+    if (risk) return { ...row, status: 'RISK', reason: risk };
     return { ...row, status: 'PASS', reason: '厂家规格、等效跨导替换及支路伏安通过' };
   } catch (e) {
-    return { ...row, status: 'FAIL', reason: String(e) };
+    return { ...row, status: proofStatus(String(e)), reason: String(e) };
   }
 }
 
@@ -240,7 +265,13 @@ export async function qualifyModels(
         }),
       );
     else if (/^SN74LVC1G(?:08|126)DBVR$/.test(p.partNumber)) {
-      const row = await qualifyGate(g, p, group, solve);
+      const row = await qualifyGate(g, p, group, job => solveForProof(solve, job));
+      if (row && group.some(r => r.error || !r.plot)) {
+        row.status = 'UNKNOWN';
+        row.reason = '关联工况求解失败或缺波形';
+      } else if (row?.status === 'FAIL' && row.reason.startsWith('Error: ')) {
+        row.status = proofStatus(row.reason);
+      }
       if (row) results.push(row);
     }
   }

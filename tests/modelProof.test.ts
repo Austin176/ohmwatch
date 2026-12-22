@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildUniversalGraph, type GraphSource } from '../ui/src/lib/universalGraph.ts';
-import { planSimulation, coverage, type SimulationJob } from '../ui/src/lib/universalSimulation.ts';
+import { planSimulation, coverage, solveJob, type SimulationJob } from '../ui/src/lib/universalSimulation.ts';
 import { qualifyModels } from '../ui/src/lib/modelProof.ts';
 import { simulate } from '../ui/src/lib/spiceEngine.ts';
 
@@ -114,6 +114,8 @@ for (const and of [true, false]) {
     const gate = (await qualifyModels(g, plan, runs, solve)).find((p) => p.ref === 'U1');
     assert.equal(gate?.status, 'PASS', JSON.stringify(gate));
     assert.equal(gate.cases.length, 6);
+    const timeout = await qualifyModels(g, plan, runs, async () => { throw Error('timeout'); });
+    assert.equal(timeout.find(p => p.ref === 'U1')?.status, 'UNKNOWN');
     const incomplete = runs.filter((r) => r.job !== runs.find((x) => x.job.refs.includes('U1'))!.job);
     assert.equal((await qualifyModels(g, plan, incomplete, solve))[0].status, 'UNKNOWN');
     const fault = await qualifyModels(g, plan, runs, async (job) => {
@@ -129,3 +131,43 @@ for (const and of [true, false]) {
     assert.match(fault[0].reason, /传播延迟/);
   });
 }
+
+test('solver rejection, missing thresholds and design budgets stay distinct from rating violations', async () => {
+  const { g, plan, runs } = await fixture(divider());
+  const rejected = await qualifyModels(g, plan, runs, async () => { throw Error('timeout'); });
+  assert.ok(rejected.length && rejected.every(r => r.status === 'UNKNOWN'));
+  const failed = await qualifyModels(g, plan, runs.map(r => ({ job: r.job, error: 'worker crashed' })), solve);
+  assert.equal(failed[0].status, 'UNKNOWN');
+  const budget = (R1: number) => qualifyModels(g, plan, runs.map(r => ({ ...r, powerBudgetW: { R1 } })), solve);
+  assert.equal((await budget(NaN))[0].status, 'UNKNOWN');
+  assert.deepEqual((await budget(0.001)).map(r => r.status), ['RISK', 'PASS']);
+});
+
+test('only complete transient probes count as converged attempts', async () => {
+  const { g, plan } = await fixture(divider());
+  const job: SimulationJob = { ...plan.jobs[0], mode: 'tran', netlist: '.tran 1n 2u 1u', assumption: 'RC test' };
+  plan.jobs = [job];
+  let end = 1.9e-6;
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'Worker');
+  class WorkerStub {
+    onmessage!: (e: unknown) => void;
+    terminate() {}
+    postMessage() {
+      this.onmessage({ data: { plot: { x: [1e-6, end], traces: [{ name: job.probe, y: [1, 2] }] } } });
+    }
+  }
+  Object.defineProperty(globalThis, 'Worker', { configurable: true, value: WorkerStub });
+  try {
+    await assert.rejects(solveJob(job), /瞬态波形不完整.*RC test/);
+    end = 2e-6;
+    const successful = [await solveJob(job).then(() => job)];
+    assert.deepEqual(coverage(g, plan, successful, 2).工况收敛, { n: 1, d: 2 });
+    job.netlist = '.tran 1e-9 2e-6';
+    await solveJob(job);
+    end = NaN;
+    await assert.rejects(solveJob(job), /瞬态波形不完整/);
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'Worker', original);
+    else Reflect.deleteProperty(globalThis, 'Worker');
+  }
+});

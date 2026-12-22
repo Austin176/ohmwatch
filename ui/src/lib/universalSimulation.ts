@@ -474,6 +474,20 @@ export function coverage(
   };
 }
 
+// SPICE suffixes are case insensitive (M means milli). TSTOP is absolute even with TSTART.
+const seconds: Record<string, number> = { '': 1, m: 1e-3, u: 1e-6, n: 1e-9, p: 1e-12, f: 1e-15, k: 1e3, meg: 1e6 };
+function completeTransient(job: SimulationJob, plot: Plot, samples: number[]) {
+  const token = job.netlist.match(/^[ \t]*\.tran[ \t]+\S+[ \t]+(\S+)/im)?.[1];
+  const match = token?.toLowerCase().match(/^(\+?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(meg|[munpfk])?s?$/);
+  if (!match) return false;
+  const stop = Number(match[1]) * seconds[match[2] ?? ''];
+  const x = plot.x;
+  return Number.isFinite(stop) && stop > 0 && Array.isArray(x) && x.length >= 2 &&
+    Array.isArray(samples) && samples.length === x.length && samples.every(Number.isFinite) &&
+    x.every((t, i) => Number.isFinite(t) && (i === 0 || t > x[i - 1])) &&
+    Math.abs(x[x.length - 1] - stop) <= stop * 1e-8;
+}
+
 // Reuse the existing WASM worker. Each job gets a fresh module and kill switch.
 export function solveJob(job: SimulationJob, signal?: AbortSignal): Promise<Plot> {
   return new Promise((resolve, reject) => {
@@ -498,7 +512,10 @@ export function solveJob(job: SimulationJob, signal?: AbortSignal): Promise<Plot
     worker.onmessageerror = () => fail('无法读取波形');
     worker.onmessage = ({ data }) => {
       const plot: Plot = data.plot;
-      if (!plot?.traces.some((t) => t.name === job.probe)) return fail(data.error ?? '测点缺失');
+      const probe = plot?.traces?.find((t) => t.name === job.probe);
+      if (data.error || !probe) return fail(data.error ?? '测点缺失');
+      if (job.mode === 'tran' && !completeTransient(job, plot, probe.y))
+        return fail('瞬态波形不完整或终点无法核实 · ' + job.assumption);
       clear();
       resolve(plot);
     };
