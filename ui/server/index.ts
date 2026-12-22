@@ -23,7 +23,8 @@ import { homedir, userInfo } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 import { convertToModelMessages, generateText, stepCountIs, streamText, tool, type UIMessage } from 'ai';
-import { localModelEndpoint } from '../../src/llm/providerConfig.ts';
+import { nativeTransport } from '../../src/llm/providers/native.ts';
+import { localModelEndpoint, nativeProtocol, resolveLlmConfigFromEnv } from '../../src/llm/providerConfig.ts';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createAnthropic } from '@ai-sdk/anthropic';
@@ -586,6 +587,19 @@ async function fetchModelsDevCatalog(forceRefresh = false): Promise<{
   return cachedCatalog;
 }
 
+function nativeModelConfig(cfg: ModelConfigInput) {
+  const native = nativeProtocol(cfg.provider) ?? nativeProtocol(cfg.protocol);
+  if (!native) return;
+  const meta = resolveReviewProviderMeta(cfg, FALLBACK_CATALOG);
+  return resolveLlmConfigFromEnv({
+    ...process.env,
+    OHMWATCH_LLM_PROVIDER: native,
+    OHMWATCH_LLM_MODEL: meta.modelId,
+    OHMWATCH_LLM_ENDPOINT: meta.endpoint,
+    OHMWATCH_LLM_API_KEY: cfg.apiKey?.trim() || (cfg.envKey ? process.env[cfg.envKey.trim()] : undefined),
+  });
+}
+
 function buildLanguageModel(cfg: ModelConfigInput) {
   const protocol = cfg.protocol ?? inferProtocol(cfg.provider);
   const providerId = (cfg.provider || '').trim().toLowerCase();
@@ -604,17 +618,21 @@ function buildLanguageModel(cfg: ModelConfigInput) {
   const envKeyName = cfg.envKey?.trim();
   const envValue = envKeyName ? process.env[envKeyName] : undefined;
 
-  if (protocol === 'gemini') {
-    const apiKey = cfg.apiKey?.trim() || envValue || process.env.GEMINI_API_KEY || process.env.GOOGLE_GENERATIVE_AI_API_KEY || '';
-    if (!apiKey) throw new Error(`Missing Gemini API Key (${envKeyName || 'GEMINI_API_KEY'}).`);
-    const google = createGoogleGenerativeAI({ apiKey, ...(cfg.baseUrl ? { baseURL: cfg.baseUrl } : {}) });
-    return google(cfg.model || 'gemini-2.5-flash');
-  }
-  if (protocol === 'anthropic') {
-    const apiKey = cfg.apiKey?.trim() || envValue || process.env.ANTHROPIC_API_KEY || '';
-    if (!apiKey) throw new Error(`Missing Anthropic API Key (${envKeyName || 'ANTHROPIC_API_KEY'}).`);
-    const anthropic = createAnthropic({ apiKey, ...(cfg.baseUrl ? { baseURL: cfg.baseUrl } : {}) });
-    return anthropic(cfg.model || 'claude-3-5-sonnet-latest');
+  // Non-review SDK features use the same fixed destination and credential headers.
+  const config = nativeModelConfig(cfg);
+  if (config?.native) {
+    const send = nativeTransport(config, config.native);
+    const options = {
+      apiKey: config.apiKey,
+      baseURL: config.endpoint,
+      fetch: (input: RequestInfo | URL, init?: RequestInit) => {
+        if (!init?.body) throw new Error('Missing native request body.');
+        return send(init.body, init.signal, String(input).includes(':streamGenerateContent'));
+      },
+    };
+    if (config.native === 'gemini') return createGoogleGenerativeAI(options)(config.model);
+    if (config.native === 'anthropic') return createAnthropic(options)(config.model);
+    return createOpenAICompatible({ ...options, name: 'azure' })(config.model);
   }
 
   const providerFallbackEnv =
@@ -2604,6 +2622,8 @@ const server = createServer(async (req, res) => {
       }
 
       const buildControlledProvider = (targetCfg: ModelConfigInput, meta: { providerId: string; modelId: string; endpoint: string }, budget: { timeoutMs: number; maxOutputTokens: number }) => {
+        const native = nativeModelConfig(targetCfg);
+        if (native) return createOpenAiCompatibleProvider({ ...native, ...budget });
         let host = '';
         try { host = new URL(meta.endpoint).hostname.toLowerCase(); } catch { /* validated upstream */ }
         if (meta.providerId === 'deepseek' && (meta.modelId === 'deepseek-flash' || meta.modelId.startsWith('deepseek-v4')) && host === 'api.deepseek.com') {

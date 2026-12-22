@@ -418,7 +418,7 @@ test('P4312-09: npm pack --dry-run excludes tests/ and tests/support/legacy-http
 //           and ControlledLLMGateway's OpenAiCompatibleLlmProvider is the sole real LLM fetch
 // ============================================================================
 
-test('P4312-10: static source audit confirms zero legacy HTTP fetch in src/llm/provider.ts and single real LLM egress in src/', () => {
+test('P4312-10: static source audit confirms zero legacy HTTP fetch in src/llm/provider.ts and approved LLM provider egress in src/', () => {
   const providerSrc = readFileSync(join(REPO_ROOT, 'src', 'llm', 'provider.ts'), 'utf-8');
   assert.doesNotMatch(providerSrc, /\bfetch\s*\(/, 'src/llm/provider.ts must contain ZERO fetch() calls');
   assert.doesNotMatch(providerSrc, /LEGACY_HTTP_PROVIDERS/, 'WeakSet LEGACY_HTTP_PROVIDERS must be removed');
@@ -451,8 +451,8 @@ test('P4312-10: static source audit confirms zero legacy HTTP fetch in src/llm/p
   assert.deepEqual(supportImportFiles, [], `Production src/ must NEVER import tests/support: ${supportImportFiles.join(', ')}`);
   assert.deepEqual(
     fetchCallFiles,
-    ['src/datasheet/sourceAdapters.ts', 'src/llm/providers/openaiCompatibleProvider.ts'],
-    `Authorized HTTP fetch egress in src/ must be strictly limited to datasheet/sourceAdapters.ts and llm/providers/openaiCompatibleProvider.ts (found: ${fetchCallFiles.join(', ')})`,
+    ['src/datasheet/sourceAdapters.ts', 'src/llm/providers/native.ts', 'src/llm/providers/openaiCompatibleProvider.ts'],
+    `Authorized HTTP fetch egress in src/ must be strictly limited to datasheet/sourceAdapters.ts, llm/providers/native.ts and llm/providers/openaiCompatibleProvider.ts (found: ${fetchCallFiles.join(', ')})`,
   );
   const dsAdapterSrc = readFileSync(join(REPO_ROOT, 'src', 'datasheet', 'sourceAdapters.ts'), 'utf-8');
   assert.doesNotMatch(
