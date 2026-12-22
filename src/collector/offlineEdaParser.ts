@@ -678,25 +678,21 @@ export function collectOfflineSnapshotFromProject(inputPath: string): ProjectSna
     if (ext === '.esch2' || ext === '.epcb2') loadFile(abs);
     else if (ext === '.epro2' || ext === '.epro' || ext === '.zip') {
       sourceFormat = 'epro2';
-      const buf = readFileSync(abs);
-      for (const ent of zipEntries(buf)) {
-        const lower = ent.name.toLowerCase();
-        if (lower.endsWith('.eprj3') || lower.endsWith('project2.json')) {
-          loadMeta(readZipEntry(buf, ent).toString('utf8'));
-        } else if (/\.(epru|esch2|epcb2)$/.test(lower)) {
-          sources.push({ name: ent.name, text: readZipEntry(buf, ent).toString('utf8') });
-        } else if (lower === 'project.json' || lower.endsWith('/project.json') || lower.endsWith('.esym') || lower.endsWith('.efoo') || lower.endsWith('.esch') || lower.endsWith('.epcb')) {
-          v1Entries.push({ name: ent.name, text: readZipEntry(buf, ent).toString('utf8') });
-        } else if (lower.endsWith('.epro2') || lower.endsWith('.epro')) {
-          const innerBuf = readZipEntry(buf, ent);
-          for (const ie of zipEntries(innerBuf)) {
-            if (ie.name.toLowerCase().endsWith('.epru')) {
-              const text = readZipEntry(innerBuf, ie).toString('utf8');
-              sources.push({ name: ie.name, text });
-            }
+      const loadArchive = (buf: Buffer, allowNested: boolean) => {
+        for (const ent of zipEntries(buf)) {
+          const lower = ent.name.toLowerCase();
+          if (lower.endsWith('.eprj3') || lower.endsWith('project2.json')) {
+            loadMeta(readZipEntry(buf, ent).toString('utf8'));
+          } else if (/\.(epru|esch2|epcb2)$/.test(lower)) {
+            sources.push({ name: ent.name, text: readZipEntry(buf, ent).toString('utf8') });
+          } else if (lower === 'project.json' || lower.endsWith('/project.json') || lower.endsWith('.esym') || lower.endsWith('.efoo') || lower.endsWith('.esch') || lower.endsWith('.epcb')) {
+            v1Entries.push({ name: ent.name, text: readZipEntry(buf, ent).toString('utf8') });
+          } else if (allowNested && /\.epro2?$/.test(lower)) {
+            loadArchive(readZipEntry(buf, ent), false);
           }
         }
-      }
+      };
+      loadArchive(readFileSync(abs), true);
     } else throw new Error(`离线解析暂不支持该文件格式: ${basename(abs)}`);
   }
 
@@ -736,8 +732,13 @@ export function collectOfflineSnapshotFromProject(inputPath: string): ProjectSna
         });
       }
     } else {
+      let pageOffset = 0;
       for (const {name, text} of group.sources) {
-        if (!/\.epcb2$/i.test(name)) schResults.push(parseEpro2SchematicRecordStream(text));
+        if (!/\.epcb2$/i.test(name)) {
+          const result = parseEpro2SchematicRecordStream(text, pageOffset);
+          schResults.push(result);
+          pageOffset += result.pageCount;
+        }
         if (!/\.esch2$/i.test(name)) pcbResults.push(parsePcbRecordStream(text));
       }
       if (sourceFormat === 'eprj3') {

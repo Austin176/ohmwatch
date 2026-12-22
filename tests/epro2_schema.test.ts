@@ -1,3 +1,9 @@
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { collectOfflineSnapshotFromProject } from '../src/collector/offlineEdaParser.ts';
+import { buildUniversalGraph } from '../ui/src/lib/universalGraph.ts';
+import { planSimulation } from '../ui/src/lib/universalSimulation.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
@@ -59,37 +65,43 @@ function crc32(buffer: Buffer): number {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-function storedZip(filename: string, data: Buffer): Buffer {
-  const name = Buffer.from(filename, 'utf8');
-  const checksum = crc32(data);
-  const localHeader = Buffer.alloc(30);
-  localHeader.writeUInt32LE(0x04034b50, 0);
-  localHeader.writeUInt16LE(20, 4);
-  localHeader.writeUInt16LE(0, 6);
-  localHeader.writeUInt16LE(0, 8);
-  localHeader.writeUInt32LE(checksum, 14);
-  localHeader.writeUInt32LE(data.length, 18);
-  localHeader.writeUInt32LE(data.length, 22);
-  localHeader.writeUInt16LE(name.length, 26);
-  const local = Buffer.concat([localHeader, name, data]);
+function storedZip(...files: [string, Buffer][]): Buffer {
+  const locals: Buffer[] = [], headers: Buffer[] = [];
+  let offset = 0;
+  for (const [filename, data] of files) {
+    const name = Buffer.from(filename, 'utf8');
+    const checksum = crc32(data);
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(0, 6);
+    localHeader.writeUInt16LE(0, 8);
+    localHeader.writeUInt32LE(checksum, 14);
+    localHeader.writeUInt32LE(data.length, 18);
+    localHeader.writeUInt32LE(data.length, 22);
+    localHeader.writeUInt16LE(name.length, 26);
+    const local = Buffer.concat([localHeader, name, data]);
 
-  const centralHeader = Buffer.alloc(46);
-  centralHeader.writeUInt32LE(0x02014b50, 0);
-  centralHeader.writeUInt16LE(20, 4);
-  centralHeader.writeUInt16LE(20, 6);
-  centralHeader.writeUInt16LE(0, 8);
-  centralHeader.writeUInt16LE(0, 10);
-  centralHeader.writeUInt32LE(checksum, 16);
-  centralHeader.writeUInt32LE(data.length, 20);
-  centralHeader.writeUInt32LE(data.length, 24);
-  centralHeader.writeUInt16LE(name.length, 28);
-  centralHeader.writeUInt32LE(0, 42);
-  const central = Buffer.concat([centralHeader, name]);
-
+    const centralHeader = Buffer.alloc(46);
+    centralHeader.writeUInt32LE(0x02014b50, 0);
+    centralHeader.writeUInt16LE(20, 4);
+    centralHeader.writeUInt16LE(20, 6);
+    centralHeader.writeUInt16LE(0, 8);
+    centralHeader.writeUInt16LE(0, 10);
+    centralHeader.writeUInt32LE(checksum, 16);
+    centralHeader.writeUInt32LE(data.length, 20);
+    centralHeader.writeUInt32LE(data.length, 24);
+    centralHeader.writeUInt16LE(name.length, 28);
+    centralHeader.writeUInt32LE(offset, 42);
+    headers.push(centralHeader, name);
+    locals.push(local);
+    offset += local.length;
+  }
+  const local = Buffer.concat(locals), central = Buffer.concat(headers);
   const end = Buffer.alloc(22);
   end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(1, 8);
-  end.writeUInt16LE(1, 10);
+  end.writeUInt16LE(files.length, 8);
+  end.writeUInt16LE(files.length, 10);
   end.writeUInt32LE(central.length, 12);
   end.writeUInt32LE(local.length, 16);
   return Buffer.concat([local, central, end]);
@@ -112,7 +124,7 @@ test('parses .epru schematic components, symbol pins and connected named nets', 
 });
 
 test('reads the .epru stream from an .epro2 ZIP archive', () => {
-  const archive = storedZip('project/schematic.epru', Buffer.from(schematicRecordStream(), 'utf8'));
+  const archive = storedZip(['project/schematic.epru', Buffer.from(schematicRecordStream(), 'utf8')]);
   const parsed = parseEpro2SchematicArchive(archive);
   assert.equal(parsed.archiveRecognized, true);
   assert.equal(parsed.schematicAvailable, true);
@@ -207,31 +219,7 @@ test('handles Y-down rotation sign, flags conflicting wire labels as uncertain i
   assert.ok(yDownParsed.uncertainDesignators?.includes('R1'));
 
   const v1 = parseEpro1Archive(
-    [
-      { name: 'project.json', text: JSON.stringify({ schematics: { s1: { name: 'V1Board' } } }) },
-      {
-        name: 'SYMBOL/sym1.esym',
-        text: [
-          '["DOCTYPE","SYMBOL","1.1"]',
-          '["HEAD",{"symbolType":2}]',
-          '["PIN","e1",1,null,-20,0,10,0,null,0,0,1]',
-          '["ATTR","e2","e1","NUMBER","1",false,true,0,0,0,"st1",0]',
-          '["PIN","e3",1,null,20,0,10,180,null,0,0,1]',
-          '["ATTR","e4","e3","NUMBER","2",false,true,0,0,0,"st1",0]',
-        ].join('\n'),
-      },
-      {
-        name: 'SHEET/s1/1.esch',
-        text: [
-          '["DOCTYPE","SCH","1.1"]',
-          '["COMPONENT","c1","RES.1",100,100,0,0,{"Designator":"R10","Symbol":"sym1","Manufacturer Part":"10k"},0]',
-          '["WIRE","w1",[[80,100,40,100]],"st1",0]',
-          '["ATTR","a1","w1","NET","VCC_5V",false,true,60,100,0,"st1",0]',
-          '["WIRE","w2",[[120,100,160,100]],"st1",0]',
-          '["ATTR","a2","w2","NET","GND",false,true,140,100,0,"st1",0]',
-        ].join('\n'),
-      },
-    ],
+    legacyFiles(),
     tessellateEasyEdaPath,
   );
   assert.equal(v1.projectName, 'V1Board');
@@ -309,4 +297,82 @@ test('subtracts the symbol canvas origin before rotation and reflects the rotate
     ]),
   ].join('\n');
   assert.equal(parseEpro2SchematicRecordStream(stream).components[0].pins[0].net, 'MATCH');
+});
+
+function legacyFiles() {
+  return [
+    { name: 'project.json', text: JSON.stringify({ schematics: { s1: { name: 'V1Board' } } }) },
+    {
+      name: 'SYMBOL/sym1.esym',
+      text: [
+        '["DOCTYPE","SYMBOL","1.1"]',
+        '["HEAD",{"symbolType":2}]',
+        '["PIN","e1",1,null,-20,0,10,0,null,0,0,1]',
+        '["ATTR","e2","e1","NUMBER","1",false,true,0,0,0,"st1",0]',
+        '["PIN","e3",1,null,20,0,10,180,null,0,0,1]',
+        '["ATTR","e4","e3","NUMBER","2",false,true,0,0,0,"st1",0]',
+      ].join('\n'),
+    },
+    {
+      name: 'SHEET/s1/1.esch',
+      text: [
+        '["DOCTYPE","SCH","1.1"]',
+        '["COMPONENT","c1","RES.1",100,100,0,0,{"Designator":"R10","Symbol":"sym1","Manufacturer Part":"10k"},0]',
+        '["WIRE","w1",[[80,100,40,100]],"st1",0]',
+        '["ATTR","a1","w1","NET","VCC_5V",false,true,60,100,0,"st1",0]',
+        '["WIRE","w2",[[120,100,160,100]],"st1",0]',
+        '["ATTR","a2","w2","NET","GND",false,true,140,100,0,"st1",0]',
+      ].join('\n'),
+    },
+  ];
+}
+
+function readWrappedProject(name: string, inner: Buffer) {
+  const dir = mkdtempSync(join(tmpdir(), 'ohmwatch-nested-'));
+  try {
+    const path = join(dir, 'wrapped.zip');
+    writeFileSync(path, storedZip([name, inner]));
+    return collectOfflineSnapshotFromProject(path);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+}
+
+test('nested legacy project retains library pins and named nets', () => {
+  const archive = storedZip(...legacyFiles().map(({ name, text }): [string, Buffer] => [name, Buffer.from(text)]));
+  const snapshot = readWrappedProject('legacy.EPRO', archive);
+  assert.equal(snapshot.components[0]?.designator, 'R10');
+  assert.deepEqual(snapshot.components[0]?.pins.map(p => p.net), ['VCC_5V', 'GND']);
+});
+
+test('separate streams isolate anonymous nets and retain global labels in both archive readers', () => {
+  const named = schematicRecordStream();
+  const anonymous = named.split('\n').filter(line => !line.includes('wire-1-net')).join('\n');
+  const stream = (offset: number, text: string) => Buffer.from(text.replace('U1', 'U' + (offset + 1)).replace('U2', 'U' + (offset + 2)));
+  const archive = storedZip(['a.epru', stream(0, anonymous)], ['b.epru', stream(2, anonymous)],
+    ['c.epru', stream(4, named)], ['d.epru', stream(6, named)]);
+  for (const result of [parseEpro2SchematicArchive(archive), readWrappedProject('new.epro2', archive)]) {
+    const nets = result.nets.filter(n => n.name.startsWith('$N_P'));
+    assert.equal(nets.length, 2);
+    assert.deepEqual(nets.map(n => n.pins.length), [2, 2]);
+    assert.equal(result.nets.find(n => n.name === 'VIN')?.pins.length, 4);
+    const pins = result.components.slice(0, 4).map(c => c.pins[0]!.net);
+    assert.match(pins[0]!, /^\$N_P1_/);
+    assert.match(pins[2]!, /^\$N_P2_/);
+    assert.deepEqual(pins, [nets[0]!.name, nets[0]!.name, nets[1]!.name, nets[1]!.name]);
+  }
+});
+
+test('legacy instance DNP overrides device value and excludes the divider from simulation', () => {
+  const files = legacyFiles();
+  files[0]!.text = JSON.stringify({ devices: { r: { attributes: { Value: '10k' } } } });
+  files[2]!.text = files[2]!.text.replace('"Designator"', '"Device":"r","Value":"DNP","Designator"').replace('GND', 'OUT');
+  const snapshot = readWrappedProject('legacy.epro', storedZip(...files.map(({ name, text }): [string, Buffer] => [name, Buffer.from(text)])));
+  const resistor = snapshot.components[0]!;
+  assert.equal(resistor.value, 'DNP');
+  const lower = { designator: 'R2', value: '1k', pins: [{ number: '1', name: '', net: 'OUT' }, { number: '2', name: '', net: 'GND' }] };
+  const graph = buildUniversalGraph([resistor, lower]);
+  assert.equal(graph.parts.find(p => p.id === 'R10')?.fitted, false);
+  assert.equal(planSimulation(graph, { voltage: 3 }).jobs.length, 0);
+  assert.ok(planSimulation(buildUniversalGraph([{ ...resistor, value: '10k' }, lower]), { voltage: 3 }).jobs.length > 0);
 });

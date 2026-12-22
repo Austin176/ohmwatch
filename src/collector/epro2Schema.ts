@@ -126,7 +126,7 @@ function transformPin(component: MutableComponent, pin: MutablePin, symbol: Muta
   return { x: x0 + mirror * (x * Math.cos(rad) - y * Math.sin(rad)), y: y0 + x * Math.sin(rad) + y * Math.cos(rad) };
 }
 
-export function parseEpro2SchematicRecordStream(text: string): Epro2SchematicParseResult {
+export function parseEpro2SchematicRecordStream(text: string, pageOffset = 0): Epro2SchematicParseResult {
   const parsed = parseRecords(text);
   const symbols = new Map<string, MutableSymbol>();
   const devices = new Map<string, Map<string, string>>();
@@ -290,7 +290,7 @@ export function parseEpro2SchematicRecordStream(text: string): Epro2SchematicPar
       });
     }
 
-    const solved = solvePageSchematicNets(pageIndex, page.wires, netMarkers, solverPins);
+    const solved = solvePageSchematicNets(pageOffset + pageIndex, page.wires, netMarkers, solverPins);
     totalWireSegments += solved.totalWireSegments;
     conflictingNetLabelCount += solved.conflictingNetLabelCount;
     for (const pIdx of solved.uncertainPinIndices) {
@@ -396,7 +396,7 @@ export function parseEpro2SchematicArchive(buffer: Buffer): Epro2SchematicParseR
   };
   const uncertainDes = new Set<string>(), uncertainPins = new Set<string>();
   for (const entry of epruEntries) {
-    const p = parseEpro2SchematicRecordStream(readZipEntry(buffer, entry).toString('utf8'));
+    const p = parseEpro2SchematicRecordStream(readZipEntry(buffer, entry).toString('utf8'), combined.pageCount);
     combined.schematicAvailable ||= p.schematicAvailable;
     combined.pageCount += p.pageCount;
     combined.components.push(...p.components);
