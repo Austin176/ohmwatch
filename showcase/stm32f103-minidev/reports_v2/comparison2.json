@@ -1,0 +1,207 @@
+[
+  {
+    "name": "rev2",
+    "components": 33,
+    "bomSHA256": "35f426bc1d29989f556091338994e5fb382000a90821ede37b024edc515d5830",
+    "nets": 25,
+    "netlistSHA256": "73e41580cee4b617231accea32700dfbf3c0516305a9b7506bf66288c3c21dd6",
+    "issues": 7,
+    "sch": 0,
+    "schSHA256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "findingsSHA256": "4c6b898ca5e9c1dd51d13fd5e08eed772be7d7dc2b3786e84ee86fb04701a3bf",
+    "findings": [
+      [
+        "PCB-DECOUPLING-LOOP-DISTANCE",
+        "5b1d9ec741b1698937496e735ebae1ff41447e2e7fcef3ffc6c0b3cd03311e7c",
+        "bd5d78cae289f7586284e2ac6ddff6b49c27715100fcec42825cf4201866f3b1"
+      ],
+      [
+        "PCB-HIGH-SPEED-RETURN-PATH",
+        "17a86d3375fc2844f9886414dfe3791c9c54459f013c475d974735233156a4af",
+        "9401a2719bca3e6b0af50844d63cb919e768089b5dad1e0661330217b76fbc40"
+      ],
+      [
+        "PCB-HIGH-SPEED-RETURN-PATH",
+        "248bbf25632202f9f51afae82dfb18a8c2efb07ba363c28a77eb78575255f203",
+        "6e5d205d68790a148139e61d63a90d08d7c8e7a0fcfa3397c09e172245a6a5ad"
+      ],
+      [
+        "PCB-HIGH-SPEED-RETURN-PATH",
+        "482b15e0099bc08c68820b4f3f4016633b02fd67ee0a0c4159739f2d692bb1e2",
+        "fe2c6717d01f8f721811674a8f1da6c84f6909fbaa2bed29bc8f078769c2c9e8"
+      ],
+      [
+        "PCB-HIGH-SPEED-RETURN-PATH",
+        "5a75641bdc618a23586aecd06623092c8173a695b2ab0ea3af5e1e482d4a8d8a",
+        "f4d32c5a42c879f063629b25908c1847e929b87693d835dcd7df9e46bb8a4488"
+      ],
+      [
+        "PCB-HIGH-SPEED-RETURN-PATH",
+        "67985456ab134c37a48109a6a013d6eb911f2eaa5455ce5ddda1b4cf5e7d14e4",
+        "08b2b158f744144cf64f7a951d87e037b235ae40f41fe0c165a5f20e24b2564a"
+      ],
+      [
+        "PCB-HIGH-SPEED-RETURN-PATH",
+        "84099df8371bb731a48b84e40a12b1799dc1f79d661472f018f55de38560591c",
+        "78c8f0a911adf6ec98519a4971db0d1e5ef3bf21354d2b4ef987da2da625fe94"
+      ]
+    ],
+    "strictErrors": 398,
+    "strictSHA256": "e29594b7f6eafe9b62b7d1d8047cef640a9944b804029af79e7f49e24dfc797e",
+    "lenientOK": true,
+    "lenient": {
+      "error": 0,
+      "warning": 399,
+      "info": 2,
+      "byCode": {
+        "COMPANION_MISSING": 1,
+        "SCHEMA_REQUIRED": 398,
+        "CRLF_DETECTED": 1,
+        "REF_UNVERIFIABLE": 1
+      }
+    },
+    "erc": [
+      [
+        "warn",
+        "ONENETNAME",
+        "VBUS_5V、VBUS_5V"
+      ],
+      [
+        "warn",
+        "ONENETNAME",
+        "USB_DP、USB_DP"
+      ],
+      [
+        "warn",
+        "ONENETNAME",
+        "USB_DM、USB_DM"
+      ],
+      [
+        "warn",
+        "ONENETNAME",
+        "+3V3、+3V3"
+      ],
+      [
+        "warn",
+        "ONENETNAME",
+        "HSE_IN、HSE_IN"
+      ],
+      [
+        "warn",
+        "ONENETNAME",
+        "HSE_OUT、HSE_OUT"
+      ],
+      [
+        "warn",
+        "ONENETNAME",
+        "NRST、NRST、NRST、NRST"
+      ]
+    ],
+    "geometryCheck": {
+      "ports": 26,
+      "flags": 51,
+      "reversed": 24,
+      "verticalPort": 2,
+      "sideFlag": 4,
+      "reversedFlag": 0,
+      "missing": 0
+    }
+  },
+  {
+    "name": "rev2_v2",
+    "components": 33,
+    "bomSHA256": "35f426bc1d29989f556091338994e5fb382000a90821ede37b024edc515d5830",
+    "nets": 25,
+    "netlistSHA256": "73e41580cee4b617231accea32700dfbf3c0516305a9b7506bf66288c3c21dd6",
+    "issues": 7,
+    "sch": 0,
+    "schSHA256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "findingsSHA256": "4c6b898ca5e9c1dd51d13fd5e08eed772be7d7dc2b3786e84ee86fb04701a3bf",
+    "findings": [
+      [
+        "PCB-DECOUPLING-LOOP-DISTANCE",
+        "5b1d9ec741b1698937496e735ebae1ff41447e2e7fcef3ffc6c0b3cd03311e7c",
+        "bd5d78cae289f7586284e2ac6ddff6b49c27715100fcec42825cf4201866f3b1"
+      ],
+      [
+        "PCB-HIGH-SPEED-RETURN-PATH",
+        "17a86d3375fc2844f9886414dfe3791c9c54459f013c475d974735233156a4af",
+        "9401a2719bca3e6b0af50844d63cb919e768089b5dad1e0661330217b76fbc40"
+      ],
+      [
+        "PCB-HIGH-SPEED-RETURN-PATH",
+        "248bbf25632202f9f51afae82dfb18a8c2efb07ba363c28a77eb78575255f203",
+        "6e5d205d68790a148139e61d63a90d08d7c8e7a0fcfa3397c09e172245a6a5ad"
+      ],
+      [
+        "PCB-HIGH-SPEED-RETURN-PATH",
+        "482b15e0099bc08c68820b4f3f4016633b02fd67ee0a0c4159739f2d692bb1e2",
+        "fe2c6717d01f8f721811674a8f1da6c84f6909fbaa2bed29bc8f078769c2c9e8"
+      ],
+      [
+        "PCB-HIGH-SPEED-RETURN-PATH",
+        "5a75641bdc618a23586aecd06623092c8173a695b2ab0ea3af5e1e482d4a8d8a",
+        "f4d32c5a42c879f063629b25908c1847e929b87693d835dcd7df9e46bb8a4488"
+      ],
+      [
+        "PCB-HIGH-SPEED-RETURN-PATH",
+        "67985456ab134c37a48109a6a013d6eb911f2eaa5455ce5ddda1b4cf5e7d14e4",
+        "08b2b158f744144cf64f7a951d87e037b235ae40f41fe0c165a5f20e24b2564a"
+      ],
+      [
+        "PCB-HIGH-SPEED-RETURN-PATH",
+        "84099df8371bb731a48b84e40a12b1799dc1f79d661472f018f55de38560591c",
+        "78c8f0a911adf6ec98519a4971db0d1e5ef3bf21354d2b4ef987da2da625fe94"
+      ]
+    ],
+    "strictErrors": 398,
+    "strictSHA256": "e29594b7f6eafe9b62b7d1d8047cef640a9944b804029af79e7f49e24dfc797e",
+    "lenientOK": true,
+    "lenient": {
+      "error": 0,
+      "warning": 399,
+      "info": 1,
+      "byCode": {
+        "COMPANION_MISSING": 1,
+        "SCHEMA_REQUIRED": 398,
+        "REF_UNVERIFIABLE": 1
+      }
+    },
+    "erc": [
+      [
+        "warn",
+        "ONENETNAME",
+        "VBUS_5V、VBUS_5V"
+      ],
+      [
+        "warn",
+        "ONENETNAME",
+        "+3V3、+3V3"
+      ],
+      [
+        "warn",
+        "ONENETNAME",
+        "HSE_IN、HSE_IN"
+      ],
+      [
+        "warn",
+        "ONENETNAME",
+        "HSE_OUT、HSE_OUT"
+      ],
+      [
+        "warn",
+        "ONENETNAME",
+        "NRST、NRST、NRST、NRST"
+      ]
+    ],
+    "geometryCheck": {
+      "ports": 26,
+      "flags": 51,
+      "reversed": 0,
+      "verticalPort": 0,
+      "sideFlag": 0,
+      "reversedFlag": 0,
+      "missing": 0
+    }
+  }
+]
