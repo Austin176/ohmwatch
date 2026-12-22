@@ -1,7 +1,7 @@
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { collectOfflineSnapshotFromProject } from '../src/collector/offlineEdaParser.ts';
+import { collectOfflineSnapshotFromProject, parsePcbRecordStream } from '../src/collector/offlineEdaParser.ts';
 import { buildUniversalGraph } from '../ui/src/lib/universalGraph.ts';
 import { planSimulation } from '../ui/src/lib/universalSimulation.ts';
 import assert from 'node:assert/strict';
@@ -375,4 +375,57 @@ test('legacy instance DNP overrides device value and excludes the divider from s
   assert.equal(graph.parts.find(p => p.id === 'R10')?.fitted, false);
   assert.equal(planSimulation(graph, { voltage: 3 }).jobs.length, 0);
   assert.ok(planSimulation(buildUniversalGraph([{ ...resistor, value: '10k' }, lower]), { voltage: 3 }).jobs.length > 0);
+});
+
+test('three nested packages isolate sibling names, profiles and identical net labels', () => {
+  const board = (name: string) => storedZip(
+    ['project2.json', Buffer.from(JSON.stringify({ name, profile: { boards: { [name]: {} } } }))],
+    ['same.epru', Buffer.from(schematicRecordStream())]);
+  const siblings = storedZip(['a.epro2', board('A')], ['b.epro2', board('B')]);
+  const level = storedZip(['project2.json', Buffer.from('{"name":"wrapper"}')], ['inside.zip', siblings]);
+  const result = readWrappedProject('top.epro2', level);
+  assert.deepEqual(result.boards?.map(b => [b.projectName, b.components.length]), [['A', 2], ['B', 2]]);
+  assert.equal(new Set(result.boards?.map(b => b.boardId)).size, 2);
+  assert.deepEqual(parseEpro2SchematicArchive(level).nets.filter(n => n.name === 'VIN').map(n => n.pins.length), [2, 2]);
+  assert.throws(() => readWrappedProject('top.epro2', storedZip(['extra.zip', level])), /DEPTH_LIMIT/);
+});
+
+test('reject absolute paths, parent segments, normalized collisions and cumulative entry overflow', () => {
+  const empty = Buffer.alloc(0);
+  for (const name of ['/a', 'C:\\a', '\\\\host\\share', 'a/../b'])
+    assert.throws(() => parseEpro2SchematicArchive(storedZip([name, empty])), /UNSAFE_PATH/);
+  assert.throws(() => parseEpro2SchematicArchive(storedZip(['a/./b', empty], ['A\\b', empty])), /DUPLICATE_PATH/);
+  const mismatch = storedZip(['a.epru', empty]);
+  mismatch[30] = 47;
+  assert.throws(() => parseEpro2SchematicArchive(mismatch), /NAME_MISMATCH/);
+  const many = storedZip(...Array.from({length: 5000}, (_, i): [string, Buffer] => [String(i), empty]));
+  assert.throws(() => parseEpro2SchematicArchive(storedZip(['a.zip', many], ['b.zip', many])), /ENTRY_LIMIT/);
+});
+
+test('nested bytes count against the shared budget before reading the next document', () => {
+  const inner = storedZip(['x.epru', Buffer.alloc(0)]);
+  inner.writeUInt32LE(64 * 1024 * 1024, inner.readUInt32LE(inner.length - 6) + 24);
+  const payload = Buffer.alloc(32 * 1024 * 1024);
+  const outer = storedZip(['a.epru', payload], ['b.epru', payload], ['nested.zip', inner]);
+  assert.throws(() => parseEpro2SchematicArchive(outer), /EXPANDED_LIMIT/);
+});
+
+test('unmatched multi-unit symbol never inherits other units pins', () => {
+  const stream = schematicRecordStream().split('\n');
+  stream.splice(1, 1, ...['A', 'B'].map(id => record({type:'PIN', id}, {partId:id, x:0, y:0})));
+  const result = parseEpro2SchematicRecordStream(stream.join('\n'));
+  assert.deepEqual(result.uncertainDesignators, ['U1', 'U2']);
+  assert.ok(result.components.every(c => !c.pins.length));
+});
+
+test('irregular pads with a shared physical number reject conflicting net records', () => {
+  const stream = [
+    record({type:'DOCHEAD'}, {docType:'FOOTPRINT', uuid:'fp'}),
+    ...['a','b'].map(id => record({type:'PAD', id}, {num:'EP', shape:'POLYGON'})),
+    record({type:'DOCHEAD'}, {docType:'PCB'}),
+    record({type:'COMPONENT', id:'u'}, {designator:'U1', footprint:'fp'}),
+    ...['a','b'].map(id => record({type:'PAD_NET', id:JSON.stringify(['PAD_NET','u','EP',id])}, {net:id})),
+  ].join('\n');
+  assert.deepEqual(parsePcbRecordStream(stream).pads.map(p => p.net), ['', '']);
+  assert.deepEqual(parsePcbRecordStream(stream.replace('"net":"b"', '"net":"a"')).pads.map(p => p.net), ['a','a']);
 });
