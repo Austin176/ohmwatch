@@ -95,7 +95,7 @@ function pointInBBox(pt: SchematicPoint, b: BBox | null): boolean {
  * and flags conflicting-label / missing-symbol pins as uncertain rather than falsely reporting them open.
  */
 export function solvePageSchematicNets(
-  pageIndex: number,
+  boardPageIndex: number,
   wires: SchematicWireInput[],
   markers: SchematicNetMarkerInput[],
   pins: SchematicPinInput[],
@@ -206,7 +206,7 @@ export function solvePageSchematicNets(
     } else if (labels && labels.size === 1) {
       pinNets.push([...labels][0]!);
     } else if ((!labels || labels.size === 0) && (pinCountByRoot.get(root) ?? 0) >= 2) {
-      pinNets.push(`$N_P${pageIndex}_${root}`);
+      pinNets.push(`$N_P${boardPageIndex}_${root}`);
     } else {
       pinNets.push('');
     }
@@ -239,7 +239,7 @@ export function solvePageSchematicNets(
       }
     }
     if(!unseen.size&&points.some(([a,b])=>Math.hypot(a-pos.x,b-pos.y)>1e-6))
-      localWires.set(i,{page:pageIndex,wire,labels,count});
+      localWires.set(i,{page:boardPageIndex,wire,labels,count});
   }
 
   return {
