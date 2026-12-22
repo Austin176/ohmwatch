@@ -140,7 +140,7 @@ export function DashboardView({
                             key={ex.path}
                             type="button"
                             onClick={() => onSelectProject(ex.path)}
-                            className={`group flex w-full items-center justify-between gap-3 rounded-lg border px-3.5 py-3 text-left transition-colors ${
+                            className={`group flex w-full items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5 text-left transition-colors ${
                               ex.recommended
                                 ? 'border-[var(--accent)] bg-[var(--accent-soft)]/70 hover:bg-[var(--accent-soft)]'
                                 : 'border-[var(--border-subtle)] bg-[var(--bg-panel-subtle)] hover:border-[var(--accent-border)] hover:bg-[var(--accent-soft)]/40'
@@ -185,7 +185,7 @@ export function DashboardView({
                               onClick={() => onSelectProject(ex.path)}
                               className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel-subtle)] px-2.5 py-2 text-left transition-colors hover:border-[var(--accent-border)] hover:bg-[var(--surface-hover)]"
                             >
-                              <span className="truncate font-mono text-[11px] font-medium text-[var(--text-primary)]" title={exampleTitle(ex, t)}>
+                              <span className="min-w-0 text-[11px] font-medium text-[var(--text-primary)]" title={exampleTitle(ex, t)}>
                                 {exampleTitle(ex, t)}
                               </span>
                               <Play className="h-3 w-3 shrink-0 text-[var(--accent)]" />

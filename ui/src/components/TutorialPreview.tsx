@@ -11,7 +11,6 @@ export function TutorialPreview({ examples }: { examples: ExampleItem[] }) {
   const [zoom, setZoom] = useState(false);
   const drawings = examples
     .filter(ex => ex.schematicPath)
-    .sort((a, b) => Number(b.label.endsWith('_v2')) - Number(a.label.endsWith('_v2')))
     .map(ex => ({
       path: ex.path,
       title: exampleTitle(ex, t),
