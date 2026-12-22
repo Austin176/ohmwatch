@@ -102,7 +102,7 @@ export function StageWorkbenchView({
   theme,
   locale = 'zh',
   projectPath,
-  scan,
+  scan: projectScan,
   planning = false,
   selectedFinding,
   locateRequest,
@@ -130,6 +130,15 @@ export function StageWorkbenchView({
   aiSlot,
 }: Props) {
   const en = locale === 'en';
+  const [boardId, setBoardId] = useState<string>();
+  const boards = stageMode === 'gerber' ? undefined : projectScan?.snapshot?.boards;
+  const board = boards?.find(b => b.boardId === (selectedFinding?.boardId ?? boardId)) ?? boards?.[0];
+  const scan = useMemo(() => projectScan && board
+    ? { ...projectScan, snapshot: board, findings: projectScan.findings.filter(f => f.boardId === board.boardId) }
+    : projectScan, [projectScan, board]);
+  useEffect(() => {
+    if (board) setBoardId(board.boardId);
+  }, [board]);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const railRef = useRef<HTMLDivElement>(null);
@@ -313,9 +322,15 @@ export function StageWorkbenchView({
     setZoom(1);
     setPan({ x: 0, y: 0 });
     setMeasurePts([]);
-  }, [stageMode, scan?.scanId]);
+    setSelectedNet(null);
+    setSelectedDesignator(null);
+    setCanvasSelected(null);
+    setRowIgnoreFp(null);
+  }, [stageMode, scan?.scanId, board?.boardId]);
 
+  // The embedded viewer locates by designator only. Use the scoped canvas when references repeat.
   const useOfficialViewer =
+    !board &&
     stageMode !== 'gerber' &&
     !viewerFallback &&
     Boolean(projectPath.trim()) &&
@@ -861,7 +876,7 @@ export function StageWorkbenchView({
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <div ref={wrapRef} className="relative min-h-0 flex-1 overflow-hidden bg-[var(--canvas-bg)]">
           {/* Keep EasyEdaViewerFrame mounted across schematic <-> pcb switches for instant zero-reload swap */}
-          {stageMode !== 'gerber' && !viewerFallback && Boolean(projectPath.trim()) && Boolean(scan) ? (
+          {useOfficialViewer ? (
             <EasyEdaViewerFrame
               projectPath={projectPath}
               stageMode={stageMode === 'pcb' ? 'pcb' : 'schematic'}
@@ -945,6 +960,16 @@ export function StageWorkbenchView({
         {/* 28px Slim Bottom CAD Status Bar (Zero floating overlays on canvas) */}
         <div className="flex h-7 shrink-0 items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-2 text-[11px] select-none">
           <div className="flex min-w-0 items-center gap-1">
+            {boards && board && (
+              <select
+                aria-label={en ? 'Board' : '选择板卡'}
+                value={board.boardId}
+                onChange={e => { onSelectFinding(null); setBoardId(e.target.value); }}
+                className="max-w-48 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1 text-[var(--text-primary)]"
+              >
+                {boards.map(b => <option key={b.boardId} value={b.boardId}>{b.boardName || b.boardId}</option>)}
+              </select>
+            )}
             {/* Multi-sheet schematic tabs */}
             {useOfficialViewer && stageMode === 'schematic' && viewerDocs.length > 0 && (
               <div className="mr-1.5 flex items-center gap-0.5 border-r border-[var(--border-subtle)] pr-1.5">
@@ -1396,7 +1421,7 @@ export function StageWorkbenchView({
                                     isChecked ? 'text-[var(--text-tertiary)] line-through' : 'text-[var(--text-primary)]'
                                   }`}
                                 >
-                                  {loc.title}
+                                  {f.waiverStatus === 'stale' && (en ? '[Stale waiver] ' : '【豁免失效】')}{loc.title}
                                 </span>
                               </div>
                               <div className="mt-0.5 flex items-center justify-between gap-2 font-mono text-[10px] text-[var(--text-tertiary)]">
@@ -1508,7 +1533,7 @@ export function StageWorkbenchView({
                                 >
                                   <ConclusionBadge conclusion={canonicalFindingConclusion(f)} />
                                   <div className="min-w-0 flex-1">
-                                    <div className="truncate text-[11px] font-medium text-[var(--text-primary)]">{loc.title}</div>
+                                    <div className="truncate text-[11px] font-medium text-[var(--text-primary)]">{f.waiverStatus === 'stale' && (en ? '[Stale waiver] ' : '【豁免失效】')}{loc.title}</div>
                                     <div className="truncate font-mono text-[9.5px] text-[var(--text-tertiary)]">
                                       {f.ruleId}{f.designators.length > 0 ? ` · ${f.designators.slice(0, 3).join(', ')}` : ''}
                                     </div>

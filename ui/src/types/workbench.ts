@@ -21,6 +21,7 @@ export type NavTab =
   | 'gerber'
   | 'fullflow'
   | 'poweron'
+  | 'circuit'
   | 'findings'
   | 'gaps'
   | 'policy'
@@ -124,6 +125,10 @@ export interface InvestigationPacketUi {
 }
 
 export interface Finding {
+  boardId?: string;
+  findingKey?: string;
+  evidenceHash?: string;
+  waiverStatus?: 'stale';
   ruleId: string;
   severity: 'critical' | 'high' | 'medium' | 'low' | 'info';
   category?: string;
@@ -164,7 +169,10 @@ export interface ScanRecord {
   overallReleaseVerdict?: OverallReleaseVerdict;
   missingOperatingConditions?: string[];
   coverage?: {
+    waivedFindings?: Array<{ findingKey?: string; evidenceHash?: string }>;
+    passedFindingKeys?: string[];
     engineeringResults?: Array<{
+      boardName?: string; boardId?: string;
       ruleId: string; ruleVersion: string; designators: string[]; nets: string[];
       conclusion: UnifiedConclusion | 'NOT_RUN'; detail: string; source: string; disposition?: 'WAIVED' | 'SHADOW';
       inputs?: Record<string, number>;
@@ -178,12 +186,15 @@ export interface ScanRecord {
     waivedCount: number;
   };
   snapshot?: {
+    boards?: Array<NonNullable<ScanRecord['snapshot']> & { boardId: string }>;
     projectName?: string;
     boardName?: string;
     components?: Array<{
       uniqueId?: string;
       designator: string;
       partNumber?: string;
+      lcscId?: string;
+      manufacturer?: string;
       displayName?: string;
       footprint?: string;
       value?: string;
@@ -269,6 +280,9 @@ export interface ScanRecord {
 
 export interface ScanDiffSummary {
   fixed: Finding[];
+  changed: Finding[];
+  waived: Finding[];
+  unverified: Finding[];
   remaining: Finding[];
   added: Finding[];
   previousScanAt: string;
@@ -357,7 +371,7 @@ export interface BoardPolicyModel {
     i2cPullupValue: '4.7k' | '2.2k';
     placementMode: 'hybrid' | 'safe-zone-only';
   };
-  waivers: Array<{ ruleId: string; target: string; reason: string }>;
+  waivers: Array<{ findingKey?: string; evidenceHash?: string; ruleId: string; target: string; reason: string }>;
 }
 
 export interface BoardProfileData {

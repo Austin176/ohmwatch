@@ -32,7 +32,7 @@ import { HeroWorkbench } from './HeroWorkbench.tsx';
 import { LiquidGlass } from './LiquidGlass.tsx';
 import { handleSpotlightMove } from './LiquidGlassFilters.tsx';
 import { OpticalScanLoader } from './OpticalScanLoader.tsx';
-import { buildAiPromptForFinding, buildMcpHandoffPrompt, findingFingerprint } from '../lib/workbenchStorage.ts';
+import { buildAiPromptForFinding, buildMcpHandoffPrompt, findingFingerprint, withWaiver } from '../lib/workbenchStorage.ts';
 import { isAiInferredFinding, partitionFindingsByTier } from '../lib/findingTiers.ts';
 import {
   DEFAULT_CUSTOM_POLICY,
@@ -209,7 +209,8 @@ export function FindingsView(props: FindingsViewProps) {
   };
 
   const submitWaiver = (f: Finding, customReason?: string) => {
-    const targetToken = f.designators[0] || f.nets[0] || f.ruleId;
+    const targetToken = f.nets[0] || f.designators[0] || f.ruleId;
+    if (!f.findingKey || !f.evidenceHash) return props.onNotify(t('缺少可绑定的审查证据，请重新扫描。', 'Missing evidence. Rescan before waiving.'));
     if (!targetToken) return;
     const raw = (customReason ?? waiveReason).trim();
     const finalReason = raw.length >= 6 ? raw : raw ? `${raw}（工程师确认忽略）` : '工程师手动确认忽略';
@@ -217,14 +218,7 @@ export function FindingsView(props: FindingsViewProps) {
     const nextPolicy: BoardPolicyModel = {
       ...DEFAULT_CUSTOM_POLICY,
       ...base,
-      waivers: [
-        ...(Array.isArray(base.waivers) ? base.waivers : []),
-        {
-          ruleId: f.ruleId,
-          target: targetToken,
-          reason: finalReason,
-        },
-      ],
+      waivers: withWaiver(base.waivers ?? [], f, finalReason),
     };
     setWaivingKey(null);
     setWaiveReason('');
@@ -263,30 +257,22 @@ export function FindingsView(props: FindingsViewProps) {
     const detFindings = visibleFindings.filter((f) => f.source !== 'ai-semantic');
     if (detFindings.length === 0) return;
     const base = activePolicy ?? customPolicy;
-    const existing = Array.isArray(base.waivers) ? [...base.waivers] : [];
-    const seen = new Set(existing.map((w) => `${w.ruleId.toUpperCase()}|${w.target.toUpperCase()}`));
+    let existing = base.waivers ?? [];
     let added = 0;
     for (const f of detFindings) {
-      const targetToken = (f.designators[0] || f.nets[0] || f.ruleId).trim();
-      if (!targetToken) continue;
-      const dedupeKey = `${f.ruleId.toUpperCase()}|${targetToken.toUpperCase()}`;
-      if (seen.has(dedupeKey)) continue;
-      seen.add(dedupeKey);
-      existing.push({
-        ruleId: f.ruleId,
-        target: targetToken,
-        reason: '已知正常验证板基线学习豁免',
-      });
-      added += 1;
+      const next = withWaiver(existing, f, '已知正常验证板基线学习豁免');
+      if (next === existing) continue;
+      existing = next;
+      added++;
     }
-    if (added === 0) return;
+    if (!added) return;
     const nextPolicy: BoardPolicyModel = {
       ...DEFAULT_CUSTOM_POLICY,
       ...base,
       waivers: existing,
     };
     props.onWaiveFinding(nextPolicy, true);
-    props.onNotify(`已学习并持久化 ${added} 条本板基线豁免（可在顶部「已忽略」随时恢复）`);
+    props.onNotify(`已应用 ${added} 条本板基线豁免（可在顶部「已忽略」随时恢复）`);
   };
 
   const checkedSet = new Set(checkedFingerprints);
@@ -762,7 +748,7 @@ export function FindingsView(props: FindingsViewProps) {
                 </summary>
                 {scan.coverage.engineeringResults.map((r, i) => (
                   <div className="mt-2 break-words" key={r.ruleId + i}>
-                    <b>{r.conclusion}</b> {r.disposition} · {r.ruleId}@{r.ruleVersion} · {[...r.designators, ...r.nets].join(' / ')}
+                    {r.boardName && '[' + r.boardName + '] '}<b>{r.conclusion}</b> {r.disposition} · {r.ruleId}@{r.ruleVersion} · {[...r.designators, ...r.nets].join(' / ')}
                     <div>{r.detail}</div>
                     {r.conclusion !== 'NOT_RUN' && <div className="opacity-75">{r.source} {r.inputs && JSON.stringify(r.inputs)}</div>}
                   </div>
@@ -801,6 +787,9 @@ export function FindingsView(props: FindingsViewProps) {
                   <span className="rounded-full bg-[var(--surface-card-solid)] px-2 py-0.5 text-[var(--text-secondary)]">
                     剩余 {scanDiff.remaining.length} 项
                   </span>
+                  {scanDiff.waived.length > 0 && <span>{t('已豁免', 'Waived')} {scanDiff.waived.length}</span>}
+                  {scanDiff.changed.length > 0 && <span>{t('证据变化', 'Changed')} {scanDiff.changed.length}</span>}
+                  {scanDiff.unverified.length > 0 && <span>{t('未证实修复', 'Unverified')} {scanDiff.unverified.length}</span>}
                   {scanDiff.added.length > 0 && (
                     <span className="rounded-full bg-[var(--warn-soft)] px-2 py-0.5 font-semibold text-[var(--warn)]">
                       新增 {scanDiff.added.length} 项
@@ -1488,7 +1477,7 @@ export function FindingsView(props: FindingsViewProps) {
                       isChecked ? 'line-through' : ''
                     }`}
                   >
-                    {localized.title}
+                    {f.waiverStatus === 'stale' && t('【豁免失效】', '[Stale waiver] ')}{localized.title}
                   </span>
 
                   <div className="hidden shrink-0 items-center gap-1 @2xl:flex">

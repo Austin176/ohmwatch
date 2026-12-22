@@ -22,6 +22,7 @@ export interface ViewerMarkerItem {
   count: number;
   title: string;
   ruleId: string;
+  reading?: string;
 }
 
 export type SchematicPaperTone = 'paper' | 'soft' | 'invert';
@@ -33,6 +34,7 @@ interface BundleResponse {
 
 interface Props {
   projectPath: string;
+  sourceHash?: string;
   stageMode: 'schematic' | 'pcb';
   theme: 'light' | 'dark';
   locale?: 'zh' | 'en';
@@ -68,6 +70,7 @@ function isDocForStage(doc: ViewerDocumentItem, stage: 'schematic' | 'pcb'): boo
 
 export function EasyEdaViewerFrame({
   projectPath,
+  sourceHash,
   stageMode,
   theme,
   locale = 'zh',
@@ -289,7 +292,8 @@ export function EasyEdaViewerFrame({
 
     void (async () => {
       try {
-        let bundle = bundleCache.get(projectPath);
+        const cacheKey = sourceHash ? projectPath + "#" + sourceHash : projectPath;
+        let bundle = bundleCache.get(cacheKey);
         if (!bundle) {
           const resp = await fetch(apiUrl(`/api/project-bundle?path=${encodeURIComponent(projectPath)}`));
           if (!resp.ok) {
@@ -301,7 +305,7 @@ export function EasyEdaViewerFrame({
             const firstKey = bundleCache.keys().next().value;
             if (firstKey) bundleCache.delete(firstKey);
           }
-          bundleCache.set(projectPath, bundle);
+          bundleCache.set(cacheKey, bundle);
         }
         if (cancelled) return;
         if (!bundle.files || bundle.files.length === 0) {

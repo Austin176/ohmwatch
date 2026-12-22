@@ -27,11 +27,13 @@ import {
   Sun,
   Upload,
   X,
+  Activity,
   Zap,
 } from 'lucide-react';
 import { CommandPalette } from './components/workspace/CommandPalette.tsx';
 import { DashboardView } from './components/workspace/DashboardView.tsx';
 import { FullFlowAuditView } from './components/workspace/FullFlowAuditView.tsx';
+import { CircuitLab } from './components/workspace/CircuitLab.tsx';
 import { PowerOnLabView } from './components/workspace/PowerOnLabView.tsx';
 import { StageWorkbenchView, type RightRailTab } from './components/workspace/StageWorkbenchView.tsx';
 import { StageStatePill } from './components/workspace/StatusBadge.tsx';
@@ -80,6 +82,7 @@ import {
   buildInteractiveHtmlReport,
   buildMarkdownReport,
   computeScanDiff,
+  withWaiver,
   loadCheckedFindings,
   loadPreviousScanSnapshot,
   loadRecentProjects,
@@ -172,6 +175,7 @@ export function App() {
   const [scanning, setScanning] = useState(false);
   const [scanCancelled, setScanCancelled] = useState(false);
   const [planning, setPlanning] = useState(false);
+  const [scannedPath,setScannedPath]=useState('');
   const [scanError, setScanError] = useState('');
   const scanEpochRef = useRef(0);
   const scanAbortRef = useRef<AbortController | null>(null);
@@ -466,6 +470,7 @@ export function App() {
         const diff = computeScanDiff(prevSnapshot, nextScan);
         saveScanSnapshotForDiff(boardKey, nextScan);
 
+        setScannedPath(cleanPath);
         setScan(nextScan);
         setPowerOnModel(data.powerOnModel ?? null);
         setInvestigationPacket(data.investigationPacket ?? null);
@@ -977,7 +982,7 @@ export function App() {
     };
   }, [runScan]);
 
-  const handleNativeBrowse = async (pickDirectory = false) => {
+  const handleNativeBrowse = async (pickDirectory = false, forSimulation = false) => {
     if (!isTauriEnv()) return;
     try {
       const { open } = await import('@tauri-apps/plugin-dialog');
@@ -990,6 +995,10 @@ export function App() {
       });
       if (typeof selected === 'string' && selected) {
         setProjectPath(selected);
+        if (forSimulation) {
+          void runScan(selected, undefined, undefined, {engine:'offline',forceFullRescan:true,stageOverride:'ALL'});
+          return;
+        }
         setActiveTab(pickDirectory ? 'schematic' : /\.(zip|rar|7z)$/i.test(selected) && /gerber|cam/i.test(selected) ? 'gerber' : 'schematic');
         void runScan(selected);
       }
@@ -1212,24 +1221,24 @@ export function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ projectPath, policy: nextPolicy }),
-      }).catch(() => {});
+      }).then(resp => {
+        if (!resp.ok) showToast('豁免变更仅在本次扫描生效，策略保存失败。');
+      }).catch(() => showToast('豁免变更仅在本次扫描生效，策略保存失败。'));
     }
     void runScan(projectPath, 'custom', nextPolicy, { reuseSnapshot: true });
-  }, [projectPath, runScan]);
+  }, [projectPath, runScan, showToast]);
 
   const handleWaiveSingleFinding = useCallback((f: Finding, reason: string, alsoRecordFeedback = false) => {
     const base = activePolicy ?? customPolicy;
     const prevWaivers = Array.isArray(base.waivers) ? [...base.waivers] : [];
-    const targetToken = (f.designators[0] || f.nets[0] || f.ruleId).trim();
-    const dedupeKey = `${f.ruleId.toUpperCase()}|${targetToken.toUpperCase()}`;
-    const alreadyExists = prevWaivers.some(
-      (w) => `${w.ruleId.toUpperCase()}|${w.target.toUpperCase()}` === dedupeKey,
-    );
+    const targetToken = f.nets[0] || f.designators[0] || f.ruleId;
     const rawReason = reason.trim() || '手动忽略，经人工复核确认';
     const normalizedReason = rawReason.length >= 6 ? rawReason : `${rawReason}（人工复核）`;
-    const nextWaivers = alreadyExists
-      ? prevWaivers
-      : [...prevWaivers, { ruleId: f.ruleId, target: targetToken, reason: normalizedReason }];
+    const nextWaivers = withWaiver(prevWaivers, f, normalizedReason);
+    if (nextWaivers === prevWaivers) {
+      showToast('缺少可绑定的审查证据，请重新扫描后再豁免。');
+      return;
+    }
     const nextPolicy: BoardPolicyModel = {
       ...DEFAULT_CUSTOM_POLICY,
       ...base,
@@ -1303,7 +1312,7 @@ export function App() {
     ? (activePolicy ?? customPolicy)!.waivers
     : [];
   const isWorkbenchTab = activeTab === 'schematic' || activeTab === 'pcb' || activeTab === 'gerber';
-  const isStageOrFlowTab = isWorkbenchTab || activeTab === 'fullflow' || activeTab === 'poweron';
+  const isStageOrFlowTab = isWorkbenchTab || activeTab === 'fullflow' || activeTab === 'poweron' || activeTab === 'circuit';
   const cycleTheme = () => {
     setThemePref((prev) => (prev === 'light' ? 'dark' : prev === 'dark' ? 'system' : 'light'));
   };
@@ -1511,6 +1520,7 @@ export function App() {
                 { id: 'gerber' as NavTab, label: 'Gerber', sum: scan?.stageSummaries?.GBR, icon: FileCode2 },
                 { id: 'fullflow' as NavTab, label: t('全流程', 'Full Flow'), sum: scan?.stageSummaries?.SYNC, icon: GitBranch },
                 { id: 'poweron' as NavTab, label: t('虚拟上电', 'Power-On'), sum: undefined, icon: Zap },
+                { id: 'circuit' as NavTab, label: t('电路仿真', 'Circuit'), sum: undefined, icon: Activity },
               ]).map((s) => {
                 const Icon = s.icon;
                 const active = activeTab === s.id;
@@ -1527,7 +1537,7 @@ export function App() {
                   >
                     <Icon className={`h-3 w-3 ${active ? 'text-[var(--accent)]' : 'text-[var(--text-tertiary)]'}`} />
                     <span>{s.label}</span>
-                    {scan && s.id !== 'poweron' && (
+                    {scan && s.id !== 'poweron' && s.id !== 'circuit' && (
                       <StageStatePill
                         runState={s.sum?.runState}
                         conclusion={s.sum?.conclusion}
@@ -1785,7 +1795,8 @@ export function App() {
         <aside className="flex w-11 shrink-0 flex-col items-center justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-secondary)] py-2">
           <nav className="flex w-full flex-col items-center gap-1">
             {([
-              { id: 'workbench', active: isStageOrFlowTab, label: t('审图工作台', 'Workbench'), icon: Cpu, onClick: () => setActiveTab(lastWorkbenchStage) },
+              { id: 'workbench', active: isStageOrFlowTab && activeTab !== 'circuit', label: t('审图工作台', 'Workbench'), icon: Cpu, onClick: () => setActiveTab(lastWorkbenchStage) },
+              { id: 'circuit', active: activeTab === 'circuit', label: t('电路仿真', 'Circuit'), icon: Activity, onClick: () => setActiveTab('circuit') },
               { id: 'overview', active: activeTab === 'dashboard' || activeTab === 'projects', label: t('工程总览', 'Overview'), icon: LayoutDashboard, onClick: () => setActiveTab('dashboard') },
               { id: 'findings', active: activeTab === 'findings', label: t('全部问题报告', 'All Findings'), icon: AlertOctagon, badge: scan?.findings.length, onClick: () => setActiveTab('findings') },
               {
@@ -1960,6 +1971,13 @@ export function App() {
               }}
             />
           )}
+
+          <div className={activeTab === 'circuit' ? 'flex min-h-0 flex-1' : 'hidden'}>
+            <CircuitLab modelConfig={modelConfig} scan={scan && scannedPath===projectPath&&!scanError?{...scan,projectPath:scannedPath}:null} theme={theme} scanning={scanning} scanError={scanError} browse={isTauriEnv()?()=>void handleNativeBrowse(false,true):undefined} onImport={path=>{
+              setProjectPath(path);
+              void runScan(path,undefined,undefined,{engine:'offline',forceFullRescan:true,stageOverride:'ALL'});
+            }}/>
+          </div>
 
           {activeTab === 'poweron' && (
             <PowerOnLabView
@@ -2140,18 +2158,7 @@ export function App() {
                 void runScan(rp);
               }}
               onAskAi={askAi}
-              onWaiveFinding={(nextPolicy, persist) => {
-                setCustomPolicy(nextPolicy);
-                setPolicyMode('custom');
-                if (persist && projectPath.trim()) {
-                  void fetch(apiUrl('/api/policy/save'), {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ projectPath, policy: nextPolicy }),
-                  }).catch(() => {});
-                }
-                void runScan(projectPath, 'custom', nextPolicy, { reuseSnapshot: true });
-              }}
+              onWaiveFinding={applyPolicyWaivers}
               onForceRescan={() => void runScan(projectPath, undefined, undefined, { forceFullRescan: true })}
               onOpenLightbox={setLightboxImg}
               onBrowseLcedaBinary={() => void handleBrowseLcedaBinary()}
@@ -2251,6 +2258,7 @@ export function App() {
             <Suspense fallback={null}>
               <PolicySettingsView
                 projectPath={projectPath}
+                findings={scan?.findings ?? []}
                 scanning={scanning}
                 policyMode={policyMode}
                 customPolicy={customPolicy}

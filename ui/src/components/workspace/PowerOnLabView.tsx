@@ -31,7 +31,9 @@ import { applyLocalThermalWhatIf, tempToIronbowHex } from './powerOnThermalMath.
 import { PowerTreeCanvas, type PowerOnSelection } from './PowerTreeCanvas.tsx';
 import { PcbThermalCanvas } from './PcbThermalCanvas.tsx';
 
-type ViewMode = 'topology' | 'split' | 'pcb';
+import { PdnLab } from './PdnLab.tsx';
+
+type ViewMode = 'topology' | 'split' | 'pcb' | 'pdn';
 
 interface Props {
   locale: UiLocale;
@@ -228,6 +230,12 @@ export function PowerOnLabView({
   );
 
   // Empty / not-yet-scanned state
+  if (scan?.snapshot?.boards?.length) {
+    return <p className="p-8 text-center text-[var(--text-secondary)]">
+      {t('虚拟上电需要单板网表。请单独扫描目标板，以免连接不同板上的同名网络。', 'Open a single board for power-on simulation to keep identical net names on different boards separate.')}
+    </p>;
+  }
+
   if (!displayModel) {
     return (
       <div className="flex h-full w-full flex-col items-center justify-center bg-[var(--bg-main)] p-8 text-center">
@@ -348,12 +356,12 @@ export function PowerOnLabView({
 
         {/* Right: Telemetry badges + View Mode + Blueprint Toggle */}
         <div className="flex shrink-0 items-center gap-1.5">
-          <span className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${verdictMeta.cls}`}>
+          {viewMode !== 'pdn' && <span className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${verdictMeta.cls}`}>
             {verdict === 'NOMINAL' ? <ShieldCheck className="h-3 w-3" /> : <AlertTriangle className="h-3 w-3" />}
             {verdictMeta.label}
-          </span>
+          </span>}
 
-          {displayModel.boardSummary.worstTjC !== null && (
+          {viewMode !== 'pdn' && displayModel.boardSummary.worstTjC !== null && (
             <span
               className="hidden items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-main)] px-1.5 py-0.5 font-mono text-[10px] font-semibold sm:inline-flex"
               style={{ color: tempToIronbowHex(Math.max(60, displayModel.boardSummary.worstTjC)) }}
@@ -369,6 +377,7 @@ export function PowerOnLabView({
               { id: 'topology' as ViewMode, label: t('树', 'Tree') },
               { id: 'split' as ViewMode, label: t('双联', 'Split') },
               { id: 'pcb' as ViewMode, label: t('热图', 'PCB') },
+              { id: 'pdn' as ViewMode, label: t('电源仿真', 'PDN') },
             ]).map((m) => (
               <button
                 key={m.id}
@@ -396,7 +405,7 @@ export function PowerOnLabView({
         </div>
       </div>
 
-      {/* CENTER: FULL-HEIGHT CANVAS (with floating What-If dock) + RIGHT PROBE INSPECTOR */}
+      {viewMode === 'pdn' ? (scan && !scanning && <PdnLab key={scan.scanId + projectPath} projectPath={projectPath} scan={scan} rails={displayModel.rails} t={t} />) : (
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="relative flex min-w-0 flex-1 overflow-hidden">
           {(viewMode === 'topology' || viewMode === 'split') && (
@@ -910,7 +919,7 @@ export function PowerOnLabView({
             )}
           </div>
         </aside>
-      </div>
+      </div>)}
     </div>
   );
 }

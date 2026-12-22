@@ -1,5 +1,6 @@
 import {
   DEFAULT_MODEL_CONFIG,
+  type BoardPolicyModel,
   type ModelConfig,
   type Finding,
   type ScanDiffSummary,
@@ -95,7 +96,16 @@ export function normalizeBoardKey(projectId: string, projectPath: string): strin
   return raw || 'board';
 }
 
+export function withWaiver(entries: BoardPolicyModel['waivers'], f: Finding, reason: string) {
+  const { findingKey, evidenceHash, ruleId } = f;
+  if (!findingKey || !evidenceHash) return entries;
+  const target = (f.nets[0] || f.designators[0] || ruleId).trim();
+  const kept = entries.filter(w => w.findingKey !== findingKey || (f.waiverStatus !== 'stale' && w.evidenceHash !== evidenceHash));
+  return [...kept, {ruleId, target, reason, findingKey, evidenceHash}];
+}
+
 export function findingFingerprint(f: Finding): string {
+  if (f.findingKey && f.evidenceHash) return f.findingKey + '|' + f.evidenceHash;
   const devs = [...(f.designators ?? [])].map((d) => d.trim().toUpperCase()).sort().join(',');
   const nets = [...(f.nets ?? [])].map((n) => n.trim().toUpperCase()).sort().join(',');
   return `${f.ruleId}|${devs}|${nets}|${f.title.trim()}`;
@@ -163,36 +173,42 @@ export function computeScanDiff(
   if (!previous) return null;
   if (previous.scanId === current.scanId) return null;
 
-  const prevMap = new Map<string, Finding>();
+  const fixed: Finding[] = [], remaining: Finding[] = [], added: Finding[] = [];
+  const changed: Finding[] = [], waived: Finding[] = [], unverified: Finding[] = [];
+  const passes = new Set(current.coverage?.passedFindingKeys);
+  const suppressed = new Set(current.coverage?.waivedFindings?.map(f => f.findingKey + '|' + f.evidenceHash));
+  const pending = new Set(current.findings);
+  function group(key: (f: Finding) => string | undefined) {
+    const groups = new Map<string, Finding[]>();
+    for (const f of pending) {
+      const k = key(f);
+      if (!k) continue;
+      const bucket = groups.get(k);
+      if (bucket) bucket.push(f);
+      else groups.set(k, [f]);
+    }
+    return groups;
+  }
+  const exact = group(findingFingerprint);
+  const missing: Finding[] = [];
   for (const f of previous.findings) {
-    prevMap.set(findingFingerprint(f), f);
+    const match = exact.get(findingFingerprint(f))?.pop();
+    if (match) { remaining.push(match); pending.delete(match); }
+    else missing.push(f);
   }
-  const currMap = new Map<string, Finding>();
-  for (const f of current.findings) {
-    currMap.set(findingFingerprint(f), f);
+  const byKey = group(f => f.findingKey);
+  for (const f of missing) {
+    if (suppressed.has(findingFingerprint(f))) { waived.push(f); continue; }
+    const match = f.findingKey && byKey.get(f.findingKey)?.pop();
+    if (match) { changed.push(match); pending.delete(match); }
+    else if (f.findingKey && previous.sourceHash && current.sourceHash && previous.sourceHash !== current.sourceHash &&
+             passes.has(f.findingKey)) fixed.push(f);
+    else unverified.push(f);
   }
-
-  const fixed: Finding[] = [];
-  const remaining: Finding[] = [];
-  const added: Finding[] = [];
-
-  for (const [fp, f] of prevMap.entries()) {
-    if (!currMap.has(fp)) fixed.push(f);
-  }
-  for (const [fp, f] of currMap.entries()) {
-    if (prevMap.has(fp)) remaining.push(f);
-    else added.push(f);
-  }
-
-  // Only show diff banner when something actually changed or user rescanned a modified file
-  if (fixed.length === 0 && added.length === 0 && previous.sourceHash === current.sourceHash) {
-    return null;
-  }
-
+  added.push(...pending);
+  if (!missing.length && !added.length && previous.sourceHash === current.sourceHash) return null;
   return {
-    fixed,
-    remaining,
-    added,
+    fixed, remaining, added, changed, waived, unverified,
     previousScanAt: previous.createdAt,
   };
 }
