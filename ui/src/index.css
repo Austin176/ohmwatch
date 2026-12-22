@@ -59,9 +59,9 @@
   --ok: #15803D;
   --ok-soft: rgba(22, 163, 74, 0.11);
   --ok-border: rgba(22, 163, 74, 0.26);
-  --unknown: #5A6678;
-  --unknown-soft: rgba(104, 116, 135, 0.12);
-  --unknown-border: rgba(104, 116, 135, 0.28);
+  --unknown: #476282;
+  --unknown-soft: rgba(71, 98, 130, 0.12);
+  --unknown-border: rgba(71, 98, 130, 0.32);
   --na: #7B8798;
   --na-soft: rgba(123, 135, 152, 0.10);
   --na-border: rgba(123, 135, 152, 0.24);
@@ -126,9 +126,9 @@
   --ok: #34D399;
   --ok-soft: rgba(52, 211, 153, 0.14);
   --ok-border: rgba(52, 211, 153, 0.32);
-  --unknown: #96A2B2;
-  --unknown-soft: rgba(150, 162, 178, 0.14);
-  --unknown-border: rgba(150, 162, 178, 0.30);
+  --unknown: #8FB2D9;
+  --unknown-soft: rgba(143, 178, 217, 0.15);
+  --unknown-border: rgba(143, 178, 217, 0.34);
   --na: #758296;
   --na-soft: rgba(117, 130, 150, 0.12);
   --na-border: rgba(117, 130, 150, 0.26);

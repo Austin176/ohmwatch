@@ -34,6 +34,7 @@ import { handleSpotlightMove } from './LiquidGlassFilters.tsx';
 import { OpticalScanLoader } from './OpticalScanLoader.tsx';
 import { buildAiPromptForFinding, buildMcpHandoffPrompt, findingFingerprint, withWaiver } from '../lib/workbenchStorage.ts';
 import { isAiInferredFinding, partitionFindingsByTier } from '../lib/findingTiers.ts';
+import { normalizeRigorState, rigorBadgeClass, rigorStateLabel } from './workspace/autoLabDisplay.ts';
 import {
   DEFAULT_CUSTOM_POLICY,
   type AiToolCallRecordUi,
@@ -675,12 +676,14 @@ export function FindingsView(props: FindingsViewProps) {
                     runState === 'NOT_RUN' || runState === 'CANCELLED'
                       ? 'border-[var(--border-subtle)] bg-[var(--surface-subtle)] text-[var(--text-tertiary)]'
                       : conclusion === 'FAIL'
-                        ? 'border-[var(--danger-border)] bg-[var(--danger-soft)] text-[var(--danger)]'
-                        : conclusion === 'RISK' || conclusion === 'UNKNOWN' || runState === 'STALE'
-                          ? 'border-[var(--warn-border)] bg-[var(--warn-soft)] text-[var(--warn)]'
-                          : conclusion === 'PASS'
-                            ? 'border-[var(--ok-border)] bg-[var(--ok-soft)] text-[var(--ok)]'
-                            : 'border-[var(--border-subtle)] bg-[var(--surface-subtle)] text-[var(--text-secondary)]';
+                        ? rigorBadgeClass('FAIL')
+                        : conclusion === 'RISK' || runState === 'STALE'
+                          ? rigorBadgeClass('RISK')
+                          : conclusion === 'UNKNOWN'
+                            ? rigorBadgeClass('UNKNOWN')
+                            : conclusion === 'PASS'
+                              ? rigorBadgeClass('PASS')
+                              : rigorBadgeClass('NOT_APPLICABLE');
                   const isActiveStage = props.selectedStage === st;
                   const stateTag =
                     runState === 'COMPLETED'
@@ -748,7 +751,11 @@ export function FindingsView(props: FindingsViewProps) {
                 </summary>
                 {scan.coverage.engineeringResults.map((r, i) => (
                   <div className="mt-2 break-words" key={r.ruleId + i}>
-                    {r.boardName && '[' + r.boardName + '] '}<b>{r.conclusion}</b> {r.disposition} · {r.ruleId}@{r.ruleVersion} · {[...r.designators, ...r.nets].join(' / ')}
+                    {r.boardName && '[' + r.boardName + '] '}
+                    <span className={`inline-flex items-center rounded border px-1 py-[0.5px] font-mono text-[9.5px] font-semibold ${rigorBadgeClass(normalizeRigorState(r.conclusion))}`}>
+                      {r.conclusion}
+                    </span>{' '}
+                    {r.disposition} · {r.ruleId}@{r.ruleVersion} · {[...r.designators, ...r.nets].join(' / ')}
                     <div>{r.detail}</div>
                     {r.conclusion !== 'NOT_RUN' && <div className="opacity-75">{r.source} {r.inputs && JSON.stringify(r.inputs)}</div>}
                   </div>
@@ -1458,19 +1465,16 @@ export function FindingsView(props: FindingsViewProps) {
                     </span>
                   )}
 
-                  {f.conclusion && (
-                    <span
-                      className={`shrink-0 rounded-md border px-1.5 py-0.5 font-mono text-[9.5px] font-semibold ${
-                        f.conclusion === 'FAIL'
-                          ? 'border-[var(--danger-border)] bg-[var(--danger-soft)] text-[var(--danger)]'
-                          : f.conclusion === 'RISK' || f.conclusion === 'UNKNOWN'
-                            ? 'border-[var(--warn-border)] bg-[var(--warn-soft)] text-[var(--warn)]'
-                            : 'border-[var(--border-subtle)] bg-[var(--surface-subtle)] text-[var(--text-tertiary)]'
-                      }`}
-                    >
-                      {f.conclusion}
-                    </span>
-                  )}
+                  {f.conclusion && (() => {
+                    const norm = normalizeRigorState(f.conclusion);
+                    return (
+                      <span
+                        className={`shrink-0 rounded-md border px-1.5 py-0.5 font-mono text-[9.5px] font-semibold ${rigorBadgeClass(norm)}`}
+                      >
+                        {rigorStateLabel(norm)}
+                      </span>
+                    );
+                  })()}
 
                   <span
                     className={`min-w-0 flex-1 truncate text-[13px] font-semibold text-[var(--text-primary)] ${
@@ -1602,7 +1606,11 @@ export function FindingsView(props: FindingsViewProps) {
                         </div>
                         <div>
                           <span className="text-[var(--text-tertiary)]">{t('五态结论: ', 'Conclusion: ')}</span>
-                          <span className="text-[var(--text-primary)]">{f.conclusion ?? 'UNKNOWN'}</span>
+                          <span
+                            className={`inline-flex items-center rounded border px-1.5 py-[0.5px] font-mono text-[10px] font-semibold ${rigorBadgeClass(normalizeRigorState(f.conclusion))}`}
+                          >
+                            {rigorStateLabel(normalizeRigorState(f.conclusion))}
+                          </span>
                         </div>
                         <div>
                           <span className="text-[var(--text-tertiary)]">{t('权威度/来源: ', 'Authority/Source: ')}</span>
