@@ -226,13 +226,13 @@ function createCleanThreeStageSnapshot(gerberDir: string): ProjectSnapshot {
     pcbRouting: {
       hasRouting: true,
       copperLayerCount: 2,
-      totalTraceSegments: 6,
+      totalTraceSegments: 3,
       totalVias: 1,
       unroutedRatlineCount: 0,
       netTraces: [
-        { net: '+5V', segmentCount: 2, minWidthMil: 20, totalLengthMil: 315, narrowLengthMil: 0, sub8MilLengthMil: 0, sub5MilLengthMil: 0, sub3p5MilLengthMil: 0 },
-        { net: '+3V3', segmentCount: 2, minWidthMil: 20, totalLengthMil: 315, narrowLengthMil: 0, sub8MilLengthMil: 0, sub5MilLengthMil: 0, sub3p5MilLengthMil: 0 },
-        { net: 'GND', segmentCount: 2, minWidthMil: 20, totalLengthMil: 394, narrowLengthMil: 0, sub8MilLengthMil: 0, sub5MilLengthMil: 0, sub3p5MilLengthMil: 0 },
+        { net: '+5V', segmentCount: 1, minWidthMil: 20, totalLengthMil: 19.7, narrowLengthMil: 0, sub8MilLengthMil: 0, sub5MilLengthMil: 0, sub3p5MilLengthMil: 0 },
+        { net: '+3V3', segmentCount: 1, minWidthMil: 20, totalLengthMil: 59.1, narrowLengthMil: 0, sub8MilLengthMil: 0, sub5MilLengthMil: 0, sub3p5MilLengthMil: 0 },
+        { net: 'GND', segmentCount: 1, minWidthMil: 20, totalLengthMil: 59, narrowLengthMil: 0, sub8MilLengthMil: 0, sub5MilLengthMil: 0, sub3p5MilLengthMil: 0 },
       ],
       upchargeVias: [],
       extremeVias: [],

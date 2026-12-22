@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { deflateRawSync } from 'node:zlib';
+import { parseGerberFile } from '../src/gerber/gerberParser.ts';
+import { flashContainsPoint, runGerberRules } from '../src/analyzer/gerberRules.ts';
 import { runDeterministicAuditWithCoverage } from '../src/analyzer/rules.ts';
 import {
   createStandaloneGerberSnapshot,
@@ -199,6 +201,145 @@ describe('Stage 05: Gerber & CAM Manufacturing Review', () => {
     assert.equal(lim2L.minCopperToEdgeMm, 0.20);
   });
 
+  it('separates outline flashes, true shorts, micron gaps, and reserved X2 N/C labels', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'ow-outline-flash-'));
+    try {
+      for (const [name, data] of Object.entries(makeClean2LayerFiles())) writeFileSync(join(tmp, name), data);
+      const { snapshot, gerberPackage } = createStandaloneGerberSnapshot(tmp, { fabProfileId: 'jlcpcb-fr4' });
+      const file = gerberPackage.files.find(f => f.role === 'copper_top')!;
+      const gerber = (x: number, a: string, b: string) => [
+        '%FSLAX34Y34*%', '%MOMM*%',
+        '%AMUSB*4,1,4,-0.3,-0.65,0.3,-0.65,0.3,0.65,-0.3,0.65,-0.3,-0.65,0*%',
+        '%ADD10USB*%', 'D10*', '%TO.N,' + a + '*%', 'X50000Y50000D03*',
+        '%TO.N,' + b + '*%', 'X' + x + 'Y50000D03*', 'M02*',
+      ].join('\n');
+      const check = (x: number, a = 'VBUS', b = 'GND') => {
+        file.gerber = parseGerberFile('top.gtl', gerber(x, a, b));
+        assert.deepEqual(file.gerber.unsupportedFeatures, []);
+        return runGerberRules(snapshot).findings.filter(f => f.ruleId === 'GBR-COPPER-CLEARANCE');
+      };
+      assert.equal(check(58000).length, 0);
+      assert.ok(check(56020).some(f => f.severity === 'high' && f.evidence.includes('0.002mm')));
+      assert.ok(check(55800).some(f => f.severity === 'critical'));
+      assert.ok(check(56500, 'N/C', 'N/C').some(f => f.severity === 'high'));
+      const open = gerber(58000, 'A', 'B').replace('0.65,-0.3,-0.65,0*', '0.65,-0.3,-0.45,0*');
+      assert.ok(parseGerberFile('top.gtl', open).unsupportedFeatures.length);
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
+  });
+
+  it('uses a corroborated via drill view or X2 function, never hole size alone, and checks each face', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'ow-via-ring-'));
+    try {
+      const files = makeClean2LayerFiles();
+      files['board-PTH.drl'] = files['board-PTH.drl'].replace('0.300', '0.150');
+      files['board-PTH_Via.drl'] = files['board-PTH.drl'].split('X15.000')[0] + 'M30';
+      for (const [name, data] of Object.entries(files)) writeFileSync(join(tmp, name), data);
+      const { snapshot, gerberPackage } = createStandaloneGerberSnapshot(tmp, { fabProfileId: 'jlcpcb-fr4' });
+      const pads = gerberPackage.files.filter(f => f.role.startsWith('copper_')).map(f => f.gerber!.flashes[0]);
+      const check = () => runGerberRules(snapshot).findings.filter(f => f.title.includes('Annular Ring'));
+      for (const pad of pads) pad.widthMm = pad.heightMm = 0.25;
+      assert.equal(check().length, 0);
+      const bottom = gerberPackage.files.find(f => f.role === 'copper_bottom')!.gerber!;
+      const cut = bottom.flashes.shift()!;
+      assert.ok(runGerberRules(snapshot).findings.some(f => f.conclusion === 'UNKNOWN' && f.title.includes('两面孔环')));
+      bottom.flashes.unshift(cut);
+      pads[1].widthMm = pads[1].heightMm = 0.24;
+      assert.ok(check().some(f => f.conclusion === 'FAIL' && f.evidence.includes('0.045mm')));
+      pads[1].widthMm = pads[1].heightMm = 0.25;
+      const view = gerberPackage.files.find(f => f.relativePath.endsWith('_Via.drl'))!;
+      view.excellon!.hits[0].xMm += 0.5;
+      assert.ok(check().some(f => f.conclusion === 'FAIL'), 'a mismatched subset cannot reclassify the parent drill');
+      gerberPackage.files = gerberPackage.files.filter(f => f !== view);
+      assert.ok(check().some(f => f.conclusion === 'FAIL'));
+      pads[0].aperFunction = 'ViaPad';
+      assert.equal(check().length, 0);
+      pads[1].aperFunction = 'ComponentPad';
+      assert.ok(check().some(f => f.conclusion === 'FAIL' || f.conclusion === 'UNKNOWN'));
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
+  });
+
+  it('subtracts local polygon and round holes while preserving standalone CAM uncertainty', () => {
+    const layer = parseGerberFile('drawing.gdd', [
+      '%FSLAX34Y34*%', '%MOMM*%',
+      '%AMRing*4,1,4,-1,-1,1,-1,1,1,-1,1,-1,-1,0*4,0,4,-0.5,-0.5,0.5,-0.5,0.5,0.5,-0.5,0.5,-0.5,-0.5,0*%',
+      '%ADD10Ring*%', '%ADD11C,2X1*%', 'D10*', 'X50000Y50000D03*', 'D11*', 'X50000Y50000D03*', 'M02*',
+    ].join('\n'));
+    assert.deepEqual(layer.unsupportedFeatures, []);
+    assert.equal(layer.flashes.length, 2);
+    for (const f of layer.flashes) {
+      assert.equal(flashContainsPoint(f, 5, 5), false);
+      assert.equal(flashContainsPoint(f, 5.8, 5), true);
+      assert.equal(flashContainsPoint(f, 6.2, 5), false);
+    }
+  });
+
+  it('requires registered, same-layer PCB evidence for a pour boundary touching a via', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'ow-pour-contact-'));
+    try {
+      for (const [name, data] of Object.entries(makeClean2LayerFiles())) writeFileSync(join(tmp, name), data);
+      const { snapshot, gerberPackage } = createStandaloneGerberSnapshot(tmp, { fabProfileId: 'jlcpcb-fr4' });
+      const top = gerberPackage.files.find(f => f.role === 'copper_top')!.gerber!;
+      const pad = top.flashes[0];
+      pad.widthMm = pad.heightMm = 0.8;
+      const line = { ...top.segments[0], x1Mm: 4, y1Mm: 5.28, x2Mm: 6, y2Mm: 5.28, widthMm: 0.1, netName: undefined };
+      top.segments = [line];
+      const via = { xMil: 5/0.0254, yMil: 5/0.0254, diameterMil: 0.8/0.0254, holeDiameterMil: 0.3/0.0254, net: 'GND' };
+      snapshot.pcbVias = [via];
+      const area = { layer: 1, net: 'GND', outlineOnly: false, contoursMil: [[[3,5.28],[7,5.28],[7,8],[3,8]].map(([x,y]) => ({ xMil:x/0.0254, yMil:y/0.0254 }))] };
+      snapshot.pcbCopperAreas = [area];
+      const run = (registeredPcb = true) => runGerberRules(snapshot, { registeredPcb });
+      const uncertain = () => run().findings.some(f => f.title.includes('走线中段接触'));
+      assert.ok(run(false).findings.some(f => f.title.includes('走线中段接触')));
+      assert.ok(run().contactNote);
+      area.layer = 2;
+      assert.ok(uncertain());
+      area.layer = 1;
+      area.outlineOnly = true;
+      assert.ok(uncertain());
+      area.outlineOnly = false;
+      area.net = '3V3';
+      assert.ok(run().findings.some(f => f.conclusion === 'FAIL' && f.title.includes('异网')));
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
+  });
+
+  it('only credits actual same-layer copper paths around a plated hole', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'ow-via-island-'));
+    try {
+      const files = makeClean2LayerFiles();
+      for (const [name, data] of Object.entries(files)) writeFileSync(join(tmp, name), data);
+      const { snapshot, gerberPackage } = createStandaloneGerberSnapshot(tmp, { fabProfileId: 'jlcpcb-fr4' });
+      const top = gerberPackage.files.find(f => f.role === 'copper_top')!.gerber!;
+      const inner = structuredClone(top);
+      gerberPackage.files.push({ ...gerberPackage.files.find(f => f.role === 'copper_top')!,
+        relativePath: 'inner.g1', role: 'copper_inner', innerLayerIndex: 1, gerber: inner });
+      gerberPackage.copperLayerCount++;
+      const pad = inner.flashes[0];
+      const path = { ...inner.segments[0], x1Mm: 4, y1Mm: 5.48, x2Mm: 6, y2Mm: 5.48, widthMm: 0.1 };
+      pad.widthMm = pad.heightMm = 0.6;
+      inner.segments = [path];
+      inner.regions = [];
+      const holes = () => runGerberRules(snapshot).findings.filter(f => f.title.includes('孔边到邻近铜线'));
+      assert.ok(holes().some(f => f.conclusion === 'FAIL'), 'a 0.28 mm gap fails the inner PTH clearance');
+      path.y1Mm = path.y2Mm = 5.38;
+      const bridge = { polarity: 'dark' as const, bbox: { minX: 4.9, maxX: 5.1, minY: 5, maxY: 5.4 },
+        points: [[4.9,5],[5.1,5],[5.1,5.4],[4.9,5.4]].map(([xMm,yMm]) => ({ xMm,yMm })) };
+      top.regions.push(bridge);
+      assert.ok(holes().length, 'a different layer cannot bridge the gap');
+      inner.regions.push(bridge);
+      assert.equal(holes().length, 0);
+      pad.netName = 'GND'; path.netName = 'VDD';
+      assert.ok(holes().length, 'physical contact must not excuse conflicting nets');
+      assert.ok(runGerberRules(snapshot).findings.some(f => f.ruleId === 'GBR-COPPER-CLEARANCE' && f.severity === 'critical'));
+      pad.netName = path.netName = undefined;
+      const drill = gerberPackage.files.find(f => f.excellon)!.excellon!.hits[0];
+      drill.plated = false;
+      assert.ok(holes().length, 'NPTH cannot acquire a plated connection');
+      drill.plated = true;
+      inner.hasNegativePolarity = true;
+      assert.ok(runGerberRules(snapshot).unknownRules.has('GBR-DRILL-ANNULAR-RING'));
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
+  });
+
   it('passes a clean 2-layer Gerber X2 + Excellon + .gbrjob ZIP archive with arcs, regions, macro, and G85 slot', () => {
     const tmp = mkdtempSync(join(tmpdir(), 'ohmwatch-gbr-clean-'));
     try {
@@ -288,6 +429,7 @@ describe('Stage 05: Gerber & CAM Manufacturing Review', () => {
       const res = runDeterministicAuditWithCoverage(snapshot, { stages: ['GBR'], fabProfileId: 'jlcpcb-fr4' });
       const clr = res.findings.find((f) => f.ruleId === 'GBR-COPPER-CLEARANCE');
       const parse = res.findings.find((f) => f.ruleId === 'GBR-PARSE-INTEGRITY');
+      assert.equal(res.coverage.ruleEvaluations!.find(e => e.ruleId === 'GBR-COPPER-TRACE-WIDTH')!.counts.UNKNOWN, 1);
       assert.ok(clr && clr.conclusion === 'UNKNOWN', 'Expected LPC layer clearance to be UNKNOWN, never PASS');
       assert.ok(parse && parse.conclusion === 'UNKNOWN', 'Expected complex %AM macro to emit UNKNOWN');
       assert.notEqual(res.coverage.stageSummaries?.GBR.conclusion, 'PASS');

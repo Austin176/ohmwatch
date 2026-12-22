@@ -78,7 +78,7 @@ export function auditBuiltinProfileEvidence(
     const status: BuiltinEvidenceStatus =
       physicsErrors.length > 0 ? 'PHYSICS_CONFLICT'
       : citations.length === 0 ? 'MISSING_EVIDENCE_CITATION'
-      : p.verificationStatus === 'verified' && p.evidenceTier === 'A_DATASHEET_ERRATA' && Boolean(p.manufacturer)
+      : hasDocumentSha256 && p.verificationStatus === 'verified' && p.evidenceTier === 'A_DATASHEET_ERRATA' && Boolean(p.manufacturer?.trim())
         ? 'VERIFIED_WITH_PROVENANCE'
         : 'CITED_PENDING_DOCUMENT_HASH';
     counts[status]++;

@@ -470,3 +470,15 @@ test('P1-59, P3-64 & Markdown: unrelatedNetDroppedCount, manufacturer prompt pro
   assert.match(md, /plan -> approve -> apply/);
   assert.doesNotMatch(md, /`ohmwatch fix`/);
 });
+
+test('extended shunts count a shared part once and exclude unpopulated positions', () => {
+  const components = ['R1','R2','R3','R4'].map((designator, i) => ({
+    designator, uniqueId: designator, value: i === 2 ? 'DNP' : '20mΩ', addIntoBom: i !== 3,
+    displayName: '20mΩ', partNumber: 'LCSR2512FR020Q9L', lcscId: 'C520402', partClass: 'Extended Part', pins: [],
+  }));
+  const f = runDeterministicAuditWithCoverage(makeSnapshot({ components })).findings.find(f => f.ruleId === 'DFM-JLCPCB-SMT-EXTENDED');
+  assert.deepEqual(f?.designators, ['R1','R2']);
+  assert.deepEqual(f?.relatedParts, ['C520402']);
+  assert.match(f!.suggestion, /采样精度/);
+  assert.doesNotMatch(f!.evidence, /¥/);
+});

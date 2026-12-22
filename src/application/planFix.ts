@@ -78,6 +78,9 @@ export async function executePlanFix(options: ExecutePlanFixOptions): Promise<Fi
     scan = await executeScan({ projectPath: options.projectPath, store, policy: loadPolicy(options.projectPath), ...options.scanOptions });
   } else throw new Error('Either scanId or projectPath must be provided to build a FixPlan.');
 
+  if (scan.snapshot.boards?.length || (scan.snapshot.coverage?.boardsTotal ?? 0) > 1) {
+    throw new Error('MULTI_BOARD_FIX_REQUIRES_SELECTION: 请单独扫描需要修复的板，避免按重复位号修改其他板。');
+  }
   const effectivePolicy = loadPolicy(scan.projectPath);
   const allowedKindSet = new Set<FixOperationKind>(options.allowedKinds?.length ? options.allowedKinds : effectivePolicy.autofix.allowedKinds);
   const excludedOpIds = new Set((options.excludeOperationIds ?? []).map((id) => id.trim()).filter(Boolean));

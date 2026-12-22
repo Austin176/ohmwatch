@@ -4,6 +4,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
+import { supplementStagedGeometry } from '../src/collector/eprj3Loader.ts';
+import { buildLcedaCollectorScript } from '../src/collector/lcedaCollector.ts';
 import type { ProjectSnapshot } from '../src/collector/lcedaCollector.ts';
 import { runDeterministicAuditWithCoverage } from '../src/analyzer/rules.ts';
 import { computeProjectStageHashes, computeStageInvalidation } from '../src/analyzer/stageInvalidation.ts';
@@ -340,6 +342,228 @@ describe('Stage 06: Cross-Stage Consistency & Provenance', () => {
     }
     const res = runDeterministicAuditWithCoverage(snap, { stages: ['SYNC'] });
     assert.equal(res.findings.filter((f) => f.ruleId === 'SYNC-SCH-PCB-NETLIST').length, 0);
+  });
+
+  it('separates short supply branches without missing connected chains, crossings or via transitions', () => {
+    const test = (offset: number, layer = 1, via = false, truncated = false) => {
+      const snap = makeBaseConsistentSnapshot();
+      const line = { net: '3V3', layer: 1, widthMil: 5, x1Mil: 0, y1Mil: 0, x2Mil: 220, y2Mil: 0 };
+      snap.pcbTraceSegments = [line, { ...line, layer, x1Mil: offset, x2Mil: offset, y1Mil: -110, y2Mil: 110 }];
+      if (via) snap.pcbVias = [{ net: '3V3', xMil: offset, yMil: 0, diameterMil: 20, holeDiameterMil: 10 }];
+      Object.assign(snap.pcbRouting!, { totalVias: Number(via), totalTraceSegments: truncated ? 3 : 2,
+        netTraces: [{ net: '3V3', segmentCount: 2, totalLengthMil: 440, minWidthMil: 5, narrowLengthMil: 440,
+          sub8MilLengthMil: 440, sub5MilLengthMil: 0, sub3p5MilLengthMil: 0 }] });
+      return runDeterministicAuditWithCoverage(snap, { stages: ['PCB'] }).findings.find(f => f.ruleId === 'PCB-POWER-TRACE-TOO-NARROW')!;
+    };
+    assert.equal(test(250).severity, 'medium');
+    assert.equal(test(220).severity, 'high');
+    assert.equal(test(100).severity, 'high');
+    assert.equal(test(100, 2).severity, 'medium');
+    assert.equal(test(100, 2, true).severity, 'high');
+    assert.equal(test(250, 1, false, true).severity, 'high');
+  });
+
+  it('does not lose a narrow supply trace when the editor divides it into short segments', () => {
+    const script = buildLcedaCollectorScript();
+    const record = script.slice(script.indexOf('const recordCopperSegment ='), script.indexOf('const readPcbSafe ='));
+    const segments = new Function(`
+      const isCopperLayer = () => true, usedCopperLayers = new Set(), pcbTraceSegments = [], pcbNetTraceMap = new Map(), r2 = n => n;
+      let pcbTotalTraceSegments = 0;
+      ${record}
+      for (let i = 0; i < 50; i++) recordCopperSegment(String(i), '3V3', 1, 10*i, 0, 10*i+10, 0, 4);
+      return pcbNetTraceMap.get('3V3');
+    `)();
+    assert.equal(segments.sub5MilLengthMil, 500);
+    assert.equal(segments.sub8MilLengthMil, 500);
+    assert.equal(segments.sub3p5MilLengthMil, 0);
+  });
+
+  it('reads unnumbered through holes and slots without counting surface pad settings', () => {
+    const script = buildLcedaCollectorScript();
+    const loop = script.slice(script.indexOf('const padOwners = new Map()'), script.indexOf('for (const pour of pcbPoursRaw)'));
+    const collect = new Function('pcbPadsRaw', `
+      const r2 = n => Number(n.toFixed(2)), pcbPadRecords = [], pcbPadDrills = [], pcbDrillIssues = new Set();
+      const pcbComponentRecords = [], pcbDrcApiFailures = [], pcbComps = [{
+        getState_Designator: () => 'J1', getState_PrimitiveId: () => 'c1', getState_Pads: () => [{ primitiveId: 'e3' }]
+      }];
+      ${loop}
+      return { pcbPadDrills, pcbDrillIssues, pcbPadRecords };
+    `);
+    const pad = { getState_X: () => 1, getState_Y: () => 2, getState_Layer: () => 12, getState_Hole: () => ['ROUND', 20] };
+    const result = collect([pad, { ...pad, getState_Layer: () => 1 },
+      { ...pad, getState_Hole: () => ['SLOT', 12, 30], getState_HoleRotation: () => 90 }]);
+    const live = collect([{ ...pad, getState_Layer: () => 1, getState_PrimitiveId: () => 'c1e3',
+      getState_PadNumber: () => '3', getState_Pad: () => ['RECT', 12, 18, 0] }]);
+    assert.equal(live.pcbPadRecords[0].designator, 'J1');
+    assert.ok(collect([{ ...pad, getState_PadNumber: () => '2' }]).pcbDrillIssues.has('PAD_OWNER_UNAVAILABLE'));
+    assert.equal(live.pcbPadRecords[0].padHeightMil, 18);
+    assert.equal(live.pcbPadDrills.length, 0);
+    assert.equal(result.pcbPadDrills.length, 2);
+    assert.equal(result.pcbPadDrills[0].drillMil, 20);
+    assert.equal(result.pcbPadDrills[1].slotAngleDeg, 90);
+    assert.equal(result.pcbPadDrills[1].slotLengthMil, 30);
+    assert.equal(result.pcbDrillIssues.size, 0);
+    assert.ok(collect(Array(5001).fill(pad)).pcbDrillIssues.has('PAD_LIMIT_5000'));
+  });
+
+  it('uses staged drill geometry once, only for matching boards and live holes', () => {
+    const source = makeBaseConsistentSnapshot();
+    source.boardId = 'A';
+    source.pcbComponents = source.pcbComponents!.filter(c => ['U1', 'R1'].includes(c.designator));
+    source.pcbRoundCutouts = [{ xMil: 4, yMil: 7, diameterMil: 10 }];
+    source.pcbPads!.forEach((p, i) => { p.id = 'c:' + i; });
+    const board = structuredClone(source);
+    board.pcbRoundCutouts = undefined;
+    board.pcbPadDrills = board.pcbPads!.filter(p => p.drillMil);
+    board.pcbPadDrills.forEach(p => { p.id = p.id!.replace(':', ''); });
+    board.pcbDrillIssues = ['FOOTPRINT_DRILLS_UNAVAILABLE', 'VIA_LIMIT_4000'];
+    supplementStagedGeometry(board, { ...source, boardId: 'B' });
+    assert.equal(board.pcbRoundCutouts, undefined);
+    const rotated = structuredClone(source);
+    rotated.pcbComponents![0].rotationDeg = 90;
+    board.pcbComponents![0].rotationDeg = 0;
+    supplementStagedGeometry(board, rotated);
+    assert.equal(board.pcbRoundCutouts, undefined);
+    const duplicate = structuredClone(board);
+    duplicate.pcbComponents![1] = duplicate.pcbComponents![0];
+    supplementStagedGeometry(duplicate, source);
+    assert.equal(duplicate.pcbRoundCutouts, undefined);
+    board.pcbPadDrills[0].xMil += 2;
+    supplementStagedGeometry(board, source);
+    assert.equal(board.pcbRoundCutouts, undefined);
+    board.pcbPadDrills[0].xMil -= 2;
+    supplementStagedGeometry(board, source);
+    assert.deepEqual(board.pcbRoundCutouts, source.pcbRoundCutouts);
+    assert.deepEqual(board.pcbDrillIssues, ['VIA_LIMIT_4000']);
+    assert.equal(board.pcbPadDrills.length, 2);
+  });
+
+  it('uses measured via dimensions for the whole board, including items after the 20-item live sample', () => {
+    const live = makeBaseConsistentSnapshot();
+    live.pcbComponents = live.pcbComponents!.slice(0, 2);
+    live.pcbDrillIssues = ['FOOTPRINT_DRILLS_UNAVAILABLE'];
+    live.pcbRouting!.totalVias = 23;
+    live.pcbRouting!.copperLayerCount = 6;
+    live.pcbStackup!.layerCount = 6;
+    live.pcbVias = Array.from({ length: 23 }, (_, i) => ({
+      id: 'v' + i, net: 'GND', xMil: i * 20, yMil: 50, holeDiameterMil: 6, diameterMil: 9.8,
+    }));
+    const source = structuredClone(live);
+    for (const v of source.pcbVias!) { v.holeDiameterMil = 5.9055; v.diameterMil = 9.8425; }
+    source.pcbVias![21].xMil++;
+    supplementStagedGeometry(live, source);
+    assert.equal(live.pcbVias[0].holeDiameterMil, 6);
+    source.pcbVias![21].xMil--;
+    supplementStagedGeometry(live, source);
+    assert.equal(live.pcbVias[0].holeDiameterMil, 5.9055);
+    assert.equal(live.pcbRouting!.extremeVias.length, 0);
+    assert.equal(live.pcbRouting!.upchargeVias.length, 23);
+    const cost = runDeterministicAuditWithCoverage(live, { stages: ['PCB'] }).findings.find(f => f.ruleId === 'PCB-JLCPCB-PROCESS-UPCHARGE')!;
+    assert.equal(cost.severity, 'low');
+    assert.match(cost.evidence, /6 层.*23 颗/);
+    assert.doesNotMatch(cost.suggestion, /4 层/);
+    const bad = structuredClone(live);
+    bad.pcbVias![22].holeDiameterMil = 5.6;
+    source.pcbVias![22].holeDiameterMil = 5.55;
+    supplementStagedGeometry(bad, source);
+    assert.equal(bad.pcbRouting!.extremeVias.length, 1);
+  });
+
+  it('only completes a truncated trace set from the same board with matching geometry and net totals', () => {
+    const source = makeBaseConsistentSnapshot();
+    const line = { net: '3V3', layer: 1, widthMil: 10, x1Mil: 0, y1Mil: 1, x2Mil: 15, y2Mil: 1 };
+    source.pcbTraceSegments = [{ ...line, id: 'a' }, { ...line, id: 'b', y1Mil: 3, y2Mil: 3 }];
+    source.pcbRouting!.totalTraceSegments = 2;
+    source.pcbRouting!.netTraces = [{ net: line.net, segmentCount: 2, totalLengthMil: 30, minWidthMil: 10, narrowLengthMil: 0, sub5MilLengthMil: 0, sub3p5MilLengthMil: 0 }];
+    source.pcbComponents = source.pcbComponents!.slice(0, 2);
+    const live = structuredClone(source);
+    live.pcbTraceSegments!.pop();
+    live.pcbDrillIssues = ['FOOTPRINT_DRILLS_UNAVAILABLE'];
+    const rule = () => runDeterministicAuditWithCoverage(live, { stages: ['PCB'] }).coverage.ruleEvaluations!
+      .find(e => e.ruleId === 'PCB-ISOLATION-CLEARANCE');
+    supplementStagedGeometry(live, { ...source, boardId: 'wrong' });
+    assert.equal(live.pcbTraceSegments!.length, 1);
+    source.pcbTraceSegments[0].x1Mil += 5;
+    supplementStagedGeometry(live, source);
+    assert.equal(live.pcbTraceSegments!.length, 1);
+    assert.equal(rule()?.conclusion, 'UNKNOWN');
+    source.pcbTraceSegments[0].x1Mil -= 5;
+    source.pcbTraceSegments[1].x2Mil += 5;
+    supplementStagedGeometry(live, source);
+    assert.equal(live.pcbTraceSegments!.length, 1);
+    source.pcbTraceSegments[1].x2Mil -= 5;
+    supplementStagedGeometry(live, source);
+    assert.deepEqual(live.pcbTraceSegments, source.pcbTraceSegments);
+  });
+
+  it('does not turn a partial pad list into a missing-pin failure or a verified geometry match', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'ohmwatch-sync-pad-limit-'));
+    try {
+      makeConsistentGerberDir(tmp);
+      for (const issue of ['PAD_LIMIT_5000', 'PAD_READ_FAILED', 'INVALID_PAD_POSITION', 'PAD_OWNER_UNAVAILABLE']) {
+        const snap = makeBaseConsistentSnapshot(tmp);
+        snap.pcbDrillIssues = [issue];
+        snap.pcbPads!.pop(); // R1.2 is outside the returned sample
+        const res = runDeterministicAuditWithCoverage(snap, { stages: ['SYNC', 'PCB'] });
+        const byId = (id: string) => res.coverage.ruleEvaluations!.find(e => e.ruleId === id)!.conclusion;
+        for (const id of ['PCB-FOOTPRINT-PIN-MISMATCH', 'SYNC-SCH-PCB-NETLIST', 'SYNC-PCB-GBR-COPPER-MASK'])
+          assert.equal(byId(id), 'UNKNOWN', issue + ' / ' + id);
+        assert.equal(byId('SYNC-PCB-GBR-LAYERS'), 'PASS');
+        assert.equal(byId('SYNC-PCB-GBR-DRILLS'), issue === 'PAD_OWNER_UNAVAILABLE' ? 'PASS' : 'UNKNOWN');
+      }
+      const snap = makeBaseConsistentSnapshot(tmp);
+      snap.pcbDrcApiFailures = ['pcb_PrimitiveComponent.getAll: truncated at 2000'];
+      snap.pcbComponents!.splice(1, 1);
+      snap.pcbPads![0].net = 'GND';
+      const partial = runDeterministicAuditWithCoverage(snap, { stages: ['SYNC'] });
+      assert.ok(partial.findings.some(f => f.ruleId === 'SYNC-SCH-PCB-NETLIST' && f.conclusion === 'FAIL'));
+      assert.equal(partial.coverage.ruleEvaluations!.find(e => e.ruleId === 'SYNC-SCH-PCB-COMPONENT')!.conclusion, 'UNKNOWN');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('requires explicit, consistent non-plating and unique registered circular cutouts', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'ow-npth-'));
+    try {
+      makeConsistentGerberDir(tmp);
+      const hole = { xMil: 8 * MM_TO_MIL, yMil: 9 * MM_TO_MIL, diameterMil: 0.6 * MM_TO_MIL };
+      const check = (header: string, holes = [hole], x = 8) => {
+        writeFileSync(join(tmp, 'board-NPTH.drl'), [header, 'M48', 'METRIC,LZ', 'T01C0.600', '%', 'T01', 'X' + x.toFixed(3) + 'Y9.000', 'M30'].join('\n'));
+        const snap = makeBaseConsistentSnapshot(tmp);
+        snap.pcbRoundCutouts = holes;
+        return runDeterministicAuditWithCoverage(snap, { stages: ['SYNC'] }).coverage.ruleEvaluations!
+          .find(e => e.ruleId === 'SYNC-PCB-GBR-DRILLS')!.conclusion;
+      };
+      const header = ';TYPE=NON_PLATED';
+      assert.equal(check(header), 'PASS');
+      assert.equal(check(';TF.FileFunction,NonPlated,1,2,NPTH'), 'PASS');
+      assert.equal(check(''), 'UNKNOWN');
+      assert.equal(check(header + '\n;TYPE=PLATED'), 'UNKNOWN');
+      assert.equal(check(header, [hole, hole]), 'UNKNOWN');
+      assert.equal(check(header, [hole], 9), 'FAIL');
+      assert.equal(check(header, [{ ...hole, diameterMil: 50 }]), 'FAIL');
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
+  });
+
+  it('keeps incomplete drill evidence UNKNOWN without hiding an independent layer mismatch', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'ohmwatch-sync-incomplete-'));
+    try {
+      makeConsistentGerberDir(tmp);
+      for (const issue of ['pcb_PrimitiveVia.getAll: timeout', 'pcb_PrimitivePad.getAll: truncated', 'pcb_collect: failed']) {
+        const snap = makeBaseConsistentSnapshot(tmp);
+        if (issue.endsWith('truncated')) snap.pcbDrillIssues = ['PAD_LIMIT_5000'];
+        else snap.pcbDrcApiFailures = [issue];
+        snap.pcbStackup!.layerCount = 4;
+        for (const pad of snap.pcbPads!) delete pad.drillMil;
+        const res = runDeterministicAuditWithCoverage(snap, { stages: ['SYNC'] });
+        assert.equal(res.coverage.ruleEvaluations?.find(e => e.ruleId === 'SYNC-PCB-GBR-DRILLS')?.conclusion, 'UNKNOWN');
+        assert.ok(!res.findings.some(f => f.ruleId === 'SYNC-PCB-GBR-DRILLS'));
+        assert.ok(res.findings.some(f => f.ruleId === 'SYNC-PCB-GBR-LAYERS'));
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   it('catches PCB-clean but Gerber-defective / version-mixed mismatches (layer count, drill diam, missing pad & mask opening)', () => {

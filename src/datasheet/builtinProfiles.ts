@@ -55,6 +55,56 @@ function mp(profileId: string, partNumberRegex: string, summary: string, o: Opts
 
 /** Built-in verified datasheet constraint profiles (BUILTIN_VERIFIED). */
 export const BUILTIN_DATASHEET_PROFILES: DatasheetConstraintProfile[] = [
+  {
+    ...mp('K230-SOC', '^K230$', 'K230 USB VBUS 检测端需经 30 kΩ (1%) 接到 5 V，禁止直接连接。', {
+      pins: [pr('^USB[01]_VBUS$', 'high', 'DS-K230-VBUS', 'K230 Hardware Design Guide §USB, USB_VBUS',
+        'USB VBUS 检测端接线异常', 'VBUS 检测端需要 30 kΩ 串联电阻。', '核对 5 V 来源和 30 kΩ (1%) 串联电阻。',
+        { mustNotFloat: true, mustNotConnectToNetRegex: '^(?:USB_?VBUS|VBUS|[+]?5V0?|SYS_5V|GND)$' })],
+    }),
+    manufacturer: 'Canaan', evidenceTier: 'B_APP_NOTE',
+    documentSource: 'https://www.kendryte.com/k230/en/v2.1-rc.1/00_hardware/K230_Hardware_Design_Guide.html',
+  },
+  {
+    ...mp('RS128M32-LPDDR3', '^RS128M32LD3D1LMZ-125BT$', 'LPDDR3 参考电压输入。K230 参考设计中 VREFCA 为 0.6 V，VREFDQ 为 0.8 V。', {
+      pins: [pr('^VREF(?:CA|DQ)$', 'high', 'DS-RS128M32-VREF', 'K230 Hardware Design Guide §LPDDR3, Figures 3-10/11',
+        'LPDDR3 参考电压输入异常', 'VREFCA 和 VREFDQ 需要独立的参考电位。', '检查参考分压电阻和旁路电容。',
+        { mustNotFloat: true, mustNotConnectToNetRegex: GND_UC })],
+    }),
+    manufacturer: 'Rayson', evidenceTier: 'C_REF_DESIGN',
+    documentSource: 'https://www.kendryte.com/k230/en/v2.1-rc.1/00_hardware/K230_Hardware_Design_Guide.html',
+  },
+  {
+    ...mp('TPS62825-DMQ', '^TPS62825DMQ[RT]?$', 'TPS62825 2 A 可调降压转换器，反馈参考电压 600 mV。', {
+      fbVrefV: 0.6,
+      verified: ['Texas Instruments', 'dcdc'],
+      vc: vc(2.4, 5.5, 'TI SLVSEF9I §6.3 VIN', 6, 'TI SLVSEF9I §6.1 VIN'),
+      pins: [pr('^FB$', 'high', 'DS-TPS62825-FB', 'TI SLVSEF9I §5 Pin Functions', '反馈端悬空',
+        '固定版本需要直接感测输出，可调版本需要反馈分压。', '按器件后缀检查 FB。', { mustNotFloat: true })],
+    }),
+    fbVrefTolPct: 0.01,
+    documentSource: 'https://www.ti.com/lit/ds/symlink/tps62825.pdf', documentRevision: 'SLVSEF9I',
+    documentSha256: '8a309f2a40486a380242d3f178eb4bda3ef4dca3deca647fa82f763d14866f63',
+  },
+  {
+    ...mp('TPS62825-FIXED', '^TPS62825(?:18|33)DMQ[RT]?$', 'TPS6282518 / TPS6282533 固定电压版本，FB 直接感测输出。', {
+      verified: ['Texas Instruments', 'dcdc'],
+      vc: vc(2.4, 5.5, 'TI SLVSEF9I §6.3 VIN', 6, 'TI SLVSEF9I §6.1 VIN'),
+      pins: [pr('^FB$', 'high', 'DS-TPS62825-FIXED-FB', 'TI SLVSEF9I §5 Pin Functions', '固定输出感测端悬空',
+        '固定版本需要直接感测输出。', '检查 FB 是否直接连接负载电源。', { mustNotFloat: true })],
+    }),
+    documentSource: 'https://www.ti.com/lit/ds/symlink/tps62825.pdf', documentRevision: 'SLVSEF9I',
+    documentSha256: '8a309f2a40486a380242d3f178eb4bda3ef4dca3deca647fa82f763d14866f63',
+  },
+  {
+    ...mp('TPS62867-RQY', '^TPS62867RQY[RT]?$', 'TPS62867 6 A 降压转换器，启动时通过 VSET/MODE 选择输出。', {
+      verified: ['Texas Instruments', 'dcdc'],
+      vc: vc(2.4, 5.5, 'TI SLUSDN8 §7.3 VIN', 6, 'TI SLUSDN8 §7.1 VIN'),
+      pins: [pr('^(?:VOS|FB)$', 'high', 'DS-TPS62867-FB', 'TI SLUSDN8 Table 8-2', '输出感测或反馈端悬空',
+        '固定电压模式下 FB 应直连输出。', '检查 VOS、FB 和 VSET/MODE 选压电阻。', { mustNotFloat: true })],
+    }),
+    documentSource: 'https://www.ti.com/lit/ds/symlink/tps62867.pdf', documentRevision: 'SLUSDN8',
+    documentSha256: 'ac7581af75302a4cb6fd6e338df0e3a82a0eab5bf71534fd7b1e020ca2a5b02e',
+  },
   // Guaranteed DC levels only. Exact ordering families, not generic "04" or all CMOS.
   {
     ...mp('SN74LS04-LOGIC', '^SN74LS04(?:N|D|DR|NSR|DBR)?$', 'SN74LS04 六反相器，4.75–5.25 V。按额定负载检查直流逻辑电平。', {

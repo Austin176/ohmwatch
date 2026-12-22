@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { GERBER_PARSER_VERSION } from '../gerber/gerberParser.ts';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { extname, join, relative, resolve, sep } from 'node:path';
@@ -35,7 +36,7 @@ function quoteKey(k: string): string {
   return q;
 }
 
-function sha256Canonical(value: unknown): string {
+export function sha256Canonical(value: unknown): string {
   const hash = createHash('sha256');
   let buf = '';
   const flush = () => { if (buf.length > 0) { hash.update(buf, 'utf-8'); buf = ''; } };
@@ -113,18 +114,20 @@ function classifyProjectFile(rootDir: string, absPath: string): 'SCH' | 'PCB' | 
 }
 
 const hashSnapshotSch = (s: ProjectSnapshot): string => sha256Canonical({
+  boards: s.boards?.map(b => [b.boardId, hashSnapshotSch(b)]),
   netlistSource: s.netlistSource, schDocumentState: s.schDocumentState, components: s.components, nets: s.nets,
   nativeDrcExecuted: s.nativeDrcExecuted, schDrcPassed: s.schDrcPassed, schDrcStrictPassed: s.schDrcStrictPassed, schDrcDegraded: s.schDrcDegraded,
   schDrcItems: s.schDrcItems, schRouting: s.schRouting, unannotatedFromSource: s.unannotatedFromSource,
 });
 
 function hashSnapshotPcb(s: ProjectSnapshot): string {
-  if (s.pcbDrcState === 'empty' && !s.pcbRoundCutouts?.length && !s.pcbRouting?.hasRouting && s.pcbDrcItems.length === 0 && !s.pcbStackup &&
+  if (s.boards) return sha256Canonical(s.boards.map(b => [b.boardId, hashSnapshotPcb(b)]));
+  if (s.pcbDrcState === 'empty' && !s.pcbPadDrills?.length && !s.pcbDrillIssues?.length && !s.pcbDrcApiFailures?.length && !s.pcbRoundCutouts?.length && !s.pcbRouting?.hasRouting && s.pcbDrcItems.length === 0 && !s.pcbStackup &&
       !s.pcbCopperAreas?.length && !s.pcbPads?.length && !s.pcbVias?.length && !s.pcbComponents?.length && !s.pcbTraceSegments?.length) return 'NONE';
   return sha256Canonical({
     pcbDrcState: s.pcbDrcState, pcbDrcApiFailures: s.pcbDrcApiFailures, pcbDrcItems: s.pcbDrcItems, pcbRouting: s.pcbRouting,
     pcbStackup: s.pcbStackup, pcbCopperAreas: s.pcbCopperAreas, pcbPads: s.pcbPads, pcbVias: s.pcbVias,
-    pcbComponents: s.pcbComponents, pcbRoundCutouts: s.pcbRoundCutouts, pcbTraceSegments: s.pcbTraceSegments,
+    pcbComponents: s.pcbComponents, pcbRoundCutouts: s.pcbRoundCutouts, pcbDrillIssues: s.pcbDrillIssues, pcbPadDrills: s.pcbPadDrills, pcbTraceSegments: s.pcbTraceSegments,
   });
 }
 
@@ -161,11 +164,14 @@ export function computeProjectStageHashes(params: {
     schHash = fileHash; pcbHash = fileHash;
   }
 
+  // Registered CAM contacts also depend on the board's vias and filled pours.
+  if (gbrHash !== 'NONE' && params.snapshot?.pcbCopperAreas?.length && params.snapshot.pcbVias?.length)
+    gbrHash = sha256Canonical({ gbrHash, pcbHash, geometry: hashSnapshotPcb(params.snapshot) });
   const policyHash = params.policy ? sha256Canonical(params.policy) : 'DEFAULT';
   const processHash = sha256Canonical({
     pcbLayers: params.policy?.operatingConditions?.pcbLayers, pcbCopperOz: params.policy?.operatingConditions?.pcbCopperOz,
     ambientTempC: params.policy?.operatingConditions?.ambientTempC, capDeratingFactor: params.policy?.rules.capDeratingFactor,
-    fabProfileId: params.snapshot?.gerberData?.fabProfileId ?? 'NONE', parserVersion: 'gerber-parser-1.0.0',
+    fabProfileId: params.snapshot?.gerberData?.fabProfileId ?? 'NONE', parserVersion: GERBER_PARSER_VERSION,
   });
   const rulesVersionHash = getRulesVersionDigest(params.disabledRuleIds);
   const combinedHash = sha256Canonical({ schHash, pcbHash, gbrHash, policyHash, processHash, rulesVersionHash });

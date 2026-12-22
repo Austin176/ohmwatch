@@ -222,6 +222,17 @@ test('Stage 04: High-speed return path checks layer-transition stitching via & r
   );
   assert.equal(okViaRes.findings.some((f) => f.ruleId === 'PCB-HIGH-SPEED-RETURN-PATH'), false);
 
+  // Blind or wrong-domain return vias cannot bridge the two reference layers.
+  const fill = [{ xMil: -100, yMil: -100 }, { xMil: 1000, yMil: -100 },
+    { xMil: 1000, yMil: 100 }, { xMil: -100, yMil: 100 }];
+  const returnCheck = (layers: number[], second = 'GND') => runDeterministicAuditWithCoverage(
+    makePcbSnapshot([], { pcbTraceSegments: segs, pcbVias: [sigVia, { ...nearGndVia, layers }],
+      pcbCopperAreas: [{ layer: 15, net: 'GND', contoursMil: [fill] }, { layer: 16, net: second, contoursMil: [fill] }] }),
+    { stages: ['PCB'] }).findings.some(f => f.ruleId === 'PCB-HIGH-SPEED-RETURN-PATH');
+  assert.equal(returnCheck([15, 16]), false);
+  assert.equal(returnCheck([1, 15]), true);
+  assert.equal(returnCheck([15, 16], 'AGND'), true);
+
   // Reference plane split crossing on L1 over two disjoint L15 GND pours -> RISK
   const splitSegs: PcbTraceSegment[] = [
     { id: 's3', net: 'SPI_CLK', layer: 1, x1Mil: 0, y1Mil: 5 * MM, x2Mil: 12 * MM, y2Mil: 5 * MM, widthMil: 5 },
@@ -347,6 +358,61 @@ test('lack of adjacent ground contours is not a passing measurement on a four-la
   assert.equal(plane([{ layer: 15, net: 'GND', bboxMil: { minX: -10, maxX: 500, minY: -100, maxY: 100 } }]).UNKNOWN, 1);
 });
 
+test('one physical layer and one reference net must cover the entire high-speed trace', () => {
+  const left = { layer: 15, net: 'GND', contoursMil: [boxRing(-10, 260)] };
+  const right = { ...left, contoursMil: [boxRing(250, 510)] };
+  assert.equal(plane([left, right]).PASS, 1);
+  assert.equal(plane([left, { ...right, net: 'AGND' }]).UNKNOWN, 1);
+  const line = { ...track, net: 'USB_DP', layer: 15, x1Mil: 0, x2Mil: 500 };
+  const res = runDeterministicAuditWithCoverage(makePcbSnapshot([], {
+    pcbTraceSegments: [line], pcbCopperAreas: [{ ...left, layer: 1 }, { ...right, layer: 16 }],
+  }), { stages: ['PCB'] });
+  assert.equal(res.coverage.ruleEvaluations!.find(r => r.ruleId === 'PCB-HIGH-SPEED-RETURN-PATH')!.counts.UNKNOWN, 1);
+});
+
+test('a local via antipad is still reviewed and cannot hide other splits, incorrect layers or unrelated GND vias', () => {
+  const via = { net: 'QSPI_CLK', xMil: 0, yMil: 0, diameterMil: 10, holeDiameterMil: 6 };
+  const gnd = { ...via, net: 'GND', yMil: 30 };
+  const circle = Array.from({ length: 24 }, (_, i) => ({ xMil: 13 * Math.cos(i * Math.PI / 12), yMil: 13 * Math.sin(i * Math.PI / 12) }));
+  circle.push(circle[0]); // Explicitly closed contours repeat the endpoint on the trace.
+  const line = { net: via.net, layer: 2, x1Mil: 0, y1Mil: 0, x2Mil: 250, y2Mil: 0, widthMil: 5 };
+  function review(vias: PcbViaRecord[], extra: PcbTraceSegment[] = [], contoursMil = [boxRing(-50, 600), circle], reverse = false) {
+    const res = runDeterministicAuditWithCoverage(makePcbSnapshot([], {
+      pcbVias: vias, pcbTraceSegments: [reverse ? { ...line, x1Mil: 250, x2Mil: 0 } : line, ...extra],
+      pcbCopperAreas: [{ layer: 16, net: 'GND', contoursMil }],
+    }), { stages: ['PCB'] });
+    return res.findings.filter(f => f.ruleId === 'PCB-HIGH-SPEED-RETURN-PATH');
+  }
+  for (const reverse of [true, false]) {
+    const [local] = review([via, gnd], [], undefined, reverse);
+    assert.equal(local.severity, 'medium');
+    assert.equal(local.conclusion, 'RISK');
+    assert.match(local.evidence, /避空.*0\.33 mm.*0\.76 mm/);
+    assert.match(local.title, /L4/);
+    const split = review([via, gnd], [], [boxRing(-50, 600), circle, boxRing(120, 121)], reverse);
+    assert.ok(split.some(f => f.severity === 'high' && f.evidence.includes('跨分割')));
+  }
+  const next = { ...line, x1Mil: 250, x2Mil: 570 };
+  assert.ok(review([via, gnd], [next], [boxRing(-50, 600), circle, boxRing(330, 335)]).some(f => f.severity === 'high'));
+  for (const vias of [[via], [via, { ...gnd, net: 'AGND' }], [via, { ...gnd, layers: [1, 15] }],
+    [{ ...via, net: 'OTHER' }, gnd], [{ ...via, estimatedSize: true }, gnd]]) {
+    assert.ok(review(vias).some(f => f.severity === 'high'));
+  }
+  assert.ok(review([via, gnd], [], [boxRing(-50, 600), boxRing(-13, 13)]).some(f => f.severity === 'high'));
+});
+
+test('incomplete vias cannot prove an absent return via or passing isolation check', () => {
+  const via = { net: 'SPI_CLK', xMil: 10, yMil: 10, diameterMil: 15, holeDiameterMil: 6 };
+  const line = { net: via.net, layer: 1, x1Mil: 0, y1Mil: 10, x2Mil: 10, y2Mil: 10, widthMil: 5 };
+  const s = makePcbSnapshot([], {
+    pcbTraceSegments: [line, { ...line, layer: 2 }], pcbVias: [via], pcbDrillIssues: ['VIA_LIMIT_4000'],
+  });
+  const res = runDeterministicAuditWithCoverage(s, { stages: ['PCB'] });
+  assert.ok(!res.findings.some(f => f.ruleId === 'PCB-HIGH-SPEED-RETURN-PATH'));
+  for (const id of ['PCB-HIGH-SPEED-RETURN-PATH', 'PCB-ISOLATION-CLEARANCE', 'PCB-THERMAL-VIA-INSUFFICIENT'])
+    assert.equal(res.coverage.ruleEvaluations!.find(e => e.ruleId === id)!.conclusion, 'UNKNOWN');
+});
+
 test('fallback drawing sizes do not certify or reject clearance for an unmeasured via or pad', () => {
   const pcb = parsePcbRecordStream([
     ['DOCHEAD', { docType: 'PCB' }],
@@ -358,4 +424,42 @@ test('fallback drawing sizes do not certify or reject clearance for an unmeasure
     assert.equal(counts.UNKNOWN, 1);
     assert.equal(counts.PASS + counts.FAIL, 0);
   }
+});
+
+test('a local antipad needs copper to the same stitch on both reference layers', () => {
+  const via = { net: 'QSPI_CLK', xMil: 0, yMil: 0, diameterMil: 10, holeDiameterMil: 6 };
+  const gnd = { ...via, net: 'GND', xMil: -35 };
+  const circle = Array.from({ length: 24 }, (_, i) => ({ xMil: 13 * Math.cos(i * Math.PI / 12), yMil: 13 * Math.sin(i * Math.PI / 12) }));
+  const review = (other: PcbViaRecord, slit = false) => runDeterministicAuditWithCoverage(makePcbSnapshot([], {
+    pcbVias: [via, other], pcbPads: [{ net: via.net, designator: 'U1', pinNumber: '1', layer: 1,
+      xMil: 0, yMil: 0, padWidthMil: 10, padHeightMil: 10, shape: 'ellipse' }],
+    pcbTraceSegments: [{ net: via.net, layer: 2, x1Mil: 0, y1Mil: 0, x2Mil: 250, y2Mil: 0, widthMil: 5 }],
+    pcbCopperAreas: [15,16].map(layer => ({ layer, net: 'GND', contoursMil: [
+      boxRing(-60, 300), circle, ...(slit && layer === 15 ? [boxRing(-25,-23)] : []),
+    ] })),
+  }), { stages: ['PCB'] }).findings.filter(f => f.ruleId === 'PCB-HIGH-SPEED-RETURN-PATH');
+  assert.equal(review(gnd).length, 0);
+  assert.ok(review(gnd, true).length);
+  assert.ok(review({ ...gnd, layers: [16] }).length);
+});
+
+test('a fixed buck feedback stub stops at loads, vias and branches', () => {
+  const net = 'VDD_1V8';
+  const components = [
+    { uniqueId: 'u', designator: 'U1', displayName: 'buck', partNumber: 'TPS6282518DMQR',
+      pins: [{ number: '3', name: 'FB', net }, { number: '5', name: 'SW', net: 'SW1' }] },
+    { uniqueId: 'l', designator: 'L1', displayName: '1uH', partNumber: 'inductor',
+      pins: [{ number: '2', name: '2', net }, { number: '1', name: '1', net: 'SW1' }] },
+  ];
+  const line = { net, layer: 1, x1Mil: 0, y1Mil: 0, x2Mil: 130, y2Mil: 0, widthMil: 6 };
+  const pad = { net, layer: 1, id: 'fb', designator: 'U1', pinNumber: '3', xMil: 0, yMil: 0,
+    padWidthMil: 10, padHeightMil: 10, shape: 'rect' as const };
+  const review = (extra: Partial<ProjectSnapshot>) => runDeterministicAuditWithCoverage(makePcbSnapshot(components, {
+    pcbTraceSegments: [line, { ...line, x1Mil: 130, x2Mil: 250, widthMil: 25 }],
+    pcbPads: [pad], pcbCopperAreas: [], ...extra,
+  }), { stages: ['PCB'] }).findings.filter(f => f.ruleId === 'PCB-POWER-BOTTLENECK');
+  assert.equal(review({}).length, 0);
+  assert.ok(review({ pcbVias: [{ net, xMil: 60, yMil: 0, diameterMil: 10, holeDiameterMil: 6 }] }).length);
+  assert.ok(review({ pcbPads: [pad, { ...pad, id: 'load', designator: 'U2', xMil: 60 }] }).length);
+  assert.ok(review({ pcbCopperAreas: undefined }).length);
 });

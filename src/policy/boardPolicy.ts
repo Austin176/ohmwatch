@@ -22,7 +22,7 @@ export const HARD_SAFETY_FLOOR_RULES = new Set<string>([
   'ELEC-CROSS-VOLTAGE-DOMAIN', 'ELEC-POWER-VOLTAGE-RANGE', 'ELEC-IC-UNCONNECTED-POWER', 'ELEC-SCH-DRC-ERROR',
 ]);
 
-export interface PolicyWaiver { ruleId: string; target: string; reason: string; approvedBy?: string; }
+export interface PolicyWaiver { findingKey?: string; evidenceHash?: string; ruleId: string; target: string; reason: string; approvedBy?: string; }
 export interface BoardRulesPolicy { capDeratingFactor: number; i2cPullupPolicy: I2cPullupPolicyMode; smtExtendedCheck: boolean; usbcRoleOverride: UsbcRolePolicyMode; }
 export interface BoardAutofixPolicy { allowedKinds: FixOperationKind[]; preferredPackage: 'auto' | PassivePackage; i2cPullupValue: I2cPullupValueMode; placementMode: PlacementPolicyMode; }
 export interface OperatingConditionsPolicy {
@@ -43,6 +43,7 @@ export interface BoardPolicy {
 }
 export interface ResolvedBoardPolicy { policy: BoardPolicy; source: 'default' | 'preset' | 'auto-file' | 'explicit-file'; policyPath?: string; presetName?: BoardPresetName; }
 export interface WaivedFindingRecord {
+  findingKey?: string; evidenceHash?: string; boardId?: string;
   ruleId: string; title: string; designators: string[]; nets: string[]; waiver: PolicyWaiver;
   originalSeverity?: Severity; originalConclusion?: CheckConclusion; originalAuthority?: RuleAuthority; originalEvidence?: string;
 }
@@ -154,7 +155,13 @@ export function validateBoardPolicy(raw: unknown): PolicyValidationResult {
       if (!ruleId || !/^[A-Z0-9-]+$/.test(ruleId)) errors.push(`waivers[${i}] 缺少合法 ruleId。`);
       if (!target || target === '*' || target.toLowerCase() === 'all') errors.push(`waivers[${i}] 必须指定具体单个器件位号或网络名（严禁使用通配符 "*" 或 "all"）。`);
       if (reason.length < 6) errors.push(`waivers[${i}] 必须填写清晰的工程豁免理由 reason（至少 6 个字符）。`);
-      waivers.push({ ruleId, target, reason, ...(typeof item.approvedBy === 'string' && item.approvedBy.trim() ? { approvedBy: item.approvedBy.trim() } : {}) });
+      const { findingKey, evidenceHash } = item;
+      if ((findingKey !== undefined || evidenceHash !== undefined) &&
+          ![findingKey, evidenceHash].every(s => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s))) {
+        errors.push(`waivers[${i}] 需同时提供有效的 findingKey 和 evidenceHash。`);
+        return;
+      }
+      waivers.push({ ruleId, target, reason, ...(typeof findingKey === 'string' && typeof evidenceHash === 'string' ? {findingKey, evidenceHash} : {}), ...(typeof item.approvedBy === 'string' && item.approvedBy.trim() ? { approvedBy: item.approvedBy.trim() } : {}) });
     });
   }
   if (typeof raw.description === 'string' && raw.description.trim()) base.description = raw.description.trim();
@@ -311,22 +318,35 @@ export function applyPolicyWaivers(findings: AuditFinding[], policy?: BoardPolic
   const waivers = policy?.waivers ?? [];
   if (waivers.length === 0) return { activeFindings: findings, waivedFindings: [] };
   const activeFindings: AuditFinding[] = [], waivedFindings: WaivedFindingRecord[] = [];
-  for (const f of findings) {
-    const normDes = f.designators.map((d) => d.replace(/\[.*\]$/, '').trim().toUpperCase());
-    const normNets = f.nets.map((n) => n.trim().toUpperCase());
-    const matched = waivers.find((w) => {
+  // Old policies have no evidence digest. Never expand a single legacy target to several findings.
+  const matches = new Map<AuditFinding, PolicyWaiver>();
+  const stale = new Set<AuditFinding>();
+  for (const w of waivers) {
+    const t = w.target.trim().toUpperCase();
+    const candidates = findings.filter(f => {
       if (w.ruleId.toUpperCase() !== f.ruleId.toUpperCase()) return false;
-      const t = w.target.trim().toUpperCase();
-      return (normDes.length === 0 && normNets.length === 0 && t === f.ruleId.toUpperCase()) ||
-        normDes.includes(t) || normNets.includes(t) || normNets.some((n) => n.startsWith(`${t}.`) || n.includes(`(${t})`));
+      if (w.findingKey || w.evidenceHash) return w.findingKey === f.findingKey;
+      const des = f.designators.map(d => d.replace(/\[.*\]$/, '').trim().toUpperCase());
+      const nets = f.nets.map(n => n.trim().toUpperCase());
+      return (!des.length && !nets.length && t === f.ruleId.toUpperCase()) ||
+        des.includes(t) || nets.some(n => n === t || n.startsWith(t + '.') || n.includes('(' + t + ')'));
     });
+    const exact = candidates.filter(f => w.findingKey || w.evidenceHash
+      ? !!w.findingKey && !!w.evidenceHash && f.evidenceHash === w.evidenceHash
+      : !f.boardId);
+    if (exact.length === 1) matches.set(exact[0], w);
+    else for (const f of candidates) stale.add(f);
+  }
+  for (const f of findings) {
+    const matched = matches.get(f);
     if (matched) {
       waivedFindings.push({
+        findingKey: f.findingKey, evidenceHash: f.evidenceHash, boardId: f.boardId,
         ruleId: f.ruleId, title: f.title, designators: f.designators, nets: f.nets, waiver: matched,
         originalSeverity: f.severity, ...(f.conclusion ? { originalConclusion: f.conclusion } : {}),
         ...(f.authority ? { originalAuthority: f.authority } : {}), originalEvidence: f.evidence,
       });
-    } else activeFindings.push(f);
+    } else activeFindings.push(stale.has(f) ? { ...f, waiverStatus: 'stale' } : f);
   }
   return { activeFindings, waivedFindings };
 }

@@ -23,7 +23,7 @@ export function findingFingerprint(f: AuditFinding): string {
   const ids = [...(f.componentIds ?? [])].map((d) => d.trim()).filter(Boolean).sort().join(',');
   const des = [...f.designators].map((d) => d.trim().toUpperCase()).sort().join(',');
   const nets = [...f.nets].map((n) => n.trim().toUpperCase()).sort().join(',');
-  return `${f.ruleId}|${f.category}|${ids || des}|${nets}`;
+  return `${f.boardId ? f.boardId + '|' : ''}${f.ruleId}|${f.category}|${ids || des}|${nets}`;
 }
 
 export const findingIdFromFingerprint = (fingerprint: string, index: number): string =>
@@ -41,7 +41,7 @@ export interface ExecuteScanOptions {
 }
 
 const GERBER_FILE_EXT_RE = /\.(gtl|gbl|gto|gbo|gts|gbs|gtp|gbp|gko|gm\d+|g\d+|gbr|ger|art|drl|xln|ncd|exc|gbrjob)$/i;
-export const SNAPSHOT_CACHE_SCHEMA_VERSION = 3;
+export const SNAPSHOT_CACHE_SCHEMA_VERSION = 4;
 
 export function getEdaBinaryFingerprint(): string | undefined {
   try {

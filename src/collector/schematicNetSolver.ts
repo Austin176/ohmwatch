@@ -35,6 +35,8 @@ export interface SchematicPinInput {
 
 export interface SolvedPageNets {
   pinNets: string[];
+  // Physical fragments only. These IDs must never become global net names.
+  localWires: Map<number, {page:number; wire:number; labels:string[]; count:number}>;
   uncertainPinIndices: number[];
   conflictingNetLabelCount: number;
   totalWireSegments: number;
@@ -210,7 +212,38 @@ export function solvePageSchematicNets(
     }
   }
 
+  const localWires: SolvedPageNets['localWires'] = new Map();
+  const roots = new Map<number,number[]>();
+  for (let i=0;i<wireCount;i++){
+    const key=findRoot(i), entries=roots.get(key)??[];
+    entries.push(i);
+    roots.set(key,entries);
+  }
+  for (let i=0;i<pins.length;i++){
+    if(pinNets[i] || pins[i]!.missingSymbol || !pins[i]!.pos)continue;
+    const root=findRoot(wireCount+i), ids=roots.get(root);
+    if(ids?.length!==1)continue;
+    const wire=ids[0]!, segs=wires[wire]!.segments;
+    if(!segs.length||segs.length>64)continue;
+    const labels=[...(labelsByRoot.get(root)??[])], count=pinCountByRoot.get(root)!;
+    if(!((count===1&&!labels.length&&segs.length===1)||(count===2&&labels.length===2&&(wires[wire]!.netNames.size===2||wires[wire]!.netNames.size===0))))continue;
+    // Require actual coincident endpoints, not proximity or a shared WIRE id.
+    const vertices=segs.map(s=>[[s.startX,s.startY],[s.endX,s.endY]] as const);
+    const pos=pins[i]!.pos!;
+    const points:Array<[number,number]>=[[pos.x,pos.y]];
+    const unseen=new Set(vertices);
+    for(const [x,y] of points) for(const line of unseen){
+      if(line.some(([a,b])=>Math.hypot(a-x,b-y)<1e-6)){
+        unseen.delete(line);
+        for(const [a,b] of line)points.push([a,b]);
+      }
+    }
+    if(!unseen.size&&points.some(([a,b])=>Math.hypot(a-pos.x,b-pos.y)>1e-6))
+      localWires.set(i,{page:pageIndex,wire,labels,count});
+  }
+
   return {
+    localWires,
     pinNets,
     uncertainPinIndices,
     conflictingNetLabelCount: conflictingRoots.size,

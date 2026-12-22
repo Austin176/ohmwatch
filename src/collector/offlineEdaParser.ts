@@ -2,11 +2,13 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, extname, join, resolve } from 'node:path';
 import { parseEpro2SchematicRecordStream, readZipEntry, zipEntries, type Epro2SchematicParseResult } from './epro2Schema.ts';
+import { combineBoardSnapshots, summarizeViaIssues } from './lcedaCollector.ts';
+import { partitionBoardSources, partitionLegacySources, type ProjectProfile, type BoardSource } from './boardScopes.ts';
 import { parseEpro1Archive } from './epro1Parser.ts';
 import { scanUnannotatedComponentsFromEsch2, type UnannotatedSourceComponent } from './eprj3Loader.ts';
 import type {
   PcbComponentPlacement, PcbCopperAreaSummary, PcbNetTraceSummary, PcbPadSummary,
-  PcbSilkscreenPath, PcbTraceSegment, PcbVectorPath, PcbViaIssueSummary, PcbViaRecord,
+  PcbSilkscreenPath, PcbTraceSegment, PcbVectorPath, PcbViaRecord,
   ProjectComponent, ProjectNet, ProjectSnapshot,
 } from './lcedaCollector.ts';
 
@@ -102,10 +104,11 @@ function makeComponentTransform(comp: RawPcbComponent): PointTransform {
   const cos = Math.cos(rad);
   const sin = Math.sin(rad);
   return (lx: number, ly: number) => {
-    const mx = comp.mirrored ? -lx : lx;
+    // EasyEDA Pro stores a bottom footprint mirrored about its local X axis.
+    const my = comp.mirrored ? -ly : ly;
     return {
-      xMil: comp.xMil + mx * cos - ly * sin,
-      yMil: comp.yMil + mx * sin + ly * cos,
+      xMil: comp.xMil + lx * cos - my * sin,
+      yMil: comp.yMil + lx * sin + my * cos,
     };
   };
 }
@@ -403,9 +406,9 @@ export function parsePcbRecordStream(text: string): ParsedPcbData {
         if (vec) outlinePaths.push(vec);
       }
     } else if (type === 'VIA') {
-      const hole = num(body.holeDiameter ?? body.drill ?? (body.holeRadius ? num(body.holeRadius) * 2 : 12), 12);
+      const hole = num(body.holeDiameter ?? body.drill ?? (body.holeRadius ? num(body.holeRadius) * 2 : 0));
       const dia = num(body.viaDiameter ?? body.diameter ?? body.outerDiameter ?? (body.radius ? num(body.radius) * 2 : 0));
-      vias.push({ id: id || undefined, net: str(body.netName ?? body.net), xMil: num(body.x ?? body.centerX), yMil: num(body.y ?? body.centerY), holeDiameterMil: hole > 0 ? hole : 12, diameterMil: dia > 0 ? dia : 24, ...(dia > 0 ? {} : { estimatedSize: true }) });
+      vias.push({ id: id || undefined, net: str(body.netName ?? body.net), xMil: num(body.x ?? body.centerX), yMil: num(body.y ?? body.centerY), holeDiameterMil: hole > 0 ? hole : 12, diameterMil: dia > 0 ? dia : 24, ...(dia > 0 && hole > 0 ? {} : { estimatedSize: true }) });
     } else if (type === 'PAD') {
       const parsed = parsePadRecord(id, body);
       if (parsed.layerId === 1 || parsed.layerId === 2) copperLayerIds.add(parsed.layerId);
@@ -583,18 +586,11 @@ function buildPcbRoutingSummary(pcb: ParsedPcbData): ProjectSnapshot['pcbRouting
     const cur = netMap.get(net) ?? { net, segmentCount: 0, totalLengthMil: 0, minWidthMil: Infinity, narrowLengthMil: 0, sub8MilLengthMil: 0, sub5MilLengthMil: 0, sub3p5MilLengthMil: 0 };
     cur.segmentCount++; cur.totalLengthMil += len;
     if (s.widthMil < cur.minWidthMil) cur.minWidthMil = s.widthMil;
-    if (s.widthMil < 10) cur.narrowLengthMil += len;
+    if (s.widthMil < 12) cur.narrowLengthMil += len;
     if (s.widthMil < 8) cur.sub8MilLengthMil = (cur.sub8MilLengthMil ?? 0) + len;
     if (s.widthMil < 5) cur.sub5MilLengthMil += len;
     if (s.widthMil < 3.5) cur.sub3p5MilLengthMil += len;
     netMap.set(net, cur);
-  }
-  const upchargeVias: PcbViaIssueSummary[] = [], extremeVias: PcbViaIssueSummary[] = [], annularRingVias: PcbViaIssueSummary[] = [];
-  for (const v of pcb.vias) {
-    const item = { net: v.net, holeDiameterMil: v.holeDiameterMil, diameterMil: v.diameterMil, x: v.xMil, y: v.yMil };
-    if (v.holeDiameterMil < 6) extremeVias.push(item);
-    else if (v.holeDiameterMil < 12) upchargeVias.push(item);
-    if ((v.diameterMil - v.holeDiameterMil) / 2 < 4) annularRingVias.push(item);
   }
   const hasInner = [...pcb.copperLayerIds].some((id) => id >= 15 && id <= 46);
   const r1 = (n: number) => Number(n.toFixed(1));
@@ -606,7 +602,7 @@ function buildPcbRoutingSummary(pcb: ParsedPcbData): ProjectSnapshot['pcbRouting
       ...e, totalLengthMil: r1(e.totalLengthMil), minWidthMil: Number((Number.isFinite(e.minWidthMil) ? e.minWidthMil : 0).toFixed(2)),
       narrowLengthMil: r1(e.narrowLengthMil), sub8MilLengthMil: r1(e.sub8MilLengthMil ?? 0), sub5MilLengthMil: r1(e.sub5MilLengthMil), sub3p5MilLengthMil: r1(e.sub3p5MilLengthMil),
     })),
-    upchargeVias, extremeVias, annularRingVias,
+    ...summarizeViaIssues(pcb.vias),
   };
 }
 
@@ -660,81 +656,115 @@ export function collectOfflineSnapshotFromProject(inputPath: string): ProjectSna
   if (!existsSync(abs)) throw new Error(`工程路径不存在: ${abs}`);
   const st = statSync(abs);
   let projectName = basename(abs), sourceFormat: 'epro2' | 'eprj3' = 'eprj3';
-  const schResults: Epro2SchematicParseResult[] = [], pcbResults: ParsedPcbData[] = [];
-  let unannotatedComponents: UnannotatedSourceComponent[] = [];
+  const sources: BoardSource[] = [], v1Entries: BoardSource[] = [];
+  let profile: ProjectProfile | undefined;
+  const loadFile = (name: string) => sources.push({name, text: readFileSync(name, 'utf8')});
+  const loadMeta = (text: string) => {
+    try {
+      const m = JSON.parse(text);
+      projectName = str(m.name || m.title) || projectName;
+      profile = m.profile;
+    } catch { /* retain the archive basename */ }
+  };
 
   if (st.isDirectory()) {
     const eprj3Files = collectFilesRecursive(abs, ['.eprj3'], 0);
     const rootDir = eprj3Files.length ? resolve(eprj3Files[0]!, '..') : abs;
-    if (eprj3Files.length) { try { const m = JSON.parse(readFileSync(eprj3Files[0]!, 'utf-8')) as { name?: string }; if (m.name) projectName = m.name; } catch { /* keep basename */ } }
-    const eschFiles = collectFilesRecursive(rootDir, ['.esch2']);
-    for (const f of eschFiles) schResults.push(parseEpro2SchematicRecordStream(readFileSync(f, 'utf-8')));
-    for (const f of collectFilesRecursive(rootDir, ['.epcb2'])) pcbResults.push(parsePcbRecordStream(readFileSync(f, 'utf-8')));
-    if (eschFiles.length) unannotatedComponents = scanUnannotatedComponentsFromEsch2(eschFiles);
+    if (eprj3Files.length) loadMeta(readFileSync(eprj3Files[0]!, 'utf8'));
+    for (const f of collectFilesRecursive(rootDir, ['.esch2', '.epcb2'])) loadFile(f);
   } else {
     const ext = extname(abs).toLowerCase();
     if (ext === '.eprj3') return collectOfflineSnapshotFromProject(resolve(abs, '..'));
-    if (ext === '.esch2') { schResults.push(parseEpro2SchematicRecordStream(readFileSync(abs, 'utf-8'))); unannotatedComponents = scanUnannotatedComponentsFromEsch2([abs]); }
-    else if (ext === '.epcb2') pcbResults.push(parsePcbRecordStream(readFileSync(abs, 'utf-8')));
+    if (ext === '.esch2' || ext === '.epcb2') loadFile(abs);
     else if (ext === '.epro2' || ext === '.epro' || ext === '.zip') {
       sourceFormat = 'epro2';
       const buf = readFileSync(abs);
-      const v1Entries: Array<{ name: string; text: string }> = [];
       for (const ent of zipEntries(buf)) {
         const lower = ent.name.toLowerCase();
         if (lower.endsWith('.eprj3') || lower.endsWith('project2.json')) {
-          try { const m = JSON.parse(readZipEntry(buf, ent).toString('utf8')) as { name?: string; title?: string }; if (m.name || m.title) projectName = String(m.name || m.title); } catch { /* ignore */ }
-        } else if (lower.endsWith('.epru')) {
-          const text = readZipEntry(buf, ent).toString('utf8');
-          schResults.push(parseEpro2SchematicRecordStream(text)); pcbResults.push(parsePcbRecordStream(text));
-        } else if (lower.endsWith('.esch2')) schResults.push(parseEpro2SchematicRecordStream(readZipEntry(buf, ent).toString('utf8')));
-        else if (lower.endsWith('.epcb2')) pcbResults.push(parsePcbRecordStream(readZipEntry(buf, ent).toString('utf8')));
-        else if (lower === 'project.json' || lower.endsWith('/project.json') || lower.endsWith('.esym') || lower.endsWith('.efoo') || lower.endsWith('.esch') || lower.endsWith('.epcb')) {
+          loadMeta(readZipEntry(buf, ent).toString('utf8'));
+        } else if (/\.(epru|esch2|epcb2)$/.test(lower)) {
+          sources.push({ name: ent.name, text: readZipEntry(buf, ent).toString('utf8') });
+        } else if (lower === 'project.json' || lower.endsWith('/project.json') || lower.endsWith('.esym') || lower.endsWith('.efoo') || lower.endsWith('.esch') || lower.endsWith('.epcb')) {
           v1Entries.push({ name: ent.name, text: readZipEntry(buf, ent).toString('utf8') });
         } else if (lower.endsWith('.epro2') || lower.endsWith('.epro')) {
           const innerBuf = readZipEntry(buf, ent);
           for (const ie of zipEntries(innerBuf)) {
             if (ie.name.toLowerCase().endsWith('.epru')) {
               const text = readZipEntry(innerBuf, ie).toString('utf8');
-              schResults.push(parseEpro2SchematicRecordStream(text)); pcbResults.push(parsePcbRecordStream(text));
+              sources.push({ name: ie.name, text });
             }
           }
-        }
-      }
-      if (schResults.length === 0 && pcbResults.length === 0 && v1Entries.length > 0) {
-        const v1 = parseEpro1Archive(v1Entries, tessellateEasyEdaPath);
-        if (v1.projectName) projectName = v1.projectName;
-        schResults.push({
-          archiveRecognized: true,
-          schematicAvailable: v1.schematicAvailable,
-          pageCount: v1.pageCount,
-          components: v1.components,
-          nets: v1.nets,
-          totalWireSegments: v1.totalWireSegments,
-          malformedRecordCount: 0,
-          warnings: v1.warnings,
-          uncertainDesignators: v1.uncertainDesignators,
-          uncertainPinKeys: v1.uncertainPinKeys,
-        });
-        if (v1.pcbBoardCount > 0 || v1.pcbComponents.length > 0 || v1.pads.length > 0) {
-          pcbResults.push({
-            boardCount: Math.max(1, v1.pcbBoardCount),
-            traceSegments: v1.traceSegments,
-            vias: v1.vias,
-            pads: v1.pads,
-            copperAreas: v1.copperAreas,
-            components: v1.pcbComponents,
-            copperLayerIds: v1.copperLayerIds,
-            outlinePaths: v1.outlinePaths,
-            silkscreenPaths: v1.silkscreenPaths,
-            boardOutlineMil: computeOutlineBounds(v1.outlinePaths),
-            warnings: [],
-          });
         }
       }
     } else throw new Error(`离线解析暂不支持该文件格式: ${basename(abs)}`);
   }
 
+  const legacy = !sources.length && v1Entries.length > 0;
+  const groups = legacy ? partitionLegacySources(v1Entries) : partitionBoardSources(sources, profile);
+  const snapshots = groups.map(group => {
+    const schResults: Epro2SchematicParseResult[] = [], pcbResults: ParsedPcbData[] = [];
+    let unannotatedComponents: UnannotatedSourceComponent[] = [];
+    if (legacy) {
+      const v1 = parseEpro1Archive(group.sources, tessellateEasyEdaPath);
+      if (v1.projectName && groups.length === 1) projectName = v1.projectName;
+      schResults.push({
+        archiveRecognized: true,
+        schematicAvailable: v1.schematicAvailable,
+        pageCount: v1.pageCount,
+        components: v1.components,
+        nets: v1.nets,
+        totalWireSegments: v1.totalWireSegments,
+        malformedRecordCount: 0,
+        warnings: v1.warnings,
+        uncertainDesignators: v1.uncertainDesignators,
+        uncertainPinKeys: v1.uncertainPinKeys,
+      });
+      if (v1.pcbBoardCount > 0 || v1.pcbComponents.length > 0 || v1.pads.length > 0) {
+        pcbResults.push({
+          boardCount: Math.max(1, v1.pcbBoardCount),
+          traceSegments: v1.traceSegments,
+          vias: v1.vias,
+          pads: v1.pads,
+          copperAreas: v1.copperAreas,
+          components: v1.pcbComponents,
+          copperLayerIds: v1.copperLayerIds,
+          outlinePaths: v1.outlinePaths,
+          silkscreenPaths: v1.silkscreenPaths,
+          boardOutlineMil: computeOutlineBounds(v1.outlinePaths),
+          warnings: [],
+        });
+      }
+    } else {
+      for (const {name, text} of group.sources) {
+        if (!/\.epcb2$/i.test(name)) schResults.push(parseEpro2SchematicRecordStream(text));
+        if (!/\.esch2$/i.test(name)) pcbResults.push(parsePcbRecordStream(text));
+      }
+      if (sourceFormat === 'eprj3') {
+        const files = group.sources.map(f => f.name).filter(n => /\.esch2$/i.test(n));
+        if (files.length) unannotatedComponents = scanUnannotatedComponentsFromEsch2(files);
+      }
+    }
+    const snapshot = offlineSnapshot(projectName, sourceFormat, abs, schResults, pcbResults, unannotatedComponents);
+    if (!group.sources.length) {
+      snapshot.schDocumentState = 'unknown';
+      (snapshot.offlineCoverageWarnings ??= []).push('EPRO2_NO_EPRU_DOCUMENT');
+    }
+    if (groups.length > 1) {
+      snapshot.boardId = group.id;
+      snapshot.boardName = group.name;
+    }
+    if ('uncertain' in group && group.uncertain) {
+      (snapshot.offlineCoverageWarnings ??= []).push('BOARD_SCOPE_UNKNOWN: ' + group.name);
+      snapshot.schDocumentState = 'unknown';
+    }
+    return snapshot;
+  });
+  return snapshots.length === 1 ? snapshots[0] : combineBoardSnapshots(snapshots);
+}
+
+function offlineSnapshot(projectName: string, sourceFormat: 'eprj3' | 'epro2', abs: string,
+  schResults: Epro2SchematicParseResult[], pcbResults: ParsedPcbData[], unannotatedComponents: UnannotatedSourceComponent[]): ProjectSnapshot {
   const sch = mergeSchematicResults(schResults), pcb = mergePcbResults(pcbResults), pcbRouting = buildPcbRoutingSummary(pcb);
   const hasPcbLayout = pcb.traceSegments.length > 0 || pcb.vias.length > 0 || pcb.pads.length > 0 || pcb.components.length > 0 || pcb.outlinePaths.length > 0;
   const boards = Math.max(pcb.boardCount, hasPcbLayout ? 1 : 0);

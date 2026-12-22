@@ -9,8 +9,8 @@ import {
   resolveTrustedProjectPath, verifyFileUnchanged, type WorkspaceCopyOptions,
 } from '../security/workspace.ts';
 import { collectSnapshotFromEprj3, collectSnapshotFromStagedEprj3, inspectEprj3OnDisk, type Eprj3ManifestInfo } from './eprj3Loader.ts';
-import { parseEpro2SchematicArchive } from './epro2Schema.ts';
-import type { ProjectSnapshot } from './lcedaCollector.ts';
+import { combineBoardSnapshots, type ProjectSnapshot } from './lcedaCollector.ts';
+import { collectOfflineSnapshotFromProject } from './offlineEdaParser.ts';
 
 export const MAX_EPRO_ARCHIVE_BYTES = 128 * 1024 * 1024;
 const BASE64_CHUNK_CHARS = 400_000;
@@ -221,32 +221,56 @@ export async function collectSnapshotFromProject(
     let { snapshot } = loaded;
     if (imported.sourceFile.toLowerCase().endsWith('.epro2')) {
       const sourceProvenance = { format: 'epro2' as const, sourcePath: imported.sourceFile, sourceHash: imported.sourceHash, trusted: true };
+      let archive: ProjectSnapshot | undefined;
       try {
-        const schema = parseEpro2SchematicArchive(readFileSync(imported.sourceFile));
-        if (schema.schematicAvailable) {
-          snapshot = {
-            ...snapshot, sourceProvenance, schDocumentState: 'available',
-            ...(schema.components.length ? { netlistSource: 'epro2_schema' as const, components: schema.components, nets: schema.nets } : {}),
-            coverage: {
-              boardsTotal: snapshot.coverage?.boardsTotal ?? 0, boardsScanned: snapshot.coverage?.boardsScanned ?? 0,
-              pagesTotal: Math.max(snapshot.coverage?.pagesTotal ?? 0, schema.pageCount),
-              pagesScanned: Math.max(snapshot.coverage?.pagesScanned ?? 0, schema.pageCount),
-            },
-            schRouting: {
-              totalWireSegments: Math.max(snapshot.schRouting?.totalWireSegments ?? 0, schema.totalWireSegments),
-              danglingWireEndpoints: snapshot.schRouting?.danglingWireEndpoints ?? [],
-              detachedNetLabels: snapshot.schRouting?.detachedNetLabels ?? [],
-            },
-            schDrcDegraded: Boolean(snapshot.schDrcDegraded || schema.warnings.length),
-          };
-        } else if (schema.archiveRecognized && schema.malformedRecordCount === 0 && !schema.warnings.includes('EPRO2_NO_EPRU_DOCUMENT') &&
-                   snapshot.netlistSource === 'canvas_fallback' && !snapshot.components.length) {
-          snapshot = { ...snapshot, sourceProvenance, schDocumentState: 'not_available' };
-        } else {
-          snapshot = { ...snapshot, sourceProvenance, schDocumentState: 'unknown' };
+        archive = collectOfflineSnapshotFromProject(imported.sourceFile);
+      } catch (error) {
+        if (error instanceof Error && /^(BOARD_SCOPE_|NO_ACTIVE_BOARD_DOCUMENTS)/.test(error.message)) throw error;
+      }
+      // Never merge equal references across boards. Only overlay a matching PCB's original schematic.
+      const enrich = (board: ProjectSnapshot, source?: ProjectSnapshot): ProjectSnapshot => {
+        if (!source) return { ...board, sourceProvenance, schDrcDegraded: true, schDocumentState: 'unknown' };
+        const warnings = source.offlineCoverageWarnings ?? [];
+        const absent = source.schDocumentState === 'not_available' && !warnings.some(w => w.startsWith('EPRO2_RECORDS_SKIPPED'))
+          && board.netlistSource === 'canvas_fallback' && !board.components.length;
+        return {
+          ...board, sourceProvenance,
+          schDocumentState: source.schDocumentState === 'available' ? 'available' : absent ? 'not_available' : 'unknown',
+          ...(source.components.length ? {
+            netlistSource: source.netlistSource, components: source.components, nets: source.nets,
+            uncertainDesignators: source.uncertainDesignators, uncertainPinKeys: source.uncertainPinKeys,
+          } : {}),
+          ...(board.boardId && !board.pcbPads?.length ? { pcbPads: source.pcbPads } : {}),
+          schDrcDegraded: Boolean(board.schDrcDegraded || warnings.length),
+          offlineCoverageWarnings: source.offlineCoverageWarnings,
+          coverage: {
+            boardsTotal: board.coverage?.boardsTotal ?? 0, boardsScanned: board.coverage?.boardsScanned ?? 0,
+            pagesTotal: Math.max(board.coverage?.pagesTotal ?? 0, source.coverage?.pagesTotal ?? 0),
+            pagesScanned: Math.max(board.coverage?.pagesScanned ?? 0, source.coverage?.pagesScanned ?? 0),
+          },
+          schRouting: {
+            totalWireSegments: Math.max(board.schRouting?.totalWireSegments ?? 0, source.schRouting?.totalWireSegments ?? 0),
+            danglingWireEndpoints: board.schRouting?.danglingWireEndpoints ?? [],
+            detachedNetLabels: board.schRouting?.detachedNetLabels ?? [],
+          },
+        };
+      };
+      if (snapshot.boards?.length || archive?.boards?.length) {
+        const sources = new Map(archive?.boards?.map(b => [b.boardId, b]));
+        const native = snapshot.boards ?? [{ ...snapshot, boardId: snapshot.pcbUuid }];
+        const boards = native.map(board => {
+          const source = sources.get(board.boardId);
+          sources.delete(board.boardId);
+          return enrich(board, source);
+        });
+        for (const orphan of sources.values()) {
+          if (!orphan.offlineCoverageWarnings?.some(w => w.startsWith('BOARD_SCOPE_UNKNOWN')))
+            throw new Error('BOARD_SCOPE_AMBIGUOUS: unmatched archive board');
+          boards.push({ ...orphan, sourceProvenance });
         }
-      } catch {
-        snapshot = { ...snapshot, sourceProvenance, schDocumentState: 'unknown' };
+        snapshot = combineBoardSnapshots(boards);
+      } else {
+        snapshot = enrich(snapshot, archive);
       }
     }
     if (!verifyFileUnchanged(imported.sourceFile, imported.sourceHash).unchanged) {

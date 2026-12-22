@@ -14,14 +14,14 @@ const HEX_UUID_RE = /^[0-9a-f]{16,32}$/i;
 interface ZipEntry { name: string; method: number; compressedSize: number; uncompressedSize: number; localHeaderOffset: number }
 interface Epro2Record { docType: string; pageIndex: number; type: string; id: string; body: Record<string, unknown> }
 interface MutablePin { id: string; partId: string; x: number; y: number; number: string; name: string }
-interface MutableSymbol { docType: number | null; pins: Map<string, MutablePin>; attrs: Array<{ parentId: string; key: string; value: string }> }
-interface MutableComponent { id: string; pageIndex: number; body: Record<string, unknown>; attrs: Map<string, string> }
+interface MutableSymbol { originX?: number; originY?: number; docType: number | null; pins: Map<string, MutablePin>; attrs: Array<{ parentId: string; key: string; value: string }> }
+interface MutableComponent { id: string; pageIndex: number; body: Record<string, unknown>; attrs: Map<string, string | null> }
 interface MutableWire { id: string; pageIndex: number; segments: Array<{ startX: number; startY: number; endX: number; endY: number }>; netNames: Set<string> }
 interface ParsedPage {
   yAxisUp: boolean;
   components: MutableComponent[]; wires: MutableWire[];
   lines: Array<{ lineGroup: string; startX: number; startY: number; endX: number; endY: number }>;
-  attributes: Array<{ parentId: string; key: string; value: string }>;
+  attributes: Array<{ parentId: string; key: string; value: string | null }>;
 }
 
 export interface Epro2SchematicParseResult {
@@ -85,7 +85,7 @@ export function readZipEntry(buffer: Buffer, entry: ZipEntry): Buffer {
   return output;
 }
 
-function parseRecordLine(line: string): { type: string; id: string; body: Record<string, unknown> } | null {
+export function parseRecordLine(line: string): { type: string; id: string; body: Record<string, unknown> } | null {
   const sep = line.indexOf('||');
   if (sep < 0) return null;
   let left: Record<string, unknown> | null = null, right: Record<string, unknown> | null = null;
@@ -113,14 +113,17 @@ function parseRecords(text: string): { records: Epro2Record[]; pageCount: number
   return { records, pageCount, malformed };
 }
 
-function transformPin(component: MutableComponent, pin: MutablePin, pageYAxisUp: boolean): { x: number; y: number } | null {
+function transformPin(component: MutableComponent, pin: MutablePin, symbol: MutableSymbol | undefined, pageYAxisUp: boolean): { x: number; y: number } | null {
   const x0 = numberValue(component.body.x), y0 = numberValue(component.body.y);
   if (x0 === null || y0 === null) return null;
-  const x = (component.body.isMirror === true || component.body.mirrored === true) ? -pin.x : pin.x, y = pin.y;
+  // Symbol coordinates are absolute on the symbol canvas. The instance
+  // placement reflects the rotated offset about the page's vertical axis.
+  const x = pin.x - (symbol?.originX ?? 0), y = pin.y - (symbol?.originY ?? 0);
+  const mirror = component.body.isMirror === true || component.body.mirrored === true ? -1 : 1;
   const yUp = textValue(component.body.yAxisDirection).toLowerCase() === 'up' || pageYAxisUp;
   const rotSign = yUp ? 1 : -1;
   const rad = (rotSign * (numberValue(component.body.rotation ?? component.body.angle) ?? 0) * Math.PI) / 180;
-  return { x: x0 + x * Math.cos(rad) - y * Math.sin(rad), y: y0 + x * Math.sin(rad) + y * Math.cos(rad) };
+  return { x: x0 + mirror * (x * Math.cos(rad) - y * Math.sin(rad)), y: y0 + x * Math.sin(rad) + y * Math.cos(rad) };
 }
 
 export function parseEpro2SchematicRecordStream(text: string): Epro2SchematicParseResult {
@@ -140,7 +143,7 @@ export function parseEpro2SchematicRecordStream(text: string): Epro2SchematicPar
     if (r.type === 'DOCHEAD' && r.docType === 'DEVICE') { curDev = textValue(r.body.uuid); curSym = ''; curFp = ''; if (curDev) devices.set(curDev, new Map()); continue; }
     if (r.type === 'DOCHEAD' && r.docType === 'FOOTPRINT') { curFp = textValue(r.body.uuid); curSym = ''; curDev = ''; continue; }
     if (r.docType === 'FOOTPRINT' && curFp) {
-      if (r.type === 'ATTR' && textValue(r.body.key) === 'Name' && !footprintNames.has(curFp)) {
+      if (r.type === 'ATTR' && ['Name', 'Footprint'].includes(textValue(r.body.key)) && !footprintNames.has(curFp)) {
         const val = textValue(r.body.value);
         if (val) footprintNames.set(curFp, val);
       }
@@ -149,7 +152,10 @@ export function parseEpro2SchematicRecordStream(text: string): Epro2SchematicPar
     if (r.docType === 'SYMBOL' && curSym) {
       const sym = symbols.get(curSym);
       if (!sym) continue;
-      if (r.type === 'META') {
+      if (r.type === 'CANVAS') {
+        sym.originX = numberValue(r.body.originX) ?? 0;
+        sym.originY = numberValue(r.body.originY) ?? 0;
+      } else if (r.type === 'META') {
         const dt = numberValue(r.body.docType);
         if (dt !== null) sym.docType = dt;
       } else if (r.type === 'PIN') {
@@ -184,7 +190,10 @@ export function parseEpro2SchematicRecordStream(text: string): Epro2SchematicPar
       if (lg && sx !== null && sy !== null && ex !== null && ey !== null) page.lines.push({ lineGroup: lg, startX: sx, startY: sy, endX: ex, endY: ey });
     } else if (r.type === 'ATTR') {
       const parentId = textValue(r.body.parentId), key = textValue(r.body.key);
-      if (parentId && key) page.attributes.push({ parentId, key, value: textValue(r.body.value) });
+      // A null net marker attribute carries display settings and leaves the
+      // DEVICE value inherited. Preserve explicit empty strings as overrides.
+      const value = r.body.value === null && (key === 'Name' || key === 'Global Net Name') ? null : textValue(r.body.value);
+      if (parentId && key) page.attributes.push({ parentId, key, value });
     }
   }
 
@@ -224,15 +233,24 @@ export function parseEpro2SchematicRecordStream(text: string): Epro2SchematicPar
     for (const c of page.components) {
       const dev = devices.get(c.attrs.get('Device') ?? '');
       const sym = symbols.get(c.attrs.get('Symbol') || dev?.get('Symbol') || '');
-      const isNetMarker = Boolean((sym?.docType !== null && sym?.docType !== undefined && NET_MARKER_SYMBOL_DOCTYPES.has(sym.docType)) || c.attrs.has('Global Net Name'));
-      if (isNetMarker) {
-        const label = c.attrs.get('Global Net Name') || c.attrs.get('Name') || '';
+      const markerSymbol = NET_MARKER_SYMBOL_DOCTYPES.has(sym?.docType ?? -1);
+      const globalName = c.attrs.get('Global Net Name');
+      if (markerSymbol || globalName != null) {
+        // Only inherit from a matching device. Some flags store the default
+        // under Name and explicitly request inheritance via an instance null.
+        const name = c.attrs.get('Name');
+        const deviceSymbol = dev?.get('Symbol');
+        const matches = deviceSymbol && (!c.attrs.get('Symbol') || c.attrs.get('Symbol') === deviceSymbol);
+        const inherited = matches && globalName == null
+          ? dev?.get('Global Net Name') || (markerSymbol && name === null ? dev?.get('Name') : undefined)
+          : undefined;
+        const label = globalName || name || inherited || '';
         const x = numberValue(c.body.x), y = numberValue(c.body.y);
         if (label && x !== null && y !== null) {
           const pts: Array<{ x: number; y: number }> = [];
           if (sym && sym.pins.size > 0) {
             for (const p of sym.pins.values()) {
-              const tp = transformPin(c, p, page.yAxisUp);
+              const tp = transformPin(c, p, sym, page.yAxisUp);
               if (tp) pts.push(tp);
             }
           }
@@ -253,7 +271,7 @@ export function parseEpro2SchematicRecordStream(text: string): Epro2SchematicPar
       const selectedPins = partMatchedPins.length > 0 ? partMatchedPins : allPins;
       const pinStartIdx = solverPins.length;
       const resolvedPins = selectedPins.map((pin) => {
-        const pos = transformPin(c, pin, page.yAxisUp);
+        const pos = transformPin(c, pin, sym, page.yAxisUp);
         solverPins.push({
           designator,
           pinNumber: pin.number || pin.name || pin.id,
@@ -308,9 +326,13 @@ export function parseEpro2SchematicRecordStream(text: string): Epro2SchematicPar
         number: pin.number || pin.name || pin.id,
         name: pin.name || pin.number || pin.id,
         net: solved.pinNets[entry.pinStartIdx + idx] ?? '',
+        ...(solved.localWires.has(entry.pinStartIdx+idx) ? { localWire: solved.localWires.get(entry.pinStartIdx+idx) } : {}),
       }));
       const rawCompFp = c.attrs.get('Footprint') ?? '';
-      const resolvedFpFromUuid = HEX_UUID_RE.test(rawCompFp) ? footprintNames.get(rawCompFp) : undefined;
+      // Keep supplier package labels for part lookups. SYNC compares the actual
+      // library land pattern when the component or device points to one.
+      const libraryId = rawCompFp || d.get('Footprint') || '';
+      const resolvedFpFromUuid = HEX_UUID_RE.test(libraryId) ? footprintNames.get(libraryId) : undefined;
       const fp =
         (!HEX_UUID_RE.test(rawCompFp) && rawCompFp) ||
         d.get('Supplier Footprint') ||
@@ -318,7 +340,11 @@ export function parseEpro2SchematicRecordStream(text: string): Epro2SchematicPar
         d.get('Footprint') ||
         resolvedFpFromUuid ||
         rawCompFp;
-      const val = d.get('Value') || c.attrs.get('Value');
+      // A schematic placement may explicitly depopulate a library part.
+      // Keep its no-fit marker even when DEVICE supplies a nominal value.
+      const placement = c.attrs.get('Value');
+      const val = placement && /\b(DNP|DNI|DNL|NO FIT)\b|不装|不贴/i.test(placement)
+        ? placement : d.get('Value') || placement;
       const rv = d.get('Voltage Rating') || d.get('Rated Voltage') || d.get('Voltage - Rated');
       const ds = d.get('Datasheet'), sp = d.get('Supplier Part');
       outputComponents.push({
@@ -326,6 +352,7 @@ export function parseEpro2SchematicRecordStream(text: string): Epro2SchematicPar
         ...(d.get('Manufacturer') ? { manufacturer: d.get('Manufacturer') } : {}),
         ...(sp && /^C\d+$/i.test(sp) ? { lcscId: sp } : {}),
         ...(fp ? { footprint: fp } : {}),
+        ...(resolvedFpFromUuid ? { libraryFootprint: resolvedFpFromUuid } : {}),
         ...(d.get('JLCPCB Part Class') ? { partClass: d.get('JLCPCB Part Class') } : {}),
         ...(ds && /^https?:\/\//i.test(ds) ? { datasheetUrl: ds } : {}),
         ...(d.get('Voltage - Supply') ? { supplyVoltage: d.get('Voltage - Supply') } : {}),

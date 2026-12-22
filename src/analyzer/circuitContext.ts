@@ -3,7 +3,7 @@ import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollec
 import { matchDatasheetProfile } from '../datasheet/profileLoader.ts';
 import type { DatasheetConstraintProfile } from '../datasheet/types.ts';
 import type { BoardPolicy } from '../policy/boardPolicy.ts';
-import { formatCompLabel, isIcOrActive, isInductorOrBead, isPopulatedResistor, isResistor } from './componentClassifiers.ts';
+import { formatCompLabel, isCapacitor, isPopulated, isIcOrActive, isInductorOrBead, isPopulatedResistor, isResistor } from './componentClassifiers.ts';
 import { GROUND_NET_RE, parsePotentialFromNetName, parseResistanceOhms, parseResistorTolerancePct, parseVoltageFromNetName } from './netParsers.ts';
 import type { FactSource } from './ruleContract.ts';
 import type { DerivedRailTelemetry } from './types.ts';
@@ -30,6 +30,7 @@ export interface CircuitContext {
   readonly railConflicts: Array<{ net: string; details: string }>;
   resolveNetVoltage(netName: string): number | null;
   resolveNetVoltageSpec(netName: string): ResolvedRailVoltage | null;
+  dividerPotentials?: ReadonlyMap<string, ResolvedRailVoltage>;
   resolveNetPotential(netName: string): number | null;
   findConnectedPeersThroughSeries(netName: string, maxSeriesOhms?: number): SeriesPeer[];
   getDerivedRailTelemetry(): DerivedRailTelemetry[];
@@ -155,13 +156,43 @@ export function buildCircuitContext(
   };
   const resolveNetVoltage = (netName: string): number | null => resolveNetVoltageSpec(netName)?.nomV ?? null;
 
+  // Reference inputs are not power supplies. Infer only static, unloaded
+  // dividers with two measured legs and a known rail. No chained guesses.
+  const dividerPotentials = new Map<string, ResolvedRailVoltage>();
+  if ((snapshot.netlistSource === 'jlceda_netlist_v2' || (snapshot.netlistSource === 'epro2_schema' &&
+      !snapshot.uncertainDesignators?.length && !snapshot.offlineCoverageWarnings?.length))) for (const [net, peers] of netToComponents) {
+    if (resolvedRails.has(net) || parsePotentialFromNetName(net) !== null || GROUND_NET_RE.test(net)) continue;
+    const dc = peers.filter(c => isPopulated(c) && !isCapacitor(c));
+    const resistors = dc.filter(isPopulatedResistor);
+    if (resistors.length !== 2 || dc.some(c => !isResistor(c) &&
+      (!isIcOrActive(c) || c.pins.some(p => p.net === net && !/^(?:VREFDQ|VREFCA|VREF_IN|VREFIN)$/i.test(p.name.trim()))))) continue;
+    const legs = resistors.map(c => ({
+      ref: c.designator, net: c.pins.length === 2 ? c.pins.find(p => p.net !== net)?.net : undefined,
+      ohms: parseResistanceOhms(c), tol: parseResistorTolerancePct(c),
+    }));
+    const low = legs.find(l => l.net && GROUND_NET_RE.test(l.net));
+    const high = legs.find(l => l !== low);
+    if (!low?.ohms || !high?.ohms || !high.net || low.ohms <= 0 || high.ohms <= 0 ||
+        low.tol == null || high.tol == null || railConflicts.some(c => c.net === high.net)) continue;
+    const supply = resolveNetVoltageSpec(high.net);
+    if (!supply || supply.minV <= 0) continue;
+    const ratio = (a: number, b: number) => b / (a + b);
+    dividerPotentials.set(net, {
+      net, source: 'deterministic_formula',
+      nomV: Number((supply.nomV * ratio(high.ohms, low.ohms)).toPrecision(12)),
+      minV: supply.minV * ratio(high.ohms * (1 + high.tol), low.ohms * (1 - low.tol)),
+      maxV: supply.maxV * ratio(high.ohms * (1 - high.tol), low.ohms * (1 + low.tol)),
+      basis: `${high.net} (${supply.nomV} V) → ${high.ref} ${high.ohms}Ω ±${high.tol*100}% → ${net} → ${low.ref} ${low.ohms}Ω ±${low.tol*100}% → ${low.net}。静态高阻分压估算，未计输入漏电及瞬态。`,
+    });
+  }
+
   const potentialCache = new Map<string, number | null>();
   const resolveNetPotential = (netName: string): number | null => {
     const t = netName.trim();
     if (!t) return null;
     const hit = potentialCache.get(t);
     if (hit !== undefined) return hit;
-    const res = GROUND_NET_RE.test(t) ? 0 : (resolvedRails.get(t)?.nomV ?? parsePotentialFromNetName(t));
+    const res = GROUND_NET_RE.test(t) ? 0 : (resolvedRails.get(t)?.nomV ?? dividerPotentials.get(t)?.nomV ?? parsePotentialFromNetName(t));
     potentialCache.set(t, res);
     return res;
   };
@@ -229,7 +260,7 @@ export function buildCircuitContext(
   };
 
   const getDerivedRailTelemetry = (): DerivedRailTelemetry[] =>
-    Array.from(resolvedRails.values()).map((r) => ({ net: r.net, voltageV: r.nomV, minV: r.minV, maxV: r.maxV, source: r.source, basis: r.basis }));
+    [...resolvedRails.values(), ...dividerPotentials.values()].map((r) => ({ net: r.net, voltageV: r.nomV, minV: r.minV, maxV: r.maxV, source: r.source, basis: r.basis }));
 
-  return { netToComponents, resolvedRails, railConflicts, resolveNetVoltage, resolveNetVoltageSpec, resolveNetPotential, findConnectedPeersThroughSeries, getDerivedRailTelemetry };
+  return { netToComponents, resolvedRails, dividerPotentials, railConflicts, resolveNetVoltage, resolveNetVoltageSpec, resolveNetPotential, findConnectedPeersThroughSeries, getDerivedRailTelemetry };
 }

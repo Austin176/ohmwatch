@@ -476,11 +476,15 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
       let bestA = known[0], bestB = known[1], maxDiff = 0;
       for (let i = 0; i < known.length; i++) {
         for (let j = i + 1; j < known.length; j++) {
-          const diff = Math.abs(known[i].v - known[j].v);
+          const a = known[i], b = known[j];
+          const va = circuitContext?.dividerPotentials?.get(a.net) ?? circuitContext?.resolveNetVoltageSpec(a.net);
+          const vb = circuitContext?.dividerPotentials?.get(b.net) ?? circuitContext?.resolveNetVoltageSpec(b.net);
+          const diff = Math.max(Math.abs((va?.maxV ?? a.v) - (vb?.minV ?? b.v)),
+            Math.abs((vb?.maxV ?? b.v) - (va?.minV ?? a.v)));
           if (diff >= maxDiff) { maxDiff = diff; bestA = known[i]; bestB = known[j]; }
         }
       }
-      const appliedV = Number(maxDiff.toFixed(2));
+      const appliedV = Math.ceil(maxDiff * 1000 - 1e-9) / 1000;
       const citedNets = Array.from(new Set([bestA.net, bestB.net]));
       if (appliedV > 0 && ratedV < appliedV * capDeratingFactor) {
         const over = ratedV < appliedV;
@@ -492,8 +496,8 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
           title: over ? '电容额定耐压低于工作电压（过压击穿风险）' : '电容耐压降额裕量不足（DC-Bias 容值衰减工程建议）',
           designators: [label], componentIds: COMP_IDS(c), nets: citedNets,
           evidence: over
-            ? `电容 ${label} 标称耐压 ${ratedV}V 低于两端实际电势差 ${appliedV}V（${citedNets.join(' ↔ ')}），存在明确过压击穿风险。`
-            : `电容 ${label} 标称耐压 ${ratedV}V，两端实际电势差 ${appliedV}V（${citedNets.join(' ↔ ')}），虽未超出额定耐压但低于 ${capDeratingFactor}x 工程降额建议（建议 >= ${(appliedV * capDeratingFactor).toFixed(1)}V，注意 MLCC 直流偏置下的有效容值衰减）。`,
+            ? `电容 ${label} 标称耐压 ${ratedV}V 低于两端估计最大稳态压差 ${appliedV}V（${citedNets.join(' ↔ ')}），存在明确过压击穿风险。`
+            : `电容 ${label} 标称耐压 ${ratedV}V，两端估计最大稳态压差 ${appliedV}V（${citedNets.join(' ↔ ')}），虽未超出额定耐压但低于 ${capDeratingFactor}x 工程降额建议（建议 >= ${(appliedV * capDeratingFactor).toFixed(1)}V，注意 MLCC 直流偏置下的有效容值衰减）。`,
           suggestion: `建议结合纹波与瞬态尖峰更换为耐压 >= ${Math.ceil(appliedV * Math.max(2, capDeratingFactor))}V 的 X5R/X7R 电容。`,
           autoFixable: false, reviewStatus: over ? 'CONFIRMED' : 'REVIEW_REQUIRED',
         });

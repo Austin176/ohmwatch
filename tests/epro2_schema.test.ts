@@ -238,3 +238,75 @@ test('handles Y-down rotation sign, flags conflicting wire labels as uncertain i
   assert.equal(v1.components.length, 1);
   assert.deepEqual(v1.components[0]?.pins.map((p) => p.net), ['VCC_5V', 'GND']);
 });
+
+test('device footprint references resolve library geometry independently of the supplier label', () => {
+  const uuid = '0123456789abcdef';
+  const header = [
+    record({ type: 'DOCHEAD' }, { docType: 'FOOTPRINT', uuid }),
+    record({ type: 'ATTR', id: 'fp-label' }, { key: 'Footprint', value: 'IND-SMD_L2.0-W1.6' }),
+  ];
+  const stream = schematicRecordStream().replace('"Manufacturer Part":', '"Supplier Footprint":"0806","Footprint":"' + uuid + '","Manufacturer Part":');
+  const result = parseEpro2SchematicRecordStream([...header, stream].join('\n'));
+  const u = result.components.find(c => c.designator === 'U1')!;
+  assert.equal(u.footprint, '0806');
+  assert.equal(u.libraryFootprint, 'IND-SMD_L2.0-W1.6');
+  assert.equal(parseEpro2SchematicRecordStream(stream).components[0].libraryFootprint, undefined);
+});
+
+test('net marker defaults require matching device symbol and no explicit override',()=>{
+ function net(symbol:string,override?:string|null,deviceKey='Global Net Name',name?:string|null){
+ const stream=[
+ record({type:'DOCHEAD',id:'s'},{docType:'SYMBOL',uuid:'s'}),
+ record({type:'PIN',id:'p'},{x:0,y:0}),
+ record({type:'ATTR',id:'pn'},{parentId:'p',key:'Pin Number',value:'1'}),
+ record({type:'DOCHEAD',id:'g'},{docType:'SYMBOL',uuid:'g'}),
+ record({type:'META',id:'mg'},{docType:18}),
+ record({type:'PIN',id:'gp'},{x:0,y:0}),
+ record({type:'DOCHEAD',id:'dev'},{docType:'DEVICE',uuid:'dev'}),
+ record({type:'META',id:'md'},{attributes:{Symbol:symbol,[deviceKey]:'GND'}}),
+ record({type:'DOCHEAD',id:'page'},{docType:'SCH_PAGE',uuid:'page'}),
+ record({type:'COMPONENT',id:'a'},{x:100,y:100,rotation:0}),
+ record({type:'ATTR',id:'a1'},{parentId:'a',key:'Designator',value:'A'}),
+ record({type:'ATTR',id:'a2'},{parentId:'a',key:'Symbol',value:'s'}),
+ record({type:'COMPONENT',id:'b'},{x:100,y:100,rotation:0}),
+ record({type:'ATTR',id:'b1'},{parentId:'b',key:'Symbol',value:'g'}),
+ record({type:'ATTR',id:'b2'},{parentId:'b',key:'Device',value:'dev'}),
+ ...(name===undefined?[]:[record({type:'ATTR',id:'b4'},{parentId:'b',key:'Name',value:name})]),
+ ...(override===undefined?[]:[record({type:'ATTR',id:'b3'},{parentId:'b',key:'Global Net Name',value:override})])
+ ].join('\n');
+ return parseEpro2SchematicRecordStream(stream).components[0].pins[0].net;
+ }
+ assert.equal(net('g'),'GND');
+ assert.equal(net('g',null),'GND');
+ assert.equal(net('g',null,'Name',null),'GND');
+ assert.equal(net('g',undefined,'Name',null),'GND');
+ assert.equal(net('g',null,'Name','VREF'),'VREF');
+ assert.notEqual(net('g',null,'Name',''),'GND');
+ assert.notEqual(net('g',null,'Name'),'GND');
+ assert.notEqual(net('g','','Name',null),'GND');
+ assert.notEqual(net('different',null,'Name',null),'GND');
+ assert.notEqual(net('different',null),'GND');
+ assert.equal(net('g','VREF'),'VREF');
+ assert.notEqual(net('g',''),'GND');
+ assert.notEqual(net('different'),'GND');
+});
+
+test('subtracts the symbol canvas origin before rotation and reflects the rotated offset', () => {
+  const stream = [
+    record({ type: 'DOCHEAD' }, { docType: 'SYMBOL', uuid: 'offset' }),
+    record({ type: 'PIN', id: 'p' }, { x: -15, y: 35 }),
+    record({ type: 'CANVAS' }, { originX: -25, originY: 55 }),
+    record({ type: 'DOCHEAD' }, { docType: 'SYMBOL', uuid: 'flag' }),
+    record({ type: 'META' }, { docType: 18 }),
+    record({ type: 'DOCHEAD' }, { docType: 'SCH_PAGE', uuid: 'page' }),
+    record({ type: 'COMPONENT', id: 'a' }, { x: 100, y: 100, rotation: 270, isMirror: true }),
+    record({ type: 'ATTR' }, { parentId: 'a', key: 'Designator', value: 'P1' }),
+    record({ type: 'ATTR' }, { parentId: 'a', key: 'Symbol', value: 'offset' }),
+    ...[[80, 110, 'MATCH'], [120, 90, 'WRONG_ORDER'], [135, 85, 'NO_ORIGIN']].flatMap(([x,y,value], i) => [
+      record({ type: 'COMPONENT', id: String(i) }, { x, y }),
+      record({ type: 'ATTR' }, { parentId: String(i), key: 'Symbol', value: 'flag' }),
+      record({ type: 'ATTR' }, { parentId: String(i), key: 'Global Net Name', value }),
+    ]),
+  ].join('\n');
+  assert.equal(parseEpro2SchematicRecordStream(stream).components[0].pins[0].net, 'MATCH');
+});

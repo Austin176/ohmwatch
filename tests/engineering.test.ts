@@ -278,6 +278,87 @@ function chain() {
   ];
   return s;
 }
+test('PCB-DC-PATH | independent voltage drop, vias, copper slots, overload and incomplete topology', () => {
+  const values = { currentA: 1, copperOz: 1, ambientC: 25, maxRiseC: 100, maxDropMv: 90, viaMohm: 0 };
+  const p = point('PCB-DC-PATH', values, 'J1', { peer: 'D1' });
+  const s = chain();
+  const check = (delta = {}) => result({ ...p, values: { ...values, ...delta } }, s);
+  // 125 squares × 0.48 mΩ/square × 1.39 at 125 °C
+  assert.match(check().detail, /83\.4 mV/);
+  assert.equal(check().conclusion, 'PASS');
+  assert.equal(check({ maxDropMv: 80 }).conclusion, 'RISK');
+  assert.equal(check({ currentA: 4 }).conclusion, 'RISK');
+  assert.equal(check({ currentA: -1 }).conclusion, 'UNKNOWN');
+  const ring = (lo: number, hi: number) => [[lo,-50],[hi,-50],[hi,50],[lo,50]].map(([xMil,yMil]) => ({ xMil,yMil }));
+  s.pcbCopperAreas = [{ layer: 1, net: bus, contoursMil: [ring(-50,1050)] }];
+  assert.equal(check({ maxDropMv: 10 }).conclusion, 'PASS');
+  s.pcbCopperAreas[0].contoursMil!.push(ring(200,210));
+  assert.notEqual(check({ maxDropMv: 10 }).conclusion, 'PASS');
+  s.pcbCopperAreas = [];
+  s.pcbTraceSegments![1].layer = s.pcbPads![1].layer = 2;
+  assert.equal(check().conclusion, 'UNKNOWN');
+  s.pcbVias = [{ net: bus, xMil: 500, yMil: 0, holeDiameterMil: 8, diameterMil: 16 }];
+  assert.equal(check().conclusion, 'UNKNOWN');
+  assert.match(check({ viaMohm: 10 }).detail, /93\.4 mV/);
+  assert.equal(check({ viaMohm: 10 }).conclusion, 'RISK');
+  s.pcbVias[0].layers = [1,15];
+  assert.equal(check({ viaMohm: 10 }).conclusion, 'UNKNOWN');
+});
+
+test('PCB-DC-PATH | parallel routes share current and a duplicated edge is not a second branch', () => {
+  const s = chain();
+  const p = point('PCB-DC-PATH', { currentA: 1, copperOz: 1, ambientC: 25, maxRiseC: 100, maxDropMv: 60, viaMohm: 0 }, 'J1', { peer: 'D1' });
+  const lines = s.pcbTraceSegments!;
+  lines[0].y2Mil = lines[1].y2Mil = 100;
+  lines.push(...lines.map(t => ({ ...t, y2Mil: -100 })));
+  assert.equal(result(p, s).conclusion, 'PASS');
+  assert.match(result(p, s).detail, /42[.]52/);
+  lines.push({ ...lines[0] });
+  assert.equal(result(p, s).conclusion, 'UNKNOWN');
+});
+
+test('fixed buck | resistor selection, wrong FB rail and adjustable ordering code', () => {
+  const s = board([part('U5','TPS62867RQYR',{VIN:'SYS_5V',FB:'CORE_0V8',VOS:'CORE_0V8','VSET/MODE':'MODE'}),
+    part('R5','12.1kΩ ±1%',{1:'MODE',2:'GND'},'12.1kΩ')]);
+  const check = () => audit(s, { stages: ['SCH'] }).coverage.ruleEvaluations!.find(r => r.ruleId === 'DS-FIXED-BUCK-FEEDBACK')!.conclusion;
+  assert.equal(check(), 'PASS');
+  s.components[1].value = '133kΩ';
+  s.components[1].partNumber = '133kΩ ±1%';
+  assert.equal(check(), 'RISK');
+  s.components[0].partNumber = 'TPS6282533DMQR';
+  assert.equal(check(), 'RISK');
+  s.components[0].partNumber = 'TPS62825DMQR';
+  assert.notEqual(check(), 'PASS');
+  assert.notEqual(check(), 'RISK');
+});
+
+test('reference divider | measured tolerance, extra load, open leg, override and IC identity', () => {
+  const s = board([part('U2','RS128M32LD3D1LMZ-125BT',{VREFDQ: 'BIAS'}),
+    part('R1','100Ω ±1%',{1:'DDR_1V2',2:'BIAS'},'100Ω'),
+    part('R2','200Ω ±1%',{1:'BIAS',2:'GND'},'200Ω'),
+    part('C1','100nF 6.3V',{1:'DDR_1V2',2:'BIAS'},'100nF')]);
+  const policy = clonePresetPolicy('mcu-mainboard');
+  const run = () => audit(s,{stages:['SCH'],policy});
+  const bias = () => run().coverage.derivedRails?.find(r => r.net === 'BIAS');
+  assert.ok(Math.abs(bias()!.voltageV - 0.8) < 1e-9);
+  assert.ok(bias()!.minV! < 0.795 && bias()!.maxV! > 0.805);
+  s.components[1].addIntoBom = false;
+  assert.equal(bias(), undefined);
+  s.components[1].addIntoBom = true;
+  s.components.push(part('R3','20kΩ ±1%',{1:'BIAS',2:'GND'},'20kΩ'));
+  assert.equal(bias(), undefined);
+  s.components.pop();
+  s.components[0].pins[0].name = 'OUT';
+  assert.equal(bias(), undefined);
+  s.components[0].pins[0].name = 'VREFDQ';
+  policy.operatingConditions = { railVoltages: { BIAS: { nom: 1.1 } } };
+  assert.equal(bias()!.voltageV, 1.1);
+  s.components[0].pins[0].net = 'GND';
+  assert.ok(run().findings.some(f => f.ruleId.includes('RS128M32-VREF')));
+  assert.equal(matchDatasheetProfile(part('U1','K230D',{}))?.profileId, undefined);
+  assert.equal(matchDatasheetProfile(part('U7','TPS62825DMQR',{}))?.profileId, 'TPS62825-DMQ');
+});
+
 const routes = [
   point('PCB-EDGE-DELAY', { riseNs: 0.3048, fallNs: 2, delayPsPerMm: 6 }, 'J1', { peer: 'D1' }),
   point('PCB-RS485-STUB', { riseNs: 1.524, delayPsPerMm: 6 }, 'J1', { peer: 'D1' }),
@@ -540,6 +621,7 @@ test('PCB-FIRST-ARRIVAL | ADI resistive example, negative reflection, short rout
 test('All model definitions have traceable metadata, explicit source and a real test case', () => {
   const ids = new Set([...checks.map((c) => c[0]), ...bookCases.map(([p]) => p), ...routes, pull].map((p) => p.ruleId));
   for (const id of [
+    'PCB-DC-PATH',
     'ELEC-INAMP-BIAS-RETURN',
     'ELEC-XTAL-LOAD-VALUE',
     'PROTO-I2C-STRAP-COLLISION',

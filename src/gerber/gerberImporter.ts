@@ -28,7 +28,7 @@ export interface ClassifiedGerberFile {
   relativePath: string; sha256: string; byteLength: number;
   format: 'rs274x' | 'excellon' | 'gbrjob' | 'unknown';
   role: GerberLayerRole; innerLayerIndex?: number;
-  roleSource: 'x2_attribute' | 'gbrjob' | 'filename_heuristic' | 'unknown';
+  roleSource: 'x2_attribute' | 'type_comment' | 'gbrjob' | 'filename_heuristic' | 'unknown';
   gerber?: ParsedGerberLayer; excellon?: ParsedExcellonFile; jobFile?: ParsedGerberJobFile;
 }
 
@@ -285,7 +285,7 @@ export function importGerberPackage(inputPath: string, limits = DEFAULT_GERBER_S
       return {
         ...base, format, excellon: exc,
         role: jobCls ? jobCls.role : exc.plated ? 'drill_pth' : 'drill_npth',
-        roleSource: jobCls ? 'gbrjob' : exc.platedSource === 'x2_attribute' ? 'x2_attribute' : 'filename_heuristic',
+        roleSource: jobCls ? 'gbrjob' : exc.platedSource === 'x2_attribute' || exc.platedSource === 'type_comment' ? exc.platedSource : 'filename_heuristic',
       };
     }
     if (format === 'rs274x') {
@@ -294,6 +294,10 @@ export function importGerberPackage(inputPath: string, limits = DEFAULT_GERBER_S
       const jobCls = !x2Cls ? classifyFromX2Function(jobRoleMap.get(basename(ent.relativePath).toLowerCase()) ?? '') : null;
       const fnCls = !x2Cls && !jobCls ? classifyFromFilename(ent.relativePath, format) : null;
       const cls = x2Cls ?? jobCls ?? fnCls!;
+      // Drill drawing glyphs are fully represented by the local difference.
+      // Solid-only distance routines cannot certify a hollow manufacturing land.
+      if (cls.role !== 'other' && gbr.flashes.some(f => f.clearOutlinesMm?.length || f.holeDiameterMm))
+        gbr.unsupportedFeatures.push('Hollow manufacturing lands require subtractive clearance analysis.');
       const roleSource: ClassifiedGerberFile['roleSource'] = x2Cls ? 'x2_attribute' : jobCls ? 'gbrjob' : cls.role === 'other' ? 'unknown' : 'filename_heuristic';
       return { ...base, format, role: cls.role, innerLayerIndex: cls.innerLayerIndex, roleSource, gerber: gbr };
     }
@@ -322,7 +326,7 @@ export function importGerberPackage(inputPath: string, limits = DEFAULT_GERBER_S
 
 // A through-drill export can include a second, via-only view. Keep the raw
 // files intact. Exclude a view only when every hit also occurs in its parent.
-export function physicalDrillFiles(pkg: GerberPackageSummary): ClassifiedGerberFile[] {
+export function physicalDrillFiles(pkg: GerberPackageSummary, viaHits?: Set<ParsedExcellonFile['hits'][number]>): ClassifiedGerberFile[] {
   const files = pkg.files.filter(f => f.format === 'excellon' && f.excellon);
   const key = (hit: ParsedExcellonFile['hits'][number]) =>
     [hit.xMm, hit.yMm, hit.diameterMm, hit.plated].join('|');
@@ -333,8 +337,18 @@ export function physicalDrillFiles(pkg: GerberPackageSummary): ClassifiedGerberF
         view.slots.length || view.errors.length || view.unsupportedFeatures.length) return true;
     const parent = files.find(other => other.relativePath.toLowerCase() === parentName.toLowerCase())?.excellon;
     if (!parent?.plated || parent.errors.length || parent.unsupportedFeatures.length) return true;
-    const available = new Set(parent.hits.map(key));
-    return !view.hits.every(hit => available.delete(key(hit)));
+    const available = new Map(parent.hits.map(hit => [key(hit), hit]));
+    if (available.size !== parent.hits.length) return true;
+    const matched: typeof parent.hits = [];
+    for (const hit of view.hits) {
+      const id = key(hit), original = available.get(id);
+      if (!original || !hit.plated) return true;
+      matched.push(original);
+      available.delete(id);
+    }
+    // Classify parent objects only after proving the entire one-to-one subset.
+    if (viaHits) for (const hit of matched) viaHits.add(hit);
+    return false;
   });
 }
 

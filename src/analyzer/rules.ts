@@ -7,7 +7,11 @@ import {
   validateProjectDatasheetProfile,
 } from '../datasheet/specs.ts';
 import { applyPolicyWaivers, HARD_SAFETY_FLOOR_RULES } from '../policy/boardPolicy.ts';
-import { definitions } from './engineering/catalog.ts';
+import { auditBuiltinProfileEvidence } from '../datasheet/evidenceAudit.ts';
+import { incompletePcbGeometry } from './pcbCopperGeometry.ts';
+import { auditBoards } from './boardAudit.ts';
+import { bindFindingEvidence, findingKey } from './findingEvidence.ts';
+import { automatic, definitions } from './engineering/catalog.ts';
 import { runEngineering, type EngineeringResult } from './engineering/run.ts';
 import { buildCircuitContext } from './circuitContext.ts';
 import { isIcOrActive } from './componentClassifiers.ts';
@@ -59,12 +63,15 @@ const CANVAS_FALLBACK_SKIPPED_RULES = [
 const PCB_ROUTING_RULES = ['PCB-POWER-TRACE-TOO-NARROW', 'PCB-UNROUTED-RATLINE', 'PCB-VIA-ANNULAR-RING-SMALL', 'PCB-DIFF-PAIR-LENGTH-MISMATCH', 'PCB-JLCPCB-PROCESS-UPCHARGE'] as const;
 const PCB_TRACE_GEOM_RULES = ['PCB-POWER-BOTTLENECK', 'PCB-HIGH-SPEED-RETURN-PATH', 'PCB-SWITCHING-NOISE-PROXIMITY', 'PCB-ISOLATION-CLEARANCE'] as const;
 const PCB_PAD_GEOM_RULES = ['PCB-FOOTPRINT-PIN-MISMATCH', 'PCB-DECOUPLING-LOOP-DISTANCE', 'PCB-THERMAL-VIA-INSUFFICIENT', 'PCB-USB-ESD-PLACEMENT'] as const;
+const verifiedBuiltinIds = new Set(auditBuiltinProfileEvidence().records
+  .filter(r => r.status === 'VERIFIED_WITH_PROVENANCE').map(r => r.profileId));
 const NON_IC_DES_RE = /^(J|P|CN|CON|H|SW|KEY|BTN|LED|D|Q|Y|X|L|FB|F|TP|MH)\d*/i;
 
 export function runDeterministicAuditWithCoverage(
   snapshot: ProjectSnapshot,
   options?: DeterministicAuditOptions,
 ): { findings: AuditFinding[]; coverage: AuditCoverage } {
+  if (snapshot.boards?.length) return auditBoards(snapshot, options, runDeterministicAuditWithCoverage);
   const findings: AuditFinding[] = [];
   const unknownVoltagePowerNets = new Set<string>();
   const unknownVoltageDevices = new Set<string>();
@@ -107,6 +114,8 @@ export function runDeterministicAuditWithCoverage(
   const stageNotes: Partial<Record<ReviewStage, string>> = {};
 
   const engineeringResults: EngineeringResult[] = [];
+  const shadowRuleIds = new Set(options?.shadowRuleIds ?? []);
+  const passedFindingKeys: string[] = [];
   const evaluateEngineering = (stage: 'SCH' | 'PCB') => {
     const result = runEngineering(stage, snapshot, circuitContext, trustedProfiles, disabledSet, options);
     engineeringResults.push(...result.records);
@@ -123,7 +132,10 @@ export function runDeterministicAuditWithCoverage(
     } else {
       try {
         if (netlistAvailable) auditHardwareSchematic(snapshot, circuitContext, options?.policy?.operatingConditions, findings, measuredPasses);
-        const passes = auditI2cPullups(snapshot, circuitContext, options?.policy, findings, bumpSkipped);
+        const passes = auditI2cPullups(snapshot, circuitContext, options?.policy, findings, bumpSkipped, (ruleId, net) => {
+          if (!disabledSet.has(ruleId) && !shadowRuleIds.has(ruleId) && netlistAvailable)
+            passedFindingKeys.push(findingKey(snapshot.boardId, {ruleId, designators: [], nets: [net]}));
+        });
         measuredPasses.set(I2C_MISSING, passes[I2C_MISSING]);
         measuredPasses.set(I2C_SIZING, passes[I2C_SIZING]);
         if (netlistAvailable) measuredPasses.set(LOGIC_MARGIN, auditLogicMargins(snapshot, trustedProfiles, circuitContext, findings));
@@ -173,6 +185,36 @@ export function runDeterministicAuditWithCoverage(
     }
   }
 
+  // Validate registration before using PCB nets to resolve CAM contacts
+  let syncResult: SyncRuleExecutionResult | undefined;
+  const stageHashes = computeProjectStageHashes({ projectPath: options?.stageSourcePath ?? options?.projectRootDir, snapshot, policy: options?.policy, disabledRuleIds: options?.disabledRuleIds });
+  if (requestedStages.has('SYNC')) {
+    if (options?.signal?.aborted) {
+      stageStates.SYNC = 'CANCELLED';
+      stageNotes.SYNC = '跨阶段一致性校验在执行前被取消。';
+    } else {
+      try {
+        const unboundCam = snapshot.boardId && snapshot.gerberData;
+        syncResult = runCrossStageSyncRules(unboundCam ? { ...snapshot, gerberData: undefined } : snapshot, { expectedPcbHash: stageHashes.pcbHash, verifiedExportChainPcbHash: options?.verifiedExportChainPcbHash });
+        if (unboundCam) {
+          for (const id of ALL_SYNC_RULE_IDS.filter(id => id.startsWith('SYNC-PCB-GBR-'))) {
+            syncResult.naRules.delete(id);
+            syncResult.unknownRules.add(id);
+          }
+          syncResult.provenance.gerberExportTrust = 'external_unverified_import';
+          syncResult.provenance.provenanceNote = '多板工程未指定 Gerber 所属 PCB，未进行 PCB 与 Gerber 比对。';
+        }
+        findings.push(...syncResult.findings);
+        stageStates.SYNC = 'COMPLETED';
+        const hasAnySync = syncResult.findings.length > 0 || syncResult.unknownRules.size > 0 || syncResult.naRules.size < ALL_SYNC_RULE_IDS.length;
+        stageNotes.SYNC = hasAnySync ? syncResult.provenance.provenanceNote : '当前工程缺少多阶段比对对象（无 PCB 或无 Gerber），跨阶段同步校验暂不适用（N/A）。';
+      } catch (err) {
+        stageStates.SYNC = 'ERROR';
+        stageErrors.SYNC = err instanceof Error ? err.message : String(err);
+      }
+    }
+  }
+
   // Stage 3: GBR
   let gerberResult: GerberRuleExecutionResult | undefined;
   if (requestedStages.has('GBR')) {
@@ -181,7 +223,9 @@ export function runDeterministicAuditWithCoverage(
       stageNotes.GBR = 'Gerber/CAM 审查在执行前被取消。';
     } else if (snapshot.gerberData?.packageData) {
       try {
-        gerberResult = runGerberRules(snapshot, { fabProfileId: options?.fabProfileId ?? snapshot.gerberData.fabProfileId });
+        gerberResult = runGerberRules(snapshot, {
+          registeredPcb: syncResult?.provenance.verifiedGraphicsMatch === true,
+          fabProfileId: options?.fabProfileId ?? snapshot.gerberData.fabProfileId });
         findings.push(...gerberResult.findings);
         stageStates.GBR = 'COMPLETED';
         const lim = gerberResult.effectiveLimits;
@@ -190,6 +234,7 @@ export function runDeterministicAuditWithCoverage(
           : lim
             ? `已完成 Gerber/CAM 审查（工艺基准：${lim.profileName} v${lim.version}，${lim.conditions.layerCount}层/${lim.conditions.copperOz}oz；纯 Gerber 不含完整原理图网络语义）。`
             : '已完成 Gerber 格式与完整性审查（未指定板厂工艺配置，未声明满足任何板厂制程能力）。';
+        if (gerberResult.contactNote) stageNotes.GBR += ' ' + gerberResult.contactNote;
       } catch (err) {
         stageStates.GBR = 'ERROR';
         stageErrors.GBR = err instanceof Error ? err.message : String(err);
@@ -203,33 +248,13 @@ export function runDeterministicAuditWithCoverage(
     }
   }
 
-  // Stage 4: SYNC
-  let syncResult: SyncRuleExecutionResult | undefined;
-  const stageHashes = computeProjectStageHashes({ projectPath: options?.stageSourcePath ?? options?.projectRootDir, snapshot, policy: options?.policy, disabledRuleIds: options?.disabledRuleIds });
-  if (requestedStages.has('SYNC')) {
-    if (options?.signal?.aborted) {
-      stageStates.SYNC = 'CANCELLED';
-      stageNotes.SYNC = '跨阶段一致性校验在执行前被取消。';
-    } else {
-      try {
-        syncResult = runCrossStageSyncRules(snapshot, { expectedPcbHash: stageHashes.pcbHash, verifiedExportChainPcbHash: options?.verifiedExportChainPcbHash });
-        findings.push(...syncResult.findings);
-        stageStates.SYNC = 'COMPLETED';
-        const hasAnySync = syncResult.findings.length > 0 || syncResult.unknownRules.size > 0 || syncResult.naRules.size < ALL_SYNC_RULE_IDS.length;
-        stageNotes.SYNC = hasAnySync ? syncResult.provenance.provenanceNote : '当前工程缺少多阶段比对对象（无 PCB 或无 Gerber），跨阶段同步校验暂不适用（N/A）。';
-      } catch (err) {
-        stageStates.SYNC = 'ERROR';
-        stageErrors.SYNC = err instanceof Error ? err.message : String(err);
-      }
-    }
-  }
-
   const filteredFindings = findings.filter((f) => {
     if (disabledSet.has(f.ruleId)) { bumpSkipped(f.ruleId); return false; }
     return true;
   });
-  const shadowRuleIds = new Set(options?.shadowRuleIds ?? []);
   const { activeFindings: lifecycleActive, shadowFindings } = partitionFindingsByLifecycle(filteredFindings, { shadowRuleIds });
+  bindFindingEvidence(snapshot, lifecycleActive);
+  bindFindingEvidence(snapshot, shadowFindings);
   const { activeFindings, waivedFindings } = applyPolicyWaivers(lifecycleActive, options?.policy);
   if (!netlistAvailable && snapshot.schDocumentState !== 'not_available' && requestedStages.has('SCH') && stageStates.SCH === 'COMPLETED') {
     for (const rid of CANVAS_FALLBACK_SKIPPED_RULES) {
@@ -241,7 +266,7 @@ export function runDeterministicAuditWithCoverage(
   // Device coverage telemetry
   const evalTrustByProfileId = new Map(evaluatedProfiles.map((e) => [e.profile.profileId, e.trustLevel]));
   const extraIds = new Set(validatedExtras.map((p) => p.profileId));
-  let matchedBuiltinVerified = 0, matchedProjectApproved = 0, matchedUserLibrary = 0, unmatched = 0, totalActiveIcs = 0;
+  let matchedBuiltinVerified = 0, matchedBuiltinCited = 0, matchedProjectApproved = 0, matchedUserLibrary = 0, unmatched = 0, totalActiveIcs = 0;
   const unknownPartsSet = new Set<string>();
   for (const comp of snapshot.components) {
     if (comp.addIntoBom === false || !isIcOrActive(comp) || comp.pins.length < 4 || NON_IC_DES_RE.test(comp.designator.trim())) continue;
@@ -250,10 +275,11 @@ export function runDeterministicAuditWithCoverage(
     if (!matched) { unmatched += 1; if (comp.partNumber) unknownPartsSet.add(comp.partNumber); }
     else if (extraIds.has(matched.profileId)) matchedUserLibrary += 1;
     else if (evalTrustByProfileId.get(matched.profileId) === 'PROJECT_APPROVED') matchedProjectApproved += 1;
-    else matchedBuiltinVerified += 1;
+    else if (verifiedBuiltinIds.has(matched.profileId)) matchedBuiltinVerified += 1;
+    else matchedBuiltinCited += 1;
   }
   const deviceCoverage: DeviceCoverageSummary = {
-    totalActiveIcs, matchedBuiltinVerified, matchedProjectApproved, matchedUserLibrary, unmatched,
+    totalActiveIcs, matchedBuiltinVerified, matchedBuiltinCited, matchedProjectApproved, matchedUserLibrary, unmatched,
     unknownParts: Array.from(unknownPartsSet).sort(),
   };
 
@@ -280,16 +306,26 @@ export function runDeterministicAuditWithCoverage(
     const concl = f.conclusion ?? 'UNKNOWN';
     rec.counts[concl] = (rec.counts[concl] ?? 0) + 1;
   }
+  if (stageStates.SCH !== 'COMPLETED') passedFindingKeys.length = 0;
+  const automaticPasses = new Map<string, boolean>();
   for (const r of engineeringResults) {
     const rec = ensureEval(r.ruleId);
     if (rec.lifecycle === 'SHADOW') r.disposition = 'SHADOW';
-    else if (waivedFindings.some(f => f.ruleId === r.ruleId && f.designators.join(',') === r.designators.join(','))) r.disposition = 'WAIVED';
+    // Each emitted engineering result and its finding share the same target arrays.
+    else if (waivedFindings.some(f => f.ruleId === r.ruleId && f.designators === r.designators && f.nets === r.nets)) r.disposition = 'WAIVED';
+    if (snapshot.boardId) { r.boardId = snapshot.boardId; r.boardName = snapshot.boardName; }
+    // Manual operating-point changes alone cannot prove a design was repaired.
+    if (automatic.has(r.ruleId) && rec.runState === 'COMPLETED' && !r.disposition && netlistAvailable) {
+      const key = findingKey(snapshot.boardId, r);
+      automaticPasses.set(key, r.conclusion === 'PASS' && automaticPasses.get(key) !== false);
+    }
     if (r.conclusion === 'NOT_RUN') rec.runState = 'NOT_RUN';
     else if (r.conclusion === 'UNKNOWN') {
       rec.counts.UNKNOWN++;
       (rec.missingFacts ??= []).push(r.detail);
     } else if (r.conclusion !== 'RISK' && r.conclusion !== 'FAIL') rec.counts[r.conclusion]++;
   }
+  for (const [key, passed] of automaticPasses) if (passed) passedFindingKeys.push(key);
   const waived = new Set(waivedFindings.map((f) => f.ruleId));
   for (const [rid, count] of Object.entries(skippedByRule)) {
     if (!disabledSet.has(rid) && !uncertain.has(rid)) ensureEval(rid).counts.NOT_APPLICABLE += count;
@@ -325,7 +361,7 @@ export function runDeterministicAuditWithCoverage(
   const pcbCollectionFailed = snapshot.pcbDrcState === 'apiFailed' || snapshot.pcbDrcState === 'error' || (snapshot.pcbDrcApiFailures?.length ?? 0) > 0;
   if (stageStates.PCB === 'COMPLETED') {
     const hasRouting = Boolean(snapshot.pcbRouting?.hasRouting);
-    const noBoard = snapshot.pcbDrcState === 'empty' && !hasRouting && !snapshot.pcbPads?.length && !snapshot.pcbTraceSegments?.length && !snapshot.pcbVias?.length;
+    const noBoard = snapshot.pcbDrcState === 'empty' && !hasRouting && !snapshot.pcbPadDrills?.length && !snapshot.pcbDrillIssues?.length && !snapshot.pcbPads?.length && !snapshot.pcbTraceSegments?.length && !snapshot.pcbVias?.length;
     const missing = (ids: readonly string[]) => {
       for (const id of ids) {
         if (evaluated.has(id) || uncertain.has(id)) continue;
@@ -337,7 +373,22 @@ export function runDeterministicAuditWithCoverage(
     };
     if (!hasRouting) missing(PCB_ROUTING_RULES);
     if (!snapshot.pcbTraceSegments?.length) missing(PCB_TRACE_GEOM_RULES);
-    if (!snapshot.pcbPads?.length) missing(PCB_PAD_GEOM_RULES);
+    else if (snapshot.pcbRouting && snapshot.pcbTraceSegments.length < snapshot.pcbRouting.totalTraceSegments) {
+      for (const id of PCB_TRACE_GEOM_RULES) uncertain.add(id);
+      stageNotes.PCB = `走线几何仅采集 ${snapshot.pcbTraceSegments.length}/${snapshot.pcbRouting.totalTraceSegments} 段，未完整核实间距和回流路径。`;
+    }
+    const partial = incompletePcbGeometry(snapshot);
+    if (partial.pads) {
+      for (const id of [...PCB_PAD_GEOM_RULES, 'PCB-ISOLATION-CLEARANCE', 'PCB-SWITCHING-NOISE-PROXIMITY']) uncertain.add(id);
+    } else if (!snapshot.pcbPads?.length) missing(PCB_PAD_GEOM_RULES);
+    if (partial.vias) {
+      for (const id of ['PCB-HIGH-SPEED-RETURN-PATH', 'PCB-ISOLATION-CLEARANCE', 'PCB-THERMAL-VIA-INSUFFICIENT',
+        'PCB-VIA-ANNULAR-RING-SMALL', 'PCB-JLCPCB-PROCESS-UPCHARGE']) uncertain.add(id);
+    }
+    if (partial.pads || partial.vias) {
+      const affected = [partial.pads && '焊盘', partial.vias && '过孔'].filter(Boolean).join('与');
+      stageNotes.PCB = (stageNotes.PCB ?? '') + affected + '采集不完整，依赖缺失数据的检查需重新核实。';
+    }
     if (hasRouting && snapshot.pcbRouting?.unroutedRatlineCount == null && snapshot.nativeDrcExecuted === false) {
       uncertain.add('PCB-UNROUTED-RATLINE');
     }
@@ -508,6 +559,7 @@ export function runDeterministicAuditWithCoverage(
     ...(Object.keys(skippedByRule).length > 0 ? { skippedByRule } : {}),
     ...(datasheetLoadWarnings.length > 0 ? { datasheetLoadWarnings } : {}),
     ...(waivedFindings.length > 0 ? { waivedFindings } : {}),
+    ...(passedFindingKeys.length ? { passedFindingKeys } : {}),
     engineeringResults, ruleEvaluations: Array.from(evalMap.values()),
     ...(shadowFindings.length > 0 ? { shadowFindings } : {}),
     deviceCoverage,

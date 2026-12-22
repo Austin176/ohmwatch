@@ -10,6 +10,7 @@ export interface EffectiveFabLimits {
   profileId: string; profileName: string; version: string; sourceUrl?: string; verifiedAt?: string; sourceProvenance: string;
   conditions: FabProcessConditions;
   minTraceWidthMm: number; minTraceSpacingMm: number; minDrillHoleMm: number; minViaDiameterMm: number;
+  minViaAnnularRingMm?: number; minPthToTrackMm?: number; minInnerPthToCopperMm?: number;
   minAnnularRingMm: number; recommendedAnnularRingMm: number; minNpthAnnularRingMm: number;
   minPlatedSlotWidthMm: number; minHoleToCopperMm: number; minCopperToEdgeMm: number;
   minSolderMaskBridgeMm: number; minSilkscreenWidthMm: number;
@@ -18,6 +19,7 @@ export interface EffectiveFabLimits {
 export interface FabLayerTierLimits {
   minTraceWidth1ozMm: number; minTraceSpacing1ozMm: number; minTraceWidth2ozMm: number; minTraceSpacing2ozMm: number;
   minDrillHoleMm: number; minViaDiameterMm: number;
+  minViaAnnularRingMm?: number; minPthToTrackMm?: number; minInnerPthToCopperMm?: number;
   minAnnularRing1ozMm: number; recommendedAnnularRing1ozMm: number; minAnnularRing2ozMm: number;
   minPlatedSlotWidthMm: number; minHoleToCopperMm: number; minCopperToEdgeMm: number;
   maxBoardSizeMm: { x: number; y: number };
@@ -39,15 +41,15 @@ const COMMON_1_2_LAYER = {
 export const JLCPCB_FR4_STANDARD_PROFILE: FabProcessProfile = {
   profileId: 'jlcpcb-fr4',
   profileName: 'JLCPCB Standard FR-4',
-  version: '2026.12.12',
+  version: '2026.12.21',
   sourceUrl: 'https://jlcpcb.com/capabilities/pcb-capabilities',
-  verifiedAt: '2026-12-12',
+  verifiedAt: '2026-12-21',
   sourceProvenance: 'official-jlcpcb-capabilities',
   specReferences: [
     'Ucamco Gerber Layer Format Specification Rev 2026.05 (2026-05-19) https://www.ucamco.com/en/guest/downloads/gerber-format',
     'Ucamco Gerber Job Format Specification Rev 2020.08 / Schema 2023-08-30',
     'Ucamco XNC Format Specification Rev 2021.11',
-    'JLCPCB PCB Manufacturing Capabilities https://jlcpcb.com/capabilities/pcb-capabilities (verified 2026-12-12)',
+    'JLCPCB PCB Manufacturing Capabilities https://jlcpcb.com/capabilities/pcb-capabilities (drilling and clearance verified 2026-12-21)',
   ],
   defaultConditions: { layerCount: 2, copperOz: 1, boardThicknessMm: 1.6, solderMaskColor: 'green' },
   minBoardSizeMm: { x: 3.0, y: 3.0 },
@@ -56,8 +58,10 @@ export const JLCPCB_FR4_STANDARD_PROFILE: FabProcessProfile = {
   solderMaskBridgeByColorMm: { green: 0.10, other: 0.15 },
   tiers: {
     singleLayer: { ...COMMON_1_2_LAYER, minDrillHoleMm: 0.30, minViaDiameterMm: 0.50 },
-    twoLayer: { ...COMMON_1_2_LAYER, minDrillHoleMm: 0.15, minViaDiameterMm: 0.25 },
+    // JLCPCB specifies via land diameter >= drill + 0.10 mm, separately from component PTH rings.
+    twoLayer: { ...COMMON_1_2_LAYER, minDrillHoleMm: 0.15, minViaDiameterMm: 0.25, minViaAnnularRingMm: 0.05, minPthToTrackMm: 0.28 },
     multiLayer: {
+      minViaAnnularRingMm: 0.05, minPthToTrackMm: 0.28, minInnerPthToCopperMm: 0.30,
       minTraceWidth1ozMm: 0.09, minTraceSpacing1ozMm: 0.09, minTraceWidth2ozMm: 0.15, minTraceSpacing2ozMm: 0.15,
       minDrillHoleMm: 0.15, minViaDiameterMm: 0.25, minAnnularRing1ozMm: 0.15, recommendedAnnularRing1ozMm: 0.20,
       minAnnularRing2ozMm: 0.254, minPlatedSlotWidthMm: 0.35, minHoleToCopperMm: 0.20, minCopperToEdgeMm: 0.20,
@@ -81,6 +85,8 @@ export function resolveFabProcessProfile(profileIdOrPath?: string, customProfile
     throw new Error(`Invalid custom fab process profile at ${abs}: missing profileId or tiers.twoLayer.`);
   }
   const base = JLCPCB_FR4_STANDARD_PROFILE;
+  // Existing custom files did not opt into JLCPCB's separate via and PTH limits.
+  const oldLimits = { minViaAnnularRingMm: undefined, minPthToTrackMm: undefined, minInnerPthToCopperMm: undefined };
   return {
     ...base, ...raw,
     profileId: String(raw.profileId),
@@ -89,8 +95,8 @@ export function resolveFabProcessProfile(profileIdOrPath?: string, customProfile
     sourceProvenance: String(raw.sourceProvenance ?? `custom-file:${abs}`),
     tiers: {
       singleLayer: { ...base.tiers.singleLayer, ...raw.tiers.singleLayer },
-      twoLayer: { ...base.tiers.twoLayer, ...raw.tiers.twoLayer },
-      multiLayer: { ...base.tiers.multiLayer, ...raw.tiers.multiLayer },
+      twoLayer: { ...base.tiers.twoLayer, ...oldLimits, ...raw.tiers.twoLayer },
+      multiLayer: { ...base.tiers.multiLayer, ...oldLimits, ...raw.tiers.multiLayer },
     },
   };
 }
@@ -106,6 +112,8 @@ export function resolveEffectiveFabLimits(profile: FabProcessProfile, overrides?
     minTraceWidthMm: heavy ? tier.minTraceWidth2ozMm : tier.minTraceWidth1ozMm,
     minTraceSpacingMm: heavy ? tier.minTraceSpacing2ozMm : tier.minTraceSpacing1ozMm,
     minDrillHoleMm: tier.minDrillHoleMm, minViaDiameterMm: tier.minViaDiameterMm,
+    minViaAnnularRingMm: tier.minViaAnnularRingMm, minPthToTrackMm: tier.minPthToTrackMm,
+    minInnerPthToCopperMm: tier.minInnerPthToCopperMm,
     minAnnularRingMm: heavy ? tier.minAnnularRing2ozMm : tier.minAnnularRing1ozMm,
     recommendedAnnularRingMm: heavy ? tier.minAnnularRing2ozMm : tier.recommendedAnnularRing1ozMm,
     minNpthAnnularRingMm: profile.minNpthAnnularRingMm, minPlatedSlotWidthMm: tier.minPlatedSlotWidthMm,

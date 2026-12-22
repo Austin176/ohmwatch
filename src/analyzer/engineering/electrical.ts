@@ -38,6 +38,7 @@ const zeroAllowed = new Set([
   'adjMaxUa',
   'allowedMinV',
   'loadMinA',
+  'viaMohm',
   'sourceOhm',
   'switchOhm',
   'internalOhm',

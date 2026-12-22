@@ -55,12 +55,14 @@ test('tessellateEasyEdaPath handles circular PCB, L-shape polygon, and ARC chord
   }
 });
 
-test('Bottom-layer mirrored component pad transform flips X before rotation', () => {
+test('Bottom layer mirrors local Y before rotation, matching native asymmetric pad coordinates', () => {
   const synthetic = [
     JSON.stringify({ type: 'DOCHEAD', id: 'd1' }) + '||' + JSON.stringify({ docType: 'FOOTPRINT', uuid: 'fp_asym' }),
     JSON.stringify({ type: 'ATTR', id: 'a1' }) + '||' + JSON.stringify({ key: 'Name', value: 'ASYM-2P' }),
     JSON.stringify({ type: 'PAD', id: 'p1' }) + '||' + JSON.stringify({ num: '1', layerId: 1, centerX: 50, centerY: 0, padAngle: 0, defaultPad: { padType: 'RECT', width: 20, height: 20 } }),
+    JSON.stringify({ type: 'PAD', id: 'p2' }) + '||' + JSON.stringify({ num: '2', layerId: 1, centerX: 43.307, centerY: -0.005, padAngle: 90, defaultPad: { padType: 'RECT', width: 23.622, height: 39.37 } }),
     JSON.stringify({ type: 'DOCHEAD', id: 'd2' }) + '||' + JSON.stringify({ docType: 'PCB', uuid: 'pcb1' }),
+    JSON.stringify({ type: 'COMPONENT', id: 'c2' }) + '||' + JSON.stringify({ designator: 'U4', footprint: 'fp_asym', layerId: 2, x: 641.7323, y: 1460.6299, angle: 180 }),
     JSON.stringify({ type: 'COMPONENT', id: 'c1' }) + '||' + JSON.stringify({ layerId: 2, x: 500, y: 500, angle: 90 }),
     JSON.stringify({ type: 'ATTR', id: 'a2' }) + '||' + JSON.stringify({ parentId: 'c1', key: 'Designator', value: 'R99' }),
     JSON.stringify({ type: 'ATTR', id: 'a3' }) + '||' + JSON.stringify({ parentId: 'c1', key: 'Footprint', value: 'fp_asym' }),
@@ -70,9 +72,15 @@ test('Bottom-layer mirrored component pad transform flips X before rotation', ()
   const pad = pcb.pads.find((p) => p.designator === 'R99');
   assert.ok(pad);
   assert.equal(pad.layer, 2); // Flipped from top layer 1 to bottom layer 2
-  // Local (50, 0) mirrored -> (-50, 0) rotated +90 deg -> (0, -50) => world (500, 450)
+  // Local (50, 0) rotated +90 deg lands on the positive Y side.
   assert.ok(Math.abs(pad.xMil - 500) < 0.01);
-  assert.ok(Math.abs(pad.yMil - 450) < 0.01);
+  assert.ok(Math.abs(pad.yMil - 550) < 0.01);
+  // Native getAll() returns (598.4, 1460.6) mil for the bottom SOT-23-5 pin 2.
+  const pin = pcb.pads.find(p => p.designator === 'U4' && p.pinNumber === '2')!;
+  assert.ok(Math.hypot(pin.xMil - 598.4, pin.yMil - 1460.6) < 0.1);
+  assert.equal(pin.rotationDeg, 90);
+  const second = pcb.pads.find(p => p.designator === 'R99' && p.pinNumber === '2')!;
+  assert.ok(Math.abs(second.xMil - 499.995) < 1e-6);
 });
 
 test('Power-On simulator supports DC-DC efficiency, MOSFET conduction, manual power override, and large-board header folding', () => {

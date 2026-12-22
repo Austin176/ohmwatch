@@ -98,8 +98,17 @@ test('same-revision G85 slots, drill subfile and polygon openings do not prove a
   const result = sync();
   assert.ok(!result.findings.some(f => f.ruleId === drill || f.ruleId === mask));
   assert.ok(!result.unknownRules.has(mask));
-  assert.ok(result.unknownRules.has(drill));
-  assert.equal(result.provenance.verifiedGraphicsMatch, null);
+  assert.ok(!result.unknownRules.has(drill));
+  assert.equal(result.provenance.verifiedGraphicsMatch, true);
+  assert.equal(result.provenance.gerberExportTrust, 'external_unverified_import');
+  const pkg = importGerberPackage(cam(2));
+  const npth = pkg.files.find(f => f.role === 'drill_npth')!.excellon!;
+  assert.equal(npth.platedSource, 'type_comment');
+  assert.equal(npth.hits.length, 2);
+  npth.platedSource = 'filename';
+  const unverified = sync(pkg);
+  assert.ok(unverified.unknownRules.has(drill));
+  assert.equal(unverified.provenance.verifiedGraphicsMatch, null);
 });
 
 test('mixed revisions remain blocking for both drill and copper registration', () => {
@@ -145,6 +154,14 @@ test('each physical via is counted once without modifying the source drill recor
   const { snapshot, gerberPackage } = createStandaloneGerberSnapshot(cam(2), { fabProfileId: 'jlcpcb-fr4' });
   const count = () => gerberPackage.files.reduce((n, f) => n + (f.excellon?.hits.length ?? 0), 0);
   assert.equal(count(), 66);
+  // 0.30505/0.61011 mm vias are within the via limit, not component PTHs.
+  const before = audit(snapshot, { stages: ['GBR'] });
+  assert.ok(!before.findings.some(f => f.title.includes('Annular Ring')));
+  const bottom = gerberPackage.files.find(f => f.role === 'copper_bottom')!.gerber!;
+  const viaPads = bottom.flashes.filter(p => Math.abs(p.widthMm - 0.61011) < 1e-6);
+  assert.equal(viaPads.length, 23);
+  // Damage just the bottom land. The intact top must not hide 23 bad annuli.
+  for (const p of viaPads) p.widthMm = p.heightMm = 0.395;
   const res = audit(snapshot, { stages: ['GBR'] });
   const rings = res.findings.find(f => f.ruleId === 'GBR-DRILL-ANNULAR-RING' && f.title.includes('Annular Ring'));
   assert.match(rings!.evidence, /23 个焊盘/);
@@ -238,6 +255,7 @@ test('same-layer via fanout bends, unlabeled mid-span contacts and conflicting X
   const initial = get();
   assert.ok(initial.some(f => f.conclusion === 'UNKNOWN' && f.evidence.includes('49.127mm')));
   assert.ok(!initial.some(f => f.title.includes('孔边到邻近铜线')));
+  assert.ok(initial.some(f => f.evidence.includes('个钻孔') && f.evidence.includes('圆弧')));
   const pad = top.flashes.find(f => Math.abs(f.xMm - 49.12652) < 0.001 && Math.abs(f.yMm - 14.70961) < 0.001)!;
   const trace = top.segments.find(s => Math.abs(s.x1Mm - 47.56112) < 0.001 && Math.abs(s.y1Mm - 16.64988) < 0.001)!;
   pad.netName = 'GND';
