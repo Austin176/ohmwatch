@@ -21,8 +21,14 @@ import {
 } from 'lucide-react';
 import { localizeFindingDisplay, type UiLocale } from '../../lib/i18n.tsx';
 import { canonicalFindingConclusion, isAiInferredFinding, partitionFindingsByTier } from '../../lib/findingTiers.ts';
+import {
+  buildHighlightDesignators,
+  formatStageCountSummary,
+  resolveScopedFinding,
+  summarizeWorkbenchCounts,
+} from '../../lib/workbenchMetrics.ts';
 import { findingFingerprint } from '../../lib/workbenchStorage.ts';
-import { SEVERITY_META, type BoardPolicyModel, type Finding, type ScanRecord } from '../../types/workbench.ts';
+import { SEVERITY_META, type BoardPolicyModel, type Finding, type ReviewStage, type ScanRecord } from '../../types/workbench.ts';
 import {
   EasyEdaViewerFrame,
   type SchematicPaperTone,
@@ -169,7 +175,7 @@ export function StageWorkbenchView({
   // Resizable right rail & master-detail vertical split
   const [railWidth, setRailWidth] = useState(410);
   const [draggingRail, setDraggingRail] = useState(false);
-  const [splitPct, setSplitPct] = useState(44);
+  const [splitPct, setSplitPct] = useState(38);
   const [draggingSplit, setDraggingSplit] = useState(false);
 
   // Right rail filters & inline quick-ignore state
@@ -198,13 +204,18 @@ export function StageWorkbenchView({
   const [gerberHidden, setGerberHidden] = useState<Record<string, boolean>>({});
   const [gerberOpacity, setGerberOpacity] = useState<Record<string, number>>({});
 
-  // Reset fallback flag when switching project
+  // Reset fallback flag & transient canvas states when switching project
   useEffect(() => {
     setViewerFallback(false);
     setActiveDocNodeId(null);
     setViewerDocs([]);
     setViewerLayers([]);
     setCanvasSelected(null);
+    setSelectedDesignator(null);
+    setSelectedNet(null);
+    setRowIgnoreFp(null);
+    setRowIgnoreReason('');
+    setWaiversOpen(false);
   }, [projectPath]);
 
   // Auto-fallback 'layers' tab -> 'issues' on schematic stage
@@ -239,6 +250,8 @@ export function StageWorkbenchView({
     for (const f of stageFindings) c[canonicalFindingConclusion(f)] += 1;
     return c;
   }, [stageFindings]);
+
+  const stageCode: ReviewStage = stageMode === 'pcb' ? 'PCB' : stageMode === 'gerber' ? 'GBR' : 'SCH';
 
   const checkedInStage = useMemo(
     () => stageFindings.filter((f) => checkedSet.has(findingFingerprint(f))).length,
@@ -304,6 +317,15 @@ export function StageWorkbenchView({
     [issueDesignators],
   );
 
+  const workbenchCounts = useMemo(
+    () => summarizeWorkbenchCounts(projectScan?.findings ?? [], stageFindings, viewerMarkers.length),
+    [projectScan?.findings, stageFindings, viewerMarkers.length],
+  );
+  const stageCountSummaryText = useMemo(
+    () => formatStageCountSummary(stageCode, workbenchCounts, locale),
+    [stageCode, workbenchCounts, locale],
+  );
+
   // External locate requests (from Command Palette, Dashboard, Evidence Drawer)
   useEffect(() => {
     if (!locateRequest) return;
@@ -317,7 +339,7 @@ export function StageWorkbenchView({
     }
   }, [locateRequest]);
 
-  // Reset pan/zoom when switching stage mode in fallback canvas
+  // Reset pan/zoom & transient selections when switching stage mode, scan, or board
   useEffect(() => {
     setZoom(1);
     setPan({ x: 0, y: 0 });
@@ -326,7 +348,15 @@ export function StageWorkbenchView({
     setSelectedDesignator(null);
     setCanvasSelected(null);
     setRowIgnoreFp(null);
-  }, [stageMode, scan?.scanId, board?.boardId]);
+    setRowIgnoreReason('');
+    setWaiversOpen(false);
+  }, [stageMode, projectScan?.scanId, board?.boardId]);
+
+  // Defensively scope selectedFinding to the currently loaded scan/board so stale findings never leak across boards
+  const scopedSelectedFinding = useMemo(
+    () => resolveScopedFinding(selectedFinding, scan?.findings ?? [], board?.boardId),
+    [selectedFinding, scan?.findings, board?.boardId],
+  );
 
   // The embedded viewer locates by designator only. Use the scoped canvas when references repeat.
   const useOfficialViewer =
@@ -336,16 +366,12 @@ export function StageWorkbenchView({
     Boolean(projectPath.trim()) &&
     Boolean(scan);
 
-  const highlightDesignators = useMemo(() => {
-    const out = new Set<string>();
-    if (selectedDesignator) out.add(selectedDesignator.toUpperCase());
-    if (selectedFinding) {
-      for (const d of selectedFinding.designators ?? []) out.add(d.toUpperCase());
-    }
-    return [...out];
-  }, [selectedDesignator, selectedFinding]);
+  const highlightDesignators = useMemo(
+    () => buildHighlightDesignators(selectedDesignator, scopedSelectedFinding),
+    [selectedDesignator, scopedSelectedFinding],
+  );
 
-  const selectedFp = selectedFinding ? findingFingerprint(selectedFinding) : '';
+  const selectedFp = scopedSelectedFinding ? findingFingerprint(scopedSelectedFinding) : '';
   const effectiveLocateNonce = (locateRequest?.nonce ?? 0) + internalLocateNonce;
 
   const focusFinding = useCallback(
@@ -370,14 +396,14 @@ export function StageWorkbenchView({
       if (e.key === 'Escape') {
         if (rowIgnoreFp) {
           setRowIgnoreFp(null);
-        } else if (selectedFinding) {
+        } else if (scopedSelectedFinding) {
           onSelectFinding(null);
         }
         return;
       }
-      if ((e.key === 'i' || e.key === 'I') && selectedFinding) {
+      if ((e.key === 'i' || e.key === 'I') && scopedSelectedFinding) {
         e.preventDefault();
-        const fp = findingFingerprint(selectedFinding);
+        const fp = findingFingerprint(scopedSelectedFinding);
         setRowIgnoreFp((prev) => (prev === fp ? null : fp));
         setRowIgnoreReason('');
         return;
@@ -385,7 +411,7 @@ export function StageWorkbenchView({
       if (visibleFindings.length === 0) return;
       if (e.key === 'j' || e.key === 'J' || e.key === 'ArrowDown') {
         e.preventDefault();
-        const idx = selectedFinding
+        const idx = scopedSelectedFinding
           ? visibleFindings.findIndex((f) => findingFingerprint(f) === selectedFp)
           : -1;
         const nextIdx = Math.min(visibleFindings.length - 1, idx + 1);
@@ -396,7 +422,7 @@ export function StageWorkbenchView({
         }
       } else if (e.key === 'k' || e.key === 'K' || e.key === 'ArrowUp') {
         e.preventDefault();
-        const idx = selectedFinding
+        const idx = scopedSelectedFinding
           ? visibleFindings.findIndex((f) => findingFingerprint(f) === selectedFp)
           : visibleFindings.length;
         const prevIdx = Math.max(0, idx - 1);
@@ -409,7 +435,7 @@ export function StageWorkbenchView({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [rightRailOpen, rightRailTab, visibleFindings, selectedFinding, selectedFp, rowIgnoreFp, onSelectFinding, focusFinding]);
+  }, [rightRailOpen, rightRailTab, visibleFindings, scopedSelectedFinding, selectedFp, rowIgnoreFp, onSelectFinding, focusFinding]);
 
   // Drag-resize right rail width
   useEffect(() => {
@@ -565,7 +591,7 @@ export function StageWorkbenchView({
         for (const net of nets) {
           const pins = net.pins ?? [];
           if (pins.length < 2) continue;
-          const isHl = selectedNet === net.name || (selectedFinding?.nets.includes(net.name) ?? false);
+          const isHl = selectedNet === net.name || (scopedSelectedFinding?.nets.includes(net.name) ?? false);
           const isPower = /^(vcc|vdd|3v3|5v|12v|vbus|gnd|vss)/i.test(net.name);
           ctx.strokeStyle = isHl
             ? isDark ? '#5B8CFF' : '#386DE8'
@@ -595,7 +621,7 @@ export function StageWorkbenchView({
           const sy = toY(b.y);
           const sw = b.w * scale;
           const sh = b.h * scale;
-          const isSel = selectedDesignator === b.comp.designator.toUpperCase() || (selectedFinding?.designators.includes(b.comp.designator) ?? false);
+          const isSel = selectedDesignator === b.comp.designator.toUpperCase() || (scopedSelectedFinding?.designators.includes(b.comp.designator) ?? false);
           const issue = issueDesignators.get(b.comp.designator.toUpperCase());
           ctx.fillStyle = isDark ? '#161B24' : '#FFFFFF';
           ctx.strokeStyle = isSel
@@ -640,7 +666,7 @@ export function StageWorkbenchView({
           if (seg.layer === 1 && !pcbLayers.topCopper) continue;
           if (seg.layer === 2 && !pcbLayers.bottomCopper) continue;
           if (seg.layer > 2 && !pcbLayers.innerCopper) continue;
-          const isHl = selectedNet === seg.net || (selectedFinding?.nets.includes(seg.net) ?? false);
+          const isHl = selectedNet === seg.net || (scopedSelectedFinding?.nets.includes(seg.net) ?? false);
           ctx.strokeStyle = isHl ? '#23B8A5' : seg.layer === 1 ? '#EF4444' : seg.layer === 2 ? '#3B82F6' : '#F59E0B';
           ctx.lineWidth = Math.max(1, (seg.widthMil || 6) * scale * (isHl ? 1.5 : 1));
           ctx.lineCap = 'round';
@@ -750,7 +776,7 @@ export function StageWorkbenchView({
     nets,
     selectedDesignator,
     selectedNet,
-    selectedFinding,
+    scopedSelectedFinding,
     issueDesignators,
     pcbLayers,
     gerberFiles,
@@ -879,6 +905,7 @@ export function StageWorkbenchView({
           {useOfficialViewer ? (
             <EasyEdaViewerFrame
               projectPath={projectPath}
+              sourceHash={projectScan?.sourceHash}
               stageMode={stageMode === 'pcb' ? 'pcb' : 'schematic'}
               theme={theme}
               locale={locale}
@@ -1082,7 +1109,11 @@ export function StageWorkbenchView({
               <button
                 type="button"
                 onClick={() => setShowMarkers((v) => !v)}
-                title={en ? 'Toggle fault markers on canvas' : '显示/隐藏图纸故障标钉'}
+                title={
+                  en
+                    ? `Toggle fault pins on canvas (${viewerMarkers.length} affected parts in ${stageCode})`
+                    : `显示/隐藏图纸故障标钉（当前阶段 ${stageCode} 涉及 ${viewerMarkers.length} 个去重器件）`
+                }
                 className={`inline-flex items-center gap-1 rounded px-1.5 py-[1px] text-[10.5px] transition-colors ${
                   showMarkers
                     ? 'bg-[var(--danger-soft)] text-[var(--danger)]'
@@ -1090,7 +1121,7 @@ export function StageWorkbenchView({
                 }`}
               >
                 <MapPin className="h-3 w-3" />
-                <span>{en ? `Pins ${viewerMarkers.length}` : `故障钉 ${viewerMarkers.length}`}</span>
+                <span>{en ? `Pins ${viewerMarkers.length} parts` : `故障钉 ${viewerMarkers.length} 器件`}</span>
               </button>
             )}
 
@@ -1154,6 +1185,7 @@ export function StageWorkbenchView({
                 <button
                   type="button"
                   onClick={() => onRightRailTabChange('issues')}
+                  title={stageCountSummaryText}
                   className={`inline-flex items-center gap-1.5 rounded px-2 py-1 font-medium transition-colors ${
                     rightRailTab === 'issues'
                       ? 'bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xs'
@@ -1168,7 +1200,7 @@ export function StageWorkbenchView({
                         : 'bg-[var(--surface-subtle)] text-[var(--text-tertiary)]'
                     }`}
                   >
-                    {tieredStageFindings.hardFails.length + tieredStageFindings.aiInferred.length}
+                    {workbenchCounts.stageTotal}
                   </span>
                 </button>
 
@@ -1231,6 +1263,11 @@ export function StageWorkbenchView({
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                 {/* Compact Filter + Progress + Auto-Fix + Waivers Strip */}
                 <div className="shrink-0 space-y-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-panel-subtle)] px-2.5 py-2 text-[10.5px]">
+                  {projectScan && (
+                    <div className="truncate font-mono text-[10px] text-[var(--text-secondary)]" title={stageCountSummaryText}>
+                      {stageCountSummaryText}
+                    </div>
+                  )}
                   <div className="flex flex-wrap items-center gap-1">
                     {([
                       ['ALL', en ? 'All' : '全部', statusCounts.ALL],
@@ -1351,8 +1388,8 @@ export function StageWorkbenchView({
 
                 {/* Master List (Top Half) */}
                 <div
-                  style={selectedFinding ? { height: `${splitPct}%` } : undefined}
-                  className={selectedFinding ? 'shrink-0 overflow-y-auto divide-y divide-[var(--border-subtle)]' : 'min-h-0 flex-1 overflow-y-auto divide-y divide-[var(--border-subtle)]'}
+                  style={scopedSelectedFinding ? { height: `${splitPct}%` } : undefined}
+                  className={scopedSelectedFinding ? 'shrink-0 overflow-y-auto divide-y divide-[var(--border-subtle)]' : 'min-h-0 flex-1 overflow-y-auto divide-y divide-[var(--border-subtle)]'}
                 >
                   {visibleFindings.length === 0 && advisoryDrawerFindings.length === 0 ? (
                     <div className="flex h-full flex-col items-center justify-center p-6 text-center text-[11.5px] text-[var(--text-secondary)]">
@@ -1550,7 +1587,7 @@ export function StageWorkbenchView({
                 </div>
 
                 {/* Draggable Horizontal Splitter + Detail Inspector (Bottom Half) */}
-                {selectedFinding && (
+                {scopedSelectedFinding && (
                   <>
                     <div
                       className="dock-splitter-y"
@@ -1562,7 +1599,8 @@ export function StageWorkbenchView({
                     />
                     <div className="min-h-0 flex-1 overflow-hidden">
                       <FindingEvidenceDrawer
-                        finding={selectedFinding}
+                        key={selectedFp}
+                        finding={scopedSelectedFinding}
                         locale={locale}
                         checked={checkedSet.has(selectedFp)}
                         planning={planning}
@@ -1578,7 +1616,7 @@ export function StageWorkbenchView({
                         onCopyEvidence={onCopyEvidence}
                         onFeedback={onFeedback}
                         onToggleChecked={() => onToggleChecked(selectedFp)}
-                        onWaive={(reason, isFp) => onWaiveFinding(selectedFinding, reason, isFp)}
+                        onWaive={(reason, isFp) => onWaiveFinding(scopedSelectedFinding, reason, isFp)}
                         onCreatePlan={onCreatePlan}
                       />
                     </div>

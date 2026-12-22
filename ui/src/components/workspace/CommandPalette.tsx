@@ -84,7 +84,7 @@ export function CommandPalette({
       { id: 'nav-sch', group: '审查工作台', label: '原理图工作台', shortcut: '1', icon: <Cpu className="h-4 w-4" />, onSelect: () => onNavigate('schematic') },
       { id: 'nav-pcb', group: '审查工作台', label: 'PCB 物理审查', shortcut: '2', icon: <Layers className="h-4 w-4" />, onSelect: () => onNavigate('pcb') },
       { id: 'nav-gbr', group: '审查工作台', label: 'Gerber 制造查看器', shortcut: '3', icon: <FileCode2 className="h-4 w-4" />, onSelect: () => onNavigate('gerber') },
-      { id: 'nav-fullflow', group: '审查工作台', label: '全流程链路审查', shortcut: '4', icon: <GitBranch className="h-4 w-4" />, onSelect: () => onNavigate('fullflow') },
+      { id: 'nav-fullflow', group: '审查工作台', label: '一致性与全链路审查', shortcut: '4', icon: <GitBranch className="h-4 w-4" />, onSelect: () => onNavigate('fullflow') },
       { id: 'nav-poweron', group: '审查工作台', label: '虚拟上电与热成像实验台', shortcut: '5', icon: <Zap className="h-4 w-4 text-[var(--warn)]" />, onSelect: () => onNavigate('poweron') },
       { id: 'nav-findings', group: '审查工作台', label: '全部问题报告', shortcut: '6', icon: <Activity className="h-4 w-4" />, onSelect: () => onNavigate('findings') },
       { id: 'nav-history', group: '工作区导航', label: '历史修复记录', icon: <History className="h-4 w-4" />, onSelect: () => onNavigate('history') },
