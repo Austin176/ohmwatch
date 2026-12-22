@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadTrustedPdfIndexes } from '../src/mcp/server.ts';
 import { createHash } from 'node:crypto';
 import { buildPdfPageIndex, extractStructuredFactsFromText, extractTextFromPdfBuffer } from '../src/datasheet/datasheetExtractor.ts';
 import { verifyExtractedDeviceFacts, verifyPdfCitation } from '../src/datasheet/factVerifier.ts';
@@ -69,4 +73,24 @@ test('indexed facts cannot fall back to whole-document verification on missing o
       assert.equal(report.compiledProfile, undefined);
     }
   }
+});
+
+test('host manifest pins PDF bytes and excludes traversal, absolute paths, links and mismatched hashes', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ohmwatch-index-'));
+  const root = join(dir, 'root');
+  mkdirSync(root);
+  mkdirSync(join(root, 'docs'));
+  writeFileSync(join(root, 'docs', 'manual.pdf'), pdf);
+  writeFileSync(join(dir, 'outside.pdf'), pdf);
+  symlinkSync(join(root, 'docs'), join(root, 'alias'), process.platform === 'win32' ? 'junction' : 'dir');
+  const entry = { pdfIndexId: 'manual', path: 'docs/manual.pdf', sha256: documentSha256 };
+  writeFileSync(join(root, 'manifest.json'), JSON.stringify([
+    entry, { ...entry, pdfIndexId: 'wrong', sha256: '0'.repeat(64) },
+    { ...entry, pdfIndexId: 'outside', path: '../outside.pdf' },
+    { ...entry, pdfIndexId: 'absolute', path: join(root, 'docs', 'manual.pdf') },
+    { ...entry, pdfIndexId: 'link', path: 'alias/manual.pdf' },
+  ]));
+  const indexes = await loadTrustedPdfIndexes(root);
+  assert.deepEqual([...indexes.keys()], ['manual']);
+  assert.equal(indexes.get('manual')?.pages[2].trim(), quote);
 });

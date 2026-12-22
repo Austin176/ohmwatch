@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import {
   assertResolvedEndpointNotPrivate, LLM_API_PROTOCOL_VERSION, MAX_LLM_OUTPUT_BYTES, MAX_LLM_OUTPUT_TOKENS,
-  MAX_LLM_TIMEOUT_MS, validateModelId, validateStrictLlmEndpoint, type DnsLookupFn, type OpenAiCompatibleProviderConfig,
+  MAX_LLM_TIMEOUT_MS, localModelEndpoint, validateModelId, validateStrictLlmEndpoint, type DnsLookupFn, type OpenAiCompatibleProviderConfig,
 } from '../providerConfig.ts';
 import { LlmGatewayError, redactLlmSecrets, type LlmGatewayErrorCode } from '../providerErrors.ts';
 import type { LLMProvider, LlmConfigValidationResult, LlmGenerateRequest, LlmGenerateResponse, LlmProviderCapabilities } from '../providerResponse.ts';
@@ -101,15 +101,25 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
     this.defaultMaxOutputBytes = config.maxOutputBytes ?? MAX_LLM_OUTPUT_BYTES;
   }
 
+  private checkedEndpoint(): URL {
+    const local = localModelEndpoint(this.providerId.replace(/^openai-compatible:/, ''), this.config.endpoint);
+    return local ? new URL(local) : validateStrictLlmEndpoint(this.config.endpoint, {
+      allowCustomEndpoint: this.config.allowCustomEndpoint, trustedCustomHosts: this.config.trustedCustomHosts,
+    });
+  }
+
   validateConfig(): LlmConfigValidationResult {
     const errors: string[] = [];
     for (const check of [
-      () => validateStrictLlmEndpoint(this.config.endpoint, { allowCustomEndpoint: this.config.allowCustomEndpoint, trustedCustomHosts: this.config.trustedCustomHosts }),
+      () => {
+        if (this.checkedEndpoint().protocol === 'https:' && !this.config.apiKey?.trim()) {
+          errors.push('Missing API key in runtime configuration.');
+        }
+      },
       () => validateModelId(this.config.model),
     ]) {
       try { check(); } catch (err) { errors.push(err instanceof Error ? err.message : String(err)); }
     }
-    if (typeof this.config.apiKey !== 'string' || !this.config.apiKey.trim()) errors.push('Missing API key in runtime configuration.');
     return { valid: errors.length === 0, errors };
   }
 
@@ -133,16 +143,17 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
     }
 
     if (process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0') fail('LLM_CONFIG_INVALID', 'Security error [TLS_VERIFICATION_DISABLED]: NODE_TLS_REJECT_UNAUTHORIZED=0 is forbidden.');
-    const parsedEndpoint = validateStrictLlmEndpoint(this.config.endpoint, { allowCustomEndpoint: this.config.allowCustomEndpoint, trustedCustomHosts: this.config.trustedCustomHosts });
+    const parsedEndpoint = this.checkedEndpoint();
     validateModelId(this.config.model);
-    if (!this.config.apiKey?.trim()) fail('LLM_AUTH_FAILED', 'Missing LLM API key.');
-    if (this.usesDefaultFetch || this.dnsLookupFn !== undefined) await assertResolvedEndpointNotPrivate(parsedEndpoint, this.dnsLookupFn);
+    const local = parsedEndpoint.protocol === 'http:';
+    if (!local && !this.config.apiKey?.trim()) fail('LLM_AUTH_FAILED', 'Missing LLM API key.');
+    if (!local && (this.usesDefaultFetch || this.dnsLookupFn !== undefined)) await assertResolvedEndpointNotPrivate(parsedEndpoint, this.dnsLookupFn);
     if (request.abortSignal?.aborted) fail('LLM_ABORTED', 'LLM request was cancelled before dispatch.');
 
     const timeoutMs = Math.min(request.timeoutMs, this.defaultTimeoutMs);
     const maxOutputTokens = Math.min(request.maxOutputTokens, this.defaultMaxOutputTokens);
     const maxOutputBytes = Math.min(request.maxOutputBytes, this.defaultMaxOutputBytes);
-    const base = this.config.endpoint.replace(/\/+$/, '');
+    const base = (local ? parsedEndpoint.href : this.config.endpoint).replace(/\/+$/, '');
     const completionsUrl = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
     const isDeepSeekFlash = parsedEndpoint.hostname === 'api.deepseek.com' && (this.model === 'deepseek-flash' || this.model.startsWith('deepseek-v4'));
     const isDashScopeHost = parsedEndpoint.hostname === 'dashscope.aliyuncs.com' || parsedEndpoint.hostname.endsWith('.aliyuncs.com');
@@ -171,8 +182,8 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
 
     try {
       const response = await this.fetchFn(completionsUrl, {
-        method: 'POST', redirect: 'manual', signal: controller.signal,
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: `Bearer ${this.config.apiKey.trim()}` },
+        method: 'POST', redirect: 'manual', credentials: 'omit', signal: controller.signal,
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...(!local && { Authorization: `Bearer ${this.config.apiKey.trim()}` }) },
         body: JSON.stringify(requestBody),
       });
 
