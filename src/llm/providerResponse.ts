@@ -14,6 +14,7 @@ export interface LlmGenerateRequest {
   readonly maxOutputTokens: number;
   readonly maxOutputBytes: number;
   readonly abortSignal?: AbortSignal;
+  readonly omitResponseFormat?: boolean;
   readonly responseSchema: Readonly<Record<string, unknown>>;
 }
 

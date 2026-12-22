@@ -54,7 +54,13 @@ export function validateLlmStructuredPayload(rawText: string, options?: Validate
   const byteLen = Buffer.byteLength(rawText, 'utf-8');
   if (byteLen > maxBytes) fail('LLM_OUTPUT_TOO_LARGE', `LLM response content (${byteLen} UTF-8 bytes) exceeds maxOutputBytes (${maxBytes}).`);
 
-  const trimmed = rawText.trim();
+  let trimmed = rawText.trim();
+  while (trimmed.startsWith('<think>')) {
+    const end = trimmed.indexOf('</think>');
+    if (end < 0 || trimmed.slice(7, end).includes('<think>')) fail('LLM_RESPONSE_INVALID', 'Malformed leading reasoning block.');
+    trimmed = trimmed.slice(end + 8).trimStart();
+  }
+  // Parse the entire remainder so additional objects or trailing instructions fail.
   let parsed: unknown;
   try { parsed = JSON.parse(trimmed); } catch (err) {
     fail('LLM_RESPONSE_INVALID', `LLM output is not valid JSON: ${err instanceof Error ? err.message : 'JSON.parse failed'}`);

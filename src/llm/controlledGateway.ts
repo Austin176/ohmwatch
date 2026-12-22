@@ -2,6 +2,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { containsPromptInjection } from '../evidence/validator.ts';
 import type { WorkflowStore } from '../security/approval.ts';
+import { UnsupportedResponseFormatError } from './providers/openaiCompatibleProvider.ts';
 import { sleepWithSignal } from './provider.ts';
 import { auditLlmRequestCompleted, auditLlmRequestStarted, persistUntrustedAiOutput } from './providerAudit.ts';
 import { DEFAULT_LLM_REQUEST_BUDGET, normalizeLlmBudget, type LlmRequestBudget } from './providerConfig.ts';
@@ -255,13 +256,14 @@ export class ControlledLLMGateway {
     try {
       let rawResponse: LlmGenerateResponse | undefined;
       let lastErr: unknown;
+      let omitResponseFormat = false;
       for (let attempt = 0; attempt <= this.budget.maxRetries; attempt++) {
         if (req.abortSignal?.aborted) fail('LLM_ABORTED', 'Request cancelled via AbortSignal.', provider.providerId);
         const remainingMs = this.budget.totalReviewMs - (Date.now() - this.createdAtMs);
         if (remainingMs <= 0) fail('LLM_BUDGET_EXCEEDED', `Total LLM review time budget (${this.budget.totalReviewMs}ms) exhausted.`, provider.providerId);
         try {
           rawResponse = await provider.generate({
-            requestId, systemPrompt: projected.systemPrompt, userPrompt: projected.userPrompt,
+            omitResponseFormat, requestId, systemPrompt: projected.systemPrompt, userPrompt: projected.userPrompt,
             timeoutMs: Math.min(this.budget.timeoutMs, remainingMs), maxOutputTokens: requestedMaxOutputTokens,
             maxOutputBytes: this.budget.maxOutputBytes, abortSignal: req.abortSignal, responseSchema: LLM_RESPONSE_JSON_SCHEMA,
           });
@@ -269,6 +271,11 @@ export class ControlledLLMGateway {
         } catch (err) {
           lastErr = err;
           if (req.abortSignal?.aborted) fail('LLM_ABORTED', 'Request cancelled via AbortSignal.', provider.providerId);
+          // The compatibility retry consumes the same attempt budget as HTTP 429/5xx.
+          if (err instanceof UnsupportedResponseFormatError && !omitResponseFormat && attempt < this.budget.maxRetries) {
+            omitResponseFormat = true;
+            continue;
+          }
           const retryable = err instanceof LlmGatewayError && err.retryable && (err.code === 'LLM_RATE_LIMITED' || err.code === 'LLM_PROVIDER_UNAVAILABLE');
           if (!retryable || attempt >= this.budget.maxRetries) throw err;
           try { await sleepWithSignal(Math.min(250 * 2 ** attempt, remainingMs), req.abortSignal); } catch {

@@ -336,6 +336,28 @@ test('MCP toolkit: datasheet gaps, draft validation, and policy tool work end-to
     assert.equal((draftOk.output as { ok: boolean }).ok, true);
     assert.match((draftOk.output as { nextHumanStep: string }).nextHumanStep, /datasheet approve/);
 
+    assert.equal((draftOk.output as { pinCitationStatus: string }).pinCitationStatus, 'UNKNOWN');
+    const documentSha256 = 'a'.repeat(64);
+    const sourceQuote = validDraft.pinRules[0].sourceQuote;
+    const trustedPdfIndexes = new Map([['manual', {
+      documentSha256, pages: ['', sourceQuote],
+      search: (query: string) => query === sourceQuote ? [{ documentSha256, page: 2, sourceQuote }] : [],
+    }]]);
+    for (const [pdfIndexId, page, hash, quote, expected] of [
+      ['manual', 2, documentSha256, sourceQuote, 'PASS'],
+      ['manual', 1, documentSha256, sourceQuote, 'UNKNOWN'],
+      ['manual', 2, 'b'.repeat(64), sourceQuote, 'UNKNOWN'],
+      ['manual', 2, documentSha256, sourceQuote + ' invented', 'UNKNOWN'],
+      ['manual', undefined, documentSha256, sourceQuote, 'UNKNOWN'],
+      ['unknown', 2, documentSha256, sourceQuote, 'UNKNOWN'],
+    ] as const) {
+      const draftJson = JSON.stringify({ ...validDraft, documentSha256: hash, pinRules: [{ ...validDraft.pinRules[0], page, sourceQuote: quote }] });
+      const checked = await dispatchMcpTool('ohmwatch_validate_datasheet_draft', { draftJson, pdfIndexId }, { ...ctx, trustedPdfIndexes });
+      assert.equal(checked.ok, true);
+      const output = checked.output as { ok: boolean; pinCitationStatus: string };
+      assert.equal(output.pinCitationStatus, expected);
+      assert.equal(output.ok, expected === 'PASS');
+    }
     const draftNoQuote = { ...validDraft, pinRules: [{ ...validDraft.pinRules[0], sourceQuote: '' }] };
     const draftFail = await dispatchMcpTool(
       'ohmwatch_validate_datasheet_draft',

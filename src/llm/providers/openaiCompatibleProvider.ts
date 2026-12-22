@@ -7,6 +7,24 @@ import {
 import { LlmGatewayError, redactLlmSecrets, type LlmGatewayErrorCode } from '../providerErrors.ts';
 import type { LLMProvider, LlmConfigValidationResult, LlmGenerateRequest, LlmGenerateResponse, LlmProviderCapabilities } from '../providerResponse.ts';
 
+export class UnsupportedResponseFormatError extends LlmGatewayError {}
+
+function rejectsResponseFormat(body: string): boolean {
+  let message = body.trim();
+  try {
+    const parsed = JSON.parse(body);
+    const error = parsed?.error ?? parsed;
+    if (error?.param === 'response_format' && ['unsupported_parameter', 'unknown_parameter', 'unsupported_value'].includes(error.code)) return true;
+    message = typeof error === 'string' ? error : error?.message;
+    if (typeof message !== 'string') return false;
+  } catch {
+    if (/^[{\[]/.test(message)) return false;
+  }
+  const normalized = message.toLowerCase().replace(/['"\x60]/g, '');
+  return /\bresponse_format\b\s*(?::\s*)?(?:(?:parameter|field|option|type) )?(?:is )?(?:not supported|unsupported|not allowed|not permitted|unrecognized)\b/.test(normalized)
+    || /\b(?:unsupported|unknown|unrecognized|unexpected|does not support)(?: request)?(?: parameter| argument| field| option)?\s*:?\s+\bresponse_format\b/.test(normalized);
+}
+
 const MAX_ERROR_BODY_BYTES = 4 * 1024;
 const VALID_FINISH_REASONS = new Set<LlmGenerateResponse['finishReason']>([
   'stop', 'length', 'tool_calls', 'function_call', 'content_filter', 'error',
@@ -140,7 +158,7 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
       ...(enableDashScopeSearch ? { enable_search: true } : {}),
       temperature: 0,
       max_tokens: maxOutputTokens,
-      response_format: { type: 'json_object' },
+      ...(!request.omitResponseFormat && { response_format: { type: 'json_object' } }),
       messages: [{ role: 'system', content: request.systemPrompt }, { role: 'user', content: request.userPrompt }],
     };
 
@@ -163,8 +181,14 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
         fail('LLM_CONFIG_INVALID', `Security error [REDIRECT_REJECTED]: provider endpoint returned HTTP redirect (${response.status}); redirects are strictly forbidden.`, { statusCode: response.status });
       }
       if (!response.ok) {
-        let snippet = '[ERROR_BODY_UNAVAILABLE]';
-        try { snippet = redactLlmSecrets((await readStrictUtf8BoundedBody(response, MAX_ERROR_BODY_BYTES, errBase)).slice(0, 240), errBase.knownSecrets); } catch { /* fallback */ }
+        let body = '[ERROR_BODY_UNAVAILABLE]';
+        try { body = await readStrictUtf8BoundedBody(response, MAX_ERROR_BODY_BYTES, errBase); } catch {
+          controller.signal.throwIfAborted();
+        }
+        if (!request.omitResponseFormat && (response.status === 400 || response.status === 422) && rejectsResponseFormat(body)) {
+          throw new UnsupportedResponseFormatError('LLM_RESPONSE_INVALID', 'Provider rejected response_format.', { ...errBase, statusCode: response.status });
+        }
+        const snippet = redactLlmSecrets(body, errBase.knownSecrets).slice(0, 240);
         if (response.status === 401 || response.status === 403) fail('LLM_AUTH_FAILED', `Provider authentication failed (HTTP ${response.status}): ${snippet}`, { statusCode: response.status });
         if (response.status === 429) fail('LLM_RATE_LIMITED', `Provider rate limited request (HTTP 429): ${snippet}`, { retryable: true, statusCode: response.status });
         if (response.status >= 500) fail('LLM_PROVIDER_UNAVAILABLE', `Provider unavailable (HTTP ${response.status}): ${snippet}`, { retryable: true, statusCode: response.status });

@@ -3,6 +3,7 @@ import type { LcedaSession } from '../cli/lceda.ts';
 import type { locateComponentInLceda } from '../cli/locate.ts';
 import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import type { exportProjectSchematicPngs } from '../collector/visualExporter.ts';
+import type { PdfPageIndex } from '../datasheet/datasheetExtractor.ts';
 import type { WorkflowStore } from '../security/approval.ts';
 
 export type ToolExposure = 'agent' | 'mcp' | 'both';
@@ -92,6 +93,8 @@ export interface ToolError {
 }
 
 export interface ToolExecutionContext {
+  /** Host-provided indexes only. Tool arguments can select an ID, never a path or PDF. */
+  readonly trustedPdfIndexes?: ReadonlyMap<string, PdfPageIndex>;
   channel: ToolChannel;
   store: WorkflowStore;
   allowedRoots?: string[];
