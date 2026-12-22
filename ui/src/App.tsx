@@ -78,6 +78,7 @@ import type { UpdateCheckInfo } from './components/UpdateModal.tsx';
 import { apiUrl, isTauriEnv } from './lib/api.ts';
 import { openPathInFolder, saveExportedEpro2, saveTextDocument } from './lib/desktopActions.ts';
 import { useI18n } from './lib/i18n.tsx';
+import { getStageTabLabel, summarizeWorkbenchCounts } from './lib/workbenchMetrics.ts';
 import {
   buildInteractiveHtmlReport,
   buildMarkdownReport,
@@ -404,6 +405,13 @@ export function App() {
     showToast(t('已取消当前扫描', 'Scan cancelled'));
   }, [showToast, t]);
 
+  const clearBoardTransientSelection = useCallback(() => {
+    setSelectedFinding(null);
+    setLocateRequest(null);
+    setExpandedKeys({});
+    setFocusedIndex(-1);
+  }, []);
+
   const runScan = useCallback(
     async (
       targetPath: string,
@@ -432,6 +440,7 @@ export function App() {
       const effectiveStage = opts?.stageOverride ?? selectedStage;
       const effectiveFab = opts?.fabProfileOverride !== undefined ? opts.fabProfileOverride : fabProfileId;
       aiReviewEpoch.current++;
+      clearBoardTransientSelection();
       setScanning(true);
       setScanCancelled(false);
       setScanError('');
@@ -470,6 +479,7 @@ export function App() {
         const diff = computeScanDiff(prevSnapshot, nextScan);
         saveScanSnapshotForDiff(boardKey, nextScan);
 
+        clearBoardTransientSelection();
         setScannedPath(cleanPath);
         setScan(nextScan);
         setPowerOnModel(data.powerOnModel ?? null);
@@ -518,7 +528,7 @@ export function App() {
         }
       }
     },
-    [policyMode, customPolicy, selectedStage, fabProfileId],
+    [clearBoardTransientSelection, policyMode, customPolicy, selectedStage, fabProfileId],
   );
 
   const handleSaveLcedaPath = useCallback(async (binPath: string) => {
@@ -967,6 +977,7 @@ export function App() {
             setDragging(false);
             const dropped = event.payload.paths?.[0];
             if (dropped) {
+              setTutorialComparison(null);
               setProjectPath(dropped);
               setActiveTab('schematic');
               void runScan(dropped);
@@ -994,6 +1005,7 @@ export function App() {
           : { filters: [{ name: 'EasyEDA Pro Project', extensions: ['epro2', 'epro', 'zip', 'eprj3', 'esch2'] }] }),
       });
       if (typeof selected === 'string' && selected) {
+        setTutorialComparison(null);
         setProjectPath(selected);
         if (forSimulation) {
           void runScan(selected, undefined, undefined, {engine:'offline',forceFullRescan:true,stageOverride:'ALL'});
@@ -1433,6 +1445,7 @@ export function App() {
                         onChange={(e) => setProjectPath(e.target.value)}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' && projectPath.trim()) {
+                            setTutorialComparison(null);
                             setOpenMenu(false);
                             setManualPathInput(false);
                             setActiveTab('schematic');
@@ -1446,6 +1459,7 @@ export function App() {
                         type="button"
                         onClick={() => {
                           if (!projectPath.trim()) return;
+                          setTutorialComparison(null);
                           setOpenMenu(false);
                           setManualPathInput(false);
                           setActiveTab('schematic');
@@ -1469,6 +1483,7 @@ export function App() {
                         key={rp}
                         type="button"
                         onClick={() => {
+                          setTutorialComparison(null);
                           setProjectPath(rp);
                           setOpenMenu(false);
                           setActiveTab('schematic');
@@ -1492,6 +1507,7 @@ export function App() {
                         key={ex.path}
                         type="button"
                         onClick={() => {
+                          setTutorialComparison(null);
                           setProjectPath(ex.path);
                           setOpenMenu(false);
                           setActiveTab('schematic');
@@ -1515,10 +1531,10 @@ export function App() {
           {isStageOrFlowTab ? (
             <div className="flex items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-main)] p-0.5">
               {([
-                { id: 'schematic' as NavTab, label: t('原理图', 'Schematic'), sum: scan?.stageSummaries?.SCH, icon: Cpu },
-                { id: 'pcb' as NavTab, label: 'PCB', sum: scan?.stageSummaries?.PCB, icon: Layers },
-                { id: 'gerber' as NavTab, label: 'Gerber', sum: scan?.stageSummaries?.GBR, icon: FileCode2 },
-                { id: 'fullflow' as NavTab, label: t('全流程', 'Full Flow'), sum: scan?.stageSummaries?.SYNC, icon: GitBranch },
+                { id: 'schematic' as NavTab, label: getStageTabLabel('SCH', locale), sum: scan?.stageSummaries?.SCH, icon: Cpu },
+                { id: 'pcb' as NavTab, label: getStageTabLabel('PCB', locale), sum: scan?.stageSummaries?.PCB, icon: Layers },
+                { id: 'gerber' as NavTab, label: getStageTabLabel('GBR', locale), sum: scan?.stageSummaries?.GBR, icon: FileCode2 },
+                { id: 'fullflow' as NavTab, label: getStageTabLabel('SYNC', locale), sum: scan?.stageSummaries?.SYNC, icon: GitBranch },
                 { id: 'poweron' as NavTab, label: t('虚拟上电', 'Power-On'), sum: undefined, icon: Zap },
                 { id: 'circuit' as NavTab, label: t('电路仿真', 'Circuit'), sum: undefined, icon: Activity },
               ]).map((s) => {
@@ -1798,7 +1814,21 @@ export function App() {
               { id: 'workbench', active: isStageOrFlowTab && activeTab !== 'circuit', label: t('审图工作台', 'Workbench'), icon: Cpu, onClick: () => setActiveTab(lastWorkbenchStage) },
               { id: 'circuit', active: activeTab === 'circuit', label: t('电路仿真', 'Circuit'), icon: Activity, onClick: () => setActiveTab('circuit') },
               { id: 'overview', active: activeTab === 'dashboard' || activeTab === 'projects', label: t('工程总览', 'Overview'), icon: LayoutDashboard, onClick: () => setActiveTab('dashboard') },
-              { id: 'findings', active: activeTab === 'findings', label: t('全部问题报告', 'All Findings'), icon: AlertOctagon, badge: scan?.findings.length, onClick: () => setActiveTab('findings') },
+              {
+                id: 'findings',
+                active: activeTab === 'findings',
+                label: (() => {
+                  if (!scan) return t('全部问题报告', 'All Findings');
+                  const c = summarizeWorkbenchCounts(scan.findings, scan.findings);
+                  return t(
+                    `全部问题报告 · 全工程 ${c.projectTotal} 项（FAIL ${c.projectFail} / RISK ${c.projectRisk}）`,
+                    `All Findings · Project ${c.projectTotal} (FAIL ${c.projectFail} / RISK ${c.projectRisk})`,
+                  );
+                })(),
+                icon: AlertOctagon,
+                badge: scan?.findings.length,
+                onClick: () => setActiveTab('findings'),
+              },
               {
                 id: 'gaps',
                 active: activeTab === 'gaps',
@@ -1941,6 +1971,7 @@ export function App() {
               runs={runs}
               onNavigate={setActiveTab}
               onSelectProject={(rp) => {
+                setTutorialComparison(null);
                 setProjectPath(rp);
                 setActiveTab('schematic');
                 void runScan(rp);
@@ -2154,6 +2185,7 @@ export function App() {
               }}
               onTryDemo={handleTryDemo}
               onSelectRecentProject={(rp) => {
+                setTutorialComparison(null);
                 setProjectPath(rp);
                 void runScan(rp);
               }}

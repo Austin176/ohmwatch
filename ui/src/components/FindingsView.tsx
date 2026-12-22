@@ -665,7 +665,7 @@ export function FindingsView(props: FindingsViewProps) {
                       : 'border-[var(--border-subtle)] bg-[var(--surface-card-solid)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  {t('全流程', 'ALL')}
+                  {t('全部阶段', 'ALL')}
                 </button>
                 {(['SCH', 'PCB', 'GBR', 'SYNC'] as const).map((st) => {
                   const summary = scan.stageSummaries?.[st];

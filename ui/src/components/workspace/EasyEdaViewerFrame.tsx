@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, Loader2 } from 'lucide-react';
 import { apiUrl } from '../../lib/api.ts';
+import { shouldClampFocusZoom } from '../../lib/workbenchMetrics.ts';
 
 export interface ViewerDocumentItem {
   nodeId: string;
@@ -100,9 +101,16 @@ export function EasyEdaViewerFrame({
   const allDocsRef = useRef<ViewerDocumentItem[]>([]);
   const currentDocIdRef = useRef<string | null>(null);
   const stageModeRef = useRef<'schematic' | 'pcb'>(stageMode);
+  const highlightDesignatorsRef = useRef<string[]>(highlightDesignators);
   const loadTimerRef = useRef<number | null>(null);
   const layerRetryTimerRef = useRef<number | null>(null);
   const docRetryTimersRef = useRef<number[]>([]);
+  const autoFitTimersRef = useRef<number[]>([]);
+  const focusClampTimerRef = useRef<number | null>(null);
+  const pendingAutoFitRef = useRef(false);
+  const awaitingFitMeasureRef = useRef(false);
+  const fittedZoomPctRef = useRef(0);
+  const pendingFocusClampRef = useRef(false);
 
   // Keep latest callbacks in refs to avoid re-subscribing message listeners
   const cbRef = useRef({
@@ -120,6 +128,7 @@ export function EasyEdaViewerFrame({
     onMarkerClick,
   };
   stageModeRef.current = stageMode;
+  highlightDesignatorsRef.current = highlightDesignators;
 
   const postCmd = useCallback((cmd: string, payload: Record<string, unknown> = {}) => {
     iframeRef.current?.contentWindow?.postMessage(
@@ -139,6 +148,39 @@ export function EasyEdaViewerFrame({
     for (const id of docRetryTimersRef.current) window.clearTimeout(id);
     docRetryTimersRef.current = [];
   }, []);
+
+  const clearAutoFitTimers = useCallback(() => {
+    for (const id of autoFitTimersRef.current) window.clearTimeout(id);
+    autoFitTimersRef.current = [];
+  }, []);
+
+  const clearFocusClampTimer = useCallback(() => {
+    if (focusClampTimerRef.current !== null) {
+      window.clearTimeout(focusClampTimerRef.current);
+      focusClampTimerRef.current = null;
+    }
+  }, []);
+
+  // One-shot fit after a new board/stage/sheet opens; never overrides subsequent manual zoom/pan.
+  const scheduleAutoFit = useCallback(() => {
+    clearAutoFitTimers();
+    pendingAutoFitRef.current = true;
+    awaitingFitMeasureRef.current = true;
+    const runFit = () => {
+      if (!pendingAutoFitRef.current) return;
+      if (highlightDesignatorsRef.current.length > 0) {
+        pendingAutoFitRef.current = false;
+        return;
+      }
+      postCmd('fit');
+    };
+    const t1 = window.setTimeout(runFit, 60);
+    const t2 = window.setTimeout(() => {
+      runFit();
+      pendingAutoFitRef.current = false;
+    }, 240);
+    autoFitTimersRef.current = [t1, t2];
+  }, [clearAutoFitTimers, postCmd]);
 
   const scheduleDocQuery = useCallback(() => {
     clearDocRetries();
@@ -177,6 +219,8 @@ export function EasyEdaViewerFrame({
       cbRef.current.onDocumentsChange?.(stageDocs, target.nodeId);
       if (!current) {
         currentDocIdRef.current = target.nodeId;
+        pendingAutoFitRef.current = true;
+        fittedZoomPctRef.current = 0;
         postCmd('open', { nodeId: target.nodeId });
       }
       if (stage === 'pcb') {
@@ -202,6 +246,7 @@ export function EasyEdaViewerFrame({
         documents?: ViewerDocumentItem[];
         layers?: ViewerLayerItem[];
         zoomPct?: number;
+        nodeId?: string | null;
         docNodeId?: string | null;
         docKind?: string | null;
         designator?: string | null;
@@ -225,7 +270,11 @@ export function EasyEdaViewerFrame({
           syncStageDocs(docs, stageModeRef.current);
         }
       } else if (kind === 'open-result') {
-        if (data.docNodeId) currentDocIdRef.current = data.docNodeId;
+        const openedId = data.docNodeId ?? data.nodeId ?? null;
+        if (openedId) currentDocIdRef.current = openedId;
+        if (pendingAutoFitRef.current && highlightDesignatorsRef.current.length === 0) {
+          scheduleAutoFit();
+        }
         if (stageModeRef.current === 'pcb') {
           window.setTimeout(() => postCmd('layers'), 180);
         }
@@ -233,8 +282,19 @@ export function EasyEdaViewerFrame({
         cbRef.current.onLayersChange?.(Array.isArray(data.layers) ? data.layers : []);
       } else if (kind === 'view-change') {
         if (data.docNodeId) currentDocIdRef.current = data.docNodeId;
+        const zoomPct = typeof data.zoomPct === 'number' ? data.zoomPct : 100;
+        if (awaitingFitMeasureRef.current) {
+          fittedZoomPctRef.current = zoomPct;
+          if (!pendingAutoFitRef.current) {
+            awaitingFitMeasureRef.current = false;
+          }
+        } else if (pendingFocusClampRef.current && shouldClampFocusZoom(zoomPct, fittedZoomPctRef.current)) {
+          pendingFocusClampRef.current = false;
+          clearFocusClampTimer();
+          postCmd('fit');
+        }
         cbRef.current.onViewChange?.({
-          zoomPct: typeof data.zoomPct === 'number' ? data.zoomPct : 100,
+          zoomPct,
           docNodeId: data.docNodeId ?? null,
           docKind: data.docKind ?? null,
         });
@@ -252,7 +312,7 @@ export function EasyEdaViewerFrame({
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [locale, postCmd, syncStageDocs, scheduleDocQuery, clearDocRetries]);
+  }, [locale, postCmd, syncStageDocs, scheduleDocQuery, clearDocRetries, scheduleAutoFit, clearFocusClampTimer]);
 
   // Sync theme live
   useEffect(() => {
@@ -266,10 +326,12 @@ export function EasyEdaViewerFrame({
     postCmd('lang', { lang: locale });
   }, [locale, viewerReady, postCmd]);
 
-  // Load project bundle ONCE per projectPath (keep-alive across SCH <-> PCB switches)
+  const projectLoadKey = sourceHash ? `${projectPath}#${sourceHash}` : projectPath;
+
+  // Load project bundle ONCE per projectPath + sourceHash (keep-alive across SCH <-> PCB switches)
   useEffect(() => {
     if (!viewerReady || !projectPath.trim()) return;
-    if (loadedProjectRef.current === projectPath) return;
+    if (loadedProjectRef.current === projectLoadKey) return;
 
     let cancelled = false;
     setLoading(true);
@@ -277,6 +339,13 @@ export function EasyEdaViewerFrame({
     setStageEmpty(false);
     allDocsRef.current = [];
     currentDocIdRef.current = null;
+    fittedZoomPctRef.current = 0;
+    pendingAutoFitRef.current = true;
+    awaitingFitMeasureRef.current = true;
+    pendingFocusClampRef.current = false;
+    clearAutoFitTimers();
+    clearFocusClampTimer();
+    postCmd('select', { designators: [] });
 
     clearLoadTimer();
     loadTimerRef.current = window.setTimeout(() => {
@@ -292,7 +361,7 @@ export function EasyEdaViewerFrame({
 
     void (async () => {
       try {
-        const cacheKey = sourceHash ? projectPath + "#" + sourceHash : projectPath;
+        const cacheKey = projectLoadKey;
         let bundle = bundleCache.get(cacheKey);
         if (!bundle) {
           const resp = await fetch(apiUrl(`/api/project-bundle?path=${encodeURIComponent(projectPath)}`));
@@ -314,7 +383,7 @@ export function EasyEdaViewerFrame({
           setStageEmpty(true);
           return;
         }
-        loadedProjectRef.current = projectPath;
+        loadedProjectRef.current = projectLoadKey;
         postCmd('load', {
           files: bundle.files,
           docTypes: ['SCH_PAGE', 'SCH', 'SIMULATION_SCH', 'PCB'],
@@ -332,20 +401,22 @@ export function EasyEdaViewerFrame({
       cancelled = true;
       clearLoadTimer();
     };
-  }, [projectPath, viewerReady, locale, postCmd]);
+  }, [projectPath, projectLoadKey, viewerReady, locale, postCmd, clearAutoFitTimers, clearFocusClampTimer]);
 
   // Instant zero-reload switch between SCH and PCB once project bundle is loaded
   useEffect(() => {
-    if (!viewerReady || loading || loadedProjectRef.current !== projectPath) return;
+    if (!viewerReady || loading || loadedProjectRef.current !== projectLoadKey) return;
     if (allDocsRef.current.length === 0) return;
     syncStageDocs(allDocsRef.current, stageMode);
-  }, [stageMode, viewerReady, loading, projectPath, syncStageDocs]);
+  }, [stageMode, viewerReady, loading, projectLoadKey, syncStageDocs]);
 
   // Open specific sheet tab when requested by parent
   useEffect(() => {
     if (!viewerReady || loading || !activeDocNodeId) return;
     if (activeDocNodeId === currentDocIdRef.current) return;
     currentDocIdRef.current = activeDocNodeId;
+    pendingAutoFitRef.current = true;
+    fittedZoomPctRef.current = 0;
     postCmd('open', { nodeId: activeDocNodeId });
   }, [activeDocNodeId, viewerReady, loading, postCmd]);
 
@@ -353,11 +424,21 @@ export function EasyEdaViewerFrame({
   useEffect(() => {
     if (!viewerReady || loading || stageEmpty) return;
     if (highlightDesignators.length > 0) {
+      pendingAutoFitRef.current = false;
+      clearAutoFitTimers();
+      pendingFocusClampRef.current = true;
+      clearFocusClampTimer();
+      focusClampTimerRef.current = window.setTimeout(() => {
+        pendingFocusClampRef.current = false;
+        focusClampTimerRef.current = null;
+      }, 900);
       postCmd('focus', { designators: highlightDesignators });
     } else {
+      pendingFocusClampRef.current = false;
+      clearFocusClampTimer();
       postCmd('select', { designators: [] });
     }
-  }, [highlightDesignators, locateNonce, viewerReady, loading, stageEmpty, postCmd]);
+  }, [highlightDesignators, locateNonce, viewerReady, loading, stageEmpty, postCmd, clearAutoFitTimers, clearFocusClampTimer]);
 
   // Push fault markers overlay to viewer bridge
   useEffect(() => {
@@ -372,10 +453,17 @@ export function EasyEdaViewerFrame({
   // External Zoom / Fit commands from 28px bottom CAD status bar
   useEffect(() => {
     if (!viewerReady || !zoomCommand) return;
+    pendingAutoFitRef.current = false;
+    pendingFocusClampRef.current = false;
+    clearAutoFitTimers();
+    clearFocusClampTimer();
     if (zoomCommand.kind === 'in') postCmd('zoomIn');
     else if (zoomCommand.kind === 'out') postCmd('zoomOut');
-    else postCmd('fit');
-  }, [zoomCommand, viewerReady, postCmd]);
+    else {
+      awaitingFitMeasureRef.current = true;
+      postCmd('fit');
+    }
+  }, [zoomCommand, viewerReady, postCmd, clearAutoFitTimers, clearFocusClampTimer]);
 
   // External PCB layer visibility toggles
   useEffect(() => {
@@ -387,9 +475,11 @@ export function EasyEdaViewerFrame({
     return () => {
       clearLoadTimer();
       clearDocRetries();
+      clearAutoFitTimers();
+      clearFocusClampTimer();
       if (layerRetryTimerRef.current !== null) window.clearTimeout(layerRetryTimerRef.current);
     };
-  }, [clearDocRetries]);
+  }, [clearDocRetries, clearAutoFitTimers, clearFocusClampTimer]);
 
   const iframeFilter =
     stageMode === 'schematic' && theme === 'dark'
