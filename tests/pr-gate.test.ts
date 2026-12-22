@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { evaluate, scanProject } from '../templates/lceda-pr/ohmwatch-gate.mts';
+import { evaluate, reviewPR, scanProject } from '../templates/lceda-pr/ohmwatch-gate.mts';
 
 const gate = 'templates/lceda-pr/ohmwatch-gate.mts';
 function scan(project: string) {
@@ -48,9 +48,20 @@ function sample(conclusion: string) {
 test('zero findings cannot mask rule failures or manual review', () => {
   assert.equal(evaluate(JSON.stringify(sample('FAIL'))).failed, true);
   for (const status of ['RISK', 'UNKNOWN']) {
-    assert.deepEqual(evaluate(JSON.stringify(sample(status))), { failed: false, review: true, total: 0 });
+    const { details, ...decision } = evaluate(JSON.stringify(sample(status)));
+    assert.deepEqual(decision, { failed: false, review: true, total: 0 });
+    assert.ok(details.includes(status + '=1'));
   }
   assert.equal(evaluate(JSON.stringify(sample('PASS'))).review, false);
+});
+
+test('rule totals keep N/A and unexecuted rules separate from the stage verdict', () => {
+  const report = sample('NOT_APPLICABLE');
+  report.coverage.ruleEvaluations.push({ runState: 'NOT_RUN', conclusion: 'NOT_RUN' });
+  const result = evaluate(JSON.stringify(report));
+  assert.match(result.details, /PASS=0 .*UNKNOWN=0 .*N\/A=1 .*NOT_RUN=1/);
+  assert.equal(result.failed, false);
+  assert.equal(result.review, false); // completed SCH PASS still controls the existing review policy
 });
 
 test('scanner nonzero exit blocks even with valid stdout', () => {
@@ -69,4 +80,69 @@ test('invalid JSON, schema, status and execution errors fail closed', () => {
   }
   assert.equal(spawnSync(process.execPath, [gate, 'missing-repo', 'missing-cli', 'base', 'head'],
     { env: { ...process.env, GITHUB_STEP_SUMMARY: join(mkdtempSync(join(tmpdir(), 'gate-')), 'summary') } }).status, 1);
+});
+
+function history() {
+  const repo = mkdtempSync(join(tmpdir(), 'gate-history-'));
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=Test',
+    '-c', 'user.email=test@example.invalid', ...args], { encoding: 'utf8' }).trim();
+  git('init', '-q');
+  mkdirSync(join(repo, 'sub', 'pages'), { recursive: true });
+  const put = (name: string, data = '{}') => {
+    writeFileSync(join(repo, name), data);
+    git('add', '--', name);
+  };
+  let tip = '';
+  const save = () => tip = git('commit-tree', git('write-tree'), '-m', 'fixture', ...(tip ? ['-p', tip] : []));
+  const check = (base: string, status: number, cli = join(repo, 'mock.mjs')) => {
+    const summary = join(repo, save() + '.md');
+    assert.equal(reviewPR(repo, cli, base, tip, summary), status);
+    return readFileSync(summary, 'utf8');
+  };
+  writeFileSync(join(repo, 'mock.mjs'), 'console.log(JSON.stringify(' + JSON.stringify(sample('PASS')) + '));');
+  return { git, put, save, check };
+}
+
+test('sidecar edits and deletions use nearest HEAD ancestor once, including removed directories', () => {
+  const { git, put, save, check } = history();
+  put('root.eprj3');
+  put('sub/board.eprj3');
+  put('sub/pages/a.esch2');
+  put('sub/b.epcb2');
+  let base = save();
+  put('sub/pages/a.esch2', 'changed');
+  put('sub/b.epcb2', 'changed');
+  const md = check(base, 0);
+  assert.equal(md.match(/findings/g)?.length, 1);
+  assert.match(md, /sub\/board.eprj3.*PASS=1.*FAIL=0.*RISK=0.*UNKNOWN=0.*N\/A=0.*NOT_RUN=0/);
+  assert.match(md, /no sign-off/);
+  base = save();
+  put('sub/board.eprj3', 'updated');
+  put('sub/b.epcb2', 'updated');
+  assert.equal(check(base, 0).match(/findings/g)?.length, 1);
+  base = save();
+  git('update-index', '--force-remove', 'sub/pages/a.esch2');
+  assert.match(check(base, 0), /sub\/board.eprj3/);
+  base = save();
+  git('update-index', '--force-remove', 'sub/b.epcb2');
+  assert.match(check(base, 0), /sub\/board.eprj3/);
+});
+
+test('orphan and ambiguous sidecar changes block, including root-level lookup', () => {
+  const { put, save, check } = history();
+  let base = save();
+  put('sub/a.esch2');
+  assert.match(check(base, 1), /missing HEAD manifest/);
+  put('one.eprj3');
+  put('two.eprj3');
+  base = save();
+  put('sub/a.esch2', 'changed');
+  assert.match(check(base, 1), /ambiguous HEAD manifest/);
+});
+
+test('PR summary quotes stable JSON code from rejected archive', () => {
+  const { put, save, check } = history();
+  const base = save();
+  put('bad.epro2', 'invalid archive with no directory');
+  assert.match(check(base, 1, 'src/index.ts'), /blocked \(EPRO2_ZIP_DIRECTORY_MISSING\)/);
 });

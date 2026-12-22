@@ -36,6 +36,21 @@ export interface ScanReportData {
   findings: AuditFinding[];
 }
 
+export function summarizeRules(coverage: AuditCoverage) {
+  const conclusions = { PASS: 0, FAIL: 0, RISK: 0, UNKNOWN: 0, NOT_APPLICABLE: 0 };
+  const execution = { NOT_RUN: 0, UNSUPPORTED: 0 };
+  for (const row of coverage.ruleEvaluations ?? []) {
+    if (row.runState === 'UNSUPPORTED') execution.UNSUPPORTED++;
+    else if (row.runState === 'NOT_RUN' || row.conclusion === 'NOT_RUN') execution.NOT_RUN++;
+    else conclusions[row.conclusion ?? 'UNKNOWN']++;
+  }
+  const stages = Object.fromEntries((['SCH', 'PCB', 'GBR', 'SYNC'] as const).map(key => {
+    const stage = coverage.stageSummaries?.[key];
+    return [key, stage?.runState === 'COMPLETED' ? stage.conclusion : stage?.runState ?? 'UNKNOWN'];
+  }));
+  return { conclusions, execution, stages };
+}
+
 const REVIEW_LABELS = {
   ISSUES_FOUND: '发现问题',
   INCOMPLETE: '审查不完整',
@@ -66,6 +81,14 @@ export function renderScanMarkdown(report: ScanReportData, options?: { verbose?:
     `- **证据缺口**：${review.evidenceGaps.join(', ') || '无已知缺口'}；豁免 ${review.waivedCount} 项`,
     `> 审查结果不构成打样许可或硬件安全认证，须结合设计意图、布局、热设计和实测进行工程复核。`,
   ];
+
+  if (cov?.ruleEvaluations) {
+    const { conclusions, execution, stages } = summarizeRules(cov);
+    const counts = (values: Record<string, string | number>) =>
+      Object.entries(values).map(([k, v]) => (k === 'NOT_APPLICABLE' ? 'N/A' : k) + '=' + v).join(' · ');
+    lines.push('- 规则结论 ' + counts(conclusions), '- 执行状态 ' + counts(execution), '- 阶段 ' + counts(stages));
+  }
+  if (offline) lines.push('> 离线审查，原生 DRC 与格式检查未执行。缺层或缺证据无法确认通过，未签核。');
 
   if (proj.coverage) {
     const c = proj.coverage;
