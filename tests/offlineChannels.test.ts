@@ -66,25 +66,23 @@ test('offline CLI rejects damaged, empty and over-limit archives with JSON diagn
   }
 });
 
-test('offline archive reader never extracts a parent-relative document', t => {
+test('offline CLI rejects parent-relative and absolute archive paths without extraction', () => {
   const dir = mkdtempSync(join(tmpdir(), 'offline-path-'));
   const child = mkdtempSync(join(dir, 'child-'));
   const archive = readFileSync('showcase/stm32f103-minidev/STM32F103_MiniDev_Rev1.epro2');
   const name = 'STM32F103_MiniDev_Rev1.epru';
-  const relative = '../' + name.slice(3);
   // Equal-length filename in both ZIP headers preserves offsets and document bytes.
   const first = archive.indexOf(name), last = archive.lastIndexOf(name);
   assert.ok(first >= 0 && last > first);
-  archive.write(relative, first);
-  archive.write(relative, last);
   const path = join(child, 'board.epro2');
-  writeFileSync(path, archive);
-  const result = runArchive(path);
-  assert.equal(existsSync(join(child, relative)), false);
-  assert.ok(result.status === 0 || result.status === 1);
-  const report = JSON.parse(result.stdout);
-  if (result.status === 0) {
-    assert.equal(report.mode, 'offline-readonly');
-    t.diagnostic('Parent-relative entry accepted in memory, no file extracted');
-  } else assert.match(report.error.code, /PATH|TRAVERSAL/);
+  for (const prefix of ['../', '/', 'C:\\']) {
+    const entry = prefix + name.slice(prefix.length);
+    archive.write(entry, first);
+    archive.write(entry, last);
+    writeFileSync(path, archive);
+    const result = runArchive(path);
+    if (prefix === '../') assert.equal(existsSync(join(child, entry)), false);
+    assert.equal(result.status, 1, entry);
+    assert.equal(JSON.parse(result.stdout).error.code, 'EPRO2_UNSAFE_PATH', entry);
+  }
 });
