@@ -2,18 +2,16 @@
 import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import { isCapacitor, isResistor } from './componentClassifiers.ts';
 
+import { GROUND_NET_RE } from '../netClass.ts';
+export { GROUND_NET_RE, isGroundNet } from '../netClass.ts';
+
 // Accept delimited aliases (e.g. I2C1_SDA/PB7), not substrings such as SCLK or SDA_EN.
 export const I2C_NET_RE = /(?:^|[_./-])(?:i2c\d*[_-]?)?s(?:da|cl)\d*(?=$|[_./-])(?![_-](?:EN|ENABLE|SEL|TEST|CTRL|DIR)$)/i;
 
 export const CORE_POWER_PIN_RE = /^(vcc|vdd|vin|vbus|vbat|avdd|dvdd|vdda|vddd|vddio|vccio|vio|vdd5|gnd|vss|agnd|dgnd|pgnd)$/i;
 export const EXPOSED_PAD_PIN_RE = /^(ep|pad|thermal_pad|exposed_pad|epd)$/i;
 export const POSITIVE_POWER_PIN_RE = /^(vcc|vdd|vin|vbus|vbat|avdd|dvdd|vdda|vddd|vddio|vccio|vio|vdd5)$/i;
-export const GROUND_NET_RE =
-  /^(?:0V|(?:GND|VSS|AGND|DGND|PGND|GNDA|GNDD|CGND|SGND|EGND|HGND|LGND)(?:[_-]?(?:POWER|PWR|SYS|ANA|ANALOG|DIG|DIGITAL|ISO|MAIN|CORE|IO|BAT|BUS|USB|MCU|MOT|MOTOR|CHASSIS|EARTH|\d+))?)$/i;
-
-export const isGroundNet = (net: string): boolean => GROUND_NET_RE.test(net.trim());
-
-const NON_RAIL_PREFIX_RE = /^(?:UART|SPI|I2C|CAN|PWM|ADC|DAC|GPIO|IO|TIM|CLK|SWD|JTAG|LED|KEY|BTN|SIG|DATA|BUS|TX|RX|SDA|SCL|MOSI|MISO|CS|RST|INT|IRQ|EN|PG|FB|SENSE|SW|LX|PH|BOOT|BST)[_-]/;
+const NON_RAIL_PREFIX_RE = /^(?:UART|SPI|I2C|CAN|PWM|ADC|DAC|GPIO|IO|TIM|CLK|SWD|JTAG|LED|KEY|BTN|SIG|DATA|BUS|TX|RX|SDA|SCL|MOSI|MISO|CS|RST|INT|IRQ|EN|PG|FB|SENSE|SW|LX|PH|BOOT|BST)\d*[_-]/;
 const NON_RAIL_SUFFIX_RE = /(?:^|_|-)(SENSE|ADC|EN|PG|PGOOD|FAULT|FB|CTRL|PWM|DET|TX|RX|TXD|RXD|SDA|SCL|CLK|CS|MOSI|MISO|RST|RESET|INT|IRQ|DRV|SW|SIGNAL|SIG|LED|BTN|KEY)$/;
 const GENERIC_POSITIVE_RAIL_RE =
   /^(?:\+)?(VCC|VDD|VDDA|VDDD|AVDD|DVDD|AVCC|DVCC|IOVDD|VDDIO|VCCIO|VIO|VCC_IO|VDD_IO|VSYS|V_SYS|VBAT|VIN|V_IN|VDD_MCU|VCC_MCU|VDD_CORE|VDD_MAIN|VCC_MAIN|VLOGIC|VDD_LOGIC|VPU|V_PU)$/i;
