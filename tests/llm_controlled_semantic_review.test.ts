@@ -101,6 +101,50 @@ function makeTestSnapshot(): ProjectSnapshot {
   };
 }
 
+test('PDF review transmits only matched passages and traces citations to the projected component', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'ow-csr-pdf-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const store = new WorkflowStore(join(root, 'state'));
+  const documentSha256 = 'a'.repeat(64);
+  const sourceQuote = 'RESET must be tied high when unused.';
+  const hit = { documentSha256, page: 2, sourceQuote };
+  const hidden = 'Unrelated confidential paragraph.';
+  const index = { documentSha256, pages: [hidden, sourceQuote + '\n' + hidden],
+    search: (query: string) => query === 'RESET' ? [hit] : [] };
+  const pdfSources = [{ designator: 'U2', index, query: 'RESET' }];
+  const citation = { designator: 'U2', ...hit };
+  const snapshot = makeTestSnapshot();
+  const { payload } = buildCompactCircuitReviewPayload(snapshot, [], undefined, pdfSources);
+  assert.deepEqual(payload.pdfHits, [citation]);
+  assert.deepEqual(buildCompactCircuitReviewPayload(snapshot, [], undefined,
+    [{ ...pdfSources[0], query: 'absent' }]).payload.pdfHits, []);
+  const findings = [citation, { ...citation, page: 1 }, { ...citation, sourceQuote: hidden },
+    { ...citation, documentSha256: 'b'.repeat(64) }, { ...citation, designator: 'U1' }, undefined]
+    .map((pdfCitation, i) => ({
+      ruleId: 'AI-SEMANTIC-RESET-' + i, category: 'electrical', severity: 'medium',
+      title: 'NE555 RESET is floating', designators: ['U2'], nets: ['U2.RESET'],
+      evidence: 'U2 NE555 RESET pin 4 is OPEN', suggestion: 'Tie U2.RESET to VBUS_5V', pdfCitation,
+    }));
+  let body = '';
+  const provider = new OpenAiCompatibleLlmProvider({
+    providerId: 'openai-compatible:mock', endpoint: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    model: 'qwen-plus', apiKey: 'mock-key',
+  }, { fetchFn: async (_, init) => {
+    body = String(init?.body);
+    const content = JSON.stringify({ schemaVersion: '1.0', status: 'OK', summary: 'RESET review',
+      content: JSON.stringify({ findings }) });
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content } }] });
+  } });
+  const { semantic } = await runControlledSemanticReview({ enableAiReview: true, snapshot,
+    deterministicFindings: [], provider, pdfSources, store });
+  assert.ok(body.includes(sourceQuote));
+  assert.ok(!body.includes(hidden));
+  assert.equal(semantic.rawCandidateCount, 6);
+  assert.equal(semantic.acceptedCount, 1);
+  assert.deepEqual(semantic.pdfChecks?.[0], { candidate: 0, status: 'PASS', citation });
+  assert.deepEqual(semantic.pdfChecks?.slice(1).map(c => c.status), Array(5).fill('UNKNOWN'));
+});
+
 test('CSR-01: default OFF (enableAiReview=false) skips provider with 0 calls and preserves deterministic findings', async () => {
   const snapshot = makeTestSnapshot();
   const detFindings: AuditFinding[] = [

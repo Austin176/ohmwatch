@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -16,6 +17,7 @@ export type DeviceFactKey =
   | 'digital_io_vih_min' | 'digital_io_vil_max' | 'exposed_pad_connection' | 'buck_fb_vref';
 
 export interface ExtractedDeviceFact {
+  page?: number;
   factKey: DeviceFactKey; value: number | string | boolean | { min: number; max: number }; unit?: string;
   parameterType: FactParameterType; sectionRef: string; sourceQuote: string; conditions?: string;
   footnoteRefs?: string[]; footnoteTexts?: string[]; applicableVariants?: string[];
@@ -43,32 +45,86 @@ const UNIT_MULT: Record<'V' | 'A' | 'Ohm' | 'uF', Array<[RegExp, number]>> = {
 };
 const unitMult = (u: string, base: keyof typeof UNIT_MULT): number | null => UNIT_MULT[base].find(([re]) => re.test(u.trim()))?.[1] ?? null;
 
-/** Extracts layout-preserving text from a PDF Buffer (`pdftotext -layout` with `unpdf` fallback). */
-export async function extractTextFromPdfBuffer(pdfBuffer: Buffer, sha256: string): Promise<string> {
-  const cached = parsedDocCache.get(sha256);
-  if (cached !== undefined) return cached;
+function layoutText(pdfBuffer: Buffer): string {
   const workDir = mkdtempSync(join(tmpdir(), 'ohmwatch-pdf-'));
   try {
     const tmpPdf = join(workDir, 'doc.pdf');
     writeFileSync(tmpPdf, pdfBuffer);
     const proc = spawnSync('pdftotext', ['-layout', '-enc', 'UTF-8', tmpPdf, '-'], { encoding: 'utf-8', maxBuffer: 20 * 1024 * 1024, timeout: 20_000 });
     if (proc.status === 0 && typeof proc.stdout === 'string' && proc.stdout.trim()) {
-      parsedDocCache.set(sha256, proc.stdout);
       return proc.stdout;
     }
   } catch { /* fallback below */ } finally { rmSync(workDir, { recursive: true, force: true }); }
 
+  return '';
+}
+
+async function unpdfPages(pdfBuffer: Buffer): Promise<string[]> {
   for (const rel of ['node_modules/unpdf/dist/index.mjs', 'ui/node_modules/unpdf/dist/index.mjs']) {
     const modPath = resolve(process.cwd(), rel);
     if (!existsSync(modPath)) continue;
     try {
       const mod = (await import(pathToFileURL(modPath).href)) as { extractText?: (d: Uint8Array, o?: { mergePages?: boolean }) => Promise<{ text: string | string[] }> };
-      const res = await mod.extractText?.(new Uint8Array(pdfBuffer), { mergePages: true });
-      const text = res ? (Array.isArray(res.text) ? res.text.join('\n') : String(res.text ?? '')) : '';
-      if (text.trim()) { parsedDocCache.set(sha256, text); return text; }
+      const res = await mod.extractText?.(new Uint8Array(pdfBuffer), { mergePages: false });
+      if (Array.isArray(res?.text) && res.text.some(page => page.trim())) return res.text;
     } catch { /* try next */ }
   }
-  return '';
+  return [];
+}
+
+export interface PdfCitation {
+  readonly documentSha256: string;
+  readonly page: number;
+  readonly sourceQuote: string;
+}
+
+export interface PdfPageIndex {
+  readonly documentSha256: string;
+  readonly pages: readonly string[];
+  readonly search: (query: string) => PdfCitation[];
+}
+
+const terms = (text: string) => new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
+
+/** Keep blank pages so one-based citations always refer to physical PDF pages. */
+export async function buildPdfPageIndex(buffer: Buffer): Promise<PdfPageIndex> {
+  const bytes = Buffer.from(buffer);
+  const documentSha256 = createHash('sha256').update(bytes).digest('hex');
+  let pages = await unpdfPages(bytes);
+  if (!pages.length) pages = layoutText(bytes).replace(/\f$/, '').split('\f');
+  const postings = new Map<string, PdfCitation[]>();
+  pages.forEach((text, i) => {
+    for (const paragraph of text.split(/\r?\n+|(?<=[.!?。！？])\s+/)) {
+      const sourceQuote = paragraph.trim();
+      if (!sourceQuote) continue;
+      const hit = Object.freeze({ documentSha256, page: i + 1, sourceQuote });
+      for (const word of terms(sourceQuote)) {
+        const list = postings.get(word) ?? [];
+        list.push(hit);
+        postings.set(word, list);
+      }
+    }
+  });
+  return Object.freeze({
+    documentSha256, pages: Object.freeze(pages),
+    search(query: string) {
+      const words = [...terms(query)];
+      return (postings.get(words[0]) ?? []).filter(hit => {
+        const tokens = terms(hit.sourceQuote);
+        return words.every(word => tokens.has(word));
+      });
+    },
+  });
+}
+
+/** Preserve layout for legacy table extraction and validate before cache lookup. */
+export async function extractTextFromPdfBuffer(pdfBuffer: Buffer, sha256: string): Promise<string> {
+  if (createHash('sha256').update(pdfBuffer).digest('hex') !== sha256.toLowerCase()) return '';
+  const cached = parsedDocCache.get(sha256);
+  if (cached !== undefined) return cached;
+  const text = layoutText(pdfBuffer) || (await unpdfPages(pdfBuffer)).join('\n');
+  if (text.trim()) parsedDocCache.set(sha256, text);
+  return text;
 }
 
 export function stripHtmlToText(html: string): string {
