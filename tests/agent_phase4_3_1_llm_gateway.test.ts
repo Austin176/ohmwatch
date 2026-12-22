@@ -74,6 +74,53 @@ function makeOpenAiWireResponse(
   });
 }
 
+test('reasoning blocks are bounded and only a single JSON payload may follow', () => {
+  const json = makeOkJsonPayload('ok', '<think>literal</think>');
+  const raw = ' <think>{"decoy":true}</think> <think>notes</think> ' + json;
+  assert.equal(validateLlmStructuredPayload(raw).content, '<think>literal</think>');
+  assert.throws(() => validateLlmStructuredPayload(raw, { maxOutputBytes: Buffer.byteLength(json) }), { code: 'LLM_OUTPUT_TOO_LARGE' });
+  for (const bad of ['<think>' + json, '<think><think></think>' + json, raw + json, raw + ' extra', 'prefix ' + raw]) {
+    assert.throws(() => validateLlmStructuredPayload(bad), { code: 'LLM_RESPONSE_INVALID' });
+  }
+});
+
+test('response_format fallback shares gateway budget and preserves response validation', async () => {
+  const store = new WorkflowStore(mkdtempSync(join(tmpdir(), 'ow-format-')));
+  const rejected = () => new Response(JSON.stringify({ error: { message: "Parameter 'response_format' is not supported" } }), { status: 400 });
+  const calls: Record<string, unknown>[] = [];
+  const run = (reply: typeof fetch, maxRetries = 1) => {
+    calls.length = 0;
+    const provider = new OpenAiCompatibleLlmProvider({
+      endpoint: 'https://api.openai.com/v1', model: 'gpt-4o', providerId: 'openai-compatible', apiKey: 'dummy-test',
+    }, { fetchFn: async (url, init) => {
+      calls.push(JSON.parse(String(init?.body)));
+      return reply(url, init);
+    } });
+    return new ControlledLLMGateway({ provider, store, enableAiReview: true, budget: { maxRetries, timeoutMs: 150 } })
+      .invoke({ runId: 'format', untrustedData: 'ping' });
+  };
+  const result = await run(async () => calls.length === 1 ? rejected() : makeOpenAiWireResponse('<think>notes</think>' + makeOkJsonPayload()));
+  assert.equal(result.output?.payload.status, 'OK');
+  const { response_format, ...rest } = calls[0];
+  assert.deepEqual(response_format, { type: 'json_object' });
+  assert.deepEqual(calls.slice(1), [rest]);
+  await assert.rejects(run(async () => rejected(), 0), { code: 'LLM_RESPONSE_INVALID' });
+  assert.equal(calls.length, 1);
+  await assert.rejects(run(async () => new Response('response_format is required', { status: 400 })), { code: 'LLM_RESPONSE_INVALID' });
+  assert.equal(calls.length, 1);
+  await assert.rejects(run(async () => rejected(), 2), { code: 'LLM_RESPONSE_INVALID' });
+  assert.equal(calls.length, 2);
+  for (const [code, reply] of [
+    ['LLM_RATE_LIMITED', () => new Response('unsupported response_format', { status: 429 })],
+    ['LLM_RESPONSE_INVALID', () => new Response('{')],
+    ['LLM_OUTPUT_TOO_LARGE', () => makeOpenAiWireResponse(makeOkJsonPayload(), { finishReason: 'length' })],
+    ['LLM_TIMEOUT', (signal: AbortSignal) => new Promise<Response>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))],
+  ] as const) {
+    await assert.rejects(run(async (_, init) => calls.length === 1 ? rejected() : reply(init!.signal!)), { code });
+    assert.equal(calls.length, 2);
+  }
+});
+
 function makeMockProvider(
   impl: (req: LlmGenerateRequest) => Promise<LlmGenerateResponse>,
   opts?: { providerId?: string; model?: string; valid?: boolean; errors?: string[] },
