@@ -35,7 +35,7 @@ import {
   loadEffectiveBoardPolicy, profileBoardFromSnapshot, validateBoardPolicy, type BoardPresetName,
 } from './policy/boardPolicy.ts';
 import { ALL_DESIGN_BRIEF_INTERFACES, buildDesignBrief, renderDesignBriefMarkdown } from './policy/designBrief.ts';
-import { renderScanMarkdown } from './report/markdown.ts';
+import { renderScanMarkdown, summarizeRules } from './report/markdown.ts';
 import { assertValidPlanIntegrity, executeInteractiveDatasheetApproval, recordHumanApproval, WorkflowStore } from './security/approval.ts';
 import { resolveTrustedProjectPath } from './security/pathGuard.ts';
 
@@ -294,6 +294,8 @@ async function cmdScan(args: string[]): Promise<void> {
     ...(investigationPacket ? { investigationPacket } : {}),
     coverage, uncoveredIcs, activePolicy: resolvedPolicy,
     summary: {
+      rules: summarizeRules(coverage),
+      ...(offline ? { offline: true, nativeDrc: 'NOT_RUN', formatCheck: 'NOT_RUN', signedOff: false } : {}),
       total: allFindings.length, deterministicCount: detFindings.length, semanticCount: 0,
       critical: countSev('critical'), high: countSev('high'), medium: countSev('medium'), low: countSev('low'),
       autoFixable: allFindings.filter((f) => f.autoFixable).length,
@@ -741,4 +743,11 @@ async function main(): Promise<void> {
   await handler(rest);
 }
 
-main().catch((err) => { console.error('[OhmWatch] Error:', err instanceof Error ? err.message : err); process.exit(1); });
+main().catch((err) => {
+  const message = err instanceof Error ? err.message : String(err);
+  if (process.argv.includes('--json')) {
+    const code = message.match(/^(EPRO2_[A-Z_0-9]+|OFFLINE_NO_EVIDENCE)\b|\[(ARCHIVE_TOO_LARGE|PATH_OUTSIDE_ALLOWED_ROOT)\]/);
+    printJson({ tool: 'OhmWatch', error: { code: code?.[1] ?? code?.[2] ?? 'CLI_ERROR', message } });
+  } else console.error('[OhmWatch] Error:', message);
+  process.exitCode = 1;
+});
