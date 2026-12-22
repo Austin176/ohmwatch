@@ -47,6 +47,14 @@ jobs:
       - name: Run offline unit, security, workflow, evidence, and agent test suite
         run: npm test
 
+      - name: Verify case1 offline CLI exit and expected defects
+        shell: bash
+        run: |
+          npm run --silent scan:case1 -- --offline --json > "$RUNNER_TEMP/case1.json"
+          node --test tests/pr-gate.test.ts
+        env:
+          CASE1_REPORT: ${{ runner.temp }}/case1.json
+
       - name: CLI smoke check (--help and --version)
         run: |
           node src/index.ts --version

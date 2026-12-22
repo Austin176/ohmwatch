@@ -1,0 +1,33 @@
+name: OhmWatch PR review
+on: pull_request
+permissions:
+  contents: read
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: history
+          fetch-depth: 0
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /.github/ohmwatch-gate.mts
+      - uses: actions/checkout@v4
+        with:
+          repository: Austin176/ohmwatch
+          ref: d39d95b0ad67e465435c9a7a4100dbe2c1d9b752
+          path: scanner
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Review changed board blobs with the base branch gate
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git -C history show "$BASE:.github/ohmwatch-gate.mts" > "$RUNNER_TEMP/gate.mts"
+          node "$RUNNER_TEMP/gate.mts" history scanner/src/index.ts "$BASE" "$HEAD_SHA"
