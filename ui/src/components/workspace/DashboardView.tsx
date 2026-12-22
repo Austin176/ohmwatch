@@ -1,3 +1,5 @@
+import { exampleCategory, exampleTitle } from '../../lib/exampleDisplay.ts';
+import { TutorialPreview } from '../TutorialPreview.tsx';
 import {
   AlertOctagon,
   ArrowRight,
@@ -64,6 +66,9 @@ export function DashboardView({
   const gbrSummary = scan?.stageSummaries?.GBR;
   const syncSummary = scan?.stageSummaries?.SYNC;
 
+  const description = (ex: ExampleItem) => t(ex.description ?? '', ex.role === 'tutorial-buggy'
+    ? 'Scan the schematic, PCB and Gerber files to locate faults and compare repairs with Rev2.'
+    : 'Use this repaired two-layer board to verify the changes from Rev1.');
   const tutorialExamples = examples.filter((ex) => ex.group === 'tutorial');
   const fixtureExamples = examples.filter((ex) => ex.group !== 'tutorial');
 
@@ -112,7 +117,7 @@ export function DashboardView({
                     </span>
                     <div>
                       <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">
-                        {t('内置教学样板快速入口', 'Built-in Tutorial Boards')}
+                        {t('教学示范样板', 'Built-in Tutorial Boards')}
                       </h2>
                       <p className="text-[11px] text-[var(--text-secondary)]">
                         {t('含 SCH + PCB + Gerber 完整工程，免配置一键离线开扫', 'Complete SCH + PCB + Gerber boards ready for 1-click offline scan')}
@@ -129,6 +134,7 @@ export function DashboardView({
                   <div className="mt-4 space-y-3">
                     {tutorialExamples.length > 0 && (
                       <div className="space-y-2">
+                        <TutorialPreview examples={tutorialExamples} />
                         {tutorialExamples.map((ex) => (
                           <button
                             key={ex.path}
@@ -142,8 +148,8 @@ export function DashboardView({
                           >
                             <div className="min-w-0">
                               <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="truncate text-[13px] font-semibold text-[var(--text-primary)]">
-                                  {ex.title ?? ex.label}
+                                <span className="text-[13px] font-semibold text-[var(--text-primary)]">
+                                  {exampleTitle(ex, t)}
                                 </span>
                                 {ex.recommended && (
                                   <span className="shrink-0 rounded bg-[var(--accent)] px-1.5 py-[1px] text-[10px] font-semibold text-white">
@@ -153,7 +159,7 @@ export function DashboardView({
                               </div>
                               {ex.description && (
                                 <div className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-[var(--text-secondary)]">
-                                  {ex.description}
+                                  {description(ex)}
                                 </div>
                               )}
                             </div>
@@ -169,7 +175,7 @@ export function DashboardView({
                     {fixtureExamples.length > 0 && (
                       <div className="border-t border-[var(--border-subtle)] pt-3">
                         <div className="mb-1.5 text-[10.5px] font-medium text-[var(--text-tertiary)]">
-                          {t('更多基准验证示例', 'More Benchmark Boards')}
+                          {exampleCategory(fixtureExamples[0], t)}
                         </div>
                         <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
                           {fixtureExamples.map((ex) => (
@@ -179,8 +185,8 @@ export function DashboardView({
                               onClick={() => onSelectProject(ex.path)}
                               className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel-subtle)] px-2.5 py-2 text-left transition-colors hover:border-[var(--accent-border)] hover:bg-[var(--surface-hover)]"
                             >
-                              <span className="truncate font-mono text-[11px] font-medium text-[var(--text-primary)]" title={ex.title ?? ex.label}>
-                                {(ex.title ?? ex.label).replace(/^examples\//, '')}
+                              <span className="truncate font-mono text-[11px] font-medium text-[var(--text-primary)]" title={exampleTitle(ex, t)}>
+                                {exampleTitle(ex, t)}
                               </span>
                               <Play className="h-3 w-3 shrink-0 text-[var(--accent)]" />
                             </button>
@@ -612,15 +618,14 @@ export function DashboardView({
                 </p>
               ) : (
                 <div className="mt-2.5 space-y-3">
-                  {examples.some((ex) => ex.group === 'tutorial') && (
+                  {tutorialExamples.length > 0 && (
                     <div>
                       <div className="mb-1.5 flex items-center gap-1.5 text-[10.5px] font-semibold text-[var(--accent)]">
-                        <span>{t('新手全流程教学样板（SCH + PCB + Gerber）', 'Full-Flow Tutorial Boards (SCH + PCB + Gerber)')}</span>
+                        <span>{t('教学示范样板（SCH + PCB + Gerber）', 'Full-Flow Tutorial Boards (SCH + PCB + Gerber)')}</span>
                       </div>
+                      <TutorialPreview examples={tutorialExamples} />
                       <div className="space-y-1.5">
-                        {examples
-                          .filter((ex) => ex.group === 'tutorial')
-                          .map((ex) => (
+                        {tutorialExamples.map((ex) => (
                             <button
                               key={ex.path}
                               type="button"
@@ -630,7 +635,7 @@ export function DashboardView({
                               <div className="min-w-0">
                                 <div className="flex items-center gap-1.5">
                                   <span className="truncate text-[12px] font-semibold text-[var(--text-primary)]">
-                                    {ex.title ?? ex.label}
+                                    {exampleTitle(ex, t)}
                                   </span>
                                   {ex.recommended && (
                                     <span className="shrink-0 rounded bg-[var(--accent)] px-1 py-[0.5px] text-[9.5px] font-semibold text-white">
@@ -640,7 +645,7 @@ export function DashboardView({
                                 </div>
                                 {ex.description && (
                                   <div className="mt-0.5 line-clamp-2 text-[10.5px] text-[var(--text-secondary)]">
-                                    {ex.description}
+                                    {description(ex)}
                                   </div>
                                 )}
                               </div>
@@ -651,15 +656,13 @@ export function DashboardView({
                     </div>
                   )}
 
-                  {examples.some((ex) => ex.group !== 'tutorial') && (
+                  {fixtureExamples.length > 0 && (
                     <div>
                       <div className="mb-1 text-[10.5px] font-medium text-[var(--text-tertiary)]">
-                        {t('基准验证示例（回归测试用）', 'Benchmark Fixtures')}
+                        {exampleCategory(fixtureExamples[0], t)}
                       </div>
                       <div className="divide-y divide-[var(--border-subtle)]">
-                        {examples
-                          .filter((ex) => ex.group !== 'tutorial')
-                          .map((ex) => (
+                        {fixtureExamples.map((ex) => (
                             <button
                               key={ex.path}
                               type="button"
@@ -668,10 +671,10 @@ export function DashboardView({
                             >
                               <div className="min-w-0">
                                 <div className="truncate text-[12px] font-medium text-[var(--text-primary)]">
-                                  {ex.title ?? ex.label}
+                                  {exampleTitle(ex, t)}
                                 </div>
                                 <div className="truncate font-mono text-[10px] text-[var(--text-tertiary)]">
-                                  {ex.group}
+                                  {t('极简电路', 'Minimal circuit')}
                                 </div>
                               </div>
                               <Play className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />

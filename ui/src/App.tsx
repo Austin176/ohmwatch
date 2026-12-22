@@ -1,3 +1,4 @@
+import { exampleCategory, exampleTitle } from './lib/exampleDisplay.ts';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertOctagon,
@@ -1515,7 +1516,9 @@ export function App() {
                         }}
                         className="flex w-full items-center justify-between rounded px-2.5 py-1 text-left text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
                       >
-                        <span className="truncate font-mono">{ex.label}</span>
+                        <span>{exampleTitle(ex, t)}
+                          <small className="block text-[var(--text-tertiary)]">{exampleCategory(ex, t)}</small>
+                        </span>
                         <Play className="h-3 w-3 shrink-0 opacity-60" />
                       </button>
                     ))}

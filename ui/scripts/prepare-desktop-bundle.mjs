@@ -1,3 +1,4 @@
+import { copyTutorial } from './copyTutorial.ts';
 import { copyFileSync, cpSync, existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -75,15 +76,7 @@ if (existsSync(SHOWCASE_OUT_DIR)) {
 }
 if (existsSync(SHOWCASE_SRC_DIR)) {
   mkdirSync(SHOWCASE_OUT_DIR, { recursive: true });
-  for (const sub of ['rev1', 'rev2', 'gerber']) {
-    const src = join(SHOWCASE_SRC_DIR, sub);
-    if (existsSync(src)) {
-      cpSync(src, join(SHOWCASE_OUT_DIR, sub), {
-        recursive: true,
-        filter: (p) => !p.includes('.ohmwatch') && !p.includes('node_modules'),
-      });
-    }
-  }
+  copyTutorial(SHOWCASE_SRC_DIR, SHOWCASE_OUT_DIR);
   const walkthrough = join(SHOWCASE_SRC_DIR, 'DESIGN_AND_AUDIT_WALKTHROUGH.md');
   if (existsSync(walkthrough)) {
     copyFileSync(walkthrough, join(SHOWCASE_OUT_DIR, 'DESIGN_AND_AUDIT_WALKTHROUGH.md'));
