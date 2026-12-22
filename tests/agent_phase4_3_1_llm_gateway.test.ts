@@ -11,6 +11,7 @@ import type { ProjectComponent, ProjectSnapshot } from '../src/collector/lcedaCo
 import { runPlannedAgent } from '../src/agent/executor.ts';
 import {
   ControlledLLMGateway,
+  createLlmProviderFromEnv,
   createOpenAiCompatibleProvider,
   LlmGatewayError,
   OpenAiCompatibleLlmProvider,
@@ -112,6 +113,39 @@ function readAuditEntries(store: WorkflowStore): Array<Record<string, unknown>> 
 // ============================================================================
 // PART 1: Provider Basic & Endpoint Security Tests (1 ~ 9)
 // ============================================================================
+
+const vendors = [
+  ['qwen', 'DASHSCOPE_API_KEY', 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen-plus'],
+  ['deepseek', 'DEEPSEEK_API_KEY', 'https://api.deepseek.com/v1', 'deepseek-flash'],
+  ['openai', 'OPENAI_API_KEY', 'https://api.openai.com/v1', 'gpt-4o-mini'],
+  ['moonshot', 'MOONSHOT_API_KEY', 'https://api.moonshot.cn/v1', 'kimi-k2-0711-preview'],
+  ['zhipu', 'ZHIPU_API_KEY', 'https://open.bigmodel.cn/api/paas/v4', 'glm-4-plus'],
+] as const;
+
+for (const [vendor, key, endpoint, model] of vendors) {
+  test(`G5 offline ${vendor} isolates credentials, model and endpoint and rejects broken envelopes`, async () => {
+    const env = { ...Object.fromEntries(vendors.map(([name, variable]) => [variable, 'mock-' + name])),
+      OHMWATCH_LLM_PROVIDER: vendor };
+    assert.throws(() => resolveLlmConfigFromEnv({ ...env, [key]: '' }), { code: 'LLM_AUTH_FAILED' });
+    let wire = JSON.stringify({ model, choices: [{ finish_reason: 'stop', message: { content: makeOkJsonPayload() } }] });
+    const provider = createLlmProviderFromEnv(env, { fetchFn: async (url, init) => {
+      assert.equal(String(url), endpoint + '/chat/completions');
+      assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer mock-' + vendor);
+      assert.equal(JSON.parse(String(init?.body)).model, model);
+      assert.ok(!String(init?.body).includes('mock-'));
+      return new Response(wire, { headers: { 'Content-Type': 'application/json' } });
+    } });
+    const generate = () => provider.generate({ requestId: 'g5', systemPrompt: 'sys', userPrompt: 'usr',
+      timeoutMs: 5000, maxOutputTokens: 256, maxOutputBytes: 4096, responseSchema: {} });
+    const result = await generate();
+    assert.equal(result.providerId, 'openai-compatible:' + vendor);
+    assert.equal(result.model, model);
+    assert.equal(result.content, makeOkJsonPayload());
+    for (wire of ['{', '{"choices":[]}', '{"choices":[{"message":{"tool_calls":[{}]}}]}']) {
+      await assert.rejects(generate, { code: 'LLM_RESPONSE_INVALID' });
+    }
+  });
+}
 
 test('P4.3.1-01 ~ 05: valid config, wrong API key (401/403), missing API key, invalid model ID, and invalid endpoint', async () => {
   const fakeKey = 'sk-test-secret-do-not-leak-987654321';

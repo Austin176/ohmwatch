@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { OpenDeviceIdentity } from './deviceIdentity.ts';
-import type { DatasheetExtractionResult, DeviceFactKey, ExtractedDeviceFact } from './datasheetExtractor.ts';
+import type { DatasheetExtractionResult, DeviceFactKey, ExtractedDeviceFact, PdfCitation, PdfPageIndex } from './datasheetExtractor.ts';
 import type { DeviceCapabilityModel } from './deviceModels.ts';
 import type { DatasheetConstraintProfile } from './types.ts';
 
 export type FactVerificationStatus = 'verified' | 'pending_verification' | 'conflicted';
 
 export interface VerifiedDeviceFact extends ExtractedDeviceFact {
+  citationStatus?: 'PASS' | 'UNKNOWN';
   verificationStatus: FactVerificationStatus;
   verificationReasons: string[];
 }
@@ -22,12 +23,20 @@ export interface FactVerificationReport {
   compiledProfile?: DatasheetConstraintProfile;
 }
 
-const norm = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
+export function verifyPdfCitation(index?: PdfPageIndex, citation?: Partial<PdfCitation> | null): 'PASS' | 'UNKNOWN' {
+  const page = citation?.page;
+  const quote = citation?.sourceQuote;
+  if (!index || !/^[a-f0-9]{64}$/.test(index.documentSha256) || citation?.documentSha256 !== index.documentSha256 ||
+      typeof page !== 'number' || !Number.isSafeInteger(page) || page < 1 ||
+      typeof quote !== 'string' || quote.trim().length < 6) return 'UNKNOWN';
+  return index.pages[page - 1]?.includes(quote) ? 'PASS' : 'UNKNOWN';
+}
 const approxEq = (a: number, b: number, rel = 0.02, abs = 1e-4) => Math.abs(a - b) <= Math.max(abs, Math.abs(a) * rel);
 
 function quoteAppearsInDocument(sourceQuote: string, rawDocumentText: string): boolean {
-  const q = norm(sourceQuote);
-  return q.length >= 6 && norm(rawDocumentText).includes(q);
+  const normalize = (text: string) => text.replace(/\s+/g, ' ').trim().toLowerCase();
+  const quote = normalize(sourceQuote);
+  return quote.length >= 6 && normalize(rawDocumentText).includes(quote);
 }
 
 function numericValuesMatchQuote(fact: ExtractedDeviceFact): boolean {
@@ -48,6 +57,7 @@ function factValuesEqual(a: ExtractedDeviceFact['value'], b: ExtractedDeviceFact
 export function verifyExtractedDeviceFacts(params: {
   identity: OpenDeviceIdentity;
   extraction: DatasheetExtractionResult;
+  pdfIndex?: PdfPageIndex;
   capabilities?: DeviceCapabilityModel[];
 }): FactVerificationReport {
   const { identity, extraction } = params;
@@ -62,6 +72,12 @@ export function verifyExtractedDeviceFacts(params: {
 
   const byKey = new Map<DeviceFactKey, ExtractedDeviceFact[]>();
   for (const f of extraction.facts) {
+    if (!f.sourceQuote?.trim() || f.documentSha256 !== extraction.documentSha256 ||
+        ((params.pdfIndex || f.page !== undefined) && verifyPdfCitation(params.pdfIndex, f) !== 'PASS')) {
+      pendingFacts.push({ ...f, citationStatus: 'UNKNOWN', verificationStatus: 'pending_verification',
+        verificationReasons: ['DOCUMENT_CITATION_UNVERIFIED'] });
+      continue;
+    }
     const arr = byKey.get(f.factKey) ?? [];
     arr.push(f);
     byKey.set(f.factKey, arr);
