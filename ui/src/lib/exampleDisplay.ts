@@ -10,11 +10,10 @@ export function exampleCategory(ex: ExampleItem, t: Translate) {
 
 export function exampleTitle(ex: ExampleItem, t: Translate) {
   if (ex.role === 'tutorial-buggy' || ex.role === 'tutorial-fixed') {
-    const version = ex.label.endsWith('_v2') ? ' v2' : '';
     const revision = ex.role === 'tutorial-buggy'
       ? t('Rev1 故障教学版', 'Rev1 with faults')
       : t('Rev2 修复对照版', 'Rev2 fixed reference');
-    return 'STM32F103 MiniDev · ' + revision + version;
+    return 'STM32F103 MiniDev · ' + revision;
   }
   switch (ex.label) {
     case 'examples/case1-555-charger': return t('Case 1 · 555 + TP4056 充电器', 'Case 1 · 555 + TP4056 charger');

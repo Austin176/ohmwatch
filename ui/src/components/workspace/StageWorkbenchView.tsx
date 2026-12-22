@@ -1706,9 +1706,11 @@ export function StageWorkbenchView({
                   {topology && focused && (
                     <div className="mb-1 break-all rounded bg-[var(--accent-soft)] p-2 text-[var(--accent)]">
                       <strong>{focused.name} · {focused.ports.length} {en ? 'pins' : '个引脚'}</strong>
-                      {focused.ports.map(({ pin }, i) => (
-                        <div key={i}>{pin.designator}.{pin.pinNumber} {pin.pinName}</div>
-                      ))}
+                      <div className="mt-1 grid max-h-20 grid-cols-2 gap-x-2 overflow-y-auto">
+                        {focused.ports.map(({ pin }, i) => (
+                          <div key={i}>{pin.designator}.{pin.pinNumber} {pin.pinName}</div>
+                        ))}
+                      </div>
                     </div>
                   )}
                   {selectedBox && (
