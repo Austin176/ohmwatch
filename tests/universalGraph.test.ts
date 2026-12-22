@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { isGroundNet } from '../src/analyzer/netParsers.ts';
 import { buildUniversalGraph as analyze, type GraphSource } from '../ui/src/lib/universalGraph.ts';
 
 const part = (designator: string, pins: Record<string, string>, displayName = ''): GraphSource => ({
@@ -13,6 +14,41 @@ const two = (ref: string, value: string, a: string, b: string) => ({
   value,
 });
 const types = (parts: GraphSource[]) => analyze(parts).modules.map((m) => m.type);
+test('Graph and analyzer agree on local references without merging nets or assigning pin roles by name', () => {
+  const names = ['0V', 'GNDA', 'GND_ISO', 'ISO_GND', ' iso-gnd ', 'UART1_5V', 'spi12-3v3', 'I2C2_VBUS', 'GPIO7_1V8', 'ISO_GND_SENSE', 'USB1_5V'];
+  const { nets } = analyze([part('J1', Object.fromEntries(names.map((name, i) => [i + 1, name])))]);
+  assert.equal(nets.length, names.length);
+  for (const name of names) {
+    const net = nets.find((n) => n.id === name)!;
+    assert.equal(net.ground, isGroundNet(name), name);
+    assert.deepEqual([net.sources, net.loads], [[], []], name);
+  }
+  const signal = analyze([part('U1', { VIN: 'UART1_5V' }), part('U2', { OUT: 'UART1_5V' })]).nets[0];
+  assert.equal(signal.loads.length, 1);
+  assert.equal(signal.sources.length, 1);
+});
+
+test('Identical 0V names stay separate by board, scope and net ID', () => {
+  const nets = analyze(['A', 'B'].map((boardId) => ({
+    designator: 'J1',
+    boardId,
+    pins: [['x', '1'], ['y', '1'], ['y', '2']].map(([scope, netId], i) => ({
+      number: String(i + 1), name: 'REF', net: '0V', scope, netId,
+    })),
+  }))).nets;
+  assert.equal(nets.length, 6);
+  assert.ok(nets.every((n) => n.ground && n.pins.length === 1));
+});
+
+test('Isolated supply keeps separate returns and has no common ground', () => {
+  const graph = analyze([part('U1', { VIN: 'a', VOUT: 'b', GND: '0V', ISO_GND: 'ISO_GND' }, 'isolated')]);
+  const m = graph.modules.find((m) => m.type === 'Isolated supply');
+  assert.ok(m);
+  assert.deepEqual(m.inputs, ['a', '0V']);
+  assert.deepEqual(m.outputs, ['b', 'ISO_GND']);
+  assert.equal(m.ground, undefined);
+});
+
 test('separate data and contact pairs do not imply a regulator', () => {
   const ports = { '1VCC': 's', '2DOUT': 'b', '3GND': 'GND', '4DIN': 'a', IN: 'x', OUT: 'y' };
   const result = types([part('X', ports)]);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isGroundNet, parseVoltageFromNetName } from '../src/analyzer/netParsers.ts';
+import { isGroundNet, isPositivePowerRailNet, parseVoltageFromNetName } from '../src/analyzer/netParsers.ts';
 import { runDeterministicAudit } from '../src/analyzer/rules.ts';
 import type { ProjectSnapshot } from '../src/collector/lcedaCollector.ts';
 import { isZipArchivePath, MAX_EPRO_ARCHIVE_BYTES } from '../src/collector/eproImporter.ts';
@@ -10,6 +10,21 @@ import {
   deriveFamilyPartRegex,
   parseVoltageRangeFromDeviceText,
 } from '../src/datasheet/cliDeviceLookup.ts';
+
+test('Ground aliases and numbered signals are not positive rails', () => {
+  for (const name of ['0V', 'GNDA', 'GND_ISO', 'ISO_GND', ' iso-gnd ']) {
+    assert.equal(isGroundNet(name), true, name);
+    assert.equal(parseVoltageFromNetName(name), null, name);
+    assert.equal(isPositivePowerRailNet(name), false, name);
+  }
+  for (const name of ['UART1_5V', 'spi12-3v3', 'I2C2_VBUS', 'GPIO7_1V8', 'ISO_GND_SENSE']) {
+    assert.equal(isGroundNet(name), false, name);
+    assert.equal(parseVoltageFromNetName(name), null, name);
+    assert.equal(isPositivePowerRailNet(name), false, name);
+  }
+  assert.equal(parseVoltageFromNetName('USB1_5V'), 5);
+  assert.equal(isPositivePowerRailNet('USB1_5V'), true);
+});
 
 function makeBaseSnapshot(overrides?: Partial<ProjectSnapshot>): ProjectSnapshot {
   return {

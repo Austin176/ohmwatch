@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { isGroundNet } from '../../../src/netClass.ts';
 import { augmentTerminal } from './terminalBench.ts';
 import { augmentMic } from './micBench.ts';
 import { augmentSwitches } from './switchBench.ts';
@@ -106,7 +107,7 @@ function deviceProfile(p: GraphPart) {
   if (hits.length === 1) return hits[0].profile;
 }
 const unique = (items: string[]) => [...new Set(items.filter(Boolean))];
-const groundName = /^(?:0|(?:[ADPS]|PG)?GND\d*|[AD]?VSS\d*|VSSA|VSSD)$/i;
+const groundPin = /^(?:0|(?:[ADPS]|PG)?GND\d*|[AD]?VSS\d*|VSSA|VSSD)$/i;
 const pinName = (n: string) =>
   n
     .trim()
@@ -116,7 +117,7 @@ const pinName = (n: string) =>
     .replace(/＋/g, '+');
 function role(name: string) {
   const n = pinName(name);
-  if (groundName.test(n) && n !== '0') return 'GND';
+  if (groundPin.test(n) && n !== '0') return 'GND';
   if (/^(VIN|PVIN|AVIN|VCC|VDD|VDDA|DVDD|AVDD|VBUS|VSYS|VDDIO)\d*$/.test(n)) return 'VIN';
   if (/^(SW|LX|PH)\d*$/.test(n)) return 'SW';
   if (/^(VOUT|OUT|VO)\d*$/.test(n)) return 'OUT';
@@ -226,7 +227,7 @@ export function buildUniversalGraph(input: GraphSource[],pads:readonly Pad[]=[])
     if (group.length > 1 && group.every((u) => u.pins?.length === endpoints.length)) issues.push('位号重复');
     if (!endpoints.length) issues.push('无引脚');
     if (/输出类型[:：]固定/.test(p.description ?? '') && /1117/i.test(p.partNumber ?? '')) {
-      for (const ep of endpoints) if (ep.role === 'ADJ/GND' && groundName.test(ep.net)) ep.role = 'GND';
+      for (const ep of endpoints) if (ep.role === 'ADJ/GND' && isGroundNet(ep.net)) ep.role = 'GND';
     }
     const pins = endpoints.map((e) => ({ ...e, net: e.node }));
     const fitted =
@@ -269,7 +270,7 @@ export function buildUniversalGraph(input: GraphSource[],pads:readonly Pad[]=[])
       n.pins.push(ep);
       if (!fitted) continue;
       if (n.members.at(-1) !== id) n.members.push(id);
-      if (ep.role === 'GND' || groundName.test(ep.net)) n.ground = true;
+      if (ep.role === 'GND' || isGroundNet(ep.net)) n.ground = true;
       if (ep.role === 'VIN') n.loads.push(id);
       if (ep.role === 'OUT') n.sources.push(id);
     }
