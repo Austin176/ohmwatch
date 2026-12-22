@@ -11,6 +11,8 @@ import { runDeterministicAuditWithCoverage } from '../src/analyzer/rules.ts';
 import {
   createStandaloneGerberSnapshot,
   readZipEntriesSafely,
+  importGerberPackage,
+  DEFAULT_GERBER_SECURITY_LIMITS,
 } from '../src/gerber/gerberImporter.ts';
 import { JLCPCB_FR4_STANDARD_PROFILE, resolveEffectiveFabLimits } from '../src/gerber/processProfile.ts';
 
@@ -605,4 +607,31 @@ describe('Stage 05: Gerber & CAM Manufacturing Review', () => {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+});
+
+it('rejects oversized ZIP before hashing and distinguishes corruption at the limit', () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'cam-size-')), 'board.zip');
+  writeFileSync(path, 'broken');
+  const read = (maxArchiveBytes: number) => importGerberPackage(path, { ...DEFAULT_GERBER_SECURITY_LIMITS, maxArchiveBytes });
+  const big = read(5);
+  assert.equal(big.securityIssues[0].code, 'ARCHIVE_TOO_LARGE');
+  assert.equal(big.sourceSha256, '');
+  assert.equal(big.parsed, false);
+  const bad = read(6);
+  assert.equal(bad.securityIssues[0].code, 'CORRUPT_ARCHIVE');
+  assert.equal(bad.sourceSha256.length, 64);
+  assert.equal(bad.parsed, false);
+});
+
+it('empty boards and mask-only packages cannot establish copper coverage', () => {
+  for (const mask of [false, true]) {
+    const dir = mkdtempSync(join(tmpdir(), 'cam-empty-'));
+    if (mask) writeFileSync(join(dir, 'top.gts'), '%FSLAX34Y34*%\n%MOMM*%\n%ADD10C,0.25*%\nD10*\nX10000Y10000D03*\nM02*\n');
+    const { snapshot } = createStandaloneGerberSnapshot(dir, { fabProfileId: 'jlcpcb-fr4' });
+    const result = runDeterministicAuditWithCoverage(snapshot, { stages: ['GBR'], fabProfileId: 'jlcpcb-fr4' });
+    assert.notEqual(result.coverage.stageSummaries?.GBR.conclusion, 'PASS');
+    if (mask) assert.ok(result.findings.some(f => f.ruleId === 'GBR-LAYER-COMPLETENESS' && f.conclusion === 'FAIL'));
+    const width = result.coverage.ruleEvaluations?.find(r => r.ruleId === 'GBR-COPPER-TRACE-WIDTH');
+    assert.ok(width && width.counts.PASS === 0);
+  }
 });

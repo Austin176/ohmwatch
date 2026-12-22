@@ -251,7 +251,12 @@ export function importGerberPackage(inputPath: string, limits = DEFAULT_GERBER_S
   const isZip = st.isFile() && absPath.toLowerCase().endsWith('.zip');
   let rawEntries: RawExtractedEntry[] = [], securityIssues: GerberSecurityIssue[] = [], sourceSha256 = '';
 
-  if (isZip) {
+  if (isZip && st.size > limits.maxArchiveBytes) {
+    securityIssues.push({
+      code: 'ARCHIVE_TOO_LARGE',
+      message: `Archive size (${st.size} bytes) exceeds limit (${limits.maxArchiveBytes} bytes).`,
+    });
+  } else if (isZip) {
     const buf = readFileSync(absPath);
     sourceSha256 = sha256Hex(buf);
     ({ entries: rawEntries, securityIssues } = readZipEntriesSafely(buf, limits));

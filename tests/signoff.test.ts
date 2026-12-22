@@ -50,6 +50,7 @@ test('endurance waveform checks every plateau without granting hardware approval
   assert.equal(result.length, 2);
   for (const x of result) {
     assert.equal(x.cycles, 500);
+    assert.match(x.detail, /1000 h.*假设.*非整机/);
     assert.equal(x.status, 'PASS');
     assert.equal(x.fullSignoff, 'UNKNOWN');
     const expected = [45, -45, 15, -15].map((dt) => 135000 / (1 + dt * 0.0002));
@@ -101,4 +102,21 @@ test('drift records are board-bound, guard-banded and cannot certify an entire d
   graph.parts[0].nodes[0] = 'B';
   assert.throws(() => compareDrift(template, JSON.stringify({ ...template, board: 'wrong' })));
   assert.notEqual((await driftTemplate(graph, proof)).board, template.board);
+});
+
+test('missing endurance evidence is UNKNOWN even with a probe or an exception', async () => {
+  const { rows, stress } = await fixture();
+  for (const fail of ['timeout', 'worker crashed', '解析值与仿真不符 1 / 2']) {
+    const [r] = await assessSignoff(rows, stress, async () => { throw Error(fail); });
+    assert.equal(r.status, 'UNKNOWN');
+    assert.equal(r.fullSignoff, 'UNKNOWN');
+  }
+  const [r] = await assessSignoff(rows, stress, async j => {
+    const plot = await solve(j);
+    plot.x.pop();
+    for (const trace of plot.traces) trace.y.pop();
+    return plot;
+  });
+  assert.equal(r.status, 'UNKNOWN');
+  assert.equal(r.cycles, 0);
 });

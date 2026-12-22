@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { rcSeries } from './ohmicSpecs.ts';
-import type {Evidence, TestSolver} from './modelProof.ts';
+import {proofStatus, solveForProof, type Evidence, type TestSolver} from './modelProof.ts';
 import type {DeviceDomain} from './deviceDomain.ts';
 import {yageo} from './ohmicSpecs.ts';
 import {vector,close} from './proofWave.ts';
@@ -26,7 +26,7 @@ async function endurance(row:Evidence,solve:TestSolver){
  '.options filetype=ascii tnom=25',
  '.save v(src) i(vs0) i(vs1) i(vs2) i(vs3)',
  '.tran 450 3600000 0 450','.end',''];
- const plot=await solve({
+ const plot=await solveForProof(solve,{
  moduleId:'qualification',scenario:'耐久电激励 · '+row.part,mode:'tran',refs:[row.ref],devices:{[row.ref]:'Rtest0'},nodes:{},netlist:lines.join('\n'),probe:'v(src)',
  assumption:source+' · 1000h，70°C 寿命与40°C 湿热试验的电压时序，升降各1秒，正负温漂。未模拟湿度、老化、散热或阻值漂移。'});
  const v=vector(plot,'v(src)'),x=plot.x;
@@ -62,7 +62,7 @@ export async function assessSignoff(rows:readonly Evidence[],stress:readonly Dev
   const proof=stress.filter(a=>a.ref===row.ref&&a.part===row.part);
   const report:Signoff={ref:row.ref,part:row.part,source,cycles:0,energyJ:[],status:'UNKNOWN',fullSignoff:'UNKNOWN',detail:'缺唯一短时应力依据',missing:['应力前后同件阻值','湿热与热冲击试验','实装温升与热阻抗','实测高频寄生及适用带宽']};
   result.push(report);
-  if(proof.length!==1||proof[0].seriesHash!==sha||proof[0].status!=='PASS'||proof[0].points<1500||rows.filter(r=>r.ref===row.ref).length!==1)continue;
+  if(proof.length!==1||proof[0].seriesHash!==sha||proof[0].status!=='PASS'||![proof[0].points,proof[0].volts,proof[0].joules].every(Number.isFinite)||proof[0].points<1500||rows.filter(r=>r.ref===row.ref).length!==1)continue;
   try{
    const pulse=Math.min(50,2.5*Math.min(s.volts,Math.sqrt(s.ohms*s.watts)));
    close(proof[0].volts,pulse);close(proof[0].joules,pulse*pulse*5/s.ohms);
@@ -70,9 +70,9 @@ export async function assessSignoff(rows:readonly Evidence[],stress:readonly Dev
    report.energyJ=[...await cache.get(row.part)!];
    report.cycles=500;
    report.status='PASS';
-   report.detail='70/40°C 各500次通断波形及平台电能通过，实物可靠性未签核';
+   report.detail='1000 h 电激励假设 70/40°C、正负温漂，各500次通断及平台电能通过，未模拟湿度、老化或散热，非整机或实物可靠性签核';
   }catch(e){
-   report.status='FAIL';report.detail=String(e);
+   report.status=proofStatus(String(e));report.detail=String(e);
   }
  }
  return signal?.aborted?[]:result;
