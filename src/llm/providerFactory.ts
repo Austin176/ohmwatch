@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { HARD_MAX_LLM_OUTPUT_TOKENS, HARD_MAX_LLM_TIMEOUT_MS, resolveLlmConfigFromEnv, type OpenAiCompatibleProviderConfig } from './providerConfig.ts';
 import { OpenAiCompatibleLlmProvider, type OpenAiCompatibleProviderDeps } from './providers/openaiCompatibleProvider.ts';
+import { createNativeProvider } from './providers/native.ts';
 import type { LLMProvider } from './providerResponse.ts';
 
 export interface LlmProviderRuntimeOverrides {
@@ -14,7 +15,7 @@ export interface LlmProviderRuntimeOverrides {
 export const createOpenAiCompatibleProvider = (
   config: OpenAiCompatibleProviderConfig,
   deps?: OpenAiCompatibleProviderDeps,
-): LLMProvider => new OpenAiCompatibleLlmProvider(config, deps);
+): LLMProvider => config.native ? createNativeProvider(config, config.native, deps) : new OpenAiCompatibleLlmProvider(config, deps);
 
 const clampInt = (v: number, min: number, max: number) => Math.min(Math.max(min, Math.floor(v)), max);
 
@@ -24,7 +25,7 @@ export function createLlmProviderFromEnv(
   overrides?: LlmProviderRuntimeOverrides,
 ): LLMProvider {
   const base = resolveLlmConfigFromEnv(env);
-  return new OpenAiCompatibleLlmProvider({
+  return createOpenAiCompatibleProvider({
     ...base,
     ...(overrides?.model?.trim() ? { model: overrides.model.trim() } : {}),
     ...(typeof overrides?.timeoutMs === 'number' ? { timeoutMs: clampInt(overrides.timeoutMs, 100, HARD_MAX_LLM_TIMEOUT_MS) } : {}),

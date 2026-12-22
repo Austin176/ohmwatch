@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createHash } from 'node:crypto';
+import { nativeDefaults, nativeProtocol } from '../../src/llm/providerConfig.ts';
 import { generateText } from 'ai';
 import type { DualEngineReviewResult } from '../../src/ai/dualEngineReview.ts';
 import type { LLMProvider, LlmGenerateRequest, LlmGenerateResponse } from '../../src/llm/providerResponse.ts';
@@ -119,19 +120,16 @@ export function createAiSdkControlledProvider(params: AiSdkProviderParams): LLMP
 }
 
 export function resolveReviewProviderMeta(
-  cfg: { provider?: string; model?: string; baseUrl?: string },
+  cfg: { provider?: string; protocol?: string; model?: string; baseUrl?: string },
   fallbackCatalog: ReadonlyArray<{ id: string; baseUrl: string }>,
 ): { providerId: string; modelId: string; endpoint: string } {
-  const providerId = (cfg.provider || 'deepseek').trim().toLowerCase() || 'deepseek';
-  const modelId = (cfg.model || 'deepseek-flash').trim() || 'deepseek-flash';
-  const defaultBase =
-    providerId === 'ollama'
-      ? 'http://127.0.0.1:11434/v1'
-      : providerId === 'gemini'
-        ? 'https://generativelanguage.googleapis.com'
-        : providerId === 'anthropic'
-          ? 'https://api.anthropic.com'
-          : fallbackCatalog.find((p) => p.id === providerId)?.baseUrl || 'https://api.deepseek.com/v1';
+  const native = nativeProtocol(cfg.provider) ?? nativeProtocol(cfg.protocol);
+  const providerId = cfg.provider?.trim().toLowerCase() || native || 'deepseek';
+  const defaults = native && nativeDefaults[native];
+  const modelId = cfg.model?.trim() || (native === 'azure' && process.env.AZURE_OPENAI_DEPLOYMENT) || (defaults?.model ?? 'deepseek-flash');
+  const defaultBase = native === 'azure' ? process.env.AZURE_OPENAI_ENDPOINT || ''
+    : defaults?.endpoint ?? (providerId === 'ollama' ? 'http://127.0.0.1:11434/v1'
+      : fallbackCatalog.find(p => p.id === providerId)?.baseUrl || 'https://api.deepseek.com/v1');
   const endpoint = cfg.baseUrl?.trim() || defaultBase;
   return { providerId, modelId, endpoint };
 }
