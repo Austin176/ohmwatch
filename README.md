@@ -53,9 +53,13 @@
 
 ## Engineering rules in this working tree
 
-[Engineering guide, references and policy inputs](docs/ENGINEERING.md) ([example](docs/engineering.example.json)) · [Hardware design guide](docs/HARDWARE_DESIGN.md) ([example](docs/ohmwatch.hardware.example.json)) · [Interface compatibility guide](docs/INTERFACE_RULES.md) ([example](docs/ohmwatch.i2c.example.json))
+[Engineering guide, references and policy inputs](docs/ENGINEERING.md) ([example](docs/engineering.example.json)) · [Hardware design guide](docs/HARDWARE_DESIGN.md) ([example](docs/ohmwatch.hardware.example.json)) · [Interface compatibility guide](docs/INTERFACE_RULES.md) ([example](docs/ohmwatch.i2c.example.json)) · [External LCEDA PR review CI template](templates/lceda-pr/README.md)
 
-> **Version Scope Note (Working Tree vs. Published `v1.1.0`):** Published `v1.1.0` binaries and release tables below reflect the frozen **`v1.1.0` baseline (83 built-in IC profiles, 698 offline tests)**. The current unreleased source tree adds **12 more built-in profiles** (**95 total**; `audit-builtin`: 11 verified profiles with a recorded document SHA-256, 84 cited pending hash, 0 physics conflicts), **25** operating-point and topology checks (`docs/ENGINEERING.md`), 5 hardware design checks (`docs/HARDWARE_DESIGN.md`), interface compatibility checks (`docs/INTERFACE_RULES.md`), ADS address-pin validation, and explicit bidi control-character rejection (`U+202A–U+202E`, `U+2066–U+2069`) in engineering operating-condition strings.
+> **Version Scope Note (Working Tree vs. Published `v1.1.0`):** Published `v1.1.0` binaries and release tables below reflect the frozen **`v1.1.0` baseline (83 built-in IC profiles, 698 offline tests)**. The current unreleased source tree (`feat/board-lab`, **1,115 / 1,115 offline tests passing**, `0` failed, `0` skipped, core + UI typechecks and UI build green, zero new core dependencies) adds:
+> - **Rules &amp; IC Coverage**: **12 more built-in profiles** (**95 total**; `audit-builtin`: 11 verified profiles with a recorded document SHA-256, 84 cited pending hash, 0 physics conflicts), **25** operating-point and topology checks (`docs/ENGINEERING.md`), 5 hardware design checks (`docs/HARDWARE_DESIGN.md`), interface compatibility checks (`docs/INTERFACE_RULES.md`), ADS address-pin validation, and explicit bidi control-character rejection (`U+202A–U+202E`, `U+2066–U+2069`) in engineering operating-condition strings.
+> - **Board Compatibility &amp; Offline Collector Hardening**: nested EDA package isolation, physical-evidence graph connectivity qualification, shared ground/power net classification, and **4 structured offline archive rejection classes** (`EPRO2_ZIP_DIRECTORY_MISSING`, `OFFLINE_NO_EVIDENCE`, `ARCHIVE_TOO_LARGE`, `EPRO2_UNSAFE_PATH` blocking `../`, `/`, `C:\` traversal without extraction).
+> - **AI Protocol &amp; Local Model Compatibility (Zero New Core Deps)**: native HTTPS transports for **Anthropic (Claude)**, **Google Gemini**, and **Azure OpenAI** ([`src/llm/providers/native.ts`](src/llm/providers/native.ts), routed through the unified UI review pipeline), plus keyless loopback-locked local model endpoints for **Ollama (`11434`)**, **LM Studio (`1234`)**, and **vLLM (`8000`)** (`http://127.0.0.1:<port>/v1` only). *Verified by offline unit/mock tests; live external API and local-model end-to-end evals remain pending external runs.*
+> - **External LCEDA PR Review CI Template &amp; Rigor**: drop-in [`templates/lceda-pr/`](templates/lceda-pr/README.md) (`ohmwatch.yml` + `ohmwatch-gate.mts`) for merge-base `.epro2`/`.eprj3` and sidecar diffing, offline five-state rule summaries (`NOT_RUN`/`UNSUPPORTED` separated), and structured `error.code` gate diagnostics (zero secrets, no EDA install required). *Verified by offline gate tests; live external-repo PR trial pending confirmation.*
 
 Use `scan --offline --project board.epro2 --json` (or `node scripts/check-interfaces.mjs --hardware --project board.epro2 --policy docs/ohmwatch.hardware.example.json`) to collect without native EDA. Read `coverage.engineeringResults` for individual limits and missing inputs. No result grants manufacturing approval.
 
@@ -81,7 +85,7 @@ Compared with `v1.0.0`, **`v1.1.0`** adds **structured board-level investigation
 |---|---|---|
 | **🤖 AI Power User** (Antigravity / Claude Code / Codex / Cursor) | **Connect MCP + `SKILL.md` and audit/debug/compile datasheets in one prompt** | `~10s` |
 | **🖥️ Hardware Engineer** (Zero CLI / Offline) | **Install Windows MSI or Portable ZIP, drop `.epro2` / `.eprj3` / Gerber** | `~30s` |
-| **⚙️ Developer / CI Automation** | **One-line CLI returning JSON / Markdown pre-tapeout reports** | `~10s` |
+| **⚙️ Developer / CI Automation** | **One-line CLI or drop-in `templates/lceda-pr/` PR gate returning JSON / Markdown reports** | `~10s` |
 
 ### Way 1 (Featured): Drive OhmWatch from a Strong AI (MCP + Skill)
 
@@ -139,7 +143,7 @@ Ready-to-paste JSON (also available via the 1-click **Copy MCP Config** button i
 2. **Open a Board**: Click a built-in demo board, drop an `.epro2` / `.eprj3` project, or drop a Gerber `.zip` (offline parsing works without EasyEDA Pro installed; local `lceda-pro` V4.1.70+ unlocks live highlight/zoom and native DRC enrichment).
 3. **Locate, Export Leads, or Cross-Review**: Click designators to highlight/zoom inside a live `lceda-pro` window (`POST /api/locate`); click **Copy Guided Prompt** or **Hand off to AI (MCP)** to copy structured divider/uncovered-IC leads or `scanId` handoff prompts; or run controlled dual-model AI review (optional separate `crossReviewModel` + off-by-default web search toggle) with inline side-note and tool-call evidence.
 
-### Way 3: Source / CLI / Gerber (Node.js ≥ 22.18.0)
+### Way 3: Source / CLI / Gerber / PR Gate (Node.js ≥ 22.18.0)
 
 ```bash
 git clone https://github.com/Austin176/ohmwatch.git
@@ -147,7 +151,7 @@ cd ohmwatch
 npm ci
 npm ci --prefix ui
 
-# Run diagnostics, build the web UI and run 1,058 offline tests (no EasyEDA required)
+# Run diagnostics, build the web UI and run 1,115 offline tests (no EasyEDA required)
 npm run doctor
 npm run build --prefix ui
 npm test
@@ -163,9 +167,13 @@ node src/index.ts scan --project ./my_board.epro2 --out-md report.md --out repor
 node src/index.ts scan --gerber ./gerbers.zip --fab jlcpcb-fr4 --out-md gbr-report.md
 node src/index.ts scan --project ./my_board.epro2 --gerber ./gerbers.zip --stage ALL --fab jlcpcb-fr4 --out-md full-report.md
 
-# v1.1.0: Emit board-level AI InvestigationPacket brief or specify a separate cross-review model (optional --enable-web-search)
+# v1.1.0+: Emit board-level AI InvestigationPacket brief or specify a separate cross-review model (optional --enable-web-search)
+# Working-tree LLM providers also support OHMWATCH_LLM_PROVIDER=anthropic|gemini|azure|ollama|lmstudio|vllm
 node src/index.ts scan --project ./my_board.epro2 --ai-brief --out-md report.md
 node src/index.ts scan --project ./my_board.epro2 --mode deep --ai --cross-review-model qwen3.8-max
+
+# Working-tree external LCEDA PR review gate (see templates/lceda-pr/README.md for GitHub Actions setup)
+node templates/lceda-pr/ohmwatch-gate.mts --report report.json
 
 # Pre-design guardrail brief, board policy, and uncovered IC gap finder
 node src/index.ts brief --chips STM32F103C8T6,CH340C,AMS1117-3.3 --preset mcu-mainboard --interfaces usb-c,i2c --layers 4
@@ -348,7 +356,7 @@ Ships 5 built-in presets (`mcu-mainboard`, `sensor-breakout`, `power-industrial`
 
 | Validation Dimension | Scope & Measured Result | Details |
 |---|---|---|
-| **Offline Automated Suite (current tree)** | **1,058 passed**, 0 failed, 0 skipped. This count excludes real EDA integration tests (`npm run test:integration`). | `npm test` (`node --test tests/*.test.ts`) |
+| **Offline Automated Suite (current tree)** | **1,115 passed**, 0 failed, 0 skipped (covers 4 offline archive rejection classes, native Claude/Gemini/Azure &amp; loopback local LLM checks, and PR gate tests; core + UI typechecks and UI build green). Excludes real EDA integration tests (`npm run test:integration`). | `npm test` (`node --test tests/*.test.ts`) |
 | **Real Headless EDA Integration** | `npm run test:integration` PASS (`case1`, `case2`, `case3` scans + `case2` controlled fix idempotent loop, source SHA-256 unchanged) | [`evidence/stage-f/manifest.json`](evidence/stage-f/manifest.json) |
 | **Batch 2 Blind Benchmark &amp; 5-Model Dual-Engine Eval (`v1.1.0`)** | **6 unseen GitHub boards** (`ext-07..09` Dev `10 TP / 0 FP = 100.0%`; `ext-10..12` one-shot Holdout `24 TP / 8 FP = 75.0%`); `deepseek-v4.1-flash` reached **`88.9%` (`8/9`) precision** with **5 real blindspot catches**; `qwen3.8-flash` **`3/3` complete**; `qwen3.8-max` caught **`7/8` `ext-10` FPs** in cross-review | [`benchmarks/external/BATCH2_EXTERNAL_BENCHMARK_SUMMARY.md`](benchmarks/external/BATCH2_EXTERNAL_BENCHMARK_SUMMARY.md) |
 | **Independent Real Open-Source Evaluation** | **18 independent open-source boards** (6 `dev_validation` + 12 unseen `blind_test`, incl. 4 real Gerber ZIPs) + **5 complete (+1 partial) GitHub issue/errata fix pairs**; **32 independently confirmed real defects** (`29 TP / 3 FN / 0 FP`, 90.6% recall; unconfirmed blind alerts isolated strictly as `unconfirmed alerts`, never counted as TP/FP) | [`docs/BENCHMARK.md`](docs/BENCHMARK.md) · [`docs/BLIND_BENCHMARK_PROTOCOL.md`](docs/BLIND_BENCHMARK_PROTOCOL.md) |
@@ -386,6 +394,7 @@ node src/index.ts verify --run <RUN_ID>
 ## Security, Privacy & Limitations
 
 - **Default Local &amp; Offline**: Standard scans never upload project files or datasheets, and controlled web search stays **off by default** unless explicitly enabled via `--enable-web-search` or the UI toggle. Public datasheet downloads enforce public IPv4 validation, pinned DNS, redirect limits, timeouts, and size caps ([`docs/RELIABILITY_REVIEW.md`](docs/RELIABILITY_REVIEW.md)).
+- **Offline Archive Rejection &amp; Controlled AI Transports**: Offline `.epro2` collection explicitly rejects damaged (`EPRO2_ZIP_DIRECTORY_MISSING`), empty (`OFFLINE_NO_EVIDENCE`), over-limit (`ARCHIVE_TOO_LARGE`), and path-traversal (`EPRO2_UNSAFE_PATH`: `../`, `/`, `C:\`) archives without extraction. Native Claude/Gemini/Azure transports enforce official HTTPS endpoints and TLS verification, while keyless local model endpoints (`ollama`/`lmstudio`/`vllm`) are locked to fixed `127.0.0.1` loopback ports (`11434`/`1234`/`8000`) (live external API/local-model runs pending external verification).
 - **Session-Token Auth (`X-OhmWatch-Token`) &amp; ACL Hardening**: Local server and Tauri desktop runs generate a random per-launch Session Token guarding all `/api/*` routes except `/api/health` and `OPTIONS` (media/PDF endpoints accept `?token=`), tighten Tauri CSP, and strip lingering `BUILTIN\Administrators` ACEs on state directories.
 - **Strict `UNKNOWN` Alignment &amp; Session-Only Keys**: `assessReviewStatus` emits `ISSUES_FOUND` only for explicit `conclusion === 'FAIL'`, routing missing or `UNKNOWN` conclusions to `evidenceGaps` (`UNKNOWN_FINDING_CONCLUSION`) under `INCOMPLETE`. Keys entered in the UI stay in memory for the current session only; use environment variables (`DEEPSEEK_API_KEY`, etc.) for repeat CLI/desktop usage.
 - **EDA & Scope Limits**: Targets EasyEDA Pro (`lceda-pro` V4.1.70+) for `.eprj3`/`.epro`/`.epro2` (`<= 32 MiB`) and standard RS-274X/Excellon Gerber ZIPs. KiCad/Altium adapters are not yet implemented. Static review cannot replace SPICE simulation, thermal chamber measurement, bench bring-up, or SI/PI/EMC compliance testing.
@@ -400,7 +409,7 @@ node src/index.ts verify --run <RUN_ID>
 | **Current (`v1.1.0`)** | Batch 2 blind benchmark, **83 built-in IC profiles**, **18-tool + 3-prompt MCP toolkit** (`ohmwatch_investigation_brief`), `InvestigationPacket` + dual-model cross-review, session-token auth &amp; Windows ACL hardening, **698 offline tests** | **Ready (`v1.1.0`)** |
 | **Previous (`v1.0.0`)** | Three-stage `SCH → PCB → Gerber/CAM + SYNC` deterministic engine, **78 built-in IC profiles**, bilingual desktop workbench, `ohmwatch_design_brief` | **Released (`v1.0.0`)** |
 | **Next (`v1.1.x`)** | Early-adopter trials, 100+ verified IC profiles, code-signed Windows installers | **Next Up** |
-| **Mid-Term (`v1.2.x`)** | Official PDF excerpt lookup tools &amp; reusable GitHub Action pre-tapeout gate | **Planned** |
+| **Mid-Term (`v1.2.x`)** | Official PDF excerpt lookup tools &amp; reusable GitHub Action pre-tapeout gate (`templates/lceda-pr/` template in working tree; live external-repo verification pending) | **Planned** |
 | **Long-Term (`v2.0+`)** | Multi-EDA adapters (e.g., KiCad) after real-board benchmark parity | **Exploring** |
 
 Full roadmap: **[docs/ROADMAP.md](docs/ROADMAP.md)** · Full history: **[CHANGELOG.md](CHANGELOG.md)**.
