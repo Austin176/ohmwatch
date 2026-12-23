@@ -45,6 +45,17 @@ for (const file of ['solve.py', 'requirements.txt']) {
   copyFileSync(join(REPO_ROOT, 'src', 'analyzer', 'pdn', file), join(SERVER_OUT_DIR, file));
 }
 
+// Reuse Stage 1 simulation worker assets beside ohmwatch-server.mjs (zero duplicate WASM).
+const simWorkerSrc = join(REPO_ROOT, 'dist', 'simulationWorker.mjs');
+const simLicenseSrc = join(REPO_ROOT, 'dist', 'ngspice-licenses.txt');
+if (!existsSync(simWorkerSrc) || !existsSync(simLicenseSrc)) {
+  await import('./build-simulation-worker.mjs');
+}
+for (const file of ['simulationWorker.mjs', 'ngspice-licenses.txt']) {
+  copyFileSync(join(REPO_ROOT, 'dist', file), join(SERVER_OUT_DIR, file));
+}
+console.log(`[OhmWatch Bundle] Copied simulation preflight worker & licenses -> ${SERVER_OUT_DIR}`);
+
 // 2. Copy portable Node runtime executable (zero Node dependency for end users)
 const runtimeBinName = process.platform === 'win32' ? 'node.exe' : 'node';
 const runtimeDest = join(RUNTIME_OUT_DIR, runtimeBinName);

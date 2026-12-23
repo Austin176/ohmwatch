@@ -1,4 +1,7 @@
 import type { ClassifiedGerberFile } from '../../../src/gerber/gerberImporter.ts';
+import type { PreflightBoard, SimulationPreflight } from '../../../src/application/simulationPreflight.ts';
+
+export type { PreflightBoard, SimulationPreflight };
 
 export interface ModelConfig {
   provider: string;
@@ -188,6 +191,7 @@ export interface ScanRecord {
     findingsCount: number;
     waivedCount: number;
   };
+  simulationPreflight?: SimulationPreflight;
   snapshot?: {
     boards?: Array<NonNullable<ScanRecord['snapshot']> & { boardId: string }>;
     projectName?: string;

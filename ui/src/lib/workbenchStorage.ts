@@ -1,3 +1,12 @@
+import { renderSimulationPreflight } from '../../../src/report/markdown.ts';
+import {
+  EMPTY_PAD_GROUP_LABELS,
+  EMPTY_PAD_GROUP_ORDER,
+  formatPreflightRatio,
+  REGULATOR_STEP_LABELS,
+  REGULATOR_STEP_ORDER,
+  SIM_PREFLIGHT_BOUNDARY_NOTE,
+} from './simulationPreflightDisplay.ts';
 import {
   DEFAULT_MODEL_CONFIG,
   type BoardPolicyModel,
@@ -5,6 +14,7 @@ import {
   type Finding,
   type ScanDiffSummary,
   type ScanRecord,
+  type SimulationPreflight,
 } from '../types/workbench.ts';
 
 const STORAGE_KEYS = {
@@ -321,6 +331,9 @@ export function buildMarkdownReport(scan: ScanRecord, presetName: string): strin
       lines.push('');
     });
   }
+  if (scan.simulationPreflight) {
+    lines.push('', renderSimulationPreflight(scan.simulationPreflight), '');
+  }
   return lines.join('\n');
 }
 
@@ -331,6 +344,90 @@ function escapeHtml(raw: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+function renderHtmlPreflightSection(preflight: SimulationPreflight): string {
+  const boardsHtml = preflight.boards
+    .map((board) => {
+      const { counts: c, coverage: v, emptyPads: pads } = board;
+      const jobsHtml = board.jobs.length
+        ? `<div class="pf-block"><div class="pf-sub">局部工况 (${board.jobs.length})</div><ul class="pf-list">${board.jobs
+            .map((j) => {
+              const val = j.result ? `${j.result.value} ${j.result.unit}` : j.reason || '';
+              return `<li><code>${escapeHtml(j.moduleId)}</code> · <code>${escapeHtml(j.mode)}</code> · <code>${escapeHtml(j.probe)}</code> · <strong>${escapeHtml(j.state)}</strong>${val ? ` · ${escapeHtml(val)}` : ''}${j.assumption ? ` <span class="pf-dim">(${escapeHtml(j.assumption)})</span>` : ''}</li>`;
+            })
+            .join('')}</ul></div>`
+        : '';
+
+      const rejSkipItems = [
+        ...board.rejected.map(
+          (item) =>
+            `<li><span class="pf-tag warn">拒绝 ${escapeHtml(item.code || '')}</span> <code>${escapeHtml(item.moduleId)}</code> · ${escapeHtml(item.reason)}</li>`,
+        ),
+        ...board.skipped.map(
+          (item) =>
+            `<li><span class="pf-tag">跳过</span> <code>${escapeHtml(item.moduleId)}</code> · ${escapeHtml(item.reason)}</li>`,
+        ),
+      ];
+      const rejSkipHtml = rejSkipItems.length
+        ? `<div class="pf-block"><div class="pf-sub">拒绝 (${board.rejected.length}) 与跳过 (${board.skipped.length})</div><ul class="pf-list">${rejSkipItems.join('')}</ul></div>`
+        : '';
+
+      const tracesHtml = board.regulatorTraces.length
+        ? `<div class="pf-block"><div class="pf-sub">开关稳压器六步追踪（拓扑证据）</div>${board.regulatorTraces
+            .map((trace) => {
+              const stepsHtml = REGULATOR_STEP_ORDER.map((key) => {
+                const step = trace.steps[key];
+                const pins = step.candidates
+                  .map((p) => `${p.ref}.${p.pin}=${p.net || p.node}`)
+                  .join(', ');
+                return `<li><strong>${escapeHtml(REGULATOR_STEP_LABELS[key].zh)}</strong>: <code>${escapeHtml(step.result)}</code>${step.reason ? ` · ${escapeHtml(step.reason)}` : ''}${pins ? ` · <code>${escapeHtml(pins)}</code>` : ''}</li>`;
+              }).join('');
+              return `<div class="pf-trace"><code>${escapeHtml(trace.moduleId)}</code> [${escapeHtml(trace.refs.join(', '))}]<ul class="pf-list">${stepsHtml}</ul></div>`;
+            })
+            .join('')}</div>`
+        : '';
+
+      const padsHtml = !pads.available
+        ? `<div class="pf-block"><div class="pf-sub">空网焊盘</div><div class="pf-dim">UNKNOWN · 未采集 PCB 焊盘（不得解读为零异常）</div></div>`
+        : `<div class="pf-block"><div class="pf-sub">空网焊盘三类归因</div><ul class="pf-list">${EMPTY_PAD_GROUP_ORDER.map((groupKey) => {
+            const label = EMPTY_PAD_GROUP_LABELS[groupKey].zh;
+            const count = pads.counts[groupKey] ?? 0;
+            const groupItems = pads.items
+              .filter((p) => p.reason === groupKey)
+              .map((p) => `${p.designator}.${p.pinNumber}${p.schematicNet ? `(${p.schematicNet})` : ''}`)
+              .join(', ');
+            return `<li><strong>${escapeHtml(label)} (${escapeHtml(groupKey)})</strong>: ${count}${groupItems ? ` · <code>${escapeHtml(groupItems)}</code>` : ''}</li>`;
+          }).join('')}</ul></div>`;
+
+      return `<details class="pf-board" open>
+  <summary><strong>${escapeHtml(board.boardId)}</strong> · ${escapeHtml(board.reason)}</summary>
+  <div class="pf-stats">
+    <span>元件分类 ${escapeHtml(formatPreflightRatio(v.classified))}</span>
+    <span>非 NC 引脚有网 ${escapeHtml(formatPreflightRatio(v.connectedPins))}</span>
+    <span>实际求解涉及元件 ${escapeHtml(formatPreflightRatio(v.solvedParts))}</span>
+    <span>工况收敛 ${escapeHtml(formatPreflightRatio(v.converged))}</span>
+    <span>成功/尝试 ${c.succeeded}/${c.attempted}</span>
+    <span>跳过 ${c.skipped}</span>
+    <span>拒绝 ${c.rejected}</span>
+    <span>执行错误 ${c.errors}</span>
+    <span>范围外 ${c.outOfScope}</span>
+    <span>未运行 ${c.unattempted}</span>
+  </div>
+  ${jobsHtml}${rejSkipHtml}${tracesHtml}${padsHtml}
+</details>`;
+    })
+    .join('\n');
+
+  return `<section class="preflight">
+  <div class="pf-head">
+    <strong>${escapeHtml(preflight.scope)}</strong>
+    <span class="pf-tag">功能: ${escapeHtml(preflight.status)}</span>
+  </div>
+  <div class="pf-note">${escapeHtml(SIM_PREFLIGHT_BOUNDARY_NOTE)} · ${escapeHtml(preflight.reason)}</div>
+  <div class="pf-dim">首版报告不内嵌直流波形图；如需交互查看直流/瞬态曲线，请在桌面端前往「电路仿真」实验室重新运行。</div>
+  ${boardsHtml}
+</section>`;
 }
 
 /**
@@ -358,6 +455,7 @@ export function buildInteractiveHtmlReport(scan: ScanRecord, presetName: string)
   const provenanceHtml = scan.provenance
     ? `<div class="meta" style="margin-top:4px;">版本追溯: 解析器 ${escapeHtml(scan.provenance.parserVersion)} · 工艺 ${escapeHtml(scan.provenance.fabProfileId ?? '未指定')} · 导出链 ${escapeHtml(scan.provenance.gerberExportTrust ?? 'not_applicable')}</div>`
     : '';
+  const preflightHtml = scan.simulationPreflight ? renderHtmlPreflightSection(scan.simulationPreflight) : '';
 
   const cardsHtml =
     scan.findings.length === 0
@@ -441,6 +539,21 @@ export function buildInteractiveHtmlReport(scan: ScanRecord, presetName: string)
   .sug { background:rgba(5,150,105,.09); color:var(--ok); padding:8px 12px; border-radius:10px; margin-bottom:8px; }
   .meta-row { display:flex; justify-content:space-between; font-size:11px; color:var(--sub); }
   .empty { text-align:center; padding:40px; border:1px solid var(--border); border-radius:14px; background:var(--card); color:var(--ok); font-weight:600; }
+  .preflight { border:1px solid var(--border); background:var(--card); border-radius:14px; padding:14px 16px; margin-bottom:14px; font-size:12.5px; }
+  .pf-head { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:4px; }
+  .pf-note { font-size:12px; color:var(--sub); margin-bottom:4px; }
+  .pf-dim { font-size:11.5px; color:var(--sub); }
+  .pf-tag { display:inline-block; font-family:ui-monospace,monospace; font-size:10.5px; font-weight:700; padding:1px 6px; border-radius:6px; border:1px solid var(--border); color:var(--sub); }
+  .pf-tag.warn { border-color:rgba(217,119,6,.35); background:rgba(217,119,6,.1); color:var(--warn); }
+  .pf-board { border:1px solid var(--border); border-radius:10px; padding:8px 10px; margin-top:10px; }
+  .pf-board summary { cursor:pointer; font-size:12.5px; }
+  .pf-stats { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; font-family:ui-monospace,monospace; font-size:11px; color:var(--sub); }
+  .pf-stats span { border:1px solid var(--border); border-radius:6px; padding:2px 6px; }
+  .pf-block { margin-top:8px; }
+  .pf-sub { font-weight:600; font-size:12px; margin-bottom:4px; }
+  .pf-list { margin:4px 0 0 18px; padding:0; }
+  .pf-list li { margin-bottom:3px; word-break:break-word; }
+  .pf-trace { margin-top:6px; }
 </style>
 </head>
 <body>
@@ -453,6 +566,7 @@ export function buildInteractiveHtmlReport(scan: ScanRecord, presetName: string)
     ${stageStripHtml}
     ${provenanceHtml}
   </section>
+  ${preflightHtml}
   <div class="toolbar">
     <div class="tabs">
       <button class="tab active" onclick="setSev('all',this)">全部 (${scan.findings.length})</button>

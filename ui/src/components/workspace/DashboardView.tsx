@@ -25,6 +25,8 @@ interface Props {
   scan: ScanRecord | null;
   scanning: boolean;
   projectPath: string;
+  simPreflightEnabled?: boolean;
+  onToggleSimPreflight?: (enabled: boolean) => void;
   recentProjects: string[];
   examples: ExampleItem[];
   runs: RunRecordSummary[];
@@ -40,6 +42,8 @@ export function DashboardView({
   scan,
   scanning,
   projectPath,
+  simPreflightEnabled = false,
+  onToggleSimPreflight,
   recentProjects,
   examples,
   runs,
@@ -102,6 +106,25 @@ export function DashboardView({
                 )}
               </p>
             </div>
+            {onToggleSimPreflight && (
+              <label
+                className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3 py-1.5 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--accent-border)]"
+                title={t('仅跑局部直流/工作点预检，默认关闭，不拖慢普通扫描', 'Run local DC/OP preflight only; off by default')}
+              >
+                <input
+                  type="checkbox"
+                  data-testid="sim-preflight-dashboard-toggle"
+                  checked={simPreflightEnabled}
+                  disabled={scanning}
+                  onChange={(e) => onToggleSimPreflight(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-[var(--accent)]"
+                />
+                <span className="font-medium text-[var(--text-primary)]">{t('离线局部预检', 'Offline DC Preflight')}</span>
+                <span className="text-[10.5px] text-[var(--text-tertiary)]">
+                  {t('仅跑局部直流/工作点预检，不拖慢普通扫描', 'Local DC/OP only, off by default')}
+                </span>
+              </label>
+            )}
           </div>
 
           {/* Primary Quick-Start Hero Row: Quick Import + Built-in Tutorial Boards */}
@@ -324,6 +347,22 @@ export function DashboardView({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {onToggleSimPreflight && (
+              <label
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--accent-border)]"
+                title={t('仅跑局部直流/工作点预检，默认关闭，不拖慢普通扫描', 'Run local DC/OP preflight only; off by default')}
+              >
+                <input
+                  type="checkbox"
+                  data-testid="sim-preflight-dashboard-toggle"
+                  checked={simPreflightEnabled}
+                  disabled={scanning}
+                  onChange={(e) => onToggleSimPreflight(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-[var(--accent)]"
+                />
+                <span>{t('离线局部预检', 'Offline DC Preflight')}</span>
+              </label>
+            )}
             <button
               type="button"
               onClick={onImportProject}

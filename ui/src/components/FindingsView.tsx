@@ -35,6 +35,7 @@ import { OpticalScanLoader } from './OpticalScanLoader.tsx';
 import { buildAiPromptForFinding, buildMcpHandoffPrompt, findingFingerprint, withWaiver } from '../lib/workbenchStorage.ts';
 import { isAiInferredFinding, partitionFindingsByTier } from '../lib/findingTiers.ts';
 import { normalizeRigorState, rigorBadgeClass, rigorStateLabel } from './workspace/autoLabDisplay.ts';
+import { SimulationPreflightCard } from './workspace/SimulationPreflightCard.tsx';
 import {
   DEFAULT_CUSTOM_POLICY,
   type AiToolCallRecordUi,
@@ -66,6 +67,8 @@ export interface FindingsViewProps {
   lcedaError: string;
   currentBoardName: string;
   projectPath: string;
+  scannedPath?: string;
+  simPreflightEnabled?: boolean;
   examples: ExampleItem[];
   recentProjects: string[];
   images: string[];
@@ -130,6 +133,9 @@ export interface FindingsViewProps {
   onRunAiReview: () => void;
   onOpenModelSettings?: () => void;
   onOpenFeedback?: (tab?: 'feedback' | 'export', finding?: Finding) => void;
+  onToggleSimPreflight?: (enabled: boolean) => void;
+  onRunPreflightNow?: () => void;
+  onOpenCircuitLab?: () => void;
 }
 
 export function FindingsView(props: FindingsViewProps) {
@@ -780,6 +786,19 @@ export function FindingsView(props: FindingsViewProps) {
               </div>
             )}
           </LiquidGlass>
+
+          {/* Collapsible Offline Local Simulation Preflight Card */}
+          <SimulationPreflightCard
+            scan={scan}
+            projectPath={props.projectPath}
+            scannedPath={props.scannedPath}
+            scanError={scanError}
+            scanning={scanning}
+            simPreflightEnabled={Boolean(props.simPreflightEnabled)}
+            onToggleSimPreflight={props.onToggleSimPreflight}
+            onRunPreflightNow={props.onRunPreflightNow}
+            onOpenCircuitLab={props.onOpenCircuitLab}
+          />
 
           {/* Rescan Diff Achievement Banner */}
           {scanDiff && (

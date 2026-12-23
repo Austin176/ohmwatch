@@ -237,13 +237,21 @@ export function renderScanMarkdown(report: ScanReportData, options?: { verbose?:
   return lines.join('\n');
 }
 
+export const SIM_PREFLIGHT_BOUNDARY_NOTE = '求解收敛仅代表所列工况，未验证功能为 UNKNOWN';
+
 export function renderSimulationPreflight(report: SimulationPreflight) {
   // Keep untrusted board labels, net names and solver diagnostics on one line.
   const safe = (s: string) => s.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/([\\`*_[\]|])/g, '\\$1');
   const ratio = ({ n, d }: { n: number; d: number }) => d ? n + '/' + d : 'UNKNOWN';
-  const lines = ['## ' + report.scope, '', report.status + ' · ' + safe(report.reason)];
+  const lines = [
+    '## ' + safe(report.scope),
+    '',
+    '> ' + SIM_PREFLIGHT_BOUNDARY_NOTE,
+    '',
+    report.status + ' · ' + safe(report.reason),
+  ];
   for (const board of report.boards) {
     const { counts: c, coverage: v, emptyPads: pads } = board;
     lines.push('', '### ' + safe(board.boardId) + ' · ' + safe(board.reason), '',
@@ -252,7 +260,7 @@ export function renderSimulationPreflight(report: SimulationPreflight) {
       '- 计划 ' + c.planned + ' · 成功 ' + c.succeeded + ' · 尝试 ' + c.attempted + ' · 错误 ' + c.errors +
       ' · 未运行 ' + c.unattempted + ' · 范围外 ' + c.outOfScope + ' · 跳过 ' + c.skipped + ' · 拒绝 ' + c.rejected);
     for (const s of [...board.skipped, ...board.rejected])
-      lines.push('- ' + (s.kind === 'rejected' ? '拒绝 ' + s.code : '跳过') + ' · ' + safe(s.moduleId + ' · ' + s.reason));
+      lines.push('- ' + (s.kind === 'rejected' ? '拒绝 ' + safe(s.code || '') : '跳过') + ' · ' + safe(s.moduleId + ' · ' + s.reason));
     for (const j of board.jobs) {
       const value = j.result ? j.result.value + ' ' + j.result.unit : j.reason;
       lines.push('- ' + safe([j.moduleId, j.mode, j.probe, j.state, value, j.assumption].join(' · ')));

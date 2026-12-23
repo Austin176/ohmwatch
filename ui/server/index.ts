@@ -35,6 +35,7 @@ import { transientDeck, savedModel, verifyAndSave, lookupSchema, jobSchema, curr
 
 import { MCP_TOOL_DEFINITIONS } from '../../src/agent/toolRegistry.ts';
 import { executeScan, isStandaloneGerberTarget, withoutGerberAttachment, type ExecuteScanResult } from '../../src/application/scan.ts';
+import { runSimulationPreflight, type SimulationPreflight } from '../../src/application/simulationPreflight.ts';
 import { collectOfflineSnapshotFromProject } from '../../src/collector/offlineEdaParser.ts';
 import { BUILTIN_FAB_PROFILES } from '../../src/gerber/processProfile.ts';
 import { renderScanMarkdown } from '../../src/report/markdown.ts';
@@ -121,8 +122,10 @@ const PORT = Number(process.env.OHMWATCH_UI_PORT ?? 4317);
 const SESSION_TOKEN = process.env.OHMWATCH_SESSION_TOKEN?.trim() || randomBytes(32).toString('hex');
 const IS_TAURI_MANAGED = process.env.OHMWATCH_TAURI_MODE === '1';
 
+type CachedScanResult = ExecuteScanResult & { simulationPreflight?: SimulationPreflight };
+
 const store = new WorkflowStore();
-const latestScansByProject = new Map<string, ExecuteScanResult>();
+const latestScansByProject = new Map<string, CachedScanResult>();
 const latestPoliciesByProject = new Map<string, BoardPolicy>();
 const inFlightScanTails = new Map<string, Promise<void>>();
 const recentPdfBuffers = new Map<string, { buf: Buffer; fileName: string; at: number }>();
@@ -2126,6 +2129,7 @@ const server = createServer(async (req, res) => {
         reuseSnapshot?: boolean;
         forceFullRescan?: boolean;
         engine?: 'offline' | 'lceda';
+        simPreflight?: boolean;
       }>(req);
       if (!body.projectPath?.trim()) return sendJson(res, 400, { error: '请选择工程路径或 Gerber 目录' });
       const projectPath = normalizeProjectInput(body.projectPath);
@@ -2283,12 +2287,24 @@ const server = createServer(async (req, res) => {
             });
           }
 
-          latestScansByProject.set(projectCacheKey, scan);
+          let finalScan: CachedScanResult = scan;
+          if (body.simPreflight === true) {
+            if (abortController.signal.aborted) {
+              throw new Error('SCAN_CANCELLED: client cancelled scan before simulation preflight.');
+            }
+            const simulationPreflight = await runSimulationPreflight(scan.snapshot);
+            if (abortController.signal.aborted) {
+              throw new Error('SCAN_CANCELLED: client cancelled scan during simulation preflight.');
+            }
+            finalScan = { ...scan, simulationPreflight };
+          }
+
+          latestScansByProject.set(projectCacheKey, finalScan);
           const images = standaloneGerber ? [] : findProjectImages(projectPath);
           if (!standaloneGerber && matchedExample?.schematicPath) images.unshift(matchedExample.schematicPath);
           scannedProjectRoots.add(rootForImages);
           for (const path of images) registeredImages.set(path, realpathSync(path));
-          const datasheetCoverage = computeDatasheetCoverage(scan);
+          const datasheetCoverage = computeDatasheetCoverage(finalScan);
           const activePolicy = applyGlobalSmtPref(
             effectivePolicyOverride ??
               (appliedPolicySource === 'auto-profiled'
@@ -2297,24 +2313,24 @@ const server = createServer(async (req, res) => {
           );
 
           latestPoliciesByProject.set(projectCacheKey, activePolicy);
-          const powerOnModel = scan.snapshot.boards?.length ? null : computePowerOnForScan(scan, activePolicy);
-          const scanProjectRoot = statSync(scan.projectPath).isDirectory() ? scan.projectPath : dirname(scan.projectPath);
+          const powerOnModel = finalScan.snapshot.boards?.length ? null : computePowerOnForScan(finalScan, activePolicy);
+          const scanProjectRoot = statSync(finalScan.projectPath).isDirectory() ? finalScan.projectPath : dirname(finalScan.projectPath);
           const scanTrustedProfiles = [
             ...BUILTIN_DATASHEET_PROFILES,
             ...loadProjectDatasheetProfilesWithTrust({ projectRootDir: scanProjectRoot, store }).trustedProfiles,
             ...getUserDatasheetProfiles(),
           ];
-          const investigationPacket = scan.snapshot.boards?.length ? null : buildInvestigationPacket({
-            snapshot: scan.snapshot,
-            circuitContext: buildCircuitContext(scan.snapshot, scanTrustedProfiles, activePolicy),
-            deterministicFindings: scan.findings,
-            coverage: scan.coverage,
+          const investigationPacket = finalScan.snapshot.boards?.length ? null : buildInvestigationPacket({
+            snapshot: finalScan.snapshot,
+            circuitContext: buildCircuitContext(finalScan.snapshot, scanTrustedProfiles, activePolicy),
+            deterministicFindings: finalScan.findings,
+            coverage: finalScan.coverage,
             trustedProfiles: scanTrustedProfiles,
-            scanId: scan.scanId,
-            projectPath: scan.projectPath,
+            scanId: finalScan.scanId,
+            projectPath: finalScan.projectPath,
           });
           return {
-            scan,
+            scan: finalScan,
             images,
             datasheetCoverage,
             boardProfile,
@@ -2339,6 +2355,8 @@ const server = createServer(async (req, res) => {
           }
           return;
         }
+        // Drop stale cached scan/preflight when a subsequent scan fails.
+        latestScansByProject.delete(projectCacheKey);
         throw err;
       } finally {
         req.off('close', onClientClose);
@@ -2394,11 +2412,22 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/report') {
-      const body = await readJsonBody<{ projectPath?: string; verbose?: boolean }>(req);
+      const body = await readJsonBody<{ projectPath?: string; scanId?: string; sourceHash?: string; verbose?: boolean }>(req);
       const scanKey = body.projectPath?.trim() ? getProjectCacheKey(body.projectPath) : '';
       const scan = scanKey ? latestScansByProject.get(scanKey) : undefined;
       if (!scan) {
         return sendJson(res, 404, { error: '请先执行扫描后再导出全流程报告。' });
+      }
+      if (body.scanId && scan.scanId !== body.scanId) {
+        return sendJson(res, 409, { error: '扫描已更新或切换，请重新扫描后再导出报告。' });
+      }
+      if (body.sourceHash && scan.sourceHash !== body.sourceHash) {
+        return sendJson(res, 409, { error: '工程源文件已变化，请重新扫描后再导出报告。' });
+      }
+      const sourceMatches = existsSync(scan.projectPath) && scan.sourceHash ===
+        (statSync(scan.projectPath).isDirectory() ? computeDirectoryHash(scan.projectPath) : computeFileHash(scan.projectPath));
+      if (!sourceMatches) {
+        return sendJson(res, 409, { error: '工程源文件已变化，请重新扫描后再导出报告。' });
       }
       const policy = latestPoliciesByProject.get(scanKey);
       const snap = scan.snapshot;
@@ -2408,6 +2437,7 @@ const server = createServer(async (req, res) => {
           tool: 'OhmWatch',
           version: APP_VERSION,
           mode: isGerberOnly ? 'gerber-standalone-readonly' : 'workbench-readonly',
+          ...(scan.simulationPreflight ? { simulationPreflight: scan.simulationPreflight } : {}),
           project: {
             name: snap.projectName || scan.projectId,
             uuid: snap.projectUuid,

@@ -80,6 +80,7 @@ import { apiUrl, isTauriEnv } from './lib/api.ts';
 import { openPathInFolder, saveExportedEpro2, saveTextDocument } from './lib/desktopActions.ts';
 import { useI18n } from './lib/i18n.tsx';
 import { getStageTabLabel, summarizeWorkbenchCounts } from './lib/workbenchMetrics.ts';
+import { resolveBoundPreflight } from './lib/simulationPreflightDisplay.ts';
 import {
   buildInteractiveHtmlReport,
   buildMarkdownReport,
@@ -176,6 +177,7 @@ export function App() {
   const [policySaveMsg, setPolicySaveMsg] = useState('');
   const [scanning, setScanning] = useState(false);
   const [scanCancelled, setScanCancelled] = useState(false);
+  const [simPreflightEnabled, setSimPreflightEnabled] = useState(false);
   const [planning, setPlanning] = useState(false);
   const [scannedPath,setScannedPath]=useState('');
   const [scanError, setScanError] = useState('');
@@ -424,6 +426,7 @@ export function App() {
         stageOverride?: 'ALL' | ReviewStage;
         fabProfileOverride?: string;
         engine?: 'offline' | 'lceda';
+        simPreflight?: boolean;
       },
     ) => {
       const cleanPath = targetPath.trim();
@@ -440,6 +443,7 @@ export function App() {
       const effectiveCustom = policyOverride ?? customPolicy;
       const effectiveStage = opts?.stageOverride ?? selectedStage;
       const effectiveFab = opts?.fabProfileOverride !== undefined ? opts.fabProfileOverride : fabProfileId;
+      const effectiveSimPreflight = opts?.simPreflight ?? simPreflightEnabled;
       aiReviewEpoch.current++;
       clearBoardTransientSelection();
       setScanning(true);
@@ -460,6 +464,7 @@ export function App() {
             reuseSnapshot: opts?.reuseSnapshot,
             forceFullRescan: opts?.forceFullRescan,
             engine: opts?.engine,
+            simPreflight: effectiveSimPreflight,
           }),
         });
         if (myEpoch !== scanEpochRef.current) return;
@@ -471,6 +476,7 @@ export function App() {
         }
         if (!resp.ok) {
           setScanError(data.error || '扫描失败');
+          setScan((prev) => (prev?.simulationPreflight ? { ...prev, simulationPreflight: undefined } : prev));
           return;
         }
         setLastScanReusedSnapshot(Boolean(data.reusedSnapshot));
@@ -523,6 +529,7 @@ export function App() {
           return;
         }
         setScanError(err instanceof Error ? err.message : String(err));
+        setScan((prev) => (prev?.simulationPreflight ? { ...prev, simulationPreflight: undefined } : prev));
       } finally {
         if (myEpoch === scanEpochRef.current) {
           setScanning(false);
@@ -530,7 +537,7 @@ export function App() {
         }
       }
     },
-    [clearBoardTransientSelection, policyMode, customPolicy, selectedStage, fabProfileId],
+    [clearBoardTransientSelection, policyMode, customPolicy, selectedStage, fabProfileId, simPreflightEnabled],
   );
 
   const handleSaveLcedaPath = useCallback(async (binPath: string) => {
@@ -778,14 +785,23 @@ export function App() {
 
   const handleExportMarkdown = async () => {
     if (!scan) return;
+    const bound = resolveBoundPreflight({ scan, projectPath, scannedPath, scanError });
+    const exportScan: ScanRecord = bound.status === 'ready' && bound.preflight
+      ? { ...scan, simulationPreflight: bound.preflight }
+      : { ...scan, simulationPreflight: undefined };
     const label = policyMode === 'auto' ? `auto (${boardProfile?.recommendedPreset ?? 'adaptive'})` : 'custom';
     let md = '';
-    let filename = `${scan.projectId || 'ohmwatch'}-report.md`;
+    let filename = `${exportScan.projectId || 'ohmwatch'}-report.md`;
     try {
       const resp = await fetch(apiUrl('/api/report'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ projectPath: projectPath || scan.projectPath, verbose: true }),
+        body: JSON.stringify({
+          projectPath: scannedPath || exportScan.projectPath || projectPath,
+          scanId: exportScan.scanId,
+          sourceHash: exportScan.sourceHash,
+          verbose: true,
+        }),
       });
       if (resp.ok) {
         const data = await resp.json();
@@ -797,7 +813,7 @@ export function App() {
     } catch {
       // Fallback to local report builder if server is unreachable
     }
-    if (!md) md = buildMarkdownReport(scan, label);
+    if (!md) md = buildMarkdownReport(exportScan, label);
     const res = await saveTextDocument(md, filename, 'md', 'text/markdown;charset=utf-8');
     if (res.cancelled) return;
     if (!res.ok) {
@@ -813,9 +829,13 @@ export function App() {
 
   const handleExportHtml = async () => {
     if (!scan) return;
+    const bound = resolveBoundPreflight({ scan, projectPath, scannedPath, scanError });
+    const exportScan: ScanRecord = bound.status === 'ready' && bound.preflight
+      ? { ...scan, simulationPreflight: bound.preflight }
+      : { ...scan, simulationPreflight: undefined };
     const label = policyMode === 'auto' ? `auto (${boardProfile?.recommendedPreset ?? 'adaptive'})` : 'custom';
-    const html = buildInteractiveHtmlReport(scan, label);
-    const filename = `${scan.projectId || 'ohmwatch'}-report.html`;
+    const html = buildInteractiveHtmlReport(exportScan, label);
+    const filename = `${exportScan.projectId || 'ohmwatch'}-report.html`;
     const res = await saveTextDocument(html, filename, 'html', 'text/html;charset=utf-8');
     if (res.cancelled) return;
     if (!res.ok) {
@@ -1617,6 +1637,22 @@ export function App() {
 
         {/* Right: Primary Scan Action + Compact Utility Controls */}
         <div className="relative flex shrink-0 items-center gap-1">
+          {projectPath.trim() && (
+            <label
+              className="hidden cursor-pointer items-center gap-1 whitespace-nowrap rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[10.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-border)] hover:text-[var(--text-primary)] lg:inline-flex"
+              title={t('仅跑局部直流/工作点预检，默认关闭，不拖慢普通扫描', 'Run local DC/OP preflight only; off by default')}
+            >
+              <input
+                type="checkbox"
+                data-testid="sim-preflight-topbar-toggle"
+                checked={simPreflightEnabled}
+                disabled={scanning}
+                onChange={(e) => setSimPreflightEnabled(e.target.checked)}
+                className="h-3 w-3 accent-[var(--accent)]"
+              />
+              <span>{t('离线局部预检', 'DC Preflight')}</span>
+            </label>
+          )}
           {projectPath.trim() && (activeTab === 'schematic' || activeTab === 'pcb') && (
             <button
               type="button"
@@ -1976,6 +2012,8 @@ export function App() {
               scan={scan}
               scanning={scanning}
               projectPath={projectPath}
+              simPreflightEnabled={simPreflightEnabled}
+              onToggleSimPreflight={setSimPreflightEnabled}
               recentProjects={recentProjects}
               examples={examples}
               runs={runs}
@@ -2137,6 +2175,8 @@ export function App() {
               lcedaError={lcedaError}
               currentBoardName={currentBoardName}
               projectPath={projectPath}
+              scannedPath={scannedPath}
+              simPreflightEnabled={simPreflightEnabled}
               examples={examples}
               recentProjects={recentProjects}
               images={images}
@@ -2209,6 +2249,14 @@ export function App() {
               onAutoResolveGapsViaCli={() => void handleAutoResolveGapsViaCli()}
               onRunAiReview={() => void handleRunAiReview()}
               onOpenModelSettings={() => setSettingsOpen(true)}
+              onToggleSimPreflight={setSimPreflightEnabled}
+              onRunPreflightNow={() => {
+                setSimPreflightEnabled(true);
+                if (projectPath.trim()) {
+                  void runScan(projectPath, undefined, undefined, { simPreflight: true });
+                }
+              }}
+              onOpenCircuitLab={() => setActiveTab('circuit')}
               onOpenFeedback={(tab = 'feedback', f) => {
                 setFeedbackInitialTab(tab);
                 if (f) {
