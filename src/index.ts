@@ -35,11 +35,11 @@ import {
   loadEffectiveBoardPolicy, profileBoardFromSnapshot, validateBoardPolicy, type BoardPresetName,
 } from './policy/boardPolicy.ts';
 import { ALL_DESIGN_BRIEF_INTERFACES, buildDesignBrief, renderDesignBriefMarkdown } from './policy/designBrief.ts';
-import { renderScanMarkdown } from './report/markdown.ts';
+import { renderScanMarkdown, summarizeRules } from './report/markdown.ts';
 import { assertValidPlanIntegrity, executeInteractiveDatasheetApproval, recordHumanApproval, WorkflowStore } from './security/approval.ts';
 import { resolveTrustedProjectPath } from './security/pathGuard.ts';
 
-export const TOOL_VERSION = '1.1.0';
+export const TOOL_VERSION = '1.2.0';
 const SEVERITY_ORDER: Record<Severity, number> = { critical: 0, high: 1, medium: 2, low: 3 };
 const printJson = (data: unknown): void => console.log(JSON.stringify(data, null, 2));
 const writeFileEnsuringDir = (filePath: string, content: string): void => {
@@ -248,7 +248,10 @@ async function cmdScan(args: string[]): Promise<void> {
   };
   const allowExternalUpload = args.includes('--allow-external-upload') || process.env.OHMWATCH_ALLOW_EXTERNAL_UPLOAD === '1' || process.env.OHMWATCH_ALLOW_EXTERNAL_UPLOAD === 'true';
   const cliAiBudget = { timeoutMs: 120_000, totalReviewMs: 360_000, maxOutputTokens: 8192 };
-  const deepReview = enableAi ? await runDualEngineHardwareReview(snapshot, {
+  const multiBoard = Boolean(snapshot.boards?.length);
+  const aiScopeWarning = multiBoard && (enableAi || includeAiBrief) ? 'AI 拓扑复核和线索包需要单板网表。本次仅执行分板规则审查。' : null;
+  if (aiScopeWarning && !asJson) console.warn(aiScopeWarning);
+  const deepReview = enableAi && !multiBoard ? await runDualEngineHardwareReview(snapshot, {
     ...scanOptions, mode: modeRaw === 'debug' ? 'debug' : 'deep', enableAiReview: true, allowExternalTransmission: allowExternalUpload,
     enableWebSearch, aiBudget: cliAiBudget,
     provider: () => createLlmProviderFromEnv(process.env, undefined, { timeoutMs: cliAiBudget.timeoutMs, maxOutputTokens: cliAiBudget.maxOutputTokens, enableWebSearch }),
@@ -261,7 +264,7 @@ async function cmdScan(args: string[]): Promise<void> {
   const detFindings = deepReview?.deterministicFindings ?? quickScanRecord?.findings ?? adaptiveRes!.findings;
   const coverage = deepReview?.coverage ?? quickScanRecord?.coverage ?? adaptiveRes!.coverage;
   const uncoveredIcs = findUncoveredActiveIcs(snapshot, { projectRootDir });
-  const investigationPacket = deepReview?.investigationPacket ?? (includeAiBrief || modeRaw === 'deep' || modeRaw === 'debug'
+  const investigationPacket = deepReview?.investigationPacket ?? (!multiBoard && (includeAiBrief || modeRaw === 'deep' || modeRaw === 'debug')
     ? buildInvestigationPacket({
         snapshot,
         circuitContext: buildCircuitContext(snapshot, BUILTIN_DATASHEET_PROFILES, resolvedPolicy.policy),
@@ -286,11 +289,13 @@ async function cmdScan(args: string[]): Promise<void> {
       pcbDrcCount: snapshot.pcbDrcItems.length, coverage: snapshot.coverage,
     },
     semanticModel: null,
-    semanticError: deepReview && !deepReview.telemetry.aiExecuted && !deepReview.telemetry.aiCacheHit ? 'Controlled AI review did not execute; see warnings.' : null,
+    semanticError: deepReview && !deepReview.telemetry.aiExecuted && !deepReview.telemetry.aiCacheHit ? 'Controlled AI review did not execute; see warnings.' : aiScopeWarning,
     ...(deepReview ? { aiReview: { findings: deepReview.aiFindings, warnings: deepReview.warnings, crossReviewNotes: deepReview.crossReviewNotes, toolCalls: deepReview.toolCalls, telemetry: deepReview.telemetry } } : {}),
     ...(investigationPacket ? { investigationPacket } : {}),
     coverage, uncoveredIcs, activePolicy: resolvedPolicy,
     summary: {
+      rules: summarizeRules(coverage),
+      ...(offline ? { offline: true, nativeDrc: 'NOT_RUN', formatCheck: 'NOT_RUN', signedOff: false } : {}),
       total: allFindings.length, deterministicCount: detFindings.length, semanticCount: 0,
       critical: countSev('critical'), high: countSev('high'), medium: countSev('medium'), low: countSev('low'),
       autoFixable: allFindings.filter((f) => f.autoFixable).length,
@@ -310,13 +315,13 @@ async function cmdScan(args: string[]): Promise<void> {
   }
   for (const r of coverage.engineeringResults ?? []) {
     if (verbose || (r.conclusion !== 'NOT_RUN' && r.conclusion !== 'NOT_APPLICABLE'))
-      console.log('[' + r.conclusion + '] ' + (r.disposition ? r.disposition + ' ' : '') + r.ruleId + ' ' + r.designators.join('/') + ' ' + r.detail);
+      console.log('[' + r.conclusion + '] ' + (r.disposition ? r.disposition + ' ' : '') + r.ruleId + ' ' + [r.boardName || r.boardId, ...r.designators, ...r.nets].filter(Boolean).join('/') + ' ' + r.detail);
   }
   if (resolvedPolicy.source !== 'default' || (coverage.waivedFindings?.length ?? 0) > 0) {
     const p = resolvedPolicy.policy;
     const srcInfo = resolvedPolicy.policyPath ? ` (${resolvedPolicy.policyPath})` : ` (${resolvedPolicy.presetName ?? p.preset ?? 'custom'})`;
     console.log(`[OhmWatch] Active Policy: source=${resolvedPolicy.source}${srcInfo} | derate=${p.rules.capDeratingFactor}x | i2c=${p.rules.i2cPullupPolicy} | smtExt=${p.rules.smtExtendedCheck} | waived=${coverage.waivedFindings?.length ?? 0}`);
-    for (const w of coverage.waivedFindings ?? []) console.log(`  [WAIVED] ${w.ruleId} (${w.waiver.target}) — 理由: ${w.waiver.reason}`);
+    for (const w of coverage.waivedFindings ?? []) console.log(`  [WAIVED] ${w.ruleId} (${[w.boardId, w.waiver.target].filter(Boolean).join('/')}) — 理由: ${w.waiver.reason}`);
   }
   if (deepReview) {
     console.log(`[OhmWatch] AI review (advisory): ${deepReview.aiSupportedRisks.length} supported risks, ${deepReview.aiHypotheses.length} hypotheses, ${deepReview.aiRejectedFindings.length} rejected.`);
@@ -324,7 +329,7 @@ async function cmdScan(args: string[]): Promise<void> {
     for (const f of deepReview.aiFindings.filter((x) => x.verificationStatus !== 'REJECTED')) console.log(`  [${f.verificationStatus}] ${f.title} — ${f.verificationBasis.join('; ')}`);
   }
   console.log(`[OhmWatch] Summary: total=${report.summary.total} (det=${report.summary.deterministicCount}, ai=${report.summary.semanticCount} | critical=${report.summary.critical}, high=${report.summary.high}, medium=${report.summary.medium}, low=${report.summary.low})`);
-  printFindingList(allFindings.map((f) => ({ ...f, headerTag: `[${f.severity.toUpperCase()}] ${f.ruleId} (${f.category})` })));
+  printFindingList(allFindings.map((f) => ({ ...f, headerTag: `[${f.severity.toUpperCase()}] ${f.ruleId} (${f.category})${f.waiverStatus === 'stale' ? ' [豁免已失效]' : ''}` })));
   if (uncoveredIcs.length) {
     console.log(`\n[OhmWatch] Uncovered Active ICs (${uncoveredIcs.length}, not in builtin or approved datasheets):`);
     for (const g of uncoveredIcs) console.log(`  - ${g.designator} (${g.partNumber}, ${g.pinCount} pins) -> ${g.suggestedFileName}`);
@@ -738,4 +743,11 @@ async function main(): Promise<void> {
   await handler(rest);
 }
 
-main().catch((err) => { console.error('[OhmWatch] Error:', err instanceof Error ? err.message : err); process.exit(1); });
+main().catch((err) => {
+  const message = err instanceof Error ? err.message : String(err);
+  if (process.argv.includes('--json')) {
+    const code = message.match(/^(EPRO2_[A-Z_0-9]+|OFFLINE_NO_EVIDENCE)\b|\[(ARCHIVE_TOO_LARGE|PATH_OUTSIDE_ALLOWED_ROOT)\]/);
+    printJson({ tool: 'OhmWatch', error: { code: code?.[1] ?? code?.[2] ?? 'CLI_ERROR', message } });
+  } else console.error('[OhmWatch] Error:', message);
+  process.exitCode = 1;
+});

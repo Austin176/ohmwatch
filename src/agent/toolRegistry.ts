@@ -1158,6 +1158,7 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
     inputSchema: schemaObj({
       draftJson: { type: 'string', description: 'JSON string of a DatasheetConstraintProfile draft compiled from an official PDF datasheet.' },
       scanId: { type: 'string', description: 'Optional persisted scanId to dry-run pin rules against real board pins.' },
+      pdfIndexId: { type: 'string', description: 'Trusted host PDF index ID. Supply documentSha256 on the draft or each pin rule, plus one-based page and exact sourceQuote per pin rule.' },
       strictQuotes: { type: 'boolean', description: 'Enforce sectionRef and verbatim sourceQuote presence on pinRules (default true).' },
     }, ['draftJson']),
     executionHandler: async (args, ctx) => {
@@ -1173,6 +1174,7 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
         rawProfile: parsed,
         snapshot: scan?.snapshot,
         strictQuotes: args.strictQuotes !== false,
+        ...(args.pdfIndexId !== undefined && { pdfIndex: ctx.trustedPdfIndexes?.get(trimString(args.pdfIndexId)) ?? null }),
       });
       const profileId = result.profileId ?? '<profileId>';
       const projectHint = scan?.projectPath ?? '<project_path>';

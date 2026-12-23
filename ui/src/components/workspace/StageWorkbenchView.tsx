@@ -1,3 +1,4 @@
+import { netKind, overviewLimit, schematicLayout, topologyHit } from '../../lib/fallbackSchematicLayout.ts';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Ban,
@@ -21,8 +22,14 @@ import {
 } from 'lucide-react';
 import { localizeFindingDisplay, type UiLocale } from '../../lib/i18n.tsx';
 import { canonicalFindingConclusion, isAiInferredFinding, partitionFindingsByTier } from '../../lib/findingTiers.ts';
+import {
+  buildHighlightDesignators,
+  formatStageCountSummary,
+  resolveScopedFinding,
+  summarizeWorkbenchCounts,
+} from '../../lib/workbenchMetrics.ts';
 import { findingFingerprint } from '../../lib/workbenchStorage.ts';
-import { SEVERITY_META, type BoardPolicyModel, type Finding, type ScanRecord } from '../../types/workbench.ts';
+import { SEVERITY_META, type BoardPolicyModel, type Finding, type ReviewStage, type ScanRecord } from '../../types/workbench.ts';
 import {
   EasyEdaViewerFrame,
   type SchematicPaperTone,
@@ -32,6 +39,7 @@ import {
 } from './EasyEdaViewerFrame.tsx';
 import { FindingEvidenceDrawer } from './FindingEvidenceDrawer.tsx';
 import { ConclusionBadge } from './StatusBadge.tsx';
+import { rigorBadgeClass } from './autoLabDisplay.ts';
 
 export type WorkbenchStageMode = 'schematic' | 'pcb' | 'gerber';
 export type RightRailTab = 'issues' | 'objects' | 'layers' | 'ai';
@@ -102,7 +110,7 @@ export function StageWorkbenchView({
   theme,
   locale = 'zh',
   projectPath,
-  scan,
+  scan: projectScan,
   planning = false,
   selectedFinding,
   locateRequest,
@@ -130,6 +138,15 @@ export function StageWorkbenchView({
   aiSlot,
 }: Props) {
   const en = locale === 'en';
+  const [boardId, setBoardId] = useState<string>();
+  const boards = stageMode === 'gerber' ? undefined : projectScan?.snapshot?.boards;
+  const board = boards?.find(b => b.boardId === (selectedFinding?.boardId ?? boardId)) ?? boards?.[0];
+  const scan = useMemo(() => projectScan && board
+    ? { ...projectScan, snapshot: board, findings: projectScan.findings.filter(f => f.boardId === board.boardId) }
+    : projectScan, [projectScan, board]);
+  useEffect(() => {
+    if (board) setBoardId(board.boardId);
+  }, [board]);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const railRef = useRef<HTMLDivElement>(null);
@@ -160,7 +177,7 @@ export function StageWorkbenchView({
   // Resizable right rail & master-detail vertical split
   const [railWidth, setRailWidth] = useState(410);
   const [draggingRail, setDraggingRail] = useState(false);
-  const [splitPct, setSplitPct] = useState(44);
+  const [splitPct, setSplitPct] = useState(38);
   const [draggingSplit, setDraggingSplit] = useState(false);
 
   // Right rail filters & inline quick-ignore state
@@ -189,13 +206,18 @@ export function StageWorkbenchView({
   const [gerberHidden, setGerberHidden] = useState<Record<string, boolean>>({});
   const [gerberOpacity, setGerberOpacity] = useState<Record<string, number>>({});
 
-  // Reset fallback flag when switching project
+  // Reset fallback flag & transient canvas states when switching project
   useEffect(() => {
     setViewerFallback(false);
     setActiveDocNodeId(null);
     setViewerDocs([]);
     setViewerLayers([]);
     setCanvasSelected(null);
+    setSelectedDesignator(null);
+    setSelectedNet(null);
+    setRowIgnoreFp(null);
+    setRowIgnoreReason('');
+    setWaiversOpen(false);
   }, [projectPath]);
 
   // Auto-fallback 'layers' tab -> 'issues' on schematic stage
@@ -230,6 +252,8 @@ export function StageWorkbenchView({
     for (const f of stageFindings) c[canonicalFindingConclusion(f)] += 1;
     return c;
   }, [stageFindings]);
+
+  const stageCode: ReviewStage = stageMode === 'pcb' ? 'PCB' : stageMode === 'gerber' ? 'GBR' : 'SCH';
 
   const checkedInStage = useMemo(
     () => stageFindings.filter((f) => checkedSet.has(findingFingerprint(f))).length,
@@ -295,6 +319,15 @@ export function StageWorkbenchView({
     [issueDesignators],
   );
 
+  const workbenchCounts = useMemo(
+    () => summarizeWorkbenchCounts(projectScan?.findings ?? [], stageFindings, viewerMarkers.length),
+    [projectScan?.findings, stageFindings, viewerMarkers.length],
+  );
+  const stageCountSummaryText = useMemo(
+    () => formatStageCountSummary(stageCode, workbenchCounts, locale),
+    [stageCode, workbenchCounts, locale],
+  );
+
   // External locate requests (from Command Palette, Dashboard, Evidence Drawer)
   useEffect(() => {
     if (!locateRequest) return;
@@ -308,29 +341,39 @@ export function StageWorkbenchView({
     }
   }, [locateRequest]);
 
-  // Reset pan/zoom when switching stage mode in fallback canvas
+  // Reset pan/zoom & transient selections when switching stage mode, scan, or board
   useEffect(() => {
     setZoom(1);
     setPan({ x: 0, y: 0 });
     setMeasurePts([]);
-  }, [stageMode, scan?.scanId]);
+    setSelectedNet(null);
+    setSelectedDesignator(null);
+    setCanvasSelected(null);
+    setRowIgnoreFp(null);
+    setRowIgnoreReason('');
+    setWaiversOpen(false);
+  }, [stageMode, projectScan?.scanId, board?.boardId]);
 
+  // Defensively scope selectedFinding to the currently loaded scan/board so stale findings never leak across boards
+  const scopedSelectedFinding = useMemo(
+    () => resolveScopedFinding(selectedFinding, scan?.findings ?? [], board?.boardId),
+    [selectedFinding, scan?.findings, board?.boardId],
+  );
+
+  // The embedded viewer locates by designator only. Use the scoped canvas when references repeat.
   const useOfficialViewer =
+    !board &&
     stageMode !== 'gerber' &&
     !viewerFallback &&
     Boolean(projectPath.trim()) &&
     Boolean(scan);
 
-  const highlightDesignators = useMemo(() => {
-    const out = new Set<string>();
-    if (selectedDesignator) out.add(selectedDesignator.toUpperCase());
-    if (selectedFinding) {
-      for (const d of selectedFinding.designators ?? []) out.add(d.toUpperCase());
-    }
-    return [...out];
-  }, [selectedDesignator, selectedFinding]);
+  const highlightDesignators = useMemo(
+    () => buildHighlightDesignators(selectedDesignator, scopedSelectedFinding),
+    [selectedDesignator, scopedSelectedFinding],
+  );
 
-  const selectedFp = selectedFinding ? findingFingerprint(selectedFinding) : '';
+  const selectedFp = scopedSelectedFinding ? findingFingerprint(scopedSelectedFinding) : '';
   const effectiveLocateNonce = (locateRequest?.nonce ?? 0) + internalLocateNonce;
 
   const focusFinding = useCallback(
@@ -355,14 +398,14 @@ export function StageWorkbenchView({
       if (e.key === 'Escape') {
         if (rowIgnoreFp) {
           setRowIgnoreFp(null);
-        } else if (selectedFinding) {
+        } else if (scopedSelectedFinding) {
           onSelectFinding(null);
         }
         return;
       }
-      if ((e.key === 'i' || e.key === 'I') && selectedFinding) {
+      if ((e.key === 'i' || e.key === 'I') && scopedSelectedFinding) {
         e.preventDefault();
-        const fp = findingFingerprint(selectedFinding);
+        const fp = findingFingerprint(scopedSelectedFinding);
         setRowIgnoreFp((prev) => (prev === fp ? null : fp));
         setRowIgnoreReason('');
         return;
@@ -370,7 +413,7 @@ export function StageWorkbenchView({
       if (visibleFindings.length === 0) return;
       if (e.key === 'j' || e.key === 'J' || e.key === 'ArrowDown') {
         e.preventDefault();
-        const idx = selectedFinding
+        const idx = scopedSelectedFinding
           ? visibleFindings.findIndex((f) => findingFingerprint(f) === selectedFp)
           : -1;
         const nextIdx = Math.min(visibleFindings.length - 1, idx + 1);
@@ -381,7 +424,7 @@ export function StageWorkbenchView({
         }
       } else if (e.key === 'k' || e.key === 'K' || e.key === 'ArrowUp') {
         e.preventDefault();
-        const idx = selectedFinding
+        const idx = scopedSelectedFinding
           ? visibleFindings.findIndex((f) => findingFingerprint(f) === selectedFp)
           : visibleFindings.length;
         const prevIdx = Math.max(0, idx - 1);
@@ -394,7 +437,7 @@ export function StageWorkbenchView({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [rightRailOpen, rightRailTab, visibleFindings, selectedFinding, selectedFp, rowIgnoreFp, onSelectFinding, focusFinding]);
+  }, [rightRailOpen, rightRailTab, visibleFindings, scopedSelectedFinding, selectedFp, rowIgnoreFp, onSelectFinding, focusFinding]);
 
   // Drag-resize right rail width
   useEffect(() => {
@@ -432,30 +475,15 @@ export function StageWorkbenchView({
     };
   }, [draggingSplit]);
 
-  // Deterministic Schematic layout positions (fallback canvas only)
-  const schLayout = useMemo(() => {
-    const cols = Math.max(2, Math.ceil(Math.sqrt(Math.max(1, components.length))));
-    const cellW = 190;
-    const cellH = 120;
-    const boxes = components.map((c, idx) => {
-      const col = idx % cols;
-      const row = Math.floor(idx / cols);
-      return {
-        comp: c,
-        x: col * cellW + 40,
-        y: row * cellH + 40,
-        w: 136,
-        h: Math.max(58, Math.min(92, 42 + Math.ceil((c.pins?.length ?? 2) / 2) * 8)),
-      };
-    });
-    const byDes = new Map(boxes.map((b) => [b.comp.designator, b]));
-    return {
-      boxes,
-      byDes,
-      width: cols * cellW + 80,
-      height: Math.ceil(Math.max(1, components.length) / cols) * cellH + 80,
-    };
-  }, [components]);
+  const topology = !useOfficialViewer && stageMode === 'schematic';
+  const schLayout = useMemo(
+    () => topology ? schematicLayout(components, nets, selectedNet) : schematicLayout([], [], null),
+    [topology, components, nets, selectedNet],
+  );
+  const focused = schLayout.routes.find(r => r.active);
+  const selectedBox = schLayout.byDes.get(selectedDesignator ?? '');
+  const sectionNames = en ? ['Power', 'Core', 'Connectors', 'Discrete / passive'] : ['电源 / 稳压', '核心芯片', '接口 / 连接器', '分立 / 无源'];
+  const netColors = { power: '#D97706', ground: '#0D9488', signal: '#8696AD' };
 
   const worldBounds = useMemo(() => {
     if (stageMode === 'schematic') {
@@ -495,7 +523,7 @@ export function StageWorkbenchView({
   }, [stageMode, schLayout, scan, gerberFiles]);
 
   const hasRenderableData =
-    (stageMode === 'schematic' && components.length > 0) ||
+    (stageMode === 'schematic' && (components.length > 0 || schLayout.boxes.length > 0)) ||
     (stageMode === 'pcb' && Boolean(worldBounds)) ||
     (stageMode === 'gerber' && gerberFiles.length > 0 && Boolean(worldBounds));
 
@@ -547,40 +575,39 @@ export function StageWorkbenchView({
         stageMode === 'schematic' ? cy + (wy - midY) * scale : cy - (wy - midY) * scale;
 
       if (stageMode === 'schematic') {
-        for (const net of nets) {
-          const pins = net.pins ?? [];
-          if (pins.length < 2) continue;
-          const isHl = selectedNet === net.name || (selectedFinding?.nets.includes(net.name) ?? false);
-          const isPower = /^(vcc|vdd|3v3|5v|12v|vbus|gnd|vss)/i.test(net.name);
-          ctx.strokeStyle = isHl
-            ? isDark ? '#5B8CFF' : '#386DE8'
-            : isPower
-              ? isDark ? 'rgba(35,184,165,0.34)' : 'rgba(22,140,125,0.36)'
-              : isDark ? 'rgba(150,162,178,0.22)' : 'rgba(104,116,135,0.26)';
-          ctx.lineWidth = isHl ? 2.4 : 1;
-          const anchor = schLayout.byDes.get(pins[0].designator);
-          if (!anchor) continue;
-          const ax = toX(anchor.x + anchor.w / 2);
-          const ay = toY(anchor.y + anchor.h / 2);
+        for (const route of schLayout.routes) {
+          const highlight = route.active || (!focused && scopedSelectedFinding?.nets.includes(route.name));
+          ctx.globalAlpha = highlight ? 1 : focused ? 0.12 : 0.6;
+          ctx.strokeStyle = ctx.fillStyle = highlight ? (isDark ? '#5B8CFF' : '#386DE8') : netColors[route.kind];
+          ctx.lineWidth = highlight ? 2.4 : 1;
           ctx.beginPath();
-          for (let i = 1; i < Math.min(pins.length, 16); i++) {
-            const target = schLayout.byDes.get(pins[i].designator);
-            if (!target) continue;
-            const tx = toX(target.x + target.w / 2);
-            const ty = toY(target.y + target.h / 2);
-            ctx.moveTo(ax, ay);
-            ctx.lineTo((ax + tx) / 2, ay);
-            ctx.lineTo((ax + tx) / 2, ty);
-            ctx.lineTo(tx, ty);
+          for (const [a, b] of route.segments) {
+            ctx.moveTo(toX(a.x), toY(a.y));
+            ctx.lineTo(toX(b.x), toY(b.y));
           }
           ctx.stroke();
+          for (const port of route.ports) {
+            ctx.beginPath();
+            ctx.arc(toX(port.x), toY(port.y - 2), Math.min(highlight ? 4 : 3, 4 * scale), 0, 2 * Math.PI);
+            ctx.fill();
+          }
         }
+        let lastSection = -1;
         for (const b of schLayout.boxes) {
           const sx = toX(b.x);
           const sy = toY(b.y);
           const sw = b.w * scale;
           const sh = b.h * scale;
-          const isSel = selectedDesignator === b.comp.designator.toUpperCase() || (selectedFinding?.designators.includes(b.comp.designator) ?? false);
+          ctx.globalAlpha = 1;
+          if (lastSection !== b.category && sw > 38) {
+            ctx.fillStyle = isDark ? '#96A2B2' : '#687487';
+            ctx.font = `${Math.min(14, 13 * scale)}px sans-serif`;
+            ctx.fillText(sectionNames[b.category], sx, toY(b.y - 62));
+            lastSection = b.category;
+          }
+          const related = focused && b.names.has(focused.name);
+          if (focused && !related) ctx.globalAlpha = 0.32;
+          const isSel = related || selectedDesignator === b.comp.designator.toUpperCase() || (scopedSelectedFinding?.designators.includes(b.comp.designator) ?? false);
           const issue = issueDesignators.get(b.comp.designator.toUpperCase());
           ctx.fillStyle = isDark ? '#161B24' : '#FFFFFF';
           ctx.strokeStyle = isSel
@@ -598,12 +625,13 @@ export function StageWorkbenchView({
           if (sw > 36) {
             ctx.fillStyle = isDark ? '#E8EDF5' : '#1C2430';
             ctx.font = `600 ${Math.max(9, Math.min(13, 11 * scale))}px "SF Mono", Consolas, monospace`;
-            ctx.fillText(b.comp.designator, sx + 8 * scale, sy + 18 * scale);
+            ctx.fillText(b.comp.designator, sx + 8 * scale, sy + 18 * scale, sw - 16 * scale);
             ctx.fillStyle = isDark ? '#96A2B2' : '#687487';
             ctx.font = `${Math.max(8, Math.min(11, 9.5 * scale))}px -apple-system, Segoe UI, sans-serif`;
-            ctx.fillText((b.comp.partNumber || b.comp.value || b.comp.displayName || '').slice(0, 16), sx + 8 * scale, sy + 34 * scale);
+            ctx.fillText(b.comp.partNumber || b.comp.value || b.comp.displayName || '', sx + 8 * scale, sy + 38 * scale, sw - 16 * scale);
           }
         }
+        ctx.globalAlpha = 1;
       } else if (stageMode === 'pcb') {
         const snap = scan?.snapshot;
         if (pcbLayers.outline && snap?.pcbBoardOutlineMil) {
@@ -625,7 +653,7 @@ export function StageWorkbenchView({
           if (seg.layer === 1 && !pcbLayers.topCopper) continue;
           if (seg.layer === 2 && !pcbLayers.bottomCopper) continue;
           if (seg.layer > 2 && !pcbLayers.innerCopper) continue;
-          const isHl = selectedNet === seg.net || (selectedFinding?.nets.includes(seg.net) ?? false);
+          const isHl = selectedNet === seg.net || (scopedSelectedFinding?.nets.includes(seg.net) ?? false);
           ctx.strokeStyle = isHl ? '#23B8A5' : seg.layer === 1 ? '#EF4444' : seg.layer === 2 ? '#3B82F6' : '#F59E0B';
           ctx.lineWidth = Math.max(1, (seg.widthMil || 6) * scale * (isHl ? 1.5 : 1));
           ctx.lineCap = 'round';
@@ -732,10 +760,10 @@ export function StageWorkbenchView({
     zoom,
     pan,
     schLayout,
-    nets,
+    en,
     selectedDesignator,
     selectedNet,
-    selectedFinding,
+    scopedSelectedFinding,
     issueDesignators,
     pcbLayers,
     gerberFiles,
@@ -759,13 +787,14 @@ export function StageWorkbenchView({
     const midX = (worldBounds.minX + worldBounds.maxX) / 2;
     const midY = (worldBounds.minY + worldBounds.maxY) / 2;
     return {
+      scale,
       x: midX + (sx - cx) / scale,
       y: stageMode === 'schematic' ? midY + (sy - cy) / scale : midY - (sy - cy) / scale,
     };
   };
 
   const handleCanvasMouseDown = (e: React.MouseEvent) => {
-    if (measureMode) {
+    if (measureMode && !topology) {
       const pt = screenToWorld(e.clientX, e.clientY);
       if (pt) setMeasurePts((prev) => (prev.length >= 2 ? [pt] : [...prev, pt]));
       return;
@@ -774,14 +803,46 @@ export function StageWorkbenchView({
     dragStartRef.current = { x: e.clientX, y: e.clientY, panX: pan.x, panY: pan.y };
   };
 
-  const handleCanvasMouseMove = (e: React.MouseEvent) => {
+  const handleCanvasMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const pt = screenToWorld(e.clientX, e.clientY);
     if (pt) setCursorWorld(pt);
+    if (topology && pt && !dragging) {
+      const box = boxAt(pt);
+      e.currentTarget.title = box ? [box.comp.designator, box.comp.partNumber, box.comp.value, box.comp.displayName, ...box.names].filter(Boolean).join(' · ')
+        : topologyHit(schLayout, pt, Math.min(6, 5 / pt.scale)) ?? '';
+    }
     if (!dragging) return;
     setPan({
       x: dragStartRef.current.panX + (e.clientX - dragStartRef.current.x),
       y: dragStartRef.current.panY + (e.clientY - dragStartRef.current.y),
     });
+  };
+
+  const boxAt = (p: { x: number; y: number }) => schLayout.boxes.find(
+    b => p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h,
+  );
+
+  const openObjects = (tab: 'components' | 'nets') => {
+    if (!rightRailOpen) onToggleRightRail();
+    onRightRailTabChange('objects');
+    setObjTab(tab);
+    setObjQuery('');
+  };
+
+  const selectTopology = (e: React.MouseEvent) => {
+    const start = dragStartRef.current;
+    if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 4) return;
+    const pt = screenToWorld(e.clientX, e.clientY);
+    if (!pt) return;
+    const box = boxAt(pt);
+    const name = topologyHit(schLayout, pt, Math.min(6, 5 / pt.scale));
+    if (name !== undefined) {
+      setSelectedNet(name);
+      openObjects('nets');
+    } else if (box) {
+      setSelectedDesignator(box.comp.designator.toUpperCase());
+      openObjects('components');
+    }
   };
 
   const handleCanvasWheel = (e: React.WheelEvent) => {
@@ -799,7 +860,7 @@ export function StageWorkbenchView({
   const filteredNets = useMemo(() => {
     const q = objQuery.trim().toLowerCase();
     const list = objTab === 'power'
-      ? nets.filter((n) => /^(vcc|vdd|3v3|5v|12v|vbus|gnd|vss|i2c|sda|scl|spi|uart|tx|rx|usb|can)/i.test(n.name))
+      ? nets.filter((n) => netKind(n.name) !== 'signal' || /^(i2c|sda|scl|spi|uart|tx|rx|usb|can)/i.test(n.name))
       : nets;
     if (!q) return list;
     return list.filter((n) => n.name.toLowerCase().includes(q));
@@ -859,11 +920,26 @@ export function StageWorkbenchView({
     <div className="flex h-full min-h-0 w-full overflow-hidden bg-[var(--bg-main)]">
       {/* Main Left Canvas Area (70%+ full height) + 28px CAD Status Bar */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        {topology && hasRenderableData && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--border-subtle)] px-3 py-2 text-[11px] text-[var(--text-secondary)]">
+            <strong>{en ? 'Simplified topology (not the original schematic)' : '简化拓扑视图（非原版图纸）'}</strong>
+            <span>{en ? `${nets.length} nets · ${components.length} parts · ${schLayout.omitted} pin connections omitted`
+              : `${nets.length} 个网络 · ${components.length} 个器件 · 省略 ${schLayout.omitted} 个引脚连接`}</span>
+            {(['power', 'ground', 'signal'] as const).map((kind, i) => (
+              <span key={kind}><span style={{ color: netColors[kind] }}>●</span> {en ? kind : ['电源', '地', '信号'][i]}</span>
+            ))}
+            <button type="button" className="break-all text-[var(--accent)]" onClick={() => openObjects('nets')}>
+              {focused ? `${focused.name} · ${focused.ports.length} ${en ? 'pins' : '个引脚'}` : en ? 'Focus by net' : '按网聚焦'}
+            </button>
+            {focused && <button type="button" onClick={() => { setSelectedNet(null); handleZoomAction('fit'); }}>{en ? 'Clear focus' : '清除聚焦'}</button>}
+          </div>
+        )}
         <div ref={wrapRef} className="relative min-h-0 flex-1 overflow-hidden bg-[var(--canvas-bg)]">
           {/* Keep EasyEdaViewerFrame mounted across schematic <-> pcb switches for instant zero-reload swap */}
-          {stageMode !== 'gerber' && !viewerFallback && Boolean(projectPath.trim()) && Boolean(scan) ? (
+          {useOfficialViewer ? (
             <EasyEdaViewerFrame
               projectPath={projectPath}
+              sourceHash={projectScan?.sourceHash}
               stageMode={stageMode === 'pcb' ? 'pcb' : 'schematic'}
               theme={theme}
               locale={locale}
@@ -892,6 +968,7 @@ export function StageWorkbenchView({
           ) : hasRenderableData ? (
             <canvas
               ref={canvasRef}
+              onClick={topology ? selectTopology : undefined}
               onMouseDown={handleCanvasMouseDown}
               onMouseMove={handleCanvasMouseMove}
               onMouseUp={() => setDragging(false)}
@@ -901,7 +978,7 @@ export function StageWorkbenchView({
                 setZoom(1);
                 setPan({ x: 0, y: 0 });
               }}
-              className={measureMode ? 'cursor-crosshair' : dragging ? 'cursor-grabbing' : 'cursor-grab'}
+              className={measureMode && !topology ? 'cursor-crosshair' : dragging ? 'cursor-grabbing' : 'cursor-grab'}
             />
           ) : (
             <div className="flex h-full flex-col items-center justify-center p-8 text-center">
@@ -945,6 +1022,16 @@ export function StageWorkbenchView({
         {/* 28px Slim Bottom CAD Status Bar (Zero floating overlays on canvas) */}
         <div className="flex h-7 shrink-0 items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-2 text-[11px] select-none">
           <div className="flex min-w-0 items-center gap-1">
+            {boards && board && (
+              <select
+                aria-label={en ? 'Board' : '选择板卡'}
+                value={board.boardId}
+                onChange={e => { onSelectFinding(null); setBoardId(e.target.value); }}
+                className="max-w-48 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1 text-[var(--text-primary)]"
+              >
+                {boards.map(b => <option key={b.boardId} value={b.boardId}>{b.boardName || b.boardId}</option>)}
+              </select>
+            )}
             {/* Multi-sheet schematic tabs */}
             {useOfficialViewer && stageMode === 'schematic' && viewerDocs.length > 0 && (
               <div className="mr-1.5 flex items-center gap-0.5 border-r border-[var(--border-subtle)] pr-1.5">
@@ -1057,7 +1144,11 @@ export function StageWorkbenchView({
               <button
                 type="button"
                 onClick={() => setShowMarkers((v) => !v)}
-                title={en ? 'Toggle fault markers on canvas' : '显示/隐藏图纸故障标钉'}
+                title={
+                  en
+                    ? `Toggle fault pins on canvas (${viewerMarkers.length} affected parts in ${stageCode})`
+                    : `显示/隐藏图纸故障标钉（当前阶段 ${stageCode} 涉及 ${viewerMarkers.length} 个去重器件）`
+                }
                 className={`inline-flex items-center gap-1 rounded px-1.5 py-[1px] text-[10.5px] transition-colors ${
                   showMarkers
                     ? 'bg-[var(--danger-soft)] text-[var(--danger)]'
@@ -1065,7 +1156,7 @@ export function StageWorkbenchView({
                 }`}
               >
                 <MapPin className="h-3 w-3" />
-                <span>{en ? `Pins ${viewerMarkers.length}` : `故障钉 ${viewerMarkers.length}`}</span>
+                <span>{en ? `Pins ${viewerMarkers.length} parts` : `故障钉 ${viewerMarkers.length} 器件`}</span>
               </button>
             )}
 
@@ -1129,6 +1220,7 @@ export function StageWorkbenchView({
                 <button
                   type="button"
                   onClick={() => onRightRailTabChange('issues')}
+                  title={stageCountSummaryText}
                   className={`inline-flex items-center gap-1.5 rounded px-2 py-1 font-medium transition-colors ${
                     rightRailTab === 'issues'
                       ? 'bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xs'
@@ -1140,10 +1232,14 @@ export function StageWorkbenchView({
                     className={`rounded px-1 font-mono text-[9.5px] font-semibold ${
                       statusCounts.FAIL > 0
                         ? 'bg-[var(--danger-soft)] text-[var(--danger)]'
-                        : 'bg-[var(--surface-subtle)] text-[var(--text-tertiary)]'
+                        : statusCounts.RISK > 0
+                          ? 'bg-[var(--warn-soft)] text-[var(--warn)]'
+                          : statusCounts.UNKNOWN > 0
+                            ? 'bg-[var(--unknown-soft)] text-[var(--unknown)]'
+                            : 'bg-[var(--surface-subtle)] text-[var(--text-tertiary)]'
                     }`}
                   >
-                    {tieredStageFindings.hardFails.length + tieredStageFindings.aiInferred.length}
+                    {workbenchCounts.stageTotal}
                   </span>
                 </button>
 
@@ -1206,6 +1302,11 @@ export function StageWorkbenchView({
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                 {/* Compact Filter + Progress + Auto-Fix + Waivers Strip */}
                 <div className="shrink-0 space-y-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-panel-subtle)] px-2.5 py-2 text-[10.5px]">
+                  {projectScan && (
+                    <div className="truncate font-mono text-[10px] text-[var(--text-secondary)]" title={stageCountSummaryText}>
+                      {stageCountSummaryText}
+                    </div>
+                  )}
                   <div className="flex flex-wrap items-center gap-1">
                     {([
                       ['ALL', en ? 'All' : '全部', statusCounts.ALL],
@@ -1216,21 +1317,25 @@ export function StageWorkbenchView({
                       ['NA', 'N/A', statusCounts.NA],
                     ] as const).map(([k, lbl, cnt]) => {
                       const active = issueFilter === k;
+                      const stateCls =
+                        k === 'ALL'
+                          ? active
+                            ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--surface-hover)]'
+                          : active
+                            ? `${rigorBadgeClass(k === 'NA' ? 'NOT_APPLICABLE' : k)} ring-1 ring-current font-semibold`
+                            : cnt > 0
+                              ? `${rigorBadgeClass(k === 'NA' ? 'NOT_APPLICABLE' : k)} opacity-90 hover:opacity-100`
+                              : 'border-transparent text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)]';
                       return (
                         <button
                           key={k}
                           type="button"
                           onClick={() => setIssueFilter(k)}
-                          className={`inline-flex items-center gap-1 rounded px-1.5 py-[2px] font-mono font-medium transition-colors ${
-                            active
-                              ? 'bg-[var(--accent)] text-white'
-                              : cnt > 0
-                                ? 'bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--surface-hover)]'
-                                : 'text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)]'
-                          }`}
+                          className={`inline-flex items-center gap-1 rounded border px-1.5 py-[2px] font-mono font-medium transition-colors ${stateCls}`}
                         >
                           <span>{lbl}</span>
-                          {cnt > 0 && <span className={active ? 'opacity-90' : 'opacity-65'}>{cnt}</span>}
+                          {cnt > 0 && <span className={active ? 'opacity-95' : 'opacity-75'}>{cnt}</span>}
                         </button>
                       );
                     })}
@@ -1326,8 +1431,8 @@ export function StageWorkbenchView({
 
                 {/* Master List (Top Half) */}
                 <div
-                  style={selectedFinding ? { height: `${splitPct}%` } : undefined}
-                  className={selectedFinding ? 'shrink-0 overflow-y-auto divide-y divide-[var(--border-subtle)]' : 'min-h-0 flex-1 overflow-y-auto divide-y divide-[var(--border-subtle)]'}
+                  style={scopedSelectedFinding ? { height: `${splitPct}%` } : undefined}
+                  className={scopedSelectedFinding ? 'shrink-0 overflow-y-auto divide-y divide-[var(--border-subtle)]' : 'min-h-0 flex-1 overflow-y-auto divide-y divide-[var(--border-subtle)]'}
                 >
                   {visibleFindings.length === 0 && advisoryDrawerFindings.length === 0 ? (
                     <div className="flex h-full flex-col items-center justify-center p-6 text-center text-[11.5px] text-[var(--text-secondary)]">
@@ -1396,7 +1501,7 @@ export function StageWorkbenchView({
                                     isChecked ? 'text-[var(--text-tertiary)] line-through' : 'text-[var(--text-primary)]'
                                   }`}
                                 >
-                                  {loc.title}
+                                  {f.waiverStatus === 'stale' && (en ? '[Stale waiver] ' : '【豁免失效】')}{loc.title}
                                 </span>
                               </div>
                               <div className="mt-0.5 flex items-center justify-between gap-2 font-mono text-[10px] text-[var(--text-tertiary)]">
@@ -1508,7 +1613,7 @@ export function StageWorkbenchView({
                                 >
                                   <ConclusionBadge conclusion={canonicalFindingConclusion(f)} />
                                   <div className="min-w-0 flex-1">
-                                    <div className="truncate text-[11px] font-medium text-[var(--text-primary)]">{loc.title}</div>
+                                    <div className="truncate text-[11px] font-medium text-[var(--text-primary)]">{f.waiverStatus === 'stale' && (en ? '[Stale waiver] ' : '【豁免失效】')}{loc.title}</div>
                                     <div className="truncate font-mono text-[9.5px] text-[var(--text-tertiary)]">
                                       {f.ruleId}{f.designators.length > 0 ? ` · ${f.designators.slice(0, 3).join(', ')}` : ''}
                                     </div>
@@ -1525,7 +1630,7 @@ export function StageWorkbenchView({
                 </div>
 
                 {/* Draggable Horizontal Splitter + Detail Inspector (Bottom Half) */}
-                {selectedFinding && (
+                {scopedSelectedFinding && (
                   <>
                     <div
                       className="dock-splitter-y"
@@ -1537,7 +1642,8 @@ export function StageWorkbenchView({
                     />
                     <div className="min-h-0 flex-1 overflow-hidden">
                       <FindingEvidenceDrawer
-                        finding={selectedFinding}
+                        key={selectedFp}
+                        finding={scopedSelectedFinding}
                         locale={locale}
                         checked={checkedSet.has(selectedFp)}
                         planning={planning}
@@ -1553,7 +1659,7 @@ export function StageWorkbenchView({
                         onCopyEvidence={onCopyEvidence}
                         onFeedback={onFeedback}
                         onToggleChecked={() => onToggleChecked(selectedFp)}
-                        onWaive={(reason, isFp) => onWaiveFinding(selectedFinding, reason, isFp)}
+                        onWaive={(reason, isFp) => onWaiveFinding(scopedSelectedFinding, reason, isFp)}
                         onCreatePlan={onCreatePlan}
                       />
                     </div>
@@ -1596,6 +1702,28 @@ export function StageWorkbenchView({
                     />
                   </div>
                 </div>
+                <div className="max-h-[45%] shrink-0 overflow-y-auto text-[11px]">
+                  {topology && focused && (
+                    <div className="mb-1 break-all rounded bg-[var(--accent-soft)] p-2 text-[var(--accent)]">
+                      <strong>{focused.name} · {focused.ports.length} {en ? 'pins' : '个引脚'}</strong>
+                      <div className="mt-1 grid max-h-20 grid-cols-2 gap-x-2 overflow-y-auto">
+                        {focused.ports.map(({ pin }, i) => (
+                          <div key={i}>{pin.designator}.{pin.pinNumber} {pin.pinName}</div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {selectedBox && (
+                    <div className="break-all p-2 text-[var(--text-primary)]">
+                      <strong>{selectedBox.comp.designator}</strong>
+                      <div>{[selectedBox.comp.partNumber, selectedBox.comp.value, selectedBox.comp.displayName].filter(Boolean).join(' · ')}</div>
+                      {selectedBox.missing && (en ? 'Missing component record' : '缺少器件记录')}
+                      {[...selectedBox.names].map(name => (
+                        <button type="button" key={name} className="mr-2 text-[var(--accent)]" onClick={() => setSelectedNet(name)}>{name}</button>
+                      ))}
+                    </div>
+                  )}
+                </div>
                 <div className="flex-1 overflow-y-auto p-1 text-[11px]">
                   {objTab === 'components'
                     ? filteredComponents.map((c) => {
@@ -1605,6 +1733,7 @@ export function StageWorkbenchView({
                         return (
                           <button
                             key={c.designator}
+                            title={[c.designator, c.partNumber, c.value, c.displayName].filter(Boolean).join(' · ')}
                             type="button"
                             onClick={() => {
                               setSelectedDesignator(upper);
@@ -1618,13 +1747,21 @@ export function StageWorkbenchView({
                               {issue && (
                                 <span
                                   className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                                    issue.severity === 'fail' ? 'bg-[var(--danger)]' : 'bg-[var(--warn)]'
+                                    issue.severity === 'fail'
+                                      ? 'bg-[var(--danger)]'
+                                      : issue.severity === 'risk'
+                                        ? 'bg-[var(--warn)]'
+                                        : 'bg-[var(--unknown)]'
                                   }`}
                                 />
                               )}
                               <span className="font-mono font-semibold text-[var(--text-primary)]">{c.designator}</span>
                               {issue && issue.count > 1 && (
-                                <span className="rounded bg-[var(--danger-soft)] px-1 font-mono text-[9px] font-semibold text-[var(--danger)]">
+                                <span
+                                  className={`rounded border px-1 font-mono text-[9px] font-semibold ${rigorBadgeClass(
+                                    issue.severity === 'fail' ? 'FAIL' : issue.severity === 'risk' ? 'RISK' : 'UNKNOWN',
+                                  )}`}
+                                >
                                   {issue.count}
                                 </span>
                               )}
@@ -1644,7 +1781,12 @@ export function StageWorkbenchView({
                             selectedNet === n.name ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--surface-hover)]'
                           }`}
                         >
-                          <span className="truncate font-mono text-[var(--text-primary)]">{n.name}</span>
+                          <span className={`${topology ? 'min-w-0 break-all' : 'truncate'} font-mono text-[var(--text-primary)]`}>
+                            {topology && <span style={{ color: netColors[netKind(n.name)] }}>● </span>}{n.name}
+                            {topology && selectedNet !== n.name && (n.pins?.length ?? 0) > overviewLimit && (
+                              <small className="block text-[var(--accent)]">{en ? `Click to see all ${n.pins?.length} connections` : `点击该网络查看全部 ${n.pins?.length} 个连接`}</small>
+                            )}
+                          </span>
                           <span className="font-mono text-[10px] text-[var(--text-tertiary)]">{n.pins?.length ?? 0}p</span>
                         </button>
                       ))}
@@ -1760,7 +1902,15 @@ export function StageWorkbenchView({
                         </div>
                         <div className="mt-1 flex items-center justify-between text-[10px] text-[var(--text-tertiary)]">
                           <span>{f.role}</span>
-                          <span>{f.gerber?.polarity === 'negative' ? 'NEGATIVE (UNKNOWN)' : f.format.toUpperCase()}</span>
+                          {f.gerber?.polarity === 'negative' ? (
+                            <span
+                              className={`rounded border px-1 py-[0.5px] font-mono text-[9px] font-semibold ${rigorBadgeClass('UNKNOWN')}`}
+                            >
+                              NEGATIVE (UNKNOWN)
+                            </span>
+                          ) : (
+                            <span>{f.format.toUpperCase()}</span>
+                          )}
                         </div>
                         <input
                           type="range"

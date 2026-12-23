@@ -2,10 +2,11 @@
 import type { PcbCopperAreaSummary, PcbPadSummary, PcbTraceSegment, PcbViaRecord, ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import type { BoardPolicy } from '../policy/boardPolicy.ts';
 import type { CircuitContext } from './circuitContext.ts';
-import { isCapacitor, isIcOrActive, isPopulated } from './componentClassifiers.ts';
+import { matchDatasheetProfile } from '../datasheet/profileLoader.ts';
+import { isCapacitor, isConnectorPlacement, isIcOrActive, isInductorOrBead, isPopulated } from './componentClassifiers.ts';
 import { SpatialGrid2D, segmentCoordsDist } from './geometry2d.ts';
 import { EXPOSED_PAD_PIN_RE, isGroundNet, isPositivePowerRailNet, parseCapacitanceUf, parsePotentialFromNetName, parseVoltageFromNetName } from './netParsers.ts';
-import { copperDistanceMil, copperFeatures, referencePlaneGap, type CopperFeature } from './pcbCopperGeometry.ts';
+import { onReferenceCopper, supportedWidthMil, incompletePcbGeometry, copperDistanceMil, copperFeatures, referencePlaneGap, type CopperFeature } from './pcbCopperGeometry.ts';
 import type { AuditFinding } from './types.ts';
 
 const MIL_PER_MM = 39.3701;
@@ -89,11 +90,55 @@ function groupInto<K, V>(map: Map<K, V[]>, key: K, item: V): void {
   else map.set(key, [item]);
 }
 
+function checkConnectorSide(snapshot: ProjectSnapshot, findings: AuditFinding[], evaluated?: Set<string>, uncertain?: Set<string>): void {
+  const ruleId = 'PCB-BOTTOM-CONNECTOR';
+  const placements = snapshot.pcbComponents ?? [];
+  const parts = new Map(snapshot.components.map(c => [c.designator, c]));
+  const mounted = placements.filter(c => {
+    const part = parts.get(c.designator);
+    return !part || isPopulated(part);
+  });
+  const connectors = mounted.filter(c => isConnectorPlacement(c.designator, c.footprint ?? '', parts.get(c.designator)));
+  const top = connectors.filter(c => c.layer === 1).length;
+  const bottom = connectors.filter(c => c.layer === 2);
+  const unknown = connectors.length - top - bottom.length;
+  const topParts = mounted.filter(c => c.layer === 1).length;
+  if (unknown || snapshot.pcbDrcApiFailures?.some(s => s.includes('pcb_PrimitiveComponent')) ||
+      (!placements.length && snapshot.pcbDrcState !== 'empty') ||
+      (!topParts && mounted.some(c => c.layer !== 2))) uncertain?.add(ruleId);
+  // Through-hole pads span both copper faces. Only the body determines the mating side.
+  if (!topParts || !connectors.length) return;
+  evaluated?.add(ruleId);
+  for (const c of bottom) {
+    const part = parts.get(c.designator);
+    const label = [c.designator, c.footprint || part?.footprint, part?.partNumber || part?.displayName].filter(Boolean).join(' ');
+    findings.push({
+      ruleId, category: 'dfm', severity: 'medium', authority: 'L2', conclusion: 'RISK',
+      factSources: ['eda_direct'], autoFixable: false, reviewStatus: 'REVIEW_REQUIRED',
+      title: `底层接插件需确认装配面：${c.designator} (BottomLayer)`,
+      designators: [c.designator], nets: [],
+      evidence: `${label} 位于底层 BottomLayer (2)。已识别 ${connectors.length} 个接插件，顶层 ${top} 个，底层 ${bottom.length} 个，面未知 ${unknown} 个。全板有 ${topParts} 个顶层器件。`,
+      suggestion: '核对插接方向、1 脚线序和机壳开孔，防止镜像反接或结构干涉。若误翻面，请移回顶层并复核布线；若有意底装，请确认双面过炉或手工补焊的成本与良率。',
+      manualCheckStep: '将 PCB 装配图与接口图纸、线束及外壳逐项对照，直插件以本体所在面为准。',
+      structuredEvidence: {
+        target: label, actualValue: `BottomLayer (2). Connectors: ${connectors.length} total, ${top} top, ${bottom.length} bottom, ${unknown} unknown`,
+        allowedValue: 'Mounting side specified by the assembly drawing',
+        basis: 'PCB component placement, independent of pad layers',
+        applicability: 'Connectors on boards with top-side components',
+        impact: 'Mirrored pin order, enclosure interference, extra reflow or hand soldering costs and yield loss',
+        remediation: 'Check pin 1, mating direction and enclosure cutout. Move to TopLayer and recheck routing if flipped unintentionally.',
+      },
+    });
+  }
+}
+
 export function runPcbPhysicalRules(
   snapshot: ProjectSnapshot,
   findings: AuditFinding[],
   options?: { policy?: BoardPolicy; circuitContext?: CircuitContext; evaluated?: Set<string>; uncertain?: Set<string> },
 ): void {
+  checkConnectorSide(snapshot, findings, options?.evaluated, options?.uncertain);
+  const partial = incompletePcbGeometry(snapshot);
   const segments = snapshot.pcbTraceSegments ?? [];
   const vias = snapshot.pcbVias ?? [];
   const pads = snapshot.pcbPads ?? [];
@@ -129,7 +174,7 @@ export function runPcbPhysicalRules(
 
   // 1. PCB-FOOTPRINT-PIN-MISMATCH
   const uncertainDesSet = new Set((snapshot.uncertainDesignators ?? []).map((d) => d.trim().toUpperCase()));
-  if (pads.length > 0 && snapshot.netlistSource !== 'canvas_fallback') {
+  if (!partial.pads && pads.length > 0 && snapshot.netlistSource !== 'canvas_fallback') {
     for (const comp of snapshot.components) {
       if (snapshot.netlistSource !== 'jlceda_netlist_v2' && uncertainDesSet.has(comp.designator.trim().toUpperCase())) continue;
       const compPads = padsByDes.get(comp.designator);
@@ -160,6 +205,44 @@ export function runPcbPhysicalRules(
     }
   }
 
+  // Walk only the unbranched sense stub. Stop before any possible load,
+  // via, pour or junction, including contacts in the middle of a trace.
+  function feedbackStubs(net: string, tracks: PcbTraceSegment[]) {
+    const result = new Set<PcbTraceSegment>();
+    if (partial.pads || partial.vias || snapshot.netlistSource === 'canvas_fallback' ||
+        segments.length !== snapshot.pcbRouting?.totalTraceSegments || !snapshot.pcbCopperAreas ||
+        snapshot.pcbDrcApiFailures?.some(f => /^pcb_Primitive(?:Pour|Line)\./.test(f))) return result;
+    for (const c of snapshot.components) {
+      const fb = c.pins.find(p => p.net === net && /^FB$/i.test(p.name));
+      if (!fb || fb.number !== '3' || !isPopulated(c) || matchDatasheetProfile(c)?.profileId !== 'TPS62825-FIXED') continue;
+      const sw = c.pins.find(p => /^SW$/i.test(p.name))?.net;
+      if (!sw || sw === net || !snapshot.components.some(l => isInductorOrBead(l) && isPopulated(l) &&
+          l.pins.some(p => p.net === sw) && l.pins.some(p => p.net === net))) continue;
+      const pad = padsByDes.get(c.designator)?.find(p => p.net === net && p.pinNumber === fb.number);
+      if (!pad || pad.estimatedSize || !pad.id || pad.layer === 12) continue;
+      const layer = pad.layer;
+      const features = [...copperFeatures(tracks, pads.filter(p => p.net === net), viasByNet.get(net) ?? [], layerCount)]
+        .filter(f => f.layer === layer);
+      const start = features.find(f => f.kind === 'pad' && f.id === pad.id);
+      if (!start || features.some(f => f.incomplete)) continue;
+      const pours = copperAreas.filter(a => a.layer === layer && a.net === net);
+      let prev: CopperFeature | undefined, cur: CopperFeature = start;
+      while (!result.has(cur)) {
+        if (pours.some(({ bboxMil: b }) => !b || !(Math.max(cur.x1Mil, cur.x2Mil) + cur.widthMil / 2 < b.minX ||
+            Math.min(cur.x1Mil, cur.x2Mil) - cur.widthMil / 2 > b.maxX ||
+            Math.max(cur.y1Mil, cur.y2Mil) + cur.widthMil / 2 < b.minY ||
+            Math.min(cur.y1Mil, cur.y2Mil) - cur.widthMil / 2 > b.maxY))) break;
+        const next = features.filter(f => f !== cur && f !== prev && copperDistanceMil(cur, f) <= 0.1);
+        if (next.length !== 1) break;
+        if (cur !== start) result.add(cur);
+        if (next[0].kind) break;
+        prev = cur;
+        cur = next[0];
+      }
+    }
+    return result;
+  }
+
   // 2. PCB-POWER-BOTTLENECK
   if (segments.length > 0) {
     const componentLoads = options?.policy?.operatingConditions?.componentLoads ?? {};
@@ -167,23 +250,26 @@ export function runPcbPhysicalRules(
     for (const comp of snapshot.components) {
       const load = componentLoads[comp.designator];
       if (!load || !Number.isFinite(load.currentA) || load.currentA <= 0) continue;
-      for (const p of comp.pins) if (p.net && isPowerNet(p.net)) railLoadA.set(p.net, (railLoadA.get(p.net) ?? 0) + load.currentA);
+      const nets = new Set(comp.pins.map(p => p.net).filter(n => n && isPowerNet(n)));
+      for (const net of nets) railLoadA.set(net, (railLoadA.get(net) ?? 0) + load.currentA);
     }
     for (const [net, netSegs] of segsByNet.entries()) {
       if (!isPowerNet(net)) continue;
       options?.evaluated?.add('PCB-POWER-BOTTLENECK');
       const netLayers = new Set<number>();
+      let stubs: Set<PcbTraceSegment> | undefined;
       let maxW = 0;
       let minNarrowSeg: PcbTraceSegment | null = null;
       for (const s of netSegs) {
         netLayers.add(s.layer);
         if (s.widthMil > maxW) maxW = s.widthMil;
-        if (s.widthMil < 8 && segLenMil(s) >= 78 && (!minNarrowSeg || s.widthMil < minNarrowSeg.widthMil)) minNarrowSeg = s;
+        if (s.widthMil < 8 && segLenMil(s) >= 78 && (!minNarrowSeg || s.widthMil < minNarrowSeg.widthMil) &&
+            !(stubs ??= feedbackStubs(net, netSegs)).has(s)) minNarrowSeg = s;
       }
       const netVias = viasByNet.get(net) ?? [];
       const declaredI = railLoadA.get(net) ?? 0;
 
-      if (netLayers.size >= 2 && netVias.length === 1) {
+      if (!partial.vias && netLayers.size >= 2 && netVias.length === 1) {
         const v = netVias[0];
         const drillMm = milToMm(v.holeDiameterMil);
         const approxViaCapA = Number((Math.max(0.3, drillMm * 2.5) * Math.sqrt(copperOz)).toFixed(2));
@@ -228,12 +314,16 @@ export function runPcbPhysicalRules(
       }
       if (maxW >= 20 && minNarrowSeg && minNarrowSeg.widthMil < maxW * 0.35) {
         const nLenMm = milToMm(segLenMil(minNarrowSeg));
+        const supported = supportedWidthMil(minNarrowSeg, copperAreas);
+        const support = supported > minNarrowSeg.widthMil
+          ? `同层同网铺铜可覆盖至少 ${supported.toFixed(1)} mil 的连续铜带，需按实际分流复核。`
+          : '未证实该段有连续的同层同网铺铜分流，需核对实际负载。';
         findings.push({
           ruleId: 'PCB-POWER-BOTTLENECK', category: 'electrical', severity: 'medium', authority: 'L2', conclusion: 'RISK',
           factSources: ['eda_direct', 'conditional_inference'], autoFixable: false, reviewStatus: 'REVIEW_REQUIRED',
-          title: `电源主干走线存在明显缩颈瓶颈：${net}（${maxW.toFixed(1)}mil → ${minNarrowSeg.widthMil.toFixed(1)}mil）`,
+          title: `电源网络存在疑似缩颈：${net}（${maxW.toFixed(1)}mil → ${minNarrowSeg.widthMil.toFixed(1)}mil）`,
           designators: [], nets: [net],
-          evidence: `电源网络 ${net} 主干最宽达 ${maxW.toFixed(1)} mil，但在第 ${minNarrowSeg.layer} 层 (${milToMm(minNarrowSeg.x1Mil)}mm, ${milToMm(minNarrowSeg.y1Mil)}mm)→(${milToMm(minNarrowSeg.x2Mil)}mm, ${milToMm(minNarrowSeg.y2Mil)}mm) 处缩窄至 ${minNarrowSeg.widthMil.toFixed(1)} mil（长 ${nLenMm} mm），形成局部串联电阻与热瓶颈（静态几何检查，非热仿真）。`,
+          evidence: `电源网络 ${net} 同网最宽走线为 ${maxW.toFixed(1)} mil，但在第 ${minNarrowSeg.layer} 层 (${milToMm(minNarrowSeg.x1Mil)}mm, ${milToMm(minNarrowSeg.y1Mil)}mm)→(${milToMm(minNarrowSeg.x2Mil)}mm, ${milToMm(minNarrowSeg.y2Mil)}mm) 处线宽为 ${minNarrowSeg.widthMil.toFixed(1)} mil（长 ${nLenMm} mm），${support}（同网宽度比较，尚未确认主干是否缩窄）`,
           suggestion: `请检查缩颈段是否位于大电流主干路径上，如是请加宽至 ≥${Math.max(12, Math.round(maxW * 0.6))} mil 或改用铺铜过渡。`,
           structuredEvidence: {
             target: `Trace ${minNarrowSeg.id || net} on layer ${minNarrowSeg.layer}`,
@@ -250,7 +340,7 @@ export function runPcbPhysicalRules(
   }
 
   // 3. PCB-DECOUPLING-LOOP-DISTANCE (SpatialGrid2D + worst-pad per rail so pad order never masks un-decoupled pins)
-  if (pads.length > 0 && snapshot.netlistSource !== 'canvas_fallback') {
+  if (!partial.pads && pads.length > 0 && snapshot.netlistSource !== 'canvas_fallback') {
     type DecapEntry = { capDes: string; railPad: PcbPadSummary };
     const railKey = (rail: string, ground: string) => JSON.stringify([rail, ground]);
     const decapPadsByRail = new Map<string, DecapEntry[]>();
@@ -320,19 +410,45 @@ export function runPcbPhysicalRules(
   // 4. PCB-HIGH-SPEED-RETURN-PATH
   const gndVias = vias.filter((v) => v.net && isGroundNet(v.net));
   const viaRadiusMil = 3.0 * MIL_PER_MM;
-  const gndViaGrid = gndVias.length > 8 ? buildPointGrid(gndVias, (v) => v.xMil, (v) => v.yMil, viaRadiusMil) : null;
+  const referenceLayers = new Map<PcbViaRecord, Set<number>>();
+  function spans(v: PcbViaRecord, layers: number[]) {
+    let connected = referenceLayers.get(v);
+    if (!connected) {
+      connected = new Set(gndPours.filter(a => onReferenceCopper(v, a)).map(a => a.layer));
+      referenceLayers.set(v, connected);
+    }
+    return layers.every(l => [...connected].some(ref => ref !== l && isAdjacentCopperLayer(ref, l, layerCount)));
+  }
   const gndPours = copperAreas.filter((a) => a.net && isGroundNet(a.net));
   const adjPoursByLayer = new Map<number, PcbCopperAreaSummary[]>();
+  const layerLabel = (id: number) => 'L' + (id === 2 ? layerCount : id >= 15 ? id - 13 : id);
 
   for (const [net, netSegs] of segsByNet.entries()) {
-    if (!HIGH_SPEED_NET_RE.test(net)) continue;
+    if (!HIGH_SPEED_NET_RE.test(net) || (isPowerNet(net) && /^MIPI_\d+V\d+$/i.test(net))) continue;
     const netLayers = new Set(netSegs.map((s) => s.layer));
-    if (netLayers.size >= 2 && vias.length > 0) {
+    function transitionLayers(sv: PcbViaRecord) {
+      const layers = new Set(netSegs.filter(t => !t.estimatedSize && Math.min(
+        Math.hypot(t.x1Mil - sv.xMil, t.y1Mil - sv.yMil), Math.hypot(t.x2Mil - sv.xMil, t.y2Mil - sv.yMil)
+      ) <= sv.diameterMil / 2).map(t => t.layer));
+      // A via in a pad can change layers without a fanout trace on that side.
+      if (!partial.pads) for (const p of pads) {
+        if (p.net === net && (p.layer === 1 || p.layer === 2) &&
+            !p.estimatedSize && Math.hypot(p.xMil - sv.xMil, p.yMil - sv.yMil) + sv.holeDiameterMil / 2 <=
+              Math.min(p.padWidthMil ?? 0, p.padHeightMil ?? 0) / 2) layers.add(p.layer);
+      }
+      return [...layers].filter(l => !sv.layers || sv.layers.includes(l));
+    }
+    if (!partial.vias && netLayers.size >= 2 && vias.length > 0) {
       for (const sv of viasByNet.get(net) ?? []) {
         options?.evaluated?.add('PCB-HIGH-SPEED-RETURN-PATH');
-        const nearest = findNearestViaOrPad(gndVias, gndViaGrid, sv.xMil, sv.yMil, viaRadiusMil, (v) => v.xMil, (v) => v.yMil);
+        const transition = transitionLayers(sv);
+        const measured = transition.length >= 2 && transition.every(l => gndPours.some(a =>
+          !a.outlineOnly && a.contoursMil?.length && a.layer !== l && isAdjacentCopperLayer(l, a.layer, layerCount)));
+        if (!measured) options?.uncertain?.add('PCB-HIGH-SPEED-RETURN-PATH');
+        const candidates = measured ? gndVias.filter(v => spans(v, transition)) : gndVias;
+        const nearest = findNearestViaOrPad(candidates, null, sv.xMil, sv.yMil, viaRadiusMil, (v) => v.xMil, (v) => v.yMil);
         if (!nearest.within && nearest.bestDist > viaRadiusMil) {
-          const distDesc = Number.isFinite(nearest.bestDist) ? `${milToMm(nearest.bestDist)} mm` : '整板无 GND 过孔';
+          const distDesc = Number.isFinite(nearest.bestDist) ? `${milToMm(nearest.bestDist)} mm` : '未找到覆盖所需参考层的地过孔';
           findings.push({
             ruleId: 'PCB-HIGH-SPEED-RETURN-PATH', category: 'electrical', severity: 'medium', authority: 'L2', conclusion: 'RISK',
             factSources: ['eda_direct', 'deterministic_formula'], autoFixable: false, reviewStatus: 'REVIEW_REQUIRED',
@@ -355,6 +471,7 @@ export function runPcbPhysicalRules(
         }
       }
     }
+    let planeRisk: AuditFinding | undefined;
     for (const seg of netSegs) {
       const segLen = segLenMil(seg);
       if (segLen < 4 * MIL_PER_MM) continue;
@@ -363,33 +480,65 @@ export function runPcbPhysicalRules(
         adjPours = gndPours.filter((p) => p.layer !== seg.layer && isAdjacentCopperLayer(seg.layer, p.layer, layerCount));
         adjPoursByLayer.set(seg.layer, adjPours);
       }
-      const uncovered = referencePlaneGap(seg, adjPours);
+      const uncovered = referencePlaneGap(seg, adjPours, viasByNet.get(net));
       if (uncovered === 'unknown') {
         options?.uncertain?.add('PCB-HIGH-SPEED-RETURN-PATH');
         continue;
       }
       options?.evaluated?.add('PCB-HIGH-SPEED-RETURN-PATH');
-      if (uncovered) {
-        findings.push({
-          ruleId: 'PCB-HIGH-SPEED-RETURN-PATH', category: 'electrical', severity: 'high', authority: 'L2', conclusion: 'RISK',
-          factSources: ['eda_direct', 'deterministic_formula'], autoFixable: false, reviewStatus: 'REVIEW_REQUIRED',
-          title: `高速信号疑似跨越参考地平面分割缝：${net}（第 ${seg.layer} 层）`,
-          designators: [], nets: [net],
-          evidence: `高速网络 ${net} 在第 ${seg.layer} 层的走线段 (${milToMm(seg.x1Mil)}mm, ${milToMm(seg.y1Mil)}mm)→(${milToMm(seg.x2Mil)}mm, ${milToMm(seg.y2Mil)}mm) 在 (${milToMm(uncovered.xMil)}mm, ${milToMm(uncovered.yMil)}mm) 处未被相邻层已知地铜覆盖，疑似跨分割走线（静态几何检查，非 SI/EMC 仿真）。`,
-          suggestion: `请调整 ${net} 走线使其全程位于完整连续的 GND 参考平面上方，或桥接/合并相邻层参考地平面。`,
-          structuredEvidence: {
-            target: `Trace ${seg.id || net} on layer ${seg.layer}`,
-            actualValue: `Uncovered point (${milToMm(uncovered.xMil)}mm, ${milToMm(uncovered.yMil)}mm) outside adjacent GND reference pour`,
-            allowedValue: 'Continuous adjacent GND reference plane along entire high-speed trace',
-            basis: 'Adjacent-layer GND copper-pour continuity check (not an SI/EMC simulation)',
-            applicability: 'High-speed / clock / differential traces >= 4 mm with adjacent GND pour geometry',
-            impact: 'Reference plane split forces return current detour, causing impedance jump and EMI',
-            remediation: `Reroute ${net} over solid GND plane or remove the split beneath it`,
-          },
-        });
-        break;
+      if (!uncovered) continue;
+      const { antipad } = uncovered;
+      const layer = layerLabel(seg.layer);
+      const gap = milToMm(uncovered.lengthMil);
+      const point = `(${milToMm(uncovered.xMil)} mm, ${milToMm(uncovered.yMil)} mm)`;
+      let nearest = Infinity;
+      if (antipad) {
+        for (const v of gndVias) {
+          if (v.net !== antipad.net || !adjPours.some(a => a.layer === antipad.layer && onReferenceCopper(v, a))) continue;
+          nearest = Math.min(nearest, Math.hypot(v.xMil - antipad.via.xMil, v.yMil - antipad.via.yMil));
+        }
       }
+      const local = antipad && nearest <= viaRadiusMil;
+      if (local && !partial.vias && !seg.estimatedSize && segments.length === snapshot.pcbRouting?.totalTraceSegments) {
+        const sv = antipad.via;
+        const layers = transitionLayers(sv);
+        // Require the same stitch on both planes, with uninterrupted copper
+        // from each isolated antipad rim to the stitch. Distance alone is insufficient.
+        if (layers.includes(seg.layer) && layers.length >= 2 && gndVias.some(v => {
+          if (v.net !== antipad.net || Math.hypot(v.xMil - sv.xMil, v.yMil - sv.yMil) > viaRadiusMil) return false;
+          return layers.every(layer => gndPours.some(area => {
+            if (area.layer === layer || !isAdjacentCopperLayer(layer, area.layer, layerCount) ||
+                (layer === seg.layer && area.layer !== antipad.layer) || !onReferenceCopper(v, area)) return false;
+            const radial = referencePlaneGap({ ...seg, layer, x1Mil: sv.xMil, y1Mil: sv.yMil,
+              x2Mil: v.xMil, y2Mil: v.yMil }, [area], [sv]);
+            return radial && radial !== 'unknown' && radial.antipad?.via === sv;
+          }));
+        })) continue;
+      }
+      const distance = Number.isFinite(nearest) ? `${milToMm(nearest)} mm` : '未确认';
+      planeRisk = {
+        ruleId: 'PCB-HIGH-SPEED-RETURN-PATH', category: 'electrical', severity: local ? 'medium' : 'high', authority: 'L2', conclusion: 'RISK',
+        factSources: ['eda_direct', 'deterministic_formula'], autoFixable: false, reviewStatus: 'REVIEW_REQUIRED',
+        title: antipad ? `高速信号过孔避空处需核对回流：${net}（${layer}）` : `高速信号疑似跨越参考地平面分割缝：${net}（${layer}）`,
+        designators: [], nets: [net],
+        evidence: antipad
+          ? `${net} 在 ${layer} 的走线端部与 ${layerLabel(antipad.layer)} 上同信号过孔的圆形避空重合，缺口投影长 ${gap} mm，中心 ${point}。最近的 ${antipad.net} 过孔中心距为 ${distance}。此段其余部分有同层同网参考铜覆盖，仍需核实回流连接。`
+          : `高速网络 ${net} 在 ${layer} 的走线段 (${milToMm(seg.x1Mil)}mm, ${milToMm(seg.y1Mil)}mm)→(${milToMm(seg.x2Mil)}mm, ${milToMm(seg.y2Mil)}mm) 有一段长 ${gap} mm 的投影未被相邻层已知地铜覆盖，中心 ${point}，疑似跨分割走线（静态几何检查，非 SI/EMC 仿真）。`,
+        suggestion: antipad ? '核对信号换层前后的参考层和地过孔连接，确认回流可就近换层。请保留信号过孔的电气避空。'
+          : `请调整 ${net} 走线，使其全程位于连续的 GND 参考平面上方。`,
+        structuredEvidence: {
+          target: `Trace ${seg.id || net} on ${layer} (EDA layer ID ${seg.layer})`,
+          actualValue: `${gap} mm uncovered at ${point}` + (antipad ? `, local via antipad on ${layerLabel(antipad.layer)}, nearest ${antipad.net} via: ${distance}` : ''),
+          allowedValue: 'Continuous adjacent reference plane and a nearby return path at transitions',
+          basis: 'Adjacent-layer GND fill and 3 mm stitching-via heuristic (not an SI/EMC simulation)',
+          applicability: 'High-speed / clock / differential traces >= 4 mm with adjacent GND pour geometry',
+          impact: 'An interrupted return path can increase impedance discontinuities and EMI',
+          remediation: antipad ? 'Verify reference-layer stitching at the transition' : `Reroute ${net} over a continuous reference plane`,
+        },
+      };
+      if (!local) break; // A later split on the same net takes priority over a local antipad.
     }
+    if (planeRisk) findings.push(planeRisk);
   }
 
   // 5. PCB-SWITCHING-NOISE-PROXIMITY
@@ -569,7 +718,7 @@ export function runPcbPhysicalRules(
   }
 
   // 7. PCB-THERMAL-VIA-INSUFFICIENT
-  if (pads.length > 0 && vias.length > 0) {
+  if (!partial.vias && pads.length > 0 && vias.length > 0) {
     const viaGrid = vias.length > 16 ? buildPointGrid(vias, (v) => v.xMil, (v) => v.yMil, 100) : null;
     for (const ic of snapshot.components) {
       if (!isIcOrActive(ic)) continue;
@@ -616,7 +765,7 @@ export function runPcbPhysicalRules(
   }
 
   // 8. PCB-USB-ESD-PLACEMENT: verify ESD protection sits near USB connector and ahead of protected IC
-  if (pads.length > 0 && snapshot.netlistSource !== 'canvas_fallback') {
+  if (!partial.pads && pads.length > 0 && snapshot.netlistSource !== 'canvas_fallback') {
     const USB_CONN_RE = /type[-_ ]?c|usbc|micro[-_ ]?usb|mini[-_ ]?usb|\busb\b/i;
     const USB_DATA_PIN_RE = /^(?:usb\d*[_-]?)?(?:d[+-]|dp\d*|dm\d*|ud[+-]|d_[pn])$/i;
     const ESD_DEV_RE = /\b(?:esd|tvs|rclamp|usblc|prtr|tpd\d|srv05|pesd|smf|smaj|smbj)\w*\b|静电|tvs/i;

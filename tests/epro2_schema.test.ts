@@ -1,3 +1,9 @@
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { collectOfflineSnapshotFromProject, parsePcbRecordStream } from '../src/collector/offlineEdaParser.ts';
+import { buildUniversalGraph } from '../ui/src/lib/universalGraph.ts';
+import { planSimulation } from '../ui/src/lib/universalSimulation.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
@@ -59,37 +65,43 @@ function crc32(buffer: Buffer): number {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-function storedZip(filename: string, data: Buffer): Buffer {
-  const name = Buffer.from(filename, 'utf8');
-  const checksum = crc32(data);
-  const localHeader = Buffer.alloc(30);
-  localHeader.writeUInt32LE(0x04034b50, 0);
-  localHeader.writeUInt16LE(20, 4);
-  localHeader.writeUInt16LE(0, 6);
-  localHeader.writeUInt16LE(0, 8);
-  localHeader.writeUInt32LE(checksum, 14);
-  localHeader.writeUInt32LE(data.length, 18);
-  localHeader.writeUInt32LE(data.length, 22);
-  localHeader.writeUInt16LE(name.length, 26);
-  const local = Buffer.concat([localHeader, name, data]);
+function storedZip(...files: [string, Buffer][]): Buffer {
+  const locals: Buffer[] = [], headers: Buffer[] = [];
+  let offset = 0;
+  for (const [filename, data] of files) {
+    const name = Buffer.from(filename, 'utf8');
+    const checksum = crc32(data);
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(0, 6);
+    localHeader.writeUInt16LE(0, 8);
+    localHeader.writeUInt32LE(checksum, 14);
+    localHeader.writeUInt32LE(data.length, 18);
+    localHeader.writeUInt32LE(data.length, 22);
+    localHeader.writeUInt16LE(name.length, 26);
+    const local = Buffer.concat([localHeader, name, data]);
 
-  const centralHeader = Buffer.alloc(46);
-  centralHeader.writeUInt32LE(0x02014b50, 0);
-  centralHeader.writeUInt16LE(20, 4);
-  centralHeader.writeUInt16LE(20, 6);
-  centralHeader.writeUInt16LE(0, 8);
-  centralHeader.writeUInt16LE(0, 10);
-  centralHeader.writeUInt32LE(checksum, 16);
-  centralHeader.writeUInt32LE(data.length, 20);
-  centralHeader.writeUInt32LE(data.length, 24);
-  centralHeader.writeUInt16LE(name.length, 28);
-  centralHeader.writeUInt32LE(0, 42);
-  const central = Buffer.concat([centralHeader, name]);
-
+    const centralHeader = Buffer.alloc(46);
+    centralHeader.writeUInt32LE(0x02014b50, 0);
+    centralHeader.writeUInt16LE(20, 4);
+    centralHeader.writeUInt16LE(20, 6);
+    centralHeader.writeUInt16LE(0, 8);
+    centralHeader.writeUInt16LE(0, 10);
+    centralHeader.writeUInt32LE(checksum, 16);
+    centralHeader.writeUInt32LE(data.length, 20);
+    centralHeader.writeUInt32LE(data.length, 24);
+    centralHeader.writeUInt16LE(name.length, 28);
+    centralHeader.writeUInt32LE(offset, 42);
+    headers.push(centralHeader, name);
+    locals.push(local);
+    offset += local.length;
+  }
+  const local = Buffer.concat(locals), central = Buffer.concat(headers);
   const end = Buffer.alloc(22);
   end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(1, 8);
-  end.writeUInt16LE(1, 10);
+  end.writeUInt16LE(files.length, 8);
+  end.writeUInt16LE(files.length, 10);
   end.writeUInt32LE(central.length, 12);
   end.writeUInt32LE(local.length, 16);
   return Buffer.concat([local, central, end]);
@@ -112,7 +124,7 @@ test('parses .epru schematic components, symbol pins and connected named nets', 
 });
 
 test('reads the .epru stream from an .epro2 ZIP archive', () => {
-  const archive = storedZip('project/schematic.epru', Buffer.from(schematicRecordStream(), 'utf8'));
+  const archive = storedZip(['project/schematic.epru', Buffer.from(schematicRecordStream(), 'utf8')]);
   const parsed = parseEpro2SchematicArchive(archive);
   assert.equal(parsed.archiveRecognized, true);
   assert.equal(parsed.schematicAvailable, true);
@@ -207,34 +219,213 @@ test('handles Y-down rotation sign, flags conflicting wire labels as uncertain i
   assert.ok(yDownParsed.uncertainDesignators?.includes('R1'));
 
   const v1 = parseEpro1Archive(
-    [
-      { name: 'project.json', text: JSON.stringify({ schematics: { s1: { name: 'V1Board' } } }) },
-      {
-        name: 'SYMBOL/sym1.esym',
-        text: [
-          '["DOCTYPE","SYMBOL","1.1"]',
-          '["HEAD",{"symbolType":2}]',
-          '["PIN","e1",1,null,-20,0,10,0,null,0,0,1]',
-          '["ATTR","e2","e1","NUMBER","1",false,true,0,0,0,"st1",0]',
-          '["PIN","e3",1,null,20,0,10,180,null,0,0,1]',
-          '["ATTR","e4","e3","NUMBER","2",false,true,0,0,0,"st1",0]',
-        ].join('\n'),
-      },
-      {
-        name: 'SHEET/s1/1.esch',
-        text: [
-          '["DOCTYPE","SCH","1.1"]',
-          '["COMPONENT","c1","RES.1",100,100,0,0,{"Designator":"R10","Symbol":"sym1","Manufacturer Part":"10k"},0]',
-          '["WIRE","w1",[[80,100,40,100]],"st1",0]',
-          '["ATTR","a1","w1","NET","VCC_5V",false,true,60,100,0,"st1",0]',
-          '["WIRE","w2",[[120,100,160,100]],"st1",0]',
-          '["ATTR","a2","w2","NET","GND",false,true,140,100,0,"st1",0]',
-        ].join('\n'),
-      },
-    ],
+    legacyFiles(),
     tessellateEasyEdaPath,
   );
   assert.equal(v1.projectName, 'V1Board');
   assert.equal(v1.components.length, 1);
   assert.deepEqual(v1.components[0]?.pins.map((p) => p.net), ['VCC_5V', 'GND']);
+});
+
+test('device footprint references resolve library geometry independently of the supplier label', () => {
+  const uuid = '0123456789abcdef';
+  const header = [
+    record({ type: 'DOCHEAD' }, { docType: 'FOOTPRINT', uuid }),
+    record({ type: 'ATTR', id: 'fp-label' }, { key: 'Footprint', value: 'IND-SMD_L2.0-W1.6' }),
+  ];
+  const stream = schematicRecordStream().replace('"Manufacturer Part":', '"Supplier Footprint":"0806","Footprint":"' + uuid + '","Manufacturer Part":');
+  const result = parseEpro2SchematicRecordStream([...header, stream].join('\n'));
+  const u = result.components.find(c => c.designator === 'U1')!;
+  assert.equal(u.footprint, '0806');
+  assert.equal(u.libraryFootprint, 'IND-SMD_L2.0-W1.6');
+  assert.equal(parseEpro2SchematicRecordStream(stream).components[0].libraryFootprint, undefined);
+});
+
+test('net marker defaults require matching device symbol and no explicit override',()=>{
+ function net(symbol:string,override?:string|null,deviceKey='Global Net Name',name?:string|null){
+ const stream=[
+ record({type:'DOCHEAD',id:'s'},{docType:'SYMBOL',uuid:'s'}),
+ record({type:'PIN',id:'p'},{x:0,y:0}),
+ record({type:'ATTR',id:'pn'},{parentId:'p',key:'Pin Number',value:'1'}),
+ record({type:'DOCHEAD',id:'g'},{docType:'SYMBOL',uuid:'g'}),
+ record({type:'META',id:'mg'},{docType:18}),
+ record({type:'PIN',id:'gp'},{x:0,y:0}),
+ record({type:'DOCHEAD',id:'dev'},{docType:'DEVICE',uuid:'dev'}),
+ record({type:'META',id:'md'},{attributes:{Symbol:symbol,[deviceKey]:'GND'}}),
+ record({type:'DOCHEAD',id:'page'},{docType:'SCH_PAGE',uuid:'page'}),
+ record({type:'COMPONENT',id:'a'},{x:100,y:100,rotation:0}),
+ record({type:'ATTR',id:'a1'},{parentId:'a',key:'Designator',value:'A'}),
+ record({type:'ATTR',id:'a2'},{parentId:'a',key:'Symbol',value:'s'}),
+ record({type:'COMPONENT',id:'b'},{x:100,y:100,rotation:0}),
+ record({type:'ATTR',id:'b1'},{parentId:'b',key:'Symbol',value:'g'}),
+ record({type:'ATTR',id:'b2'},{parentId:'b',key:'Device',value:'dev'}),
+ ...(name===undefined?[]:[record({type:'ATTR',id:'b4'},{parentId:'b',key:'Name',value:name})]),
+ ...(override===undefined?[]:[record({type:'ATTR',id:'b3'},{parentId:'b',key:'Global Net Name',value:override})])
+ ].join('\n');
+ return parseEpro2SchematicRecordStream(stream).components[0].pins[0].net;
+ }
+ assert.equal(net('g'),'GND');
+ assert.equal(net('g',null),'GND');
+ assert.equal(net('g',null,'Name',null),'GND');
+ assert.equal(net('g',undefined,'Name',null),'GND');
+ assert.equal(net('g',null,'Name','VREF'),'VREF');
+ assert.notEqual(net('g',null,'Name',''),'GND');
+ assert.notEqual(net('g',null,'Name'),'GND');
+ assert.notEqual(net('g','','Name',null),'GND');
+ assert.notEqual(net('different',null,'Name',null),'GND');
+ assert.notEqual(net('different',null),'GND');
+ assert.equal(net('g','VREF'),'VREF');
+ assert.notEqual(net('g',''),'GND');
+ assert.notEqual(net('different'),'GND');
+});
+
+test('subtracts the symbol canvas origin before rotation and reflects the rotated offset', () => {
+  const stream = [
+    record({ type: 'DOCHEAD' }, { docType: 'SYMBOL', uuid: 'offset' }),
+    record({ type: 'PIN', id: 'p' }, { x: -15, y: 35 }),
+    record({ type: 'CANVAS' }, { originX: -25, originY: 55 }),
+    record({ type: 'DOCHEAD' }, { docType: 'SYMBOL', uuid: 'flag' }),
+    record({ type: 'META' }, { docType: 18 }),
+    record({ type: 'DOCHEAD' }, { docType: 'SCH_PAGE', uuid: 'page' }),
+    record({ type: 'COMPONENT', id: 'a' }, { x: 100, y: 100, rotation: 270, isMirror: true }),
+    record({ type: 'ATTR' }, { parentId: 'a', key: 'Designator', value: 'P1' }),
+    record({ type: 'ATTR' }, { parentId: 'a', key: 'Symbol', value: 'offset' }),
+    ...[[80, 110, 'MATCH'], [120, 90, 'WRONG_ORDER'], [135, 85, 'NO_ORIGIN']].flatMap(([x,y,value], i) => [
+      record({ type: 'COMPONENT', id: String(i) }, { x, y }),
+      record({ type: 'ATTR' }, { parentId: String(i), key: 'Symbol', value: 'flag' }),
+      record({ type: 'ATTR' }, { parentId: String(i), key: 'Global Net Name', value }),
+    ]),
+  ].join('\n');
+  assert.equal(parseEpro2SchematicRecordStream(stream).components[0].pins[0].net, 'MATCH');
+});
+
+function legacyFiles() {
+  return [
+    { name: 'project.json', text: JSON.stringify({ schematics: { s1: { name: 'V1Board' } } }) },
+    {
+      name: 'SYMBOL/sym1.esym',
+      text: [
+        '["DOCTYPE","SYMBOL","1.1"]',
+        '["HEAD",{"symbolType":2}]',
+        '["PIN","e1",1,null,-20,0,10,0,null,0,0,1]',
+        '["ATTR","e2","e1","NUMBER","1",false,true,0,0,0,"st1",0]',
+        '["PIN","e3",1,null,20,0,10,180,null,0,0,1]',
+        '["ATTR","e4","e3","NUMBER","2",false,true,0,0,0,"st1",0]',
+      ].join('\n'),
+    },
+    {
+      name: 'SHEET/s1/1.esch',
+      text: [
+        '["DOCTYPE","SCH","1.1"]',
+        '["COMPONENT","c1","RES.1",100,100,0,0,{"Designator":"R10","Symbol":"sym1","Manufacturer Part":"10k"},0]',
+        '["WIRE","w1",[[80,100,40,100]],"st1",0]',
+        '["ATTR","a1","w1","NET","VCC_5V",false,true,60,100,0,"st1",0]',
+        '["WIRE","w2",[[120,100,160,100]],"st1",0]',
+        '["ATTR","a2","w2","NET","GND",false,true,140,100,0,"st1",0]',
+      ].join('\n'),
+    },
+  ];
+}
+
+function readWrappedProject(name: string, inner: Buffer) {
+  const dir = mkdtempSync(join(tmpdir(), 'ohmwatch-nested-'));
+  try {
+    const path = join(dir, 'wrapped.zip');
+    writeFileSync(path, storedZip([name, inner]));
+    return collectOfflineSnapshotFromProject(path);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+}
+
+test('nested legacy project retains library pins and named nets', () => {
+  const archive = storedZip(...legacyFiles().map(({ name, text }): [string, Buffer] => [name, Buffer.from(text)]));
+  const snapshot = readWrappedProject('legacy.EPRO', archive);
+  assert.equal(snapshot.components[0]?.designator, 'R10');
+  assert.deepEqual(snapshot.components[0]?.pins.map(p => p.net), ['VCC_5V', 'GND']);
+});
+
+test('separate streams isolate anonymous nets and retain global labels in both archive readers', () => {
+  const named = schematicRecordStream();
+  const anonymous = named.split('\n').filter(line => !line.includes('wire-1-net')).join('\n');
+  const stream = (offset: number, text: string) => Buffer.from(text.replace('U1', 'U' + (offset + 1)).replace('U2', 'U' + (offset + 2)));
+  const archive = storedZip(['a.epru', stream(0, anonymous)], ['b.epru', stream(2, anonymous)],
+    ['c.epru', stream(4, named)], ['d.epru', stream(6, named)]);
+  for (const result of [parseEpro2SchematicArchive(archive), readWrappedProject('new.epro2', archive)]) {
+    const nets = result.nets.filter(n => n.name.startsWith('$N_P'));
+    assert.equal(nets.length, 2);
+    assert.deepEqual(nets.map(n => n.pins.length), [2, 2]);
+    assert.equal(result.nets.find(n => n.name === 'VIN')?.pins.length, 4);
+    const pins = result.components.slice(0, 4).map(c => c.pins[0]!.net);
+    assert.match(pins[0]!, /^\$N_P1_/);
+    assert.match(pins[2]!, /^\$N_P2_/);
+    assert.deepEqual(pins, [nets[0]!.name, nets[0]!.name, nets[1]!.name, nets[1]!.name]);
+  }
+});
+
+test('legacy instance DNP overrides device value and excludes the divider from simulation', () => {
+  const files = legacyFiles();
+  files[0]!.text = JSON.stringify({ devices: { r: { attributes: { Value: '10k' } } } });
+  files[2]!.text = files[2]!.text.replace('"Designator"', '"Device":"r","Value":"DNP","Designator"').replace('GND', 'OUT');
+  const snapshot = readWrappedProject('legacy.epro', storedZip(...files.map(({ name, text }): [string, Buffer] => [name, Buffer.from(text)])));
+  const resistor = snapshot.components[0]!;
+  assert.equal(resistor.value, 'DNP');
+  const lower = { designator: 'R2', value: '1k', pins: [{ number: '1', name: '', net: 'OUT' }, { number: '2', name: '', net: 'GND' }] };
+  const graph = buildUniversalGraph([resistor, lower]);
+  assert.equal(graph.parts.find(p => p.id === 'R10')?.fitted, false);
+  assert.equal(planSimulation(graph, { voltage: 3 }).jobs.length, 0);
+  assert.ok(planSimulation(buildUniversalGraph([{ ...resistor, value: '10k' }, lower]), { voltage: 3 }).jobs.length > 0);
+});
+
+test('three nested packages isolate sibling names, profiles and identical net labels', () => {
+  const board = (name: string) => storedZip(
+    ['project2.json', Buffer.from(JSON.stringify({ name, profile: { boards: { [name]: {} } } }))],
+    ['same.epru', Buffer.from(schematicRecordStream())]);
+  const siblings = storedZip(['a.epro2', board('A')], ['b.epro2', board('B')]);
+  const level = storedZip(['project2.json', Buffer.from('{"name":"wrapper"}')], ['inside.zip', siblings]);
+  const result = readWrappedProject('top.epro2', level);
+  assert.deepEqual(result.boards?.map(b => [b.projectName, b.components.length]), [['A', 2], ['B', 2]]);
+  assert.equal(new Set(result.boards?.map(b => b.boardId)).size, 2);
+  assert.deepEqual(parseEpro2SchematicArchive(level).nets.filter(n => n.name === 'VIN').map(n => n.pins.length), [2, 2]);
+  assert.throws(() => readWrappedProject('top.epro2', storedZip(['extra.zip', level])), /DEPTH_LIMIT/);
+});
+
+test('reject absolute paths, parent segments, normalized collisions and cumulative entry overflow', () => {
+  const empty = Buffer.alloc(0);
+  for (const name of ['/a', 'C:\\a', '\\\\host\\share', 'a/../b'])
+    assert.throws(() => parseEpro2SchematicArchive(storedZip([name, empty])), /UNSAFE_PATH/);
+  assert.throws(() => parseEpro2SchematicArchive(storedZip(['a/./b', empty], ['A\\b', empty])), /DUPLICATE_PATH/);
+  const mismatch = storedZip(['a.epru', empty]);
+  mismatch[30] = 47;
+  assert.throws(() => parseEpro2SchematicArchive(mismatch), /NAME_MISMATCH/);
+  const many = storedZip(...Array.from({length: 5000}, (_, i): [string, Buffer] => [String(i), empty]));
+  assert.throws(() => parseEpro2SchematicArchive(storedZip(['a.zip', many], ['b.zip', many])), /ENTRY_LIMIT/);
+});
+
+test('nested bytes count against the shared budget before reading the next document', () => {
+  const inner = storedZip(['x.epru', Buffer.alloc(0)]);
+  inner.writeUInt32LE(64 * 1024 * 1024, inner.readUInt32LE(inner.length - 6) + 24);
+  const payload = Buffer.alloc(32 * 1024 * 1024);
+  const outer = storedZip(['a.epru', payload], ['b.epru', payload], ['nested.zip', inner]);
+  assert.throws(() => parseEpro2SchematicArchive(outer), /EXPANDED_LIMIT/);
+});
+
+test('unmatched multi-unit symbol never inherits other units pins', () => {
+  const stream = schematicRecordStream().split('\n');
+  stream.splice(1, 1, ...['A', 'B'].map(id => record({type:'PIN', id}, {partId:id, x:0, y:0})));
+  const result = parseEpro2SchematicRecordStream(stream.join('\n'));
+  assert.deepEqual(result.uncertainDesignators, ['U1', 'U2']);
+  assert.ok(result.components.every(c => !c.pins.length));
+});
+
+test('irregular pads with a shared physical number reject conflicting net records', () => {
+  const stream = [
+    record({type:'DOCHEAD'}, {docType:'FOOTPRINT', uuid:'fp'}),
+    ...['a','b'].map(id => record({type:'PAD', id}, {num:'EP', shape:'POLYGON'})),
+    record({type:'DOCHEAD'}, {docType:'PCB'}),
+    record({type:'COMPONENT', id:'u'}, {designator:'U1', footprint:'fp'}),
+    ...['a','b'].map(id => record({type:'PAD_NET', id:JSON.stringify(['PAD_NET','u','EP',id])}, {net:id})),
+  ].join('\n');
+  assert.deepEqual(parsePcbRecordStream(stream).pads.map(p => p.net), ['', '']);
+  assert.deepEqual(parsePcbRecordStream(stream.replace('"net":"b"', '"net":"a"')).pads.map(p => p.net), ['a','a']);
 });

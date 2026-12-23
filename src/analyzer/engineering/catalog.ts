@@ -232,6 +232,16 @@ export const engineeringRules = [
     '复核平台电流与栅阻，用双脉冲测试测量开通能量。'
   ),
   define(
+    'PCB-DC-PATH',
+    '电源路径压降与温升',
+    '单源单负载，走线端点连接，均匀铜厚。viaMohm 为每颗跨两层过孔的实测或声明电阻，无过孔填 0',
+    'currentA copperOz ambientC maxRiseC maxDropMv viaMohm',
+    '节点电导求解并联电流及压降，IPC-2221 温升筛查',
+    'TI TIDUCS7 pp.8–9, copper resistance and Eq.7',
+    '仅计算直流正向路径和沿线连续铺铜，未覆盖返回路径、焊点电阻、瞬态及板级热耦合。',
+    '复核源端与负载端的工作压差、支路分流及实测温升。'
+  ),
+  define(
     'PCB-EDGE-DELAY',
     '边沿与传播延时',
     line + '，未按传输线处理的点对点数字信号',

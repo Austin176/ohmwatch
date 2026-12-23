@@ -7,21 +7,21 @@ import {
   solvePageSchematicNets,
 } from './schematicNetSolver.ts';
 
-const MAX_EPRO2_ARCHIVE_BYTES = 128 * 1024 * 1024;
+export const MAX_EPRO2_ARCHIVE_BYTES = 128 * 1024 * 1024;
 const MAX_EPRU_ENTRY_BYTES = 64 * 1024 * 1024;
 const HEX_UUID_RE = /^[0-9a-f]{16,32}$/i;
 
 interface ZipEntry { name: string; method: number; compressedSize: number; uncompressedSize: number; localHeaderOffset: number }
 interface Epro2Record { docType: string; pageIndex: number; type: string; id: string; body: Record<string, unknown> }
 interface MutablePin { id: string; partId: string; x: number; y: number; number: string; name: string }
-interface MutableSymbol { docType: number | null; pins: Map<string, MutablePin>; attrs: Array<{ parentId: string; key: string; value: string }> }
-interface MutableComponent { id: string; pageIndex: number; body: Record<string, unknown>; attrs: Map<string, string> }
+interface MutableSymbol { originX?: number; originY?: number; docType: number | null; pins: Map<string, MutablePin>; attrs: Array<{ parentId: string; key: string; value: string }> }
+interface MutableComponent { id: string; pageIndex: number; body: Record<string, unknown>; attrs: Map<string, string | null> }
 interface MutableWire { id: string; pageIndex: number; segments: Array<{ startX: number; startY: number; endX: number; endY: number }>; netNames: Set<string> }
 interface ParsedPage {
   yAxisUp: boolean;
   components: MutableComponent[]; wires: MutableWire[];
   lines: Array<{ lineGroup: string; startX: number; startY: number; endX: number; endY: number }>;
-  attributes: Array<{ parentId: string; key: string; value: string }>;
+  attributes: Array<{ parentId: string; key: string; value: string | null }>;
 }
 
 export interface Epro2SchematicParseResult {
@@ -37,7 +37,8 @@ const asRecord = (v: unknown): Record<string, unknown> | null =>
 const textValue = (v: unknown): string => (typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '');
 const numberValue = (v: unknown): number | null => { const n = typeof v === 'number' ? v : Number(v); return Number.isFinite(n) ? n : null; };
 
-export function zipEntries(buffer: Buffer): ZipEntry[] {
+const MAX_ENTRIES = 10000;
+export function zipEntries(buffer: Buffer, remaining = MAX_ENTRIES): ZipEntry[] {
   if (buffer.length < 22 || buffer.length > MAX_EPRO2_ARCHIVE_BYTES) throw new Error('EPRO2_ARCHIVE_SIZE_INVALID');
   let eocdOffset = -1;
   for (let i = buffer.length - 22, min = Math.max(0, buffer.length - 0xffff - 22); i >= min; i--) {
@@ -50,6 +51,8 @@ export function zipEntries(buffer: Buffer): ZipEntry[] {
   if (disk !== 0 || dirDisk !== 0 || onDisk !== count || count === 0xffff || dirOff === 0xffffffff || dirOff + dirSize > eocdOffset) {
     throw new Error('EPRO2_ZIP64_OR_MULTI_DISK_UNSUPPORTED');
   }
+  if (count > remaining) throw new Error('EPRO2_ENTRY_LIMIT');
+  const names = new Set<string>();
   const entries: ZipEntry[] = [];
   let offset = dirOff;
   for (let i = 0; i < count; i++) {
@@ -57,12 +60,27 @@ export function zipEntries(buffer: Buffer): ZipEntry[] {
     const nameLen = buffer.readUInt16LE(offset + 28), extraLen = buffer.readUInt16LE(offset + 30), commentLen = buffer.readUInt16LE(offset + 32);
     const nameStart = offset + 46, nameEnd = nameStart + nameLen;
     if (nameEnd + extraLen + commentLen > buffer.length) throw new Error('EPRO2_ZIP_ENTRY_BOUNDS_INVALID');
+    const raw = buffer.subarray(nameStart, nameEnd).toString('utf8').replace(/\\/g, '/');
+    const segments = raw.split('/');
+    const name = segments.filter(p => p && p !== '.').join('/').normalize('NFC');
+    if (!name || raw.startsWith('/') || /^[a-z]:/i.test(name) || segments.includes('..') || raw.includes('\0'))
+      throw new Error('EPRO2_UNSAFE_PATH');
+    const key = name.toLowerCase();
+    if (names.has(key)) throw new Error('EPRO2_DUPLICATE_PATH');
+    names.add(key);
+    const localHeaderOffset = buffer.readUInt32LE(offset + 42);
+    if (localHeaderOffset + 30 > dirOff || buffer.readUInt32LE(localHeaderOffset) !== 0x04034b50)
+      throw new Error('EPRO2_ZIP_LOCAL_HEADER_INVALID');
+    const localName = localHeaderOffset + 30;
+    if (buffer.readUInt16LE(localHeaderOffset + 26) !== nameLen ||
+        !buffer.subarray(localName, localName + nameLen).equals(buffer.subarray(nameStart, nameEnd)))
+      throw new Error('EPRO2_ZIP_NAME_MISMATCH');
     entries.push({
-      name: buffer.subarray(nameStart, nameEnd).toString('utf8').replace(/\\/g, '/'),
+      name: raw.endsWith('/') ? name + '/' : name,
       method: buffer.readUInt16LE(offset + 10),
       compressedSize: buffer.readUInt32LE(offset + 20),
       uncompressedSize: buffer.readUInt32LE(offset + 24),
-      localHeaderOffset: buffer.readUInt32LE(offset + 42),
+      localHeaderOffset,
     });
     offset = nameEnd + extraLen + commentLen;
   }
@@ -78,14 +96,38 @@ export function readZipEntry(buffer: Buffer, entry: ZipEntry): Buffer {
   if (dataEnd > buffer.length || dataEnd < dataStart) throw new Error('EPRO2_ZIP_ENTRY_DATA_BOUNDS_INVALID');
   const slice = buffer.subarray(dataStart, dataEnd);
   let output: Buffer;
-  if (entry.method === 0) output = Buffer.from(slice);
-  else if (entry.method === 8) output = inflateRawSync(slice, { maxOutputLength: MAX_EPRU_ENTRY_BYTES });
+  if (entry.method === 0) output = slice;
+  else if (entry.method === 8) output = inflateRawSync(slice, { maxOutputLength: Math.max(1, entry.uncompressedSize) });
   else throw new Error('EPRO2_ZIP_COMPRESSION_UNSUPPORTED_' + entry.method);
   if (output.length !== entry.uncompressedSize) throw new Error('EPRO2_ZIP_ENTRY_LENGTH_MISMATCH');
   return output;
 }
 
-function parseRecordLine(line: string): { type: string; id: string; body: Record<string, unknown> } | null {
+// Root is depth zero. Charge both the inner archive and its extracted documents.
+export function archivePackages(buffer: Buffer, accepts: RegExp) {
+  const packages: { path: string[]; files: {name: string; text: string}[] }[] = [];
+  let entriesLeft = MAX_ENTRIES, bytesLeft = MAX_EPRO2_ARCHIVE_BYTES;
+  function visit(buf: Buffer, path: string[]) {
+    const entries = zipEntries(buf, entriesLeft);
+    entriesLeft -= entries.length;
+    const files: {name: string; text: string}[] = [];
+    packages.push({ path, files });
+    for (const entry of entries) {
+      const nested = /\.(epro2?|zip)$/i.test(entry.name);
+      if (!nested && !accepts.test(entry.name)) continue;
+      if (nested && path.length >= 3) throw new Error('EPRO2_DEPTH_LIMIT');
+      if (entry.uncompressedSize > bytesLeft) throw new Error('EPRO2_EXPANDED_LIMIT');
+      const data = readZipEntry(buf, entry);
+      bytesLeft -= data.length;
+      if (nested) visit(data, [...path, entry.name]);
+      else files.push({name: entry.name, text: data.toString('utf8')});
+    }
+  }
+  visit(buffer, []);
+  return packages.filter(pkg => pkg.files.length);
+}
+
+export function parseRecordLine(line: string): { type: string; id: string; body: Record<string, unknown> } | null {
   const sep = line.indexOf('||');
   if (sep < 0) return null;
   let left: Record<string, unknown> | null = null, right: Record<string, unknown> | null = null;
@@ -113,17 +155,20 @@ function parseRecords(text: string): { records: Epro2Record[]; pageCount: number
   return { records, pageCount, malformed };
 }
 
-function transformPin(component: MutableComponent, pin: MutablePin, pageYAxisUp: boolean): { x: number; y: number } | null {
+function transformPin(component: MutableComponent, pin: MutablePin, symbol: MutableSymbol | undefined, pageYAxisUp: boolean): { x: number; y: number } | null {
   const x0 = numberValue(component.body.x), y0 = numberValue(component.body.y);
   if (x0 === null || y0 === null) return null;
-  const x = (component.body.isMirror === true || component.body.mirrored === true) ? -pin.x : pin.x, y = pin.y;
+  // Symbol coordinates are absolute on the symbol canvas. The instance
+  // placement reflects the rotated offset about the page's vertical axis.
+  const x = pin.x - (symbol?.originX ?? 0), y = pin.y - (symbol?.originY ?? 0);
+  const mirror = component.body.isMirror === true || component.body.mirrored === true ? -1 : 1;
   const yUp = textValue(component.body.yAxisDirection).toLowerCase() === 'up' || pageYAxisUp;
   const rotSign = yUp ? 1 : -1;
   const rad = (rotSign * (numberValue(component.body.rotation ?? component.body.angle) ?? 0) * Math.PI) / 180;
-  return { x: x0 + x * Math.cos(rad) - y * Math.sin(rad), y: y0 + x * Math.sin(rad) + y * Math.cos(rad) };
+  return { x: x0 + mirror * (x * Math.cos(rad) - y * Math.sin(rad)), y: y0 + x * Math.sin(rad) + y * Math.cos(rad) };
 }
 
-export function parseEpro2SchematicRecordStream(text: string): Epro2SchematicParseResult {
+export function parseEpro2SchematicRecordStream(text: string, pageOffset = 0): Epro2SchematicParseResult {
   const parsed = parseRecords(text);
   const symbols = new Map<string, MutableSymbol>();
   const devices = new Map<string, Map<string, string>>();
@@ -140,7 +185,7 @@ export function parseEpro2SchematicRecordStream(text: string): Epro2SchematicPar
     if (r.type === 'DOCHEAD' && r.docType === 'DEVICE') { curDev = textValue(r.body.uuid); curSym = ''; curFp = ''; if (curDev) devices.set(curDev, new Map()); continue; }
     if (r.type === 'DOCHEAD' && r.docType === 'FOOTPRINT') { curFp = textValue(r.body.uuid); curSym = ''; curDev = ''; continue; }
     if (r.docType === 'FOOTPRINT' && curFp) {
-      if (r.type === 'ATTR' && textValue(r.body.key) === 'Name' && !footprintNames.has(curFp)) {
+      if (r.type === 'ATTR' && ['Name', 'Footprint'].includes(textValue(r.body.key)) && !footprintNames.has(curFp)) {
         const val = textValue(r.body.value);
         if (val) footprintNames.set(curFp, val);
       }
@@ -149,7 +194,10 @@ export function parseEpro2SchematicRecordStream(text: string): Epro2SchematicPar
     if (r.docType === 'SYMBOL' && curSym) {
       const sym = symbols.get(curSym);
       if (!sym) continue;
-      if (r.type === 'META') {
+      if (r.type === 'CANVAS') {
+        sym.originX = numberValue(r.body.originX) ?? 0;
+        sym.originY = numberValue(r.body.originY) ?? 0;
+      } else if (r.type === 'META') {
         const dt = numberValue(r.body.docType);
         if (dt !== null) sym.docType = dt;
       } else if (r.type === 'PIN') {
@@ -184,7 +232,10 @@ export function parseEpro2SchematicRecordStream(text: string): Epro2SchematicPar
       if (lg && sx !== null && sy !== null && ex !== null && ey !== null) page.lines.push({ lineGroup: lg, startX: sx, startY: sy, endX: ex, endY: ey });
     } else if (r.type === 'ATTR') {
       const parentId = textValue(r.body.parentId), key = textValue(r.body.key);
-      if (parentId && key) page.attributes.push({ parentId, key, value: textValue(r.body.value) });
+      // A null net marker attribute carries display settings and leaves the
+      // DEVICE value inherited. Preserve explicit empty strings as overrides.
+      const value = r.body.value === null && (key === 'Name' || key === 'Global Net Name') ? null : textValue(r.body.value);
+      if (parentId && key) page.attributes.push({ parentId, key, value });
     }
   }
 
@@ -224,15 +275,24 @@ export function parseEpro2SchematicRecordStream(text: string): Epro2SchematicPar
     for (const c of page.components) {
       const dev = devices.get(c.attrs.get('Device') ?? '');
       const sym = symbols.get(c.attrs.get('Symbol') || dev?.get('Symbol') || '');
-      const isNetMarker = Boolean((sym?.docType !== null && sym?.docType !== undefined && NET_MARKER_SYMBOL_DOCTYPES.has(sym.docType)) || c.attrs.has('Global Net Name'));
-      if (isNetMarker) {
-        const label = c.attrs.get('Global Net Name') || c.attrs.get('Name') || '';
+      const markerSymbol = NET_MARKER_SYMBOL_DOCTYPES.has(sym?.docType ?? -1);
+      const globalName = c.attrs.get('Global Net Name');
+      if (markerSymbol || globalName != null) {
+        // Only inherit from a matching device. Some flags store the default
+        // under Name and explicitly request inheritance via an instance null.
+        const name = c.attrs.get('Name');
+        const deviceSymbol = dev?.get('Symbol');
+        const matches = deviceSymbol && (!c.attrs.get('Symbol') || c.attrs.get('Symbol') === deviceSymbol);
+        const inherited = matches && globalName == null
+          ? dev?.get('Global Net Name') || (markerSymbol && name === null ? dev?.get('Name') : undefined)
+          : undefined;
+        const label = globalName || name || inherited || '';
         const x = numberValue(c.body.x), y = numberValue(c.body.y);
         if (label && x !== null && y !== null) {
           const pts: Array<{ x: number; y: number }> = [];
           if (sym && sym.pins.size > 0) {
             for (const p of sym.pins.values()) {
-              const tp = transformPin(c, p, page.yAxisUp);
+              const tp = transformPin(c, p, sym, page.yAxisUp);
               if (tp) pts.push(tp);
             }
           }
@@ -250,10 +310,15 @@ export function parseEpro2SchematicRecordStream(text: string): Epro2SchematicPar
       const allPins = [...(sym?.pins.values() ?? [])];
       const compPartId = textValue(c.body.partId);
       const partMatchedPins = compPartId ? allPins.filter((p) => p.partId === compPartId) : [];
-      const selectedPins = partMatchedPins.length > 0 ? partMatchedPins : allPins;
+      const multiUnit = new Set(allPins.map(pin => pin.partId).filter(Boolean)).size > 1;
+      const selectedPins = multiUnit || partMatchedPins.length ? partMatchedPins : allPins;
+      if (multiUnit && !selectedPins.length) {
+        uncertainDesignators.add(designator.trim().toUpperCase());
+        warnings.push('EPRO2_UNIT_UNKNOWN: ' + designator);
+      }
       const pinStartIdx = solverPins.length;
       const resolvedPins = selectedPins.map((pin) => {
-        const pos = transformPin(c, pin, page.yAxisUp);
+        const pos = transformPin(c, pin, sym, page.yAxisUp);
         solverPins.push({
           designator,
           pinNumber: pin.number || pin.name || pin.id,
@@ -272,7 +337,7 @@ export function parseEpro2SchematicRecordStream(text: string): Epro2SchematicPar
       });
     }
 
-    const solved = solvePageSchematicNets(pageIndex, page.wires, netMarkers, solverPins);
+    const solved = solvePageSchematicNets(pageOffset + pageIndex, page.wires, netMarkers, solverPins);
     totalWireSegments += solved.totalWireSegments;
     conflictingNetLabelCount += solved.conflictingNetLabelCount;
     for (const pIdx of solved.uncertainPinIndices) {
@@ -308,9 +373,13 @@ export function parseEpro2SchematicRecordStream(text: string): Epro2SchematicPar
         number: pin.number || pin.name || pin.id,
         name: pin.name || pin.number || pin.id,
         net: solved.pinNets[entry.pinStartIdx + idx] ?? '',
+        ...(solved.localWires.has(entry.pinStartIdx+idx) ? { localWire: solved.localWires.get(entry.pinStartIdx+idx) } : {}),
       }));
       const rawCompFp = c.attrs.get('Footprint') ?? '';
-      const resolvedFpFromUuid = HEX_UUID_RE.test(rawCompFp) ? footprintNames.get(rawCompFp) : undefined;
+      // Keep supplier package labels for part lookups. SYNC compares the actual
+      // library land pattern when the component or device points to one.
+      const libraryId = rawCompFp || d.get('Footprint') || '';
+      const resolvedFpFromUuid = HEX_UUID_RE.test(libraryId) ? footprintNames.get(libraryId) : undefined;
       const fp =
         (!HEX_UUID_RE.test(rawCompFp) && rawCompFp) ||
         d.get('Supplier Footprint') ||
@@ -318,7 +387,11 @@ export function parseEpro2SchematicRecordStream(text: string): Epro2SchematicPar
         d.get('Footprint') ||
         resolvedFpFromUuid ||
         rawCompFp;
-      const val = d.get('Value') || c.attrs.get('Value');
+      // A schematic placement may explicitly depopulate a library part.
+      // Keep its no-fit marker even when DEVICE supplies a nominal value.
+      const placement = c.attrs.get('Value');
+      const val = placement && /\b(DNP|DNI|DNL|NO FIT)\b|不装|不贴/i.test(placement)
+        ? placement : d.get('Value') || placement;
       const rv = d.get('Voltage Rating') || d.get('Rated Voltage') || d.get('Voltage - Rated');
       const ds = d.get('Datasheet'), sp = d.get('Supplier Part');
       outputComponents.push({
@@ -326,6 +399,7 @@ export function parseEpro2SchematicRecordStream(text: string): Epro2SchematicPar
         ...(d.get('Manufacturer') ? { manufacturer: d.get('Manufacturer') } : {}),
         ...(sp && /^C\d+$/i.test(sp) ? { lcscId: sp } : {}),
         ...(fp ? { footprint: fp } : {}),
+        ...(resolvedFpFromUuid ? { libraryFootprint: resolvedFpFromUuid } : {}),
         ...(d.get('JLCPCB Part Class') ? { partClass: d.get('JLCPCB Part Class') } : {}),
         ...(ds && /^https?:\/\//i.test(ds) ? { datasheetUrl: ds } : {}),
         ...(d.get('Voltage - Supply') ? { supplyVoltage: d.get('Voltage - Supply') } : {}),
@@ -360,29 +434,33 @@ export function parseEpro2SchematicRecordStream(text: string): Epro2SchematicPar
 }
 
 export function parseEpro2SchematicArchive(buffer: Buffer): Epro2SchematicParseResult {
-  const epruEntries = zipEntries(buffer).filter((e) => e.name.toLowerCase().endsWith('.epru'));
-  if (!epruEntries.length) {
+  const packages = archivePackages(buffer, /\.epru$/i);
+  if (!packages.length) {
     return { archiveRecognized: true, schematicAvailable: false, pageCount: 0, components: [], nets: [], totalWireSegments: 0, malformedRecordCount: 0, warnings: ['EPRO2_NO_EPRU_DOCUMENT'] };
   }
   const combined: Epro2SchematicParseResult = {
     archiveRecognized: true, schematicAvailable: false, pageCount: 0, components: [], nets: [], totalWireSegments: 0, malformedRecordCount: 0, warnings: [],
   };
   const uncertainDes = new Set<string>(), uncertainPins = new Set<string>();
-  for (const entry of epruEntries) {
-    const p = parseEpro2SchematicRecordStream(readZipEntry(buffer, entry).toString('utf8'));
-    combined.schematicAvailable ||= p.schematicAvailable;
-    combined.pageCount += p.pageCount;
-    combined.components.push(...p.components);
-    combined.totalWireSegments += p.totalWireSegments;
-    combined.malformedRecordCount += p.malformedRecordCount;
-    combined.warnings.push(...p.warnings);
-    for (const d of p.uncertainDesignators ?? []) uncertainDes.add(d);
-    for (const k of p.uncertainPinKeys ?? []) uncertainPins.add(k);
-    for (const net of p.nets) {
-      const existing = combined.nets.find((c) => c.name === net.name);
-      if (existing) existing.pins.push(...net.pins);
-      else combined.nets.push({ name: net.name, pins: [...net.pins] });
+  for (const {files} of packages) {
+    const localNets = new Map<string, ProjectNet>();
+    for (const {text} of files) {
+      const p = parseEpro2SchematicRecordStream(text, combined.pageCount);
+      combined.schematicAvailable ||= p.schematicAvailable;
+      combined.pageCount += p.pageCount;
+      combined.components.push(...p.components);
+      combined.totalWireSegments += p.totalWireSegments;
+      combined.malformedRecordCount += p.malformedRecordCount;
+      combined.warnings.push(...p.warnings);
+      for (const d of p.uncertainDesignators ?? []) uncertainDes.add(d);
+      for (const k of p.uncertainPinKeys ?? []) uncertainPins.add(k);
+      for (const net of p.nets) {
+        const existing = localNets.get(net.name);
+        if (existing) existing.pins.push(...net.pins);
+        else localNets.set(net.name, net);
+      }
     }
+    combined.nets.push(...localNets.values());
   }
   if (uncertainDes.size) combined.uncertainDesignators = [...uncertainDes];
   if (uncertainPins.size) combined.uncertainPinKeys = [...uncertainPins];

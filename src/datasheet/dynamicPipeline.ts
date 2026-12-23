@@ -109,7 +109,8 @@ export async function runAdaptiveAudit(snapshot: ProjectSnapshot, options?: Dyna
       timedOut = true; externalLookupTimedOutCount++;
       if (settled) release();
       else { externalLookupStopped = true; warnings.push('外网请求超时后未及时响应取消信号；为遵守并发上限，已停止本次扫描的后续外网请求。'); }
-      if (Date.now() >= deadlineAt) externalBudgetExhausted = true;
+      // A timer capped by the remaining scan budget can fire just before the wall clock ticks.
+      if (timeoutMs === remMs || Date.now() >= deadlineAt) externalBudgetExhausted = true;
       return { status: 'timeout', elapsedMs };
     }
     release();

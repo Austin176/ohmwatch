@@ -3,9 +3,10 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { closeSession, openProjectSession, validateSourceFile, type FormatValidateResult } from '../cli/lceda.ts';
 import { cleanupOwnedTempDir, createIsolatedStageCopy, resolveTrustedProjectPath, type WorkspaceCopyOptions } from '../security/workspace.ts';
-import { collectProjectSnapshot, type ProjectSnapshot } from './lcedaCollector.ts';
+import { collectOfflineSnapshotFromProject } from './offlineEdaParser.ts';
+import { combineBoardSnapshots, collectProjectSnapshot, summarizeViaIssues, type ProjectSnapshot } from './lcedaCollector.ts';
 
-export interface UnannotatedSourceComponent { componentId: string; partId: string; designator: string }
+export interface UnannotatedSourceComponent { pageId?: string; componentId: string; partId: string; designator: string }
 export interface Eprj3ManifestInfo {
   rootDir: string; eprj3File: string; projectName: string;
   schematicFiles: string[]; pcbFiles: string[]; formatChecks: FormatValidateResult[];
@@ -21,10 +22,10 @@ export function scanUnannotatedComponentsFromEsch2(
 ): UnannotatedSourceComponent[] {
   const result: UnannotatedSourceComponent[] = [];
   for (const file of esch2Files) {
-    let inSchPage = false, currentSymbolUuid: string | null = null;
+    let pageId = '', inSchPage = false, currentSymbolUuid: string | null = null;
     const symbolDocTypes = new Map<string, number>();
     const comps = new Map<string, {
-      componentId: string; partId: string; symbolUuid: string; addIntoBom: string;
+      pageId: string; componentId: string; partId: string; symbolUuid: string; addIntoBom: string;
       designator: string | null; hasDesignatorAttr: boolean; hasDrawingFrameAttr: boolean; hasGlobalNetAttr: boolean;
     }>();
 
@@ -38,6 +39,7 @@ export function scanUnannotatedComponentsFromEsch2(
         const body = JSON.parse(bodyStr) as Record<string, unknown>;
         if (head.type === 'DOCHEAD') {
           inSchPage = body.docType === 'SCH_PAGE';
+          pageId = inSchPage ? String(body.uuid || '') : '';
           currentSymbolUuid = body.docType === 'SYMBOL' ? String(body.uuid || head.id || '').trim() || null : null;
           continue;
         }
@@ -50,7 +52,7 @@ export function scanUnannotatedComponentsFromEsch2(
           const partId = String(body.partId || '');
           if (/^pid|drawing-symbol|frame/i.test(partId)) continue;
           comps.set(head.id, {
-            componentId: head.id, partId: partId.replace(/\.\d+$/, ''), symbolUuid: '', addIntoBom: '',
+            pageId, componentId: head.id, partId: partId.replace(/\.\d+$/, ''), symbolUuid: '', addIntoBom: '',
             designator: null, hasDesignatorAttr: false, hasDrawingFrameAttr: false, hasGlobalNetAttr: false,
           });
         } else if (head.type === 'ATTR') {
@@ -74,7 +76,7 @@ export function scanUnannotatedComponentsFromEsch2(
       if (symDocType !== undefined && NON_COMPONENT_SYMBOL_DOCTYPES.has(symDocType)) continue;
       if (rec.hasGlobalNetAttr && !rec.hasDesignatorAttr && rec.addIntoBom.toLowerCase() !== 'yes') continue;
       if (!rec.designator || rec.designator.includes('?')) {
-        result.push({ componentId: rec.componentId, partId: rec.partId, designator: rec.designator || '?' });
+        result.push({ ...(rec.pageId ? {pageId: rec.pageId} : {}), componentId: rec.componentId, partId: rec.partId, designator: rec.designator || '?' });
       }
     }
   }
@@ -135,11 +137,117 @@ export async function inspectEprj3OnDisk(
   };
 }
 
+// The live response is capped. Only recover omitted geometry when the original
+// staged board, every returned segment and the full per-net counts agree.
+function completeTraces(board: ProjectSnapshot, source: ProjectSnapshot): void {
+  const traces = source.pcbTraceSegments, sample = board.pcbTraceSegments, routing = board.pcbRouting;
+  if (!sample?.length || !traces || sample.length >= traces.length || traces.length !== routing?.totalTraceSegments) return;
+  const byId = new Map(traces.map(t => [t.id, t]));
+  if (byId.size !== traces.length || byId.has(undefined)) return;
+  const counts = new Map(routing.netTraces.map(t => [t.net, { count: t.segmentCount, length: t.totalLengthMil, width: Infinity }]));
+  if (counts.size !== routing.netTraces.length) return;
+  for (const t of traces) {
+    const remaining = counts.get(t.net);
+    if (!remaining || remaining.count <= 0 || t.estimatedSize) return;
+    remaining.count--;
+    remaining.length -= Math.hypot(t.x2Mil - t.x1Mil, t.y2Mil - t.y1Mil);
+    remaining.width = Math.min(remaining.width, t.widthMil);
+  }
+  for (const net of routing.netTraces) {
+    const left = counts.get(net.net)!;
+    if (left.count || !(Math.abs(left.length) <= 0.051) || !(Math.abs(left.width - net.minWidthMil) <= 0.01)) return;
+  }
+  for (const t of sample) {
+    const s = byId.get(t.id);
+    if (!s || s.net !== t.net || s.layer !== t.layer ||
+        Math.hypot(s.x1Mil - t.x1Mil, s.y1Mil - t.y1Mil) > 0.01 ||
+        Math.hypot(s.x2Mil - t.x2Mil, s.y2Mil - t.y2Mil) > 0.01 || Math.abs(s.widthMil - t.widthMil) > 0.01) return;
+    byId.delete(t.id);
+  }
+  board.pcbTraceSegments = traces;
+}
+
+function refineViaDimensions(board: ProjectSnapshot, source: ProjectSnapshot): void {
+  const live = board.pcbVias, vias = source.pcbVias;
+  if (!live?.length || !vias || live.length !== vias.length || live.length !== board.pcbRouting?.totalVias) return;
+  const byId = new Map(vias.map(v => [v.id, v]));
+  if (byId.size !== vias.length) return;
+  const agrees = (raw: number, value: number) => Math.abs(raw - value) <= 0.0051 || Math.round(raw * 5) / 5 === value;
+  for (const v of live) {
+    const ref = byId.get(v.id);
+    if (!v.id || !ref || ref.estimatedSize || ref.net !== v.net || v.layers ||
+        !(Math.hypot(v.xMil - ref.xMil, v.yMil - ref.yMil) <= 0.01) ||
+        !agrees(ref.diameterMil, v.diameterMil) || !agrees(ref.holeDiameterMil, v.holeDiameterMil)) return;
+    byId.delete(v.id);
+  }
+  board.pcbVias = vias;
+  Object.assign(board.pcbRouting, summarizeViaIssues(vias));
+}
+
+export function supplementStagedGeometry(board: ProjectSnapshot, source?: ProjectSnapshot): void {
+  if (!board.pcbDrillIssues?.includes('FOOTPRINT_DRILLS_UNAVAILABLE') || !source?.pcbPads?.length ||
+      source.boardId !== board.boardId || source.offlineCoverageWarnings?.some(w => /BOARD_SCOPE_UNKNOWN|RECORDS_SKIPPED|Reuse Block/.test(w))) return;
+  const placements = new Map(source.pcbComponents?.map(c => [c.designator, c]));
+  if (!board.pcbComponents?.length || board.pcbComponents.length !== placements.size ||
+      placements.size !== source.pcbComponents?.length ||
+      new Set(board.pcbComponents.map(c => c.designator)).size !== placements.size) return;
+  for (const c of board.pcbComponents) {
+    const ref = placements.get(c.designator);
+    if (!ref || c.layer !== ref.layer || !Number.isFinite(c.xMil + c.yMil + ref.xMil + ref.yMil) ||
+        Math.hypot(c.xMil - ref.xMil, c.yMil - ref.yMil) > 0.1 ||
+        (c.rotationDeg != null && ref.rotationDeg != null && Math.abs((c.rotationDeg - ref.rotationDeg) % 360) > 0.01)) return;
+  }
+  completeTraces(board, source);
+  refineViaDimensions(board, source);
+  const refs = new Set(source.pcbPads.map(p => p.designator));
+  if (board.pcbComponents.some(c => !refs.has(c.designator))) return;
+  const drills = source.pcbPads.filter(p => p.drillMil);
+  const live = new Map(board.pcbPadDrills?.map(p => [p.id, p]));
+  if (live.size !== drills.length || live.size !== board.pcbPadDrills?.length) return;
+  for (const p of drills) {
+    const id = p.id?.replace(':', '');
+    const match = live.get(id);
+    // Live coordinates are rounded to tenths of a mil, diameters to hundredths.
+    if (!id || !match?.drillMil || Math.hypot(p.xMil - match.xMil, p.yMil - match.yMil) > 0.1 ||
+        Math.abs(p.drillMil! - match.drillMil) > 0.01 ||
+        Math.abs((p.slotLengthMil ?? 0) - (match.slotLengthMil ?? 0)) > 0.01) return;
+    live.delete(id);
+  }
+  // Resolve library names without replacing the native schematic or its netlist.
+  const schematic = new Map(source.components.map(c => [c.uniqueId, c]));
+  for (const c of board.components) {
+    const ref = schematic.get(c.uniqueId);
+    if (ref?.libraryFootprint && ref.partNumber === c.partNumber && ref.designator === c.designator)
+      c.libraryFootprint = ref.libraryFootprint;
+  }
+  for (const c of board.pcbComponents) c.footprint ||= placements.get(c.designator)?.footprint;
+  const areas = source.pcbCopperAreas;
+  if (areas?.length && board.pcbCopperAreas?.length && board.pcbCopperAreas.every(p =>
+    p.id && areas.some(q => p.id === q.id && p.net === q.net && p.layer === q.layer && q.pourType === 'poured')))
+    board.pcbCopperAreas = areas;
+  board.pcbPadDrills = drills;
+  board.pcbRoundCutouts = source.pcbRoundCutouts;
+  board.pcbDrillIssues = board.pcbDrillIssues.filter(i => i !== 'FOOTPRINT_DRILLS_UNAVAILABLE');
+}
+
 export async function collectSnapshotFromStagedEprj3(stagedEprj3File: string, manifest: Eprj3ManifestInfo): Promise<ProjectSnapshot> {
   let sessionId: string | undefined;
   try {
     sessionId = (await openProjectSession(stagedEprj3File, true)).sessionId;
-    const snapshot = await collectProjectSnapshot(sessionId, { waitForReady: true });
+    let snapshot = await collectProjectSnapshot(sessionId, { waitForReady: true });
+    if (snapshot.pcbDrillIssues?.includes('FOOTPRINT_DRILLS_UNAVAILABLE')) {
+      let source: ProjectSnapshot | undefined;
+      try { source = collectOfflineSnapshotFromProject(stagedEprj3File); }
+      catch { /* Keep the explicit incomplete-drill flag on unreadable sources. */ }
+      if (snapshot.boards) {
+        for (const board of snapshot.boards) supplementStagedGeometry(board, source?.boards?.find(b => b.boardId === board.boardId));
+        snapshot = combineBoardSnapshots(snapshot.boards);
+      } else if (!source?.boards) supplementStagedGeometry(snapshot, source);
+    }
+    for (const board of snapshot.boards ?? []) {
+      const parts = manifest.unannotatedComponents.filter(c => c.pageId && board.schematicPageIds?.includes(c.pageId));
+      board.unannotatedFromSource = parts.map(c => c.designator + '[' + c.partId + ']');
+    }
     snapshot.unannotatedFromSource = manifest.unannotatedParts;
     (snapshot as ProjectSnapshot & { unannotatedSourceComponents?: UnannotatedSourceComponent[] }).unannotatedSourceComponents = manifest.unannotatedComponents;
     return snapshot;

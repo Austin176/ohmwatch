@@ -98,6 +98,17 @@ export function isTwoPinPassiveForOpenCheck(c: ProjectComponent): boolean {
   return isResistor(c) || isCapacitor(c) || isInductorOrBead(c) || isFuse(c) || isLed(c) || isTwoPinDiode(c);
 }
 
+// Placement review needs a narrower classifier than isConnectorOrPassive.
+// X is also used for crystals, and a USB controller is not a receptacle.
+export function isConnectorPlacement(ref: string, footprint: string, part?: ProjectComponent): boolean {
+  if (/^(?:r|c|rn|rp|ra|l|fb|d|led|tp|mh|y|xtal|osc)[_\d]/i.test(ref)) return false;
+  if (/^(?:j|jp|cn|con|conn|p|usb|hdr|fpc|ffc|rj|dc|sim|sd|tf|tb|jst|xh|ph|vh)[_-]?\d/i.test(ref)) return true;
+  const text = [footprint, part?.footprint, part?.partNumber, part?.displayName, part?.value].join(' ').replace(/_/g, ' ');
+  if (/排针|排母|连接器|接插件|接线端子|插座|卡座|电源座|网口|\b(?:(?:pin|female|male)?[- ]?header|hdr|conn(?:ector)?|terminal(?:block)?|screw(?:terminal)?|socket|jack|jst|molex|fpc|ffc|rj45|dc[- ]?(?:jack|socket|power)|(?:micro[- ]?)?(?:sd|sim|tf)[- ]?(?:card|socket|slot)?|card|xh|ph|vh|kf\d+)(?=\b|\d)/i.test(text)) return true;
+  return /\b(?:usb[- ]?(?:type[- ]?)?[abc]|type[- ]?c|usb[- ]?(?:smd|tht|th|micro|mini|receptacle))\b/i.test(text)
+    && !/\b(?:controller|esd|tvs|switch|hub|driver|phy|uart)\b/i.test(text);
+}
+
 export function isConnectorOrPassive(c: ProjectComponent): boolean {
   if (isResistor(c) || isCapacitor(c) || isInductorOrBead(c) || isFuse(c) || isTwoPinDiode(c) || isCrystalOrOscillator(c)) return true;
   if (c.footprint && CONNECTOR_FOOTPRINT_RE.test(c.footprint)) return true;

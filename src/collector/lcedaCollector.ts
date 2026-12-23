@@ -7,7 +7,7 @@ import { invokeCode, LCEDA_BARRIER_GUARD_SOURCE } from '../cli/lceda.ts';
 export interface ComponentPin { number: string; name: string; net: string }
 export interface ProjectComponent {
   uniqueId: string; designator: string; partNumber: string; displayName: string;
-  manufacturer?: string; lcscId?: string; footprint?: string; partClass?: string; datasheetUrl?: string;
+  manufacturer?: string; lcscId?: string; footprint?: string; libraryFootprint?: string; partClass?: string; datasheetUrl?: string;
   supplyVoltage?: string; value?: string; ratedVoltage?: string; description?: string; addIntoBom?: boolean;
   pins: ComponentPin[];
 }
@@ -60,6 +60,31 @@ export interface PcbTraceSegment {
   id?: string; net: string; layer: number; x1Mil: number; y1Mil: number; x2Mil: number; y2Mil: number; widthMil: number;
 }
 export interface PcbViaRecord { estimatedSize?: boolean; id?: string; net: string; xMil: number; yMil: number; holeDiameterMil: number; diameterMil: number; layers?: number[] }
+// Native via sizes are quantized to 0.2 mil. Offline source values retain
+// four decimals in mil. Compare in mm so a nominal 0.15 mm hole is not < 6 mil.
+export function summarizeViaIssues(vias: PcbViaRecord[], precisionMil = 0.0001) {
+  const upchargeVias: PcbViaIssueSummary[] = [], extremeVias: PcbViaIssueSummary[] = [], annularRingVias: PcbViaIssueSummary[] = [];
+  for (const v of vias) {
+    if (v.estimatedSize || !(v.holeDiameterMil > 0 && v.diameterMil > 0)) continue;
+    const item = { net: v.net, holeDiameterMil: v.holeDiameterMil, diameterMil: v.diameterMil, x: v.xMil, y: v.yMil };
+    const hole = (v.holeDiameterMil + precisionMil / 2) * 0.0254;
+    const outer = (v.diameterMil + precisionMil / 2) * 0.0254;
+    if (hole < 0.15 || outer < 0.25) extremeVias.push(item);
+    else if (hole < 0.30 || outer < 0.45) upchargeVias.push(item);
+    if ((v.diameterMil - v.holeDiameterMil) / 2 < 3.85) annularRingVias.push(item);
+  }
+  return { upchargeVias, extremeVias, annularRingVias };
+}
+
+// Keep this function self-contained: it also runs inside the CLI collector script.
+// Zero denotes an unknown placement side, never a top-side observation.
+export function placementLayer(raw: unknown): number {
+  const side = String(raw).trim().toLowerCase();
+  if (side === '1' || side === 'top' || side === 'toplayer') return 1;
+  if (side === '2' || side === 'bottom' || side === 'bottomlayer') return 2;
+  return 0;
+}
+
 export interface PcbComponentPlacement {
   designator: string; footprint?: string; layer: number; xMil: number; yMil: number; rotationDeg?: number; mirrored?: boolean;
 }
@@ -89,6 +114,10 @@ export interface SnapshotSourceProvenance {
   format: 'eprj3' | 'epro' | 'epro2' | 'live' | 'gerber'; sourcePath?: string; sourceHash?: string; trusted: boolean;
 }
 export interface ProjectSnapshot {
+  boardId?: string;
+  pcbUuid?: string;
+  schematicPageIds?: string[];
+  boards?: ProjectSnapshot[];
   projectName: string; projectUuid?: string; boardName?: string; capturedAt: string;
   netlistSource: 'jlceda_netlist_v2' | 'epro2_schema' | 'canvas_fallback';
   schDocumentState?: 'available' | 'not_available' | 'unknown';
@@ -98,6 +127,8 @@ export interface ProjectSnapshot {
   schDrcPassed: boolean; schDrcStrictPassed: boolean; schDrcDegraded?: boolean; schDrcItems: SchDrcItem[];
   pcbDrcState: string; pcbDrcApiFailures?: string[]; pcbDrcItems: PcbDrcItem[];
   pcbRouting?: PcbRoutingSummary; pcbStackup?: PcbStackupInfo; pcbCopperAreas?: PcbCopperAreaSummary[];
+  pcbPadDrills?: PcbPadSummary[];
+  pcbDrillIssues?: string[];
   pcbRoundCutouts?: Array<{ xMil: number; yMil: number; diameterMil: number }>;
   pcbPads?: PcbPadSummary[]; pcbTraceSegments?: PcbTraceSegment[]; pcbVias?: PcbViaRecord[];
   pcbComponents?: PcbComponentPlacement[]; pcbBoardOutlineMil?: { minX: number; minY: number; maxX: number; maxY: number };
@@ -108,6 +139,32 @@ export interface ProjectSnapshot {
   schRouting?: SchRoutingSummary; gerberData?: GerberDataSummary; sourceProvenance?: SnapshotSourceProvenance;
   coverage?: { boardsTotal: number; boardsScanned: number; pagesTotal: number; pagesScanned: number };
   unannotatedFromSource?: string[];
+}
+
+/** The root is an inventory for existing callers. Only the children own electrical and geometric scopes. */
+export function combineBoardSnapshots(boards: ProjectSnapshot[]): ProjectSnapshot {
+  if (!boards.length || boards.some(b => !b.boardId) || new Set(boards.map(b => b.boardId)).size !== boards.length)
+    throw new Error('BOARD_SCOPE_AMBIGUOUS');
+  const first = boards[0];
+  const sum = (key: keyof NonNullable<ProjectSnapshot['coverage']>) => boards.reduce((n, b) => n + (b.coverage?.[key] ?? 0), 0);
+  const states = boards.map(b => b.pcbDrcState);
+  return {
+    boards, projectName: first.projectName, projectUuid: first.projectUuid, capturedAt:first.capturedAt,
+    sourceProvenance: first.sourceProvenance,
+    components: boards.flatMap(b => b.components), nets: boards.flatMap(b => b.nets),
+    netlistSource: boards.some(b => b.netlistSource === 'canvas_fallback') ? 'canvas_fallback' : first.netlistSource,
+    nativeDrcExecuted: boards.every(b => b.nativeDrcExecuted !== false),
+    schDrcPassed: boards.every(b => b.schDrcPassed), schDrcStrictPassed: boards.every(b => b.schDrcStrictPassed),
+    schDrcDegraded: boards.some(b => b.schDrcDegraded), schDrcItems: boards.flatMap(b => b.schDrcItems),
+    pcbDrcState: states.find(s => ['fail','failed'].includes(s)) ?? states.find(s => !['pass','passed','clean'].includes(s)) ?? 'passed',
+    pcbDrcApiFailures: boards.flatMap(b => b.pcbDrcApiFailures ?? []), pcbDrcItems: boards.flatMap(b => b.pcbDrcItems),
+    pcbPadDrills: boards.flatMap(b => b.pcbPadDrills ?? b.pcbPads?.filter(p => p.drillMil) ?? []),
+    pcbRoundCutouts: boards.flatMap(b => b.pcbRoundCutouts ?? []), pcbDrillIssues: boards.flatMap(b => b.pcbDrillIssues ?? []),
+    pcbPads: boards.flatMap(b => b.pcbPads ?? []), pcbTraceSegments: boards.flatMap(b => b.pcbTraceSegments ?? []),
+    pcbComponents: boards.flatMap(b => b.pcbComponents ?? []), pcbVias: boards.flatMap(b => b.pcbVias ?? []),
+    offlineCoverageWarnings: boards.flatMap(b => b.offlineCoverageWarnings ?? []),
+    coverage: {boardsTotal: boards.length, boardsScanned: sum('boardsScanned'), pagesTotal: sum('pagesTotal'), pagesScanned: sum('pagesScanned')},
+  };
 }
 
 export const LCEDA_COLLECTOR_GUARD_SOURCE = `${LCEDA_BARRIER_GUARD_SOURCE}
@@ -134,9 +191,10 @@ const openDocReady = async (uuid, noTabErr, kind, tag) => {
   assertBarrierOk(await eda.dmt_EditorControl.waitForDocumentReady(tabId), 'editor.waitForDocumentReady(' + tag + ' ' + uuid + ')');
 };
 const proj = await eda.dmt_Project.getCurrentProjectInfo();
-const boards = assertArrayResult(await eda.dmt_Board.getAllBoardsInfo(), 'board.getAllBoardsInfo');
+const projectBoards = assertArrayResult(await eda.dmt_Board.getAllBoardsInfo(), 'board.getAllBoardsInfo');
+const collectBoard = async (boards) => {
 
-const rawDesignatorByUid = new Map(), schPageUuids = [], schFirstPageBySchUuid = new Map();
+const rawDesignatorByUid = new Map(), schPageUuids = [];
 for (const b of boards) {
   const schUuid = b?.schematic?.uuid;
   if (!schUuid) continue;
@@ -145,7 +203,6 @@ for (const b of boards) {
   for (const pg of schInfo.page) {
     if (pg?.uuid && !schPageUuids.includes(pg.uuid)) {
       schPageUuids.push(pg.uuid);
-      if (!schFirstPageBySchUuid.has(schUuid)) schFirstPageBySchUuid.set(schUuid, pg.uuid);
     }
   }
 }
@@ -226,7 +283,7 @@ if (schPageUuids.length > 0) {
     await analyzePageWires(pageComps, pageWires, pIdx + 1);
     recordRawDes(pageComps);
   }
-} else {
+} else if (projectBoards.length <= 1) {
   compsRaw = assertArrayResult(await eda.sch_PrimitiveComponent.getAll(), 'schematic.getAll components (fallback page)');
   if (compsRaw.length > 0) { coverage.pagesTotal = 1; coverage.pagesScanned = 1; }
   recordRawDes(compsRaw);
@@ -234,22 +291,11 @@ if (schPageUuids.length > 0) {
 
 const components = [], netMap = new Map();
 let netlistSource = 'jlceda_netlist_v2';
-const mergedNetlistComponents = {}, schEntries = Array.from(schFirstPageBySchUuid.entries());
-if (schEntries.length > 1) {
-  let netlistBoardFailures = 0;
-  for (const [, firstPageUuid] of schEntries) {
-    try {
-      await openDocReady(firstPageUuid, 'editor.openDocument returned no tab id for netlist page ', 'netlist page', 'netlist');
-      const netlistStr = await eda.sch_Netlist.getNetlist(ESYS_NetlistType.JLCEDA_PRO);
-      if (!netlistStr || !netlistStr.trim().startsWith('{')) throw new Error('schematic netlist is empty or malformed for page ' + firstPageUuid);
-      const parsed = JSON.parse(netlistStr);
-      if (!parsed?.components || typeof parsed.components !== 'object' || Array.isArray(parsed.components)) throw new Error('schematic netlist has no valid components object for page ' + firstPageUuid);
-      Object.assign(mergedNetlistComponents, parsed.components);
-    } catch { netlistBoardFailures++; }
-  }
-  // Never use a partial multi-board netlist as if it were a complete source of truth.
-  if (netlistBoardFailures > 0) for (const uid of Object.keys(mergedNetlistComponents)) delete mergedNetlistComponents[uid];
-} else {
+// Never use a partial multi-board netlist as if it were a complete source of truth.
+// Read the current schematic only, before switching to its own PCB.
+const mergedNetlistComponents = {};
+const noSchematic = projectBoards.length > 1 && !schPageUuids.length;
+if (!noSchematic) {
   try {
     const netlistStr = await eda.sch_Netlist.getNetlist(ESYS_NetlistType.JLCEDA_PRO);
     if (netlistStr && netlistStr.trim().startsWith('{')) {
@@ -306,7 +352,7 @@ if (Object.keys(mergedNetlistComponents).length > 0) {
 const nets = Array.from(netMap.entries()).map(([name, pins]) => ({ name, pins }));
 
 let schDrcItems = [], schDrcStrictPassed = true, schDrcPassed = true, schDrcDegraded = false;
-try {
+if (!noSchematic) try {
   const verbose = await eda.sch_Drc.check(true, false, true);
   if (!Array.isArray(verbose)) throw new Error('No detailed schematic DRC result');
   schDrcItems = verbose.map((v) => ({ type: String(v?.type || 'warn'), rule: String(v?.rule || 'SCH_DRC'), net: v?.net ? String(v.net) : undefined, primitiveCount: Array.isArray(v?.primitives) ? v.primitives.length : 0 }));
@@ -323,6 +369,7 @@ let pcbDrcState = 'notChecked', pcbTotalTraceSegments = 0, pcbTotalVias = 0, pcb
 const pcbDrcItems = [], pcbDrcApiFailures = [], pcbNetTraceMap = new Map();
 const pcbUpchargeVias = [], pcbExtremeVias = [], pcbAnnularRingVias = [];
 const pcbTraceSegments = [], pcbViaRecords = [], pcbPadRecords = [], pcbCopperAreaRecords = [], pcbComponentRecords = [], usedCopperLayers = new Set();
+const pcbDrillIssues = new Set(), pcbPadDrills = [];
 const enabledCopperLayerMap = new Map();
 let physicalCopperLayerCount = 0, physicalBoardThicknessMm = 0;
 const isCopperLayer = (l) => { const n = Number(l); return Number.isFinite(n) && (n === 1 || n === 2 || (n >= 15 && n <= 46)); };
@@ -339,9 +386,9 @@ const recordCopperSegment = (id, net, layer, sx, sy, ex, ey, w) => {
   entry.segmentCount++; entry.totalLengthMil += len;
   if (w < entry.minWidthMil) entry.minWidthMil = w;
   if (w < 12) entry.narrowLengthMil += len;
-  if (w < 8 && len >= 78) entry.sub8MilLengthMil += len;
-  if (w < 5 && len >= 30) entry.sub5MilLengthMil += len;
-  if (w < 3.5 && len >= 20) entry.sub3p5MilLengthMil += len;
+  if (w < 8) entry.sub8MilLengthMil += len;
+  if (w < 5) entry.sub5MilLengthMil += len;
+  if (w < 3.5) entry.sub3p5MilLengthMil += len;
 };
 const readPcbSafe = async (label, fn, allowEmpty = false) => {
   try {
@@ -409,28 +456,60 @@ try {
         for (let i = 0; i + 3 < pts.length; i += 2) recordCopperSegment(id, net, layer, Number(pts[i]), Number(pts[i + 1]), Number(pts[i + 2]), Number(pts[i + 3]), w);
       } catch {}
     }
+    // getAll() can return through pads but omits footprint FILL cutouts.
+    if (pcbComps.length) pcbDrillIssues.add('FOOTPRINT_DRILLS_UNAVAILABLE');
+    const padOwners = new Map();
+    const placementLayer = ${placementLayer.toString()};
     for (const pc of pcbComps) {
       try {
         const designator = String(pc.getState_Designator?.() || '').trim();
-        if (!designator || pcbComponentRecords.length >= 2000) continue;
-        const layer = Number(pc.getState_Layer?.() ?? 1), rot = Number(pc.getState_Rotation?.() ?? 0);
-        pcbComponentRecords.push({ designator, layer: Number.isFinite(layer) ? layer : 1, xMil: r2(Number(pc.getState_X?.() ?? 0)), yMil: r2(Number(pc.getState_Y?.() ?? 0)), rotationDeg: Number.isFinite(rot) ? rot : 0, mirrored: layer === 2 });
-      } catch {}
+        if (!designator) continue;
+        if (pcbComponentRecords.length >= 2000) { pcbDrcApiFailures.push('pcb_PrimitiveComponent.getAll: truncated at 2000'); break; }
+        // Component pad IDs are local. getAll() returns the concatenated ID.
+        const ownerId = pc.getState_PrimitiveId?.();
+        if (ownerId) for (const child of pc.getState_Pads?.() ?? []) {
+          if (!child.primitiveId) continue;
+          const id = ownerId + child.primitiveId;
+          padOwners.set(id, padOwners.has(id) ? '' : designator);
+        }
+        const layer = placementLayer(pc.getState_Layer?.()), rot = Number(pc.getState_Rotation?.() ?? 0);
+        pcbComponentRecords.push({ designator, layer, xMil: r2(Number(pc.getState_X?.() ?? 0)), yMil: r2(Number(pc.getState_Y?.() ?? 0)), rotationDeg: Number.isFinite(rot) ? rot : 0, mirrored: layer === 2 });
+      } catch { pcbDrcApiFailures.push('pcb_PrimitiveComponent.getAll: unreadable component'); }
     }
     for (const pad of pcbPadsRaw) {
       try {
-        const designator = String(pad.getState_ComponentDesignator?.() || pad.getState_Designator?.() || '').trim();
+        const id = String(pad.getState_PrimitiveId?.() || '').trim();
+        const designator = String(pad.getState_ComponentDesignator?.() || padOwners.get(id) || pad.getState_Designator?.() || '').trim();
         const pinNumber = String(pad.getState_PadNumber?.() || pad.getState_Number?.() || '').trim();
-        if (!designator || !pinNumber || pcbPadRecords.length >= 5000) continue;
-        const layer = Number(pad.getState_Layer?.() ?? 1), drill = Number(pad.getState_HoleDiameter?.() ?? 0), pw = Number(pad.getState_Width?.() ?? 0), ph = Number(pad.getState_Height?.() ?? 0);
-        pcbPadRecords.push({
-          id: String(pad.getState_PrimitiveId?.() || '').trim() || undefined, designator, pinNumber, net: String(pad.getState_Net?.() || '').trim(),
-          layer: Number.isFinite(layer) ? layer : 1, xMil: r2(Number(pad.getState_X?.() ?? 0)), yMil: r2(Number(pad.getState_Y?.() ?? 0)),
+        const layer = Number(pad.getState_Layer?.() ?? 1), shape = pad.getState_Pad?.();
+        const type = { RECT: 'rect', OVAL: 'oval', ELLIPSE: 'ellipse' }[shape?.[0]];
+        const pw = Number(type ? shape[1] : pad.getState_Width?.()), ph = Number(type ? shape[2] : pad.getState_Height?.());
+        // Surface pads can expose inactive hole settings. Only layer 12 is through-board.
+        const hole = layer === 12 ? pad.getState_Hole?.() : null;
+        const drill = layer === 12 ? Number(hole?.[1] ?? pad.getState_HoleDiameter?.() ?? 0) : 0;
+        if (layer === 12 && typeof pad.getState_Hole !== 'function' && typeof pad.getState_HoleDiameter !== 'function') pcbDrillIssues.add('PAD_HOLE_API_UNAVAILABLE');
+        if (hole && (!['ROUND', 'SLOT'].includes(hole[0]) || !(drill > 0) || !Number.isFinite(drill)
+          || Math.abs(pad.getState_HoleOffsetX?.() ?? 0) > 0.01 || Math.abs(pad.getState_HoleOffsetY?.() ?? 0) > 0.01)) pcbDrillIssues.add('UNSUPPORTED_PAD_HOLE');
+        if (pinNumber && !designator) pcbDrillIssues.add('PAD_OWNER_UNAVAILABLE');
+        if ((!designator || !pinNumber) && !(drill > 0)) continue;
+        if (pcbPadRecords.length >= 5000 || pcbPadDrills.length >= 5000) { pcbDrillIssues.add('PAD_LIMIT_5000'); break; }
+        const x = pad.getState_X?.(), y = pad.getState_Y?.();
+        if (!Number.isFinite(x) || !Number.isFinite(y)) { pcbDrillIssues.add('INVALID_PAD_POSITION'); continue; }
+        const slot = hole?.[0] === 'SLOT';
+        if (slot && !Number.isFinite(hole[2])) pcbDrillIssues.add('INVALID_SLOT_LENGTH');
+        const record = {
+          id: id || undefined, designator, pinNumber, net: String(pad.getState_Net?.() || '').trim(),
+          layer: Number.isFinite(layer) ? layer : 1, xMil: r2(x), yMil: r2(y),
+          rotationDeg: pad.getState_Rotation?.() ?? 0,
+          ...(type ? { shape: type } : { estimatedSize: true }),
+          ...(slot && hole[2] > drill ? { slotLengthMil: hole[2], slotAngleDeg: (pad.getState_Rotation?.() ?? 0) + (pad.getState_HoleRotation?.() ?? 0) } : {}),
           ...(Number.isFinite(drill) && drill > 0 ? { drillMil: r2(drill) } : {}),
           ...(Number.isFinite(pw) && pw > 0 ? { padWidthMil: r2(pw) } : {}),
           ...(Number.isFinite(ph) && ph > 0 ? { padHeightMil: r2(ph) } : {}),
-        });
-      } catch {}
+        };
+        if (designator && pinNumber) pcbPadRecords.push(record);
+        if (record.drillMil) pcbPadDrills.push(record);
+      } catch { pcbDrillIssues.add('PAD_READ_FAILED'); }
     }
     for (const pour of pcbPoursRaw) {
       try {
@@ -450,19 +529,21 @@ try {
     for (const v of pcbVias) {
       try {
         const hole = Number(v.getState_HoleDiameter?.() ?? 0), dia = Number(v.getState_Diameter?.() ?? 0);
-        if (!Number.isFinite(hole) || hole <= 0) continue;
+        if (!Number.isFinite(hole) || hole <= 0) { pcbDrillIssues.add('INVALID_VIA_HOLE'); continue; }
         pcbTotalVias++;
-        const net = String(v.getState_Net?.() || '').trim(), x = Number(v.getState_X?.() ?? 0), y = Number(v.getState_Y?.() ?? 0);
+        const net = String(v.getState_Net?.() || '').trim(), x = v.getState_X?.(), y = v.getState_Y?.();
+        if (!Number.isFinite(x) || !Number.isFinite(y)) { pcbDrillIssues.add('INVALID_VIA_POSITION'); continue; }
+        if (pcbViaRecords.length >= 4000) pcbDrillIssues.add('VIA_LIMIT_4000');
         if (pcbViaRecords.length < 4000) pcbViaRecords.push({ id: String(v.getState_PrimitiveId?.() || '').trim() || undefined, net, xMil: r2(x), yMil: r2(y), holeDiameterMil: r2(hole), diameterMil: r2(dia) });
         const viaInfo = { net, holeDiameterMil: r2(hole), diameterMil: r2(dia), x, y };
         if (dia > 0 && (dia > hole ? (dia - hole) / 2 : 0) < 3.85 && pcbAnnularRingVias.length < 20) pcbAnnularRingVias.push(viaInfo);
         if ((hole < 5.9 || (dia > 0 && dia < 9.8)) && pcbExtremeVias.length < 20) pcbExtremeVias.push(viaInfo);
         else if (!(hole < 5.9 || (dia > 0 && dia < 9.8)) && (hole < 11.7 || (dia > 0 && dia < 17.5)) && pcbUpchargeVias.length < 20) pcbUpchargeVias.push(viaInfo);
-      } catch {}
+      } catch { pcbDrillIssues.add('VIA_READ_FAILED'); }
     }
     if (newFails >= 3) { pcbDrcState = 'apiFailed'; continue; }
     coverage.boardsScanned++;
-    if (pcbLines.length + pcbPolys.length + pcbComps.length > 0) {
+    if (pcbLines.length + pcbPolys.length + pcbComps.length + pcbVias.length + pcbPadsRaw.length > 0) {
       let pcbRes = null;
       try { pcbRes = await eda.pcb_Drc.checkDetailed({ includeGroups: false }); }
       catch (e) { pcbDrcApiFailures.push('pcb_Drc.checkDetailed: ' + String(e?.message ?? e)); pcbRes = await eda.pcb_Drc.getDrcResult?.().catch(() => null); }
@@ -492,7 +573,10 @@ const copperLayerCount = Math.max(enabledCopperLayers.length || 0, inferredCoppe
 const r1 = (n) => Number(n.toFixed(1));
 return {
   projectName: proj?.friendlyName || 'Untitled', projectUuid: proj?.uuid, boardName: boards[0]?.name,
+  pcbUuid: boards[0]?.pcb?.uuid,
+  ...(projectBoards.length > 1 ? { schematicPageIds: schPageUuids } : {}),
   capturedAt: new Date().toISOString(), netlistSource, components, nets,
+  ...(noSchematic ? {schDocumentState: boards[0]?.schematic ? 'unknown' : 'not_available', nativeDrcExecuted: false} : {}),
   ...(schDrcPassed === undefined ? { nativeDrcExecuted: false } : {}),
   schDrcPassed: schDrcPassed ?? false, schDrcStrictPassed: schDrcStrictPassed ?? false, schDrcDegraded, schDrcItems,
   pcbDrcState, pcbDrcApiFailures: pcbDrcApiFailures.length > 0 ? pcbDrcApiFailures : undefined, pcbDrcItems,
@@ -512,12 +596,23 @@ return {
     ...(physicalBoardThicknessMm > 0 ? { boardThicknessMm: physicalBoardThicknessMm } : {}),
   },
   ...(pcbTraceSegments.length ? { pcbTraceSegments } : {}),
+  pcbPadDrills,
+  ...(pcbDrillIssues.size ? { pcbDrillIssues: [...pcbDrillIssues] } : {}),
   ...(pcbViaRecords.length ? { pcbVias: pcbViaRecords } : {}),
   ...(pcbPadRecords.length ? { pcbPads: pcbPadRecords } : {}),
   ...(pcbCopperAreaRecords.length ? { pcbCopperAreas: pcbCopperAreaRecords } : {}),
   ...(pcbComponentRecords.length ? { pcbComponents: pcbComponentRecords } : {}),
   schRouting, coverage,
 };
+};
+if (projectBoards.length < 2) return await collectBoard(projectBoards);
+const snapshots = [];
+for (const board of projectBoards) {
+  const boardId = board.pcb?.uuid || board.schematic?.uuid;
+  if (!boardId || snapshots.some(s => s.boardId === boardId)) throw new Error('BOARD_SCOPE_AMBIGUOUS');
+  snapshots.push({ ...await collectBoard([board]), boardId });
+}
+return snapshots;
 `;
 
 const WAIT_FOR_PROJECT_READY_PRELUDE = `
@@ -541,7 +636,13 @@ export async function collectProjectSnapshot(sessionId: string, options?: { wait
   try {
     const scriptFile = join(scriptDir, 'collect.js');
     writeFileSync(scriptFile, buildLcedaCollectorScript(options?.waitForReady ?? false), 'utf-8');
-    return await invokeCode<ProjectSnapshot>(sessionId, '', 150_000, { codeFile: scriptFile });
+    const result = await invokeCode<ProjectSnapshot | ProjectSnapshot[]>(sessionId, '', 150_000, { codeFile: scriptFile });
+    for (const board of Array.isArray(result) ? result : [result]) {
+      // The CLI sends at most 20 examples per category. Recount complete geometry.
+      if (board.pcbRouting && board.pcbVias?.length === board.pcbRouting.totalVias)
+        Object.assign(board.pcbRouting, summarizeViaIssues(board.pcbVias, 0.2));
+    }
+    return Array.isArray(result) ? combineBoardSnapshots(result) : result;
   } finally {
     rmSync(scriptDir, { recursive: true, force: true });
   }

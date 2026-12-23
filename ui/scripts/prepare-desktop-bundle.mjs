@@ -1,3 +1,4 @@
+import { copyTutorial } from './copyTutorial.ts';
 import { copyFileSync, cpSync, existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,8 +20,9 @@ mkdirSync(RUNTIME_OUT_DIR, { recursive: true });
 // 1. Bundle ui/server/index.ts + core engine into a single standalone ESM file
 const serverOutFile = join(SERVER_OUT_DIR, 'ohmwatch-server.mjs');
 await build({
-  entryPoints: [join(UI_ROOT, 'server', 'index.ts')],
-  outfile: serverOutFile,
+  entryPoints: { 'ohmwatch-server': join(UI_ROOT, 'server', 'index.ts'), tiWorker: join(UI_ROOT,'server','tiWorker.ts') },
+  outdir: SERVER_OUT_DIR,
+  outExtension: { '.js': '.mjs' },
   bundle: true,
   platform: 'node',
   format: 'esm',
@@ -37,6 +39,11 @@ await build({
   logLevel: 'info',
 });
 console.log(`[OhmWatch Bundle] Server bundled -> ${serverOutFile}`);
+
+// The Python solver runs out of process relative to the bundled server.
+for (const file of ['solve.py', 'requirements.txt']) {
+  copyFileSync(join(REPO_ROOT, 'src', 'analyzer', 'pdn', file), join(SERVER_OUT_DIR, file));
+}
 
 // 2. Copy portable Node runtime executable (zero Node dependency for end users)
 const runtimeBinName = process.platform === 'win32' ? 'node.exe' : 'node';
@@ -69,15 +76,7 @@ if (existsSync(SHOWCASE_OUT_DIR)) {
 }
 if (existsSync(SHOWCASE_SRC_DIR)) {
   mkdirSync(SHOWCASE_OUT_DIR, { recursive: true });
-  for (const sub of ['rev1', 'rev2', 'gerber']) {
-    const src = join(SHOWCASE_SRC_DIR, sub);
-    if (existsSync(src)) {
-      cpSync(src, join(SHOWCASE_OUT_DIR, sub), {
-        recursive: true,
-        filter: (p) => !p.includes('.ohmwatch') && !p.includes('node_modules'),
-      });
-    }
-  }
+  copyTutorial(SHOWCASE_SRC_DIR, SHOWCASE_OUT_DIR);
   const walkthrough = join(SHOWCASE_SRC_DIR, 'DESIGN_AND_AUDIT_WALKTHROUGH.md');
   if (existsSync(walkthrough)) {
     copyFileSync(walkthrough, join(SHOWCASE_OUT_DIR, 'DESIGN_AND_AUDIT_WALKTHROUGH.md'));

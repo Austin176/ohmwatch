@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+export const GERBER_PARSER_VERSION = 'gerber-parser-1.3.0';
 export type GerberUnit = 'mm' | 'inch';
 export type GerberPolarity = 'dark' | 'clear';
 export interface GerberBBoxMm { minX: number; minY: number; maxX: number; maxY: number }
 
+type Outline = Array<{ xMm: number; yMm: number }>;
 export interface GerberAperture {
+  clearOutlinesMm?: Outline[];
+  outlineMm?: Outline;
   code: number; shape: 'circle' | 'rect' | 'obround' | 'polygon' | 'macro';
   widthMm: number; heightMm: number; holeDiameterMm?: number; cornerRadiusMm?: number; macroName?: string; aperFunction?: string;
 }
@@ -13,6 +17,8 @@ export interface GerberSegment {
   apertureCode: number; polarity: GerberPolarity; isArc: boolean; netName?: string;
 }
 export interface GerberFlash {
+  clearOutlinesMm?: Outline[]; holeDiameterMm?: number;
+  outlineMm?: Outline; // relative to the flash origin, shared with its aperture
   xMm: number; yMm: number; widthMm: number; heightMm: number; shape: GerberAperture['shape'];
   cornerRadiusMm?: number; apertureCode: number; polarity: GerberPolarity; aperFunction?: string; netName?: string;
 }
@@ -34,7 +40,7 @@ export interface ExcellonSlot {
 }
 export interface ParsedExcellonFile {
   filePath: string; format: 'excellon'; unit: GerberUnit | null; zeroSuppression: 'LZ' | 'TZ';
-  plated: boolean; platedSource: 'x2_attribute' | 'filename' | 'default_pth'; hasEofM30: boolean;
+  plated: boolean; platedSource: 'x2_attribute' | 'type_comment' | 'filename' | 'default_pth'; hasEofM30: boolean;
   tools: Record<string, number>; hits: ExcellonDrillHit[]; slots: ExcellonSlot[];
   bbox: GerberBBoxMm | null; errors: string[]; warnings: string[]; unsupportedFeatures: string[];
 }
@@ -74,7 +80,16 @@ const roundRectBody = [
   '4,1,4,' + corners.join(',') + ',' + corners[0] + ',0',
 ].join('*');
 
-function evaluateMacroDimensions(macro: MacroDefinition, params: number[], unitScaleMm: number): { widthMm: number; heightMm: number; cornerRadiusMm?: number; unsupported?: string } {
+function regularPolygon(d: number, count: number, degrees: number): Outline {
+  return Array.from({ length: count }, (_, i) => {
+    const a = degrees * Math.PI / 180 + 2 * Math.PI * i / count;
+    return { xMm: d / 2 * Math.cos(a), yMm: d / 2 * Math.sin(a) };
+  });
+}
+
+function evaluateMacroDimensions(macro: MacroDefinition, params: number[], unitScaleMm: number): {
+  widthMm: number; heightMm: number; cornerRadiusMm?: number; outlineMm?: Outline; clearOutlinesMm?: Outline[]; unsupported?: string;
+} {
   const fail = (unsupported: string, w = 0.25, h = 0.25) => ({ widthMm: w, heightMm: h, unsupported });
   if (macro.hasUnsupportedSyntax) return fail(macro.unsupportedReason ?? `Complex macro ${macro.name}`);
   const blocks = macro.body.split('*').map((b) => b.trim()).filter((b) => b.length > 0 && !b.startsWith('0 '));
@@ -89,50 +104,63 @@ function evaluateMacroDimensions(macro: MacroDefinition, params: number[], unitS
       cornerRadiusMm: d * unitScaleMm / 2,
     };
   }
-  let maxW = 0, maxH = 0;
+  // A macro's clear primitives subtract only from its own exposure, never
+  // from the surrounding layer. Preserve local holes on each flash.
+  if (blocks.length > 1 && blocks.length <= 64 && /^4,1,/.test(blocks[0]) &&
+      blocks.slice(1).every(b => /^4,0,/.test(b))) {
+    const rings: Outline[] = [];
+    for (const block of blocks) {
+      const part = evaluateMacroDimensions({ ...macro, body: block.replace(/^4,0,/, '4,1,') }, params, unitScaleMm);
+      if (!part.outlineMm) return fail(part.unsupported ?? 'Invalid compound outline');
+      rings.push(part.outlineMm);
+    }
+    const [outlineMm, ...clearOutlinesMm] = rings;
+    return { widthMm: 2 * Math.max(...outlineMm.map(p => Math.abs(p.xMm))),
+      heightMm: 2 * Math.max(...outlineMm.map(p => Math.abs(p.yMm))), outlineMm, clearOutlinesMm };
+  }
+  if (blocks.length !== 1) return fail('Unsupported compound aperture ' + macro.name);
   const resolveVal = (tok: string): number | null => {
     const t = tok.trim();
     if (/^\$\d+$/.test(t)) { const i = Number.parseInt(t.slice(1), 10) - 1; return i >= 0 && i < params.length ? params[i]! : null; }
     if (/[+\-xX\/()]/.test(t.replace(/^[+-]/, ''))) return null;
-    const v = Number.parseFloat(t);
+    const v = t ? Number(t) : NaN;
     return Number.isFinite(v) ? v : null;
   };
 
-  for (const block of blocks) {
-    if (block.startsWith('$')) return fail(`Macro ${macro.name} uses variable expressions (${block})`);
-    const parts = block.split(',').map((p) => p.trim());
-    const prim = Number.parseInt(parts[0] ?? '', 10);
-    if (prim === 1 && parts.length >= 3) {
-      const d = resolveVal(parts[2]!);
-      if (d === null) return fail(`Macro ${macro.name} circle expression`);
-      maxW = Math.max(maxW, Math.abs(d) * unitScaleMm); maxH = Math.max(maxH, Math.abs(d) * unitScaleMm);
-    } else if ((prim === 21 || prim === 22) && parts.length >= 4) {
-      const w = resolveVal(parts[2]!), h = resolveVal(parts[3]!);
-      if (w === null || h === null) return fail(`Macro ${macro.name} rect expression`);
-      maxW = Math.max(maxW, Math.abs(w) * unitScaleMm); maxH = Math.max(maxH, Math.abs(h) * unitScaleMm);
-    } else if (prim === 20 && parts.length >= 7) {
-      const vals = [2, 3, 4, 5, 6].map((i) => resolveVal(parts[i]!));
-      if (vals.some((v) => v === null)) return fail(`Macro ${macro.name} vector line expression`);
-      const [w, sx, sy, ex, ey] = vals as number[];
-      maxW = Math.max(maxW, (Math.hypot(ex - sx, ey - sy) + Math.abs(w)) * unitScaleMm);
-      maxH = Math.max(maxH, Math.abs(w) * unitScaleMm);
-    } else if (prim === 4 && parts.length >= 6) {
-      const nVerts = resolveVal(parts[2]!);
-      if (nVerts === null || nVerts < 3) return fail(`Macro ${macro.name} outline vertex count`);
-      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-      for (let i = 0; i <= nVerts; i++) {
-        const vx = resolveVal(parts[3 + i * 2] ?? ''), vy = resolveVal(parts[4 + i * 2] ?? '');
-        if (vx === null || vy === null) return fail(`Macro ${macro.name} outline coord expression`);
-        minX = Math.min(minX, vx); maxX = Math.max(maxX, vx); minY = Math.min(minY, vy); maxY = Math.max(maxY, vy);
-      }
-      maxW = Math.max(maxW, (maxX - minX) * unitScaleMm); maxH = Math.max(maxH, (maxY - minY) * unitScaleMm);
-    } else if (prim === 5 && parts.length >= 6) {
-      const d = resolveVal(parts[5]!);
-      if (d === null) return fail(`Macro ${macro.name} polygon expression`);
-      maxW = Math.max(maxW, Math.abs(d) * unitScaleMm); maxH = Math.max(maxH, Math.abs(d) * unitScaleMm);
-    } else return fail(`Unsupported aperture macro primitive code ${prim} in ${macro.name}`, Math.max(maxW, 0.25), Math.max(maxH, 0.25));
+  const [kind, exposure, ...values] = blocks[0].split(',').map(resolveVal);
+  if (exposure !== 1 || values.includes(null)) return fail('Unsupported exposure or expression in ' + macro.name);
+  const v = values as number[];
+  if (kind === 1 && v[0] > 0 && v[1] === 0 && v[2] === 0) {
+    return { widthMm: v[0] * unitScaleMm, heightMm: v[0] * unitScaleMm };
   }
-  return { widthMm: maxW || 0.25, heightMm: maxH || 0.25 };
+  // Never interpret an outline's largest dimension as a solid circular pad.
+  const angle = (v.at(-1) ?? 0) * Math.PI / 180;
+  const point = (x: number, y: number) => ({
+    xMm: (x * Math.cos(angle) - y * Math.sin(angle)) * unitScaleMm,
+    yMm: (x * Math.sin(angle) + y * Math.cos(angle)) * unitScaleMm,
+  });
+  let outlineMm: Outline;
+  if (kind === 4) {
+    const n = v[0];
+    if (!Number.isInteger(n) || n < 3 || n > 5000 || v.length !== 2 * n + 4 ||
+        v[1] !== v[2 * n + 1] || v[2] !== v[2 * n + 2]) return fail('Invalid or open outline ' + macro.name);
+    outlineMm = Array.from({ length: n }, (_, i) => point(v[2*i+1], v[2*i+2]));
+  } else if ((kind === 21 || kind === 22) && v.length === 5 && v[0] > 0 && v[1] > 0) {
+    const [w,h,x,y] = v, l = kind === 21 ? x-w/2 : x, b = kind === 21 ? y-h/2 : y;
+    outlineMm = [point(l,b), point(l+w,b), point(l+w,b+h), point(l,b+h)];
+  } else if (kind === 20 && v.length === 6 && v[0] > 0) {
+    const [w,x,y,u,t] = v, len = Math.hypot(u-x,t-y);
+    if (!len) return fail('Empty vector stroke ' + macro.name);
+    const dx = (y-t)*w/(2*len), dy = (u-x)*w/(2*len);
+    outlineMm = [point(x+dx,y+dy), point(u+dx,t+dy), point(u-dx,t-dy), point(x-dx,y-dy)];
+  } else if (kind === 5 && v.length === 5 && Number.isInteger(v[0]) && v[0] >= 3 && v[0] <= 12 && v[3] > 0) {
+    outlineMm = regularPolygon(v[3], v[0], 0).map(p => point(v[1]+p.xMm, v[2]+p.yMm));
+  } else return fail('Unsupported aperture macro primitive in ' + macro.name);
+  // Grid bounds must also include off-centre and rotated primitives.
+  const widthMm = 2 * Math.max(...outlineMm.map(p => Math.abs(p.xMm)));
+  const heightMm = 2 * Math.max(...outlineMm.map(p => Math.abs(p.yMm)));
+  if (!(widthMm > 0 && heightMm > 0)) return fail('Degenerate aperture ' + macro.name);
+  return { widthMm, heightMm, outlineMm };
 }
 
 function discretizeArc(x1: number, y1: number, x2: number, y2: number, iOff: number, jOff: number, cw: boolean, multiQuadrant: boolean): Array<{ x: number; y: number }> {
@@ -244,12 +272,15 @@ export function parseGerberFile(filePath: string, content: string): ParsedGerber
           } else if ((typeName === 'R' || typeName === 'O') && params.length >= 2) {
             result.apertures[code] = { code, shape: typeName === 'R' ? 'rect' : 'obround', widthMm: sc(0)!, heightMm: sc(1)!, holeDiameterMm: sc(2), aperFunction: currentAperFunction };
           } else if (typeName === 'P' && params.length >= 2) {
-            const d = sc(0)!; result.apertures[code] = { code, shape: 'polygon', widthMm: d, heightMm: d, holeDiameterMm: sc(3), aperFunction: currentAperFunction };
+            const d = sc(0)!, count = params[1];
+            if (!Number.isInteger(count) || count < 3 || count > 12) { result.errors.push('Invalid polygon vertex count D' + code); continue; }
+            result.apertures[code] = { code, shape: 'polygon', widthMm: d, heightMm: d,
+              outlineMm: regularPolygon(d, count, params[2] ?? 0), holeDiameterMm: sc(3), aperFunction: currentAperFunction };
           } else {
             const macro = macros.get(typeName);
             const ev = macro ? evaluateMacroDimensions(macro, params, unitScaleMm) : { widthMm: 0.25, heightMm: 0.25, unsupported: `Undefined aperture macro "${typeName}" referenced by D${code}.` };
             if (ev.unsupported) recordUnsupported(ev.unsupported);
-            result.apertures[code] = { code, shape: 'macro', widthMm: ev.widthMm, heightMm: ev.heightMm, cornerRadiusMm: ev.cornerRadiusMm, macroName: typeName, aperFunction: currentAperFunction };
+            result.apertures[code] = { code, shape: 'macro', widthMm: ev.widthMm, heightMm: ev.heightMm, cornerRadiusMm: ev.cornerRadiusMm, outlineMm: ev.outlineMm, clearOutlinesMm: ev.clearOutlinesMm, macroName: typeName, aperFunction: currentAperFunction };
           }
         }
       }
@@ -306,7 +337,10 @@ export function parseGerberFile(filePath: string, content: string): ParsedGerber
     lastOp = op;
     if (op === 'D02') {
       curX = nextX; curY = nextY;
-      if (inRegion) regionPoints.push({ xMm: curX, yMm: curY });
+      if (inRegion) {
+        if (regionPoints.length) recordUnsupported('Multiple contours in a single G36 region require contour-aware filling.');
+        regionPoints.push({ xMm: curX, yMm: curY });
+      }
     } else if (op === 'D01') {
       if (inRegion) {
         if (!regionPoints.length) regionPoints.push({ xMm: curX, yMm: curY });
@@ -327,8 +361,10 @@ export function parseGerberFile(filePath: string, content: string): ParsedGerber
       curX = nextX; curY = nextY;
     } else {
       const ap = currentAperture !== null ? result.apertures[currentAperture] : undefined;
+      if (ap?.holeDiameterMm != null && (!(ap.holeDiameterMm > 0) || ap.holeDiameterMm >= Math.min(ap.widthMm, ap.heightMm)))
+        recordUnsupported('Invalid flash aperture hole.');
       const w = ap?.widthMm ?? 0, h = ap?.heightMm ?? 0;
-      result.flashes.push({ xMm: nextX, yMm: nextY, widthMm: w, heightMm: h, shape: ap?.shape ?? 'circle', cornerRadiusMm: ap?.cornerRadiusMm, apertureCode: currentAperture ?? -1, polarity, aperFunction: ap?.aperFunction, netName: currentNetName });
+      result.flashes.push({ xMm: nextX, yMm: nextY, widthMm: w, heightMm: h, shape: ap?.shape ?? 'circle', cornerRadiusMm: ap?.cornerRadiusMm, outlineMm: ap?.outlineMm, clearOutlinesMm: ap?.clearOutlinesMm, holeDiameterMm: ap?.holeDiameterMm, apertureCode: currentAperture ?? -1, polarity, aperFunction: ap?.aperFunction, netName: currentNetName });
       result.bbox = updateBBox(result.bbox, nextX, nextY, w / 2, h / 2);
       if (polarity === 'clear') result.clearObjectCount++;
       curX = nextX; curY = nextY;
@@ -363,8 +399,18 @@ export function parseExcellonFile(filePath: string, content: string): ParsedExce
     const line = rawLine.trim();
     if (!line) continue;
     if (line.startsWith(';')) {
-      if (/TF\.FileFunction,\s*NonPlated/i.test(line)) { result.plated = false; result.platedSource = 'x2_attribute'; }
-      else if (/TF\.FileFunction,\s*Plated/i.test(line)) { result.plated = true; result.platedSource = 'x2_attribute'; }
+      const type = /^;\s*TYPE\s*=\s*(NON_PLATED|PLATED)\s*$/i.exec(line);
+      const x2 = /TF\.FileFunction,\s*(NonPlated|Plated)\b/i.exec(line);
+      if (type || x2) {
+        const plated = (type ?? x2)![1].toUpperCase() === 'PLATED';
+        if (result.plated !== plated && (result.platedSource === 'x2_attribute' || result.platedSource === 'type_comment' ||
+            result.hits.length || result.slots.length)) {
+          result.unsupportedFeatures.push('Conflicting Excellon plating declarations');
+        } else {
+          result.plated = plated;
+          result.platedSource = x2 ? 'x2_attribute' : 'type_comment';
+        }
+      }
       continue;
     }
     if (line === 'M30' || line === 'M00') { result.hasEofM30 = true; break; }

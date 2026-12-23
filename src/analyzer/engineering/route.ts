@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { ProjectSnapshot } from '../../collector/lcedaCollector.ts';
 import type { OperatingPoint } from './catalog.ts';
+import { dcPath } from './dcPath.ts';
 import { above, checked, fmt, unknown, type Outcome } from './electrical.ts';
 
 interface Point {
@@ -12,6 +13,7 @@ const key = (p: Point) => p.x + '/' + p.y;
 // Do not use netTraces.totalLengthMil as a point-to-point flight length.
 // Require an unambiguous, single-layer chain ending at the two named pads.
 export function route(s: ProjectSnapshot, p: OperatingPoint): Outcome {
+  if (p.ruleId === 'PCB-DC-PATH') return dcPath(s, p);
   const segments = s.pcbTraceSegments?.filter((t) => t.net === p.net);
   const pads = s.pcbPads?.filter((t) => t.net === p.net);
   if (

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import type { PdfPageIndex } from './datasheetExtractor.ts';
+import { verifyPdfCitation } from './factVerifier.ts';
 import { isIcOrActive } from '../analyzer/componentClassifiers.ts';
 import type { AuditFinding } from '../analyzer/types.ts';
 import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
@@ -26,6 +28,8 @@ export interface PinRuleDryRunMatch {
 
 export interface DatasheetDraftValidationResult {
   ok: boolean;
+  /** Only pin-rule quotations are checked, never the correctness of the rule itself. */
+  pinCitationStatus: 'PASS' | 'UNKNOWN';
   profileId?: string;
   errors: string[];
   warnings: string[];
@@ -73,13 +77,15 @@ export function validateDatasheetDraft(params: {
   rawProfile: unknown;
   snapshot?: ProjectSnapshot;
   strictQuotes?: boolean;
+  /** undefined preserves legacy validation. null means the requested ID was unavailable. */
+  pdfIndex?: PdfPageIndex | null;
 }): DatasheetDraftValidationResult {
   const { rawProfile, snapshot, strictQuotes = false } = params;
   const errors: string[] = [];
   const warnings: string[] = [];
   const base = validateProjectDatasheetProfile(rawProfile);
   if (!base.ok) {
-    return { ok: false, errors: [base.reason], warnings, matchedComponents: [], pinRuleMatches: [], unmatchedPinRules: [], dryRunFindings: [] };
+    return { ok: false, pinCitationStatus: 'UNKNOWN', errors: [base.reason], warnings, matchedComponents: [], pinRuleMatches: [], unmatchedPinRules: [], dryRunFindings: [] };
   }
 
   const profile = base.profile;
@@ -97,9 +103,24 @@ export function validateDatasheetDraft(params: {
   const pushQuoteIssue = (msg: string) => (strictQuotes ? errors : warnings).push(msg);
   const pinRules = profile.pinRules ?? [];
   const rawPinRules = Array.isArray(rawObj.pinRules) ? rawObj.pinRules : [];
+  const index = params.pdfIndex;
+  let allVerified = !!index && pinRules.length > 0;
+  if (index === null) errors.push('UNKNOWN: trusted PDF index unavailable.');
+  if (index && !pinRules.length) errors.push('UNKNOWN: no pin-rule citations to verify.');
   pinRules.forEach((pr, i) => {
     const rawPr = (rawPinRules[i] ?? {}) as Record<string, unknown>;
     const q = rawPr.sourceQuote ?? rawPr.quote ?? rawPr.evidenceQuote;
+    if (index) {
+      const hash = rawPr.documentSha256 === undefined ? rawObj.documentSha256 : rawPr.documentSha256;
+      const page = rawPr.page;
+      if (typeof hash !== 'string' || typeof page !== 'number' || typeof q !== 'string' ||
+          (rawObj.documentSha256 !== undefined && rawObj.documentSha256 !== hash) ||
+          verifyPdfCitation(index, { documentSha256: hash, page, sourceQuote: q }) !== 'PASS' ||
+          !index.search(q).some(hit => hit.documentSha256 === hash && hit.page === page && hit.sourceQuote.includes(q))) {
+        allVerified = false;
+        errors.push(`UNKNOWN: pinRules[${i}] citation could not be verified against the specified PDF page.`);
+      }
+    }
     if (!pr.sectionRef?.trim()) errors.push(`pinRules[${i}] (${pr.ruleCode}) 缺少原厂手册章节号 sectionRef。`);
     if (typeof q !== 'string' || !q.trim()) {
       pushQuoteIssue(`pinRules[${i}] (${pr.ruleCode}) 缺少原厂 PDF 原文摘录 sourceQuote（建议补齐以便人工 10 秒核验防幻觉）。`);
@@ -136,7 +157,7 @@ export function validateDatasheetDraft(params: {
     }
   }
 
-  return { ok: errors.length === 0, profileId: profile.profileId, errors, warnings, matchedComponents, pinRuleMatches, unmatchedPinRules, dryRunFindings };
+  return { ok: errors.length === 0, pinCitationStatus: allVerified ? 'PASS' : 'UNKNOWN', profileId: profile.profileId, errors, warnings, matchedComponents, pinRuleMatches, unmatchedPinRules, dryRunFindings };
 }
 
 export function renderDatasheetExtractionPrompt(gap: UncoveredIcGap): string {

@@ -21,22 +21,22 @@
 
 <p align="center">
   <a href="https://github.com/Austin176/ohmwatch/actions/workflows/ci.yml"><img src="https://github.com/Austin176/ohmwatch/actions/workflows/ci.yml/badge.svg" alt="Offline CI" /></a>
-  <a href="https://github.com/Austin176/ohmwatch/releases/tag/v1.1.0"><img src="https://img.shields.io/badge/版本-v1.1.0-0EA5E9?style=flat-square" alt="版本 v1.1.0" /></a>
+  <a href="docs/RELEASE_NOTES_v1.2.0-draft.md"><img src="https://img.shields.io/badge/candidate-v1.2.0-0EA5E9?style=flat-square" alt="v1.2.0 RC" /></a>
   <img src="https://img.shields.io/badge/MCP-18%20只读工具-6366F1?style=flat-square" alt="18 个只读 MCP 工具" />
-  <img src="https://img.shields.io/badge/内置芯片系列档案-90%20个已核验-10B981?style=flat-square" alt="90 个内置已核验芯片系列档案（正则覆盖多型号变体）" />
+  <img src="https://img.shields.io/badge/内置芯片系列档案-95%20个-10B981?style=flat-square" alt="95 个内置芯片系列档案（当前工作树；v1.1.0 发布版：83）" />
   <img src="https://img.shields.io/badge/Windows%20x64-桌面端%20%2B%20CLI-0284C7?style=flat-square" alt="Windows x64 桌面端 + CLI" />
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22.18%20(核心零依赖)-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 22.18" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/授权协议-AGPL--3.0--only%20%2B%20Commercial-F59E0B?style=flat-square" alt="AGPL-3.0-only + Commercial" /></a>
 </p>
 
 <p align="center">
-  <a href="#v110-核心升级亮点"><b>✨ v1.1.0 亮点</b></a> ·
+  <a href="#v120-核心升级亮点"><b>✨ v1.2.0 亮点</b></a> ·
   <a href="#30-秒上手选一种最适合你的用法"><b>⚡ 30 秒上手（AI / 桌面端）</b></a> ·
   <a href="#18-个-mcp-工具与-3-个内置-prompt"><b>MCP 工具表</b></a> ·
   <a href="#真实产品演示"><b>真实演示</b></a> ·
   <a href="#为什么强-ai-需要-ohmwatch"><b>为什么需要它</b></a> ·
-  <a href="#下载-v110"><b>下载 v1.1.0</b></a> ·
-  <a href="#86-个内置芯片系列档案与审查规则"><b>90 款芯片</b></a> ·
+  <a href="#下载-v120"><b>下载 v1.2.0</b></a> ·
+  <a href="#95-个内置芯片系列档案与审查规则"><b>95 款芯片</b></a> ·
   <a href="#真实评测与验证记录"><b>评测数据</b></a> ·
   <a href="#受控安全修复闭环"><b>安全修复</b></a>
 </p>
@@ -53,21 +53,23 @@
 
 ## 当前源码的工程规则更新
 
-[工程规则指南、出处与示例策略](docs/ENGINEERING.md)（[示例](docs/engineering.example.json)）· [硬件设计规则指南](docs/HARDWARE_DESIGN.md)（[示例](docs/ohmwatch.hardware.example.json)）· [接口兼容性规则指南](docs/INTERFACE_RULES.md)（[示例](docs/ohmwatch.i2c.example.json)）
+[工程规则指南、出处与示例策略](docs/ENGINEERING.md)（[示例](docs/engineering.example.json)）· [硬件设计规则指南](docs/HARDWARE_DESIGN.md)（[示例](docs/ohmwatch.hardware.example.json)）· [接口兼容性规则指南](docs/INTERFACE_RULES.md)（[示例](docs/ohmwatch.i2c.example.json)）· [外部嘉立创 PR 审查 CI 模板](templates/lceda-pr/README.md)
 
-未发布的工作树包含 90 个内置档案（`audit-builtin`：16 个含全文 SHA-256 校验、74 个已附出处引用、0 物理冲突）、24 项工况与拓扑检查（`docs/ENGINEERING.md`）、5 项硬件设计检查（`docs/HARDWARE_DESIGN.md`）、接口兼容性检查（`docs/INTERFACE_RULES.md`）、ADS 地址脚校验，以及工况字段显式双向控制符（`U+202A–U+202E`、`U+2066–U+2069`）拒绝加固。下文 v1.1.0 统计属于原发布版本。可用 `scan --offline --project board.epro2 --json`（或 `node scripts/check-interfaces.mjs --hardware --project board.epro2 --policy docs/ohmwatch.hardware.example.json`）离线采集，在 `coverage.engineeringResults` 查看逐项证据和未执行原因。任何结果均不授予打板许可。
+可用 `scan --offline --project board.epro2 --json`（或 `node scripts/check-interfaces.mjs --hardware --project board.epro2 --policy docs/ohmwatch.hardware.example.json`）离线采集，在 `coverage.engineeringResults` 查看逐项证据和未执行原因。任何结果均不授予打板许可。
 
-## v1.1.0 核心升级亮点
+多板工程逐板审查，在原理图或 PCB 画布底栏切换板卡。自动修复、虚拟上电和 AI 拓扑复核需要单板工程。工作台的新豁免绑定具体告警的 `findingKey` 和 `evidenceHash`，证据变化后须重新确认。旧版无哈希豁免仅对单板上唯一匹配的告警生效。复扫将已豁免、证据变化和未证实修复的项目分别统计。
 
-相比 `v1.0.0`，**`v1.1.0`** 重点打通了 **「结构化板级线索包 + 双模型独立交叉复核 + Batch 2 外部盲测验证 + 全栈随机令牌安全加固」**：
+## v1.2.0 核心升级亮点
 
-| 升级维度 | `v1.1.0` 核心新增与演进 |
+[双语封板说明](docs/RELEASE_NOTES_v1.2.0-draft.md) · 含可选 PDN 依赖的离线回归为 1,143 项全部通过。
+
+| 领域 | 工程师可以做什么 |
 |---|---|
-| **1. 板级线索包 `InvestigationPacket` & 第 18 个 MCP 工具** | 新增 [`ohmwatch_investigation_brief`](src/ai/investigationPacket.ts) 只读工具、CLI `--ai-brief` 与桌面工作台 **「复制板级引导提示词」** 按钮：自动抽取分压/LDO 热耗散待验算公式、未收录 IC 缺口及异常连接（跨页重复位号、双电源 `VIO`、`={...}` 模板料号、悬空脚），零 MCP 配置也能直接贴给外部强 AI 深挖。 |
-| **2. 双模型交叉复核 & 受控联网检索** | `/api/ai-review` 全厂商路径统一收敛至 `runDualEngineHardwareReview`（彻底移除裸 `generateText` 旁路），支持独立配置交叉复核模型（`crossReviewModel` / `crossReviewProvider` / CLI `--cross-review-model`）与受控联网开关（`--enable-web-search`，**默认关闭**）；卡片直观展示旁注核验与只读工具调用证据；校验器兼容 `buck_fb_vout`、`U1:VSENSE` 冒号引脚语法与 `allInstances` 多实例反查。 |
-| **3. Batch 2 外部盲测 & 5 模型横评** | 冻结 6 块独立 GitHub 开源工程并严格隔离 Dev/Holdout：Dev (`ext-07..09`) **`10 TP / 0 FP (100.0%)`**，Holdout (`ext-10..12`) 一次性开封 **`24 TP / 8 FP (75.0%)`**（源工程 SHA-256 零改动）；5 模型横评中 `deepseek-v4.1-flash` 达 **`88.9%` (`8/9`) 精确率**并独立发现 **5 项盲区真缺陷**，`qwen3.8-flash` **`3/3` 全板完成 + `11/11` 工具命中**，`qwen3.8-max` 在 `ext-10` 交叉复核零误杀捕获 **`7/8` 误报**。 |
-| **4. 83 款内置 IC + 新规则与抗误报修复** | 新增 `SCT2650`、`IP5355`、`XB8886`、`ME6214`、`CH32V203`（`audit-builtin` `0` 冲突）；新增 `ELEC-BOOTSTRAP-CAP-MISSING`、`ELEC-ISOLATION-GROUND-SHORT`（排除非隔离 Buck `GND1/GND2`）、`ELEC-BJT-OPEN-EMITTER`、`DFM-DUPLICATE-DESIGNATOR`、`PROTO-SPI-CS-CONFLICT`（`SHADOW` 隔离）；升级 `PROTO-CAN-RS485-TERMINATION`（`~120Ω` 与 `={...}` 模板校验）、按 `(uniqueId, designator)` 隔离跨页同位号、独立校验双电源 `VIO` 与 `.epro`/`.epro2` `Device → Symbol` 继承修复。 |
-| **5. 全栈鉴权、`UNKNOWN` 对齐与权限加固** | 本地 API 与 Tauri 桌面端启动生成随机 **Session Token (`X-OhmWatch-Token`)** 全接口鉴权并加固 Tauri CSP 与无阻塞端口分配；`assessReviewStatus` 与 UI 彻底对齐 **`UNKNOWN` / `INCOMPLETE`**（仅显式 `conclusion === 'FAIL'` 触发 `ISSUES_FOUND`）；修复 Windows 管理员默认 DACL 残留 `BUILTIN\Administrators` ACE 加固问题（**`698 / 698`** 离线测试全通过）。 |
+| 规则与档案 | 查询 95 个芯片系列档案。PCB-BOTTOM-CONNECTOR 按器件本体层识别底装直插排母，提示复核插接面。 |
+| 证据与 AI | 从原厂 PDF 追溯参数，使用 Claude、Gemini、Azure 或本地模型接口复核。 |
+| 持续集成 | 用 [PR 模板](templates/lceda-pr/README.md) 检查工程差异。 |
+| 桌面工作台 | 对照立创 CLI 重排的两版 MiniDev 高清图，在备用拓扑中按网查看引脚。 |
+| [USB-C 练习板](showcase/usb-diff-sync-lab/) | 对比 Rev1 的 6 条发现与 Rev2 的 0 条发现。高速回流仍为 UNKNOWN。 |
 
 ---
 
@@ -77,7 +79,7 @@
 |---|---|---|
 | **🤖 会用 AI 的开发者 / 极客**（Antigravity / Claude Code / Codex / Cursor） | **接上 MCP + `SKILL.md`，直接用一句话让强 AI 审板、排障、补手册** | `~10 秒` |
 | **🖥️ 硬件工程师**（零命令行 / 离线使用） | **下载 Windows MSI 或绿色便携版，拖入 `.epro2` / `.eprj3` / Gerber 开扫** | `~30 秒` |
-| **⚙️ CI / 自动化开发者** | **CLI 一行命令出 JSON / Markdown 报告或接打样前门禁** | `~10 秒` |
+| **⚙️ CI / 自动化开发者** | **CLI 一行命令或接入 `templates/lceda-pr/` PR 门禁模板出 JSON / Markdown 报告** | `~10 秒` |
 
 ### 方式 1（推荐）：用强 AI 一句话审板（MCP + Skill）
 
@@ -126,11 +128,16 @@ node src/index.ts mcp --print-config
 
 ### 方式 2：Windows 桌面工作台（零配置 / 100% 离线）
 
-1. **安装**：前往 [GitHub Releases (`v1.1.0`)](https://github.com/Austin176/ohmwatch/releases/tag/v1.1.0) 下载推荐的 **[`OhmWatch_1.1.0_x64_en-US.msi`](https://github.com/Austin176/ohmwatch/releases/download/v1.1.0/OhmWatch_1.1.0_x64_en-US.msi)** 或解压 [`OhmWatch-Portable.zip`](https://github.com/Austin176/ohmwatch/releases/download/v1.1.0/OhmWatch-Portable.zip)。内置运行时，**无需 Node.js、无需 API Key**。
-2. **开扫**：点击内置示例板、拖入 `.epro2` / `.eprj3` 工程，或拖入制造 Gerber `.zip`。
+1. **下载与 SHA-256 校验**：前往 [GitHub Releases (`v1.1.0`)](https://github.com/Austin176/ohmwatch/releases/tag/v1.1.0) 下载推荐的 **[`OhmWatch_1.1.0_x64_en-US.msi`](https://github.com/Austin176/ohmwatch/releases/download/v1.1.0/OhmWatch_1.1.0_x64_en-US.msi)** 或绿色版 [`OhmWatch-Portable.zip`](https://github.com/Austin176/ohmwatch/releases/download/v1.1.0/OhmWatch-Portable.zip)，并同时下载 [`SHA256SUMS.txt`](https://github.com/Austin176/ohmwatch/releases/download/v1.1.0/SHA256SUMS.txt)。内置运行时，**无需 Node.js、无需 API Key**。运行前可在 PowerShell 核对安装包完整性：
+   ```powershell
+   Get-FileHash .\OhmWatch_1.1.0_x64_en-US.msi -Algorithm SHA256
+   # 将输出哈希与 v1.1.0 Release 页面的 SHA256SUMS.txt 逐字比对
+   ```
+   > **未签名社区版本提示（`signed=false`）：** 因当前 `v1.1.0` 社区版暂未购置商业 EV/OV 代码签名证书，Windows 首次运行可能弹出 SmartScreen「Windows 已保护你的电脑」。核对 `SHA256SUMS.txt` 一致后点击 **「更多信息」→「仍要运行」** 即可；开发者亦可直接源码执行 `npm ci && npm run ui` 零弹窗启动（详见 [Windows 代码签名与杀毒误报治理指南](docs/WINDOWS_CODE_SIGNING_AND_AV.md)）。
+2. **开扫**：点击内置示例板、拖入 `.epro2` / `.eprj3` 工程，或拖入制造 Gerber `.zip`（不装嘉立创 EDA 也能离线解析；本机装有 `lceda-pro` V4.1.70+ 时自动解锁实时高亮定位与原生 DRC 增强）。
 3. **定位、导出线索或启动双模型复核**：点击器件位号在实时 `lceda-pro` 会话中高亮缩放定位（`POST /api/locate`）；点击 **「复制板级引导提示词」** 或 **「发给强 AI (MCP)」** 一键复制分压/未收录 IC 线索与 `scanId` 指令；也可在工作台启用受控双模型交叉复核（独立 `crossReviewModel` + 默认关闭的联网检索开关）并在卡片查看旁注核验与工具调用证据。
 
-### 方式 3：源码 / CLI / Gerber（Node.js ≥ 22.18.0）
+### 方式 3：源码 / CLI / Gerber / PR 门禁（Node.js ≥ 22.18.0）
 
 ```bash
 git clone https://github.com/Austin176/ohmwatch.git
@@ -138,7 +145,7 @@ cd ohmwatch
 npm ci
 npm ci --prefix ui
 
-# 环境检查、构建前端与运行全部 759 项离线单元测试（无需安装 EDA）
+# 环境检查、构建前端与运行全部 1,143 项离线单元测试（无需安装 EDA）
 npm run doctor
 npm run build --prefix ui
 npm test
@@ -154,15 +161,31 @@ node src/index.ts scan --project ./my_board.epro2 --out-md report.md --out repor
 node src/index.ts scan --gerber ./gerbers.zip --fab jlcpcb-fr4 --out-md gbr-report.md
 node src/index.ts scan --project ./my_board.epro2 --gerber ./gerbers.zip --stage ALL --fab jlcpcb-fr4 --out-md full-report.md
 
-# v1.1.0：生成板级 AI 引导提示词包 / 指定独立交叉复核模型（可选 --enable-web-search）
+# v1.1.0+：生成板级 AI 引导提示词包 / 指定独立交叉复核模型（可选 --enable-web-search）
+# 当前工作树模型网关另支持 OHMWATCH_LLM_PROVIDER=anthropic|gemini|azure|ollama|lmstudio|vllm
 node src/index.ts scan --project ./my_board.epro2 --ai-brief --out-md report.md
 node src/index.ts scan --project ./my_board.epro2 --mode deep --ai --cross-review-model qwen3.8-max
+
+# 当前工作树外部嘉立创 PR 审查门禁（GitHub Actions 接入详见 templates/lceda-pr/README.md）
+node templates/lceda-pr/ohmwatch-gate.mts --report report.json
 
 # 设计前避坑简报 / 板型策略 / 未收录芯片缺口
 node src/index.ts brief --chips STM32F103C8T6,CH340C,AMS1117-3.3 --preset mcu-mainboard --interfaces usb-c,i2c --layers 4
 node src/index.ts policy init --project ./my_board.epro2 --out ./ohmwatch.policy.json
 node src/index.ts datasheet gaps --project ./my_board.epro2
 ```
+
+### 实板试用与脱敏反馈指引（外部硬件工程师）
+
+正在用自己的真实板卡试用 OhmWatch？非常欢迎提交早期试用 Bug、误报边界案例与体验建议——**全程无需提交涉密原理图或完整量产工程**：
+
+- **保护设计机密**：常规扫描 100% 本地离线运行，绝不上传板卡文件。反馈时**只提交脱敏摘录**（例如打码截图、脱敏后的 `--out-md` / `--out` JSON 片段，或删去敏感标题、客户信息与无关子电路的最小复现 `.epro2` / `.eprj3`）。
+- **附带这 4 项信息可帮我们最快定位**：
+  1. **版本与运行环境**：安装包版本或源码提交号（如 `v1.1.0` MSI/便携版或 `git rev-parse --short HEAD`）、操作系统，以及是纯离线扫描还是搭配本机 `lceda-pro`（附版本号）。
+  2. **板卡与审查阶段**：板卡类型（MCU / 电源 / 混合信号）、层数、输入格式（`.epro2` / `.eprj3` / Gerber `.zip`）及涉及阶段（`SCH` / `PCB` / `GBR` / `SYNC`）。
+  3. **预期结果 vs 实际结果**：规则 ID（如 `ELEC-...` / `DS-...`）、属于误报 / 漏报真实缺陷 / 安装或界面问题，并附脱敏报告片段。
+  4. **芯片手册出处（如涉及 IC 规则）**：完整芯片料号（MPN）及原厂官方 PDF 链接/版本，确保所有规则修订都锚定真实手册。
+- **反馈提交入口**：优先通过 [GitHub Bug 报告](.github/ISSUE_TEMPLATE/bug_report.yml) 提交脱敏记录。
 
 ### 内置可运行测试案例与预期结果
 
@@ -196,7 +219,7 @@ node src/index.ts datasheet gaps --project ./my_board.epro2
 |---|---|---|
 | **扫描与避坑简报** | `ohmwatch_doctor` · `ohmwatch_scan` · `ohmwatch_investigation_brief` · `ohmwatch_explain` · `ohmwatch_design_brief` | 检测 `lceda-pro`；跑 `SCH/PCB/GBR/SYNC` 全流程审查并返回 `coverage` 与 `uncoveredIcs`；输出板级分压/未收录 IC/异常连接调查线索；生成画板前约束简报 |
 | **电路与数学调查** | `ohmwatch_query_circuit` · `ohmwatch_compute_math` | 零复扫查询总览/器件/网络/电源树/N-hop 子电路/PCB 几何/Gerber/身份/LCSC；精确计算分压、Buck 反馈、LDO 热耗散、MOS 损耗、I2C 上拉、LED 限流与电容降额 |
-| **手册与策略闭环** | `ohmwatch_datasheet_gaps` · `ohmwatch_validate_datasheet_draft` · `ohmwatch_policy_tool` | 找出内置 86 个系列档案之外的未覆盖 IC；校验 AI 读官方 PDF 编译的 JSON 草案（真实引脚干跑 + `strictQuotes`）；推荐与校验板型策略及 `unknownRailNets` |
+| **手册与策略闭环** | `ohmwatch_datasheet_gaps` · `ohmwatch_validate_datasheet_draft` · `ohmwatch_policy_tool` | 找出内置 95 个系列档案（`v1.1.0` 发布版为 83 个）之外的未覆盖 IC；校验 AI 读官方 PDF 编译的 JSON 草案（真实引脚干跑 + `strictQuotes`）；推荐与校验板型策略及 `unknownRailNets` |
 | **客观证据测谎仪** | `ohmwatch_verify_candidates` · `ohmwatch_validate_findings` | 用真实网表、PCB 几何、Gerber 层、手册参数与 Prompt Injection 拦截器对 AI 候选逐条分级（`VERIFIED` / `SUPPORTED_RISK` / `HYPOTHESIS` / `REJECTED`） |
 | **定位、视觉与安全规划** | `ohmwatch_locate` · `ohmwatch_export_visual` · `ohmwatch_plan_fix` · `ohmwatch_get_plan` · `ohmwatch_verify` · `ohmwatch_report` | 嘉立创 EDA 实时高亮定位；隔离只读导出原理图高清 PNG 供多模态审图；生成冻结一档 `FixPlan` 与查询复验报告 |
 
@@ -215,7 +238,7 @@ node src/index.ts datasheet gaps --project ./my_board.epro2
 
 | 审查阶段 | 检查内容 | 诚实边界 |
 |---|---|---|
-| **SCH**（原理图电气与跨规格书） | 工作电压与 AbsMax 区分、跨电压域直连、倒灌路径、MOSFET 体二极管方向与 Vgs 驱动、DC-DC 电感/反馈分压/自举包络、隔离地短接、三极管发射极悬空、电阻稳态功耗、电容差分耐压降额、USB-C/I2C/UART/CAN 协议、**86 款内置芯片规格** + 受控动态规格书验证 | 未标明数值的电源网络（如 `VDD`、`VBAT`）显式输出覆盖盲区提示，绝不伪装通过 |
+| **SCH**（原理图电气与跨规格书） | 工作电压与 AbsMax 区分、跨电压域直连、倒灌路径、MOSFET 体二极管方向与 Vgs 驱动、DC-DC 电感/反馈分压/自举包络、隔离地短接、三极管发射极悬空、电阻稳态功耗、电容差分耐压降额、USB-C/I2C/UART/CAN 协议、**95 款内置芯片规格**（`v1.1.0` 发布版为 83 款）+ 受控动态规格书验证 | 未标明数值的电源网络（如 `VDD`、`VBAT`）显式输出覆盖盲区提示，绝不伪装通过 |
 | **PCB**（超越 DRC 的物理实现） | 聚合嘉立创原生 PCB DRC，补充封装引脚-焊盘失配、电源主干/单过孔瓶颈、退耦电容物理环路距离、USB ESD 器件摆放顺序、高速换层回流地过孔、开关节点邻近干扰、高低压爬电/电气间隙、散热过孔 | 永不自动改动既有 PCB 布局布线，物理整改保留为结构化工程建议 |
 | **GBR**（Gerber / CAM 制造审查） | 零外部依赖纯 TypeScript RS-274X + Excellon DRL 引擎（内置 JLCPCB Standard FR-4 基线）：板框闭合、同网铺铜连通合并与异网间距、PTH 孔环、G85 槽孔比例、钻孔到铜间距、阻焊桥、丝印线宽与上焊盘 | 遇到负片极性（`%LPC*%`）或未展开宏表达式诚实降级为 `UNKNOWN` |
 | **SYNC**（跨阶段一致性） | `SCH ↔ PCB`（器件遗漏/多出、网表与封装一致性）及 `PCB ↔ Gerber`（层数、钻孔坐标、板框尺寸，容忍原点平移与旋转） | 缺失某阶段输入时显式标记范围不足，不假定一致 |
@@ -239,8 +262,8 @@ node src/index.ts datasheet gaps --project ./my_board.epro2
 ### 1. 双入口桌面工作台、板级引导提示词与「发给强 AI (MCP)」一键交接
 
 <p align="center">
-  <img src="docs/assets/ui-overview-zh.png" width="49%" alt="OhmWatch 工作台首页（离线直扫 + MCP 18 工具双入口）" />
-  <img src="docs/assets/ui-evidence-zh.png" width="49%" alt="OhmWatch 严重缺陷证据链与发给强 AI (MCP) 一键交接" />
+  <img src="docs/assets/v1.2-ui-overview-zh.png" width="49%" alt="OhmWatch 工作台首页（离线直扫 + MCP 18 工具双入口）" />
+  <img src="docs/assets/v1.2-minidev-hd-zoom-dark.png" width="49%" alt="MiniDev · 4096 px · 1:1" />
 </p>
 
 - **双入口零门槛**：左侧直接拖入 `.epro2` / `.eprj3` / Gerber 离线开扫，右侧一键复制 MCP JSON 配置或开场指令，把 OhmWatch 接入 Antigravity / Claude Code / Codex / Cursor。
@@ -260,7 +283,13 @@ node src/index.ts datasheet gaps --project ./my_board.epro2
 
 ![OhmWatch 真实审查与受控安全修复能力展示](docs/assets/ohmwatch-showcase-loop-zh.svg)
 
-> 以上界面基础截图采集自 `v1.0.0` 本地桌面工作台（目标工程为 [`examples/case2-mcu-board`](examples/case2-mcu-board) 与 [`showcase/stm32f103-minidev`](showcase/stm32f103-minidev)）；`v1.1.0` 在此基础上新增板级引导提示词导出、双模型交叉复核设置与卡片旁注核验展示。
+#### 离线备用拓扑与按网聚焦
+
+选中 +3V3，在四个分区之间追踪全部 19 个引脚。右侧双列清单可查看 U1 的完整料号。
+
+![离线拓扑与引脚清单](docs/assets/v1.2-fallback-topology-focus.png)
+
+> 工作台、MiniDev 放大图与备用拓扑均来自 v1.2.0 本地实机（1440 × 900）。
 
 ### 3. 端到端实板自测闭环：STM32F103 MiniDev（`Rev 1.0 → Rev 2.0`）
 
@@ -281,7 +310,9 @@ node src/index.ts datasheet gaps --project ./my_board.epro2
 
 ---
 
-## 下载 v1.1.0
+## 下载 v1.2.0
+
+**候选包尚未发布。** 本地构建产物为 `OhmWatch_1.2.0_x64_en-US.msi`, `OhmWatch-Portable.zip`, `SHA256SUMS.txt`. [封板说明](docs/RELEASE_NOTES_v1.2.0-draft.md) · 下表提供已发布的 v1.1.0 下载。
 
 预构建的 **Windows x64** 桌面包已内置独立工作台界面、审查引擎、嵌入式 Node.js 运行时、官方离线 EasyEDA 查看器与内置示例板（**开箱即用，无需手动安装 Node.js**）：
 
@@ -291,31 +322,31 @@ node src/index.ts datasheet gaps --project ./my_board.epro2
 | **绿色免安装便携版** | `.zip` | [下载 `OhmWatch-Portable.zip`](https://github.com/Austin176/ohmwatch/releases/download/v1.1.0/OhmWatch-Portable.zip) |
 | **校验和与发布说明** | `.txt` / `.md` | [`SHA256SUMS.txt`](https://github.com/Austin176/ohmwatch/releases/download/v1.1.0/SHA256SUMS.txt) · [`RELEASE_NOTES.md`](https://github.com/Austin176/ohmwatch/releases/tag/v1.1.0) · [历史 `releases/v1.0.0` 归档](https://github.com/Austin176/ohmwatch/tree/releases/v1.0.0) |
 
-- **说明**：当前社区版本暂未购置商业代码签名（`signed=false`），Windows 首次运行若弹出 SmartScreen「Windows 已保护你的电脑」，点击 **「更多信息」→「仍要运行」** 即可（也可先核对 `SHA256SUMS.txt`）；开发者亦可直接源码执行 `npm ci && npm run ui` 零拦截启动（详见 [Windows 代码签名与杀毒误报治理指南](docs/WINDOWS_CODE_SIGNING_AND_AV.md)）。`.epro` / `.epro2` / `.eprj3` / Gerber 均支持离线直扫，本机装有嘉立创 EDA 专业版（`lceda-pro` V4.1.70+）时支持官方实时网表与 DRC 增强。
+- **说明**：当前社区版本暂未购置商业代码签名（`signed=false`），首次运行可能触发 Windows SmartScreen 提示——PowerShell `Get-FileHash` 校验命令与 **「更多信息」→「仍要运行」** 步骤见[方式 2：Windows 桌面工作台](#方式-2windows-桌面工作台零配置--100-离线)，开发者亦可直接源码执行 `npm ci && npm run ui` 零弹窗启动（详见 [Windows 代码签名与杀毒误报治理指南](docs/WINDOWS_CODE_SIGNING_AND_AV.md)）。`.epro` / `.epro2` / `.eprj3` / Gerber 均支持离线直扫，本机装有嘉立创 EDA 专业版（`lceda-pro` V4.1.70+）时支持官方实时网表与 DRC 增强。
 
 ---
 
-## 86 个内置芯片系列档案与审查规则
+## 95 个内置芯片系列档案与审查规则
 
-[接口兼容性检查](docs/INTERFACE_RULES.md)包含离线运行命令、手册出处和[示例策略](docs/ohmwatch.i2c.example.json)。下方是本源码版本的覆盖范围，已发布的 v1.1.0 保持原有 83 份档案。
+[接口兼容性检查](docs/INTERFACE_RULES.md)包含离线运行命令、手册出处和[示例策略](docs/ohmwatch.i2c.example.json)。当前未发布源码树较已发布的 `v1.1.0` 构建新增 **12 份档案**（**95** vs. **83**）。
 
 [硬件设计检查与读书笔记](docs/HARDWARE_DESIGN.md)包含运放偏置、去耦回流、电源阶跃、MOS 栅极电荷与 PCB 传播延时的原理、适用范围及[工况示例](docs/ohmwatch.hardware.example.json)。
 
-> **不是“只兼容 86 颗芯片”：** 这 **86 份**为按芯片家族/系列正则（`partNumberRegex`）组织的**已核验内置规格档案**，覆盖大量后缀与封装变体；同时所有**通用电气规则**（USB-C/I2C/UART/CAN/RS-485/自举电容/隔离地短接/三极管发射极悬空/电容降额/电阻短路等）、**PCB 物理审查**、**Gerber/CAM**、`SCH↔PCB↔Gerber` 同步与真几何解析对**任意嘉立创专业版工程**均开箱可用；系列外芯片可通过 `--mode dynamic` / `--local-pdf` 或强 AI 读取原厂 PDF 动态扩展。
+> **95 份内置档案**（当前未发布工作树；已发布的 `v1.1.0` 构建为 **83 份**）按芯片家族正则（`partNumberRegex`）匹配型号和封装变体。`node src/index.ts knowledge audit-builtin` 检查引用、验证状态和已登记的文档哈希，不会重新下载或校验 PDF 原文。**通用电气规则**（USB-C/I2C/UART/CAN/RS-485/自举电容/隔离地短接/三极管发射极悬空/电容降额/电阻短路等）、**PCB 物理审查**、**Gerber/CAM**、`SCH↔PCB↔Gerber` 同步与真几何解析对**任意嘉立创专业版工程**均开箱可用；系列外芯片可通过 `--mode dynamic` / `--local-pdf` 或强 AI 读取原厂 PDF 动态扩展。
 
-### 已核验内置芯片系列档案（[`src/datasheet/builtinProfiles.ts`](src/datasheet/builtinProfiles.ts) — 共 86 份）
+### 内置芯片系列档案（[`src/datasheet/builtinProfiles.ts`](src/datasheet/builtinProfiles.ts) — 当前工作树共 95 份）
 
 | 器件分类 | 已收录内置芯片 | 核心规格书约束 |
 |---|---|---|
-| **MCU / 无线 SoC / DSP（15）** | `STM32F1/F4/G0/H7/WLE5`、`CH32V203`、`ESP32-S3/C3/P4/WROOM`、`ESP8266`、`RP2040`、`TMS320F280039C`、`ATtiny1616`、`ATmega328P` | 工作/极限电压、`BOOT0`/`EN`/`CHIP_PU`/`RUN` 配置脚、`VCAP`/`VDD`/`VREG` 低 ESR 陶瓷电容、DAC 最大容性负载、QFN `EP→GND` |
+| **MCU / 无线 SoC / DSP（16）** | `STM32F1/F4/G0/H7/WLE5`、`CH32V203`、`ESP32-S3/C3/P4/WROOM`、`ESP8266`、`RP2040`、`TMS320F280039C`、`ATtiny1616`、`ATmega328P`、`K230-SOC` | 工作/极限电压、`BOOT0`/`EN`/`CHIP_PU`/`RUN` 配置脚、`VCAP`/`VDD`/`VREG` 低 ESR 陶瓷电容、DAC 最大容性负载、QFN `EP→GND`、`K230` USB VBUS 30 kΩ 检测 |
 | **LDO / 基准源 / 电源开关（17）** | `AMS1117-3.3/5.0`、`XC6206`、`XC6220`、`TLV755`、`TLV75733`、`ME6211`、`ME6214`、`SC662K`、`RT9193`、`AP2210`、`L78L12`、`REF2033`、`TPS2553`、`TPS22919`、`LM66200`、`TPS3700` | `VIN` 上下限、压差欠压、热耗散估算（`RθJA`、ΔV）、最小 `Cin`/`Cout`、`EN`/`CE` 悬空、负载开关与 ORing 防护 |
-| **DC-DC 电源、充电与电池保护（18）** | `TP4056`、`BQ25622`、`BQ25185`、`IP5306`、`IP5355`、`XB8886`、`SCT2650`、`TPS5450`、`TPS54302`、`TLV62569`、`AP6320X`、`MP1584`、`MP9943`、`SY8089`、`LM2596`、`MT3608`、`TPS61165`、`TPS63900` | `PROG`/`ILIM`/`TS`/`EN` 悬空或错网、`REGN` 禁止外拖、PowerPAD `EP→GND`、Buck 二极管极性、自举电容与反馈分压包络 |
+| **DC-DC 电源、充电与电池保护（21）** | `TP4056`、`BQ25622`、`BQ25185`、`IP5306`、`IP5355`、`XB8886`、`SCT2650`、`TPS5450`、`TPS54302`、`TPS62825-DMQ`、`TPS62825-FIXED`、`TPS62867-RQY`、`TLV62569`、`AP6320X`、`MP1584`、`MP9943`、`SY8089`、`LM2596`、`MT3608`、`TPS61165`、`TPS63900` | `PROG`/`ILIM`/`TS`/`EN`/`FB`/`VOS` 悬空或错网、`REGN` 禁止外拖、PowerPAD `EP→GND`、Buck 二极管极性、自举电容与反馈分压包络 |
 | **USB / CAN / RS-232/485 / ESD（15）** | `CH340`、`CH343`、`CH224K`、`CP2102N`、`FT232R`、`SL2.1A`、`TUSB320`、`MAX3232`、`TJA1050`、`TJA1051`/`TJA1051-3`、`SN65HVD230`、`SP3485`、`USBLC6`、`RCLAMP0854P` | 3.3V/5V 离散档位、双电源 `VIO` 校验、`CH340.V3` 与 `SL2.1A.VDD33/18` 退耦、CAN/RS485 端接与轨压、ESD 防护摆放 |
 | **电机 / 栅极驱动与功率 MOS（6）** | `DRV8833`、`TB6612FNG`、`FD6288`、`AO3400A`、`IRLZ44N`、`IRF540N` | 栅极驱动 `Vgs` 裕量、体二极管方向、自举/VM 储能电容、散热焊盘接地 |
-| **传感器 / 电流检测 / OSD / Flash / 定时（12）** | `MPU-6500`、`ICM-42688-P`、`BMP280`、`DPS310`、`IST8310`、`INA226`、`INA139`、`AT7456E`、`MAX7456`、`W25Q`、`NE555`、`TLC555` | `REGOUT` 退耦与禁外拖、3.3V/3.45V 严格供电、分流器开尔文检测、`NE555.RESET` 悬空/接地检查 |
+| **传感器 / ADC / 电流检测 / OSD / 存储 / 定时（17）** | `MPU-6500`、`ICM-42688-P`、`BMP280`、`DPS310`、`IST8310`、`INA219`、`INA226`、`INA228`、`INA139`、`ADS101x`、`ADS111x`、`AT7456E`、`MAX7456`、`W25Q`、`RS128M32-LPDDR3`、`NE555`、`TLC555` | `REGOUT` 退耦与禁外拖、3.3V/3.45V 严格供电、分流器开尔文检测、I²C `ADDR`/`A0`/`A1` 绑带校验、LPDDR3 `VREFCA`/`VREFDQ`、`NE555.RESET` 悬空/接地检查 |
 | **数字逻辑（3）** | `SN74LS04`、`SN74HCT04`、`CD4001B` | [直流噪声裕量、适用工况与 I²C 示例](docs/INTERFACE_RULES.md) |
 
-> **遇到 86 个内置系列之外的新芯片？** 可用 `--mode dynamic` / `--local-pdf <mpn=file.pdf>`，或让强 AI 调用 `ohmwatch_datasheet_gaps` → 阅读真实原厂 PDF → 编译 JSON 草案并调用 `ohmwatch_validate_datasheet_draft(strictQuotes=true)` 干跑校验 → 人工执行一次 `datasheet approve`（SHA-256 锁定）。
+> **遇到 95 个内置系列之外的新芯片？** 可用 `--mode dynamic` / `--local-pdf <mpn=file.pdf>`，或让强 AI 调用 `ohmwatch_datasheet_gaps` → 阅读真实原厂 PDF → 编译 JSON 草案并调用 `ohmwatch_validate_datasheet_draft(strictQuotes=true)` 干跑校验 → 人工执行一次 `datasheet approve`（SHA-256 锁定）。
 
 ### 板型自适应策略与定点豁免（`ohmwatch.policy.json`）
 
@@ -327,7 +358,7 @@ node src/index.ts datasheet gaps --project ./my_board.epro2
 
 | 验证维度 | 范围与实测结果 | 详细证据 |
 |---|---|---|
-| **离线自动化回归（当前工作树）** | **`759 / 759` 单元与回归测试全通过**（`0` 失败），核心与 UI `typecheck`、Vite 与桌面服务端打包、版本元数据校验全部通过 | `npm test` / `npm run release:check` |
+| **离线自动化回归（当前工作树）** | **`1,143 / 1,143` 离线单元与回归测试全通过**（`0` 失败、`0` 跳过；覆盖 4 类离线归档拒收、原生 Claude/Gemini/Azure 与本地回环 LLM 及 PR 门禁单测），核心与 UI `typecheck`、前端构建全部全绿；不含真机 EDA 集成测试（`npm run test:integration`） | `npm test` (`node --test tests/*.test.ts`) |
 | **真机无头 EDA 集成** | `npm run test:integration` 通过（`case1`/`case2`/`case3` 扫描 + `case2` 受控修复幂等闭环，源工程 SHA-256 零改动） | [`evidence/stage-f/manifest.json`](evidence/stage-f/manifest.json) |
 | **Batch 2 盲测与 5 模型双引擎横评（`v1.1.0`）** | **6 块未见开源板**（`ext-07..09` Dev `10 TP / 0 FP = 100.0%`；`ext-10..12` 一次性 Holdout 基线 `24 TP / 8 FP = 75.0%`）；`deepseek-v4.1-flash` 达 **`88.9%` (`8/9`) 精确率**与 **5 项真实盲区命中**；`qwen3.8-flash` **`3/3` 全板完成**；`qwen3.8-max` 在 `ext-10` 交叉复核捕获 **`7/8` 误报** | [`benchmarks/external/BATCH2_EXTERNAL_BENCHMARK_SUMMARY.md`](benchmarks/external/BATCH2_EXTERNAL_BENCHMARK_SUMMARY.md) |
 | **独立真实开源工程评测** | **18 块独立开源工程**（6 块 `dev_validation` + 12 块未见 `blind_test`，含 4 套真实 Gerber ZIP）+ **5 组完整（+1 组部分）公开 issue/errata 修复前后对照**；**32 条独立确认真实缺陷**（已核验子集 `29 TP / 3 FN / 0 FP`，召回率 90.6%；未逐条核验告警严格归为 `unconfirmed alerts`，绝不计入 TP/FP） | [`docs/BENCHMARK.md`](docs/BENCHMARK.md) · [`docs/BLIND_BENCHMARK_PROTOCOL.md`](docs/BLIND_BENCHMARK_PROTOCOL.md) |
@@ -365,6 +396,7 @@ node src/index.ts verify --run <RUN_ID>
 ## 安全、隐私与能力边界
 
 - **默认离线与零上传**：常规扫描不上传工程文件或手册，受控联网检索默认关闭（仅显式传入 `--enable-web-search` 或启用 UI 开关时开启）。公开手册下载逐跳校验公网 IPv4、固定 DNS 并限制重定向、超时与下载体积（[`docs/RELIABILITY_REVIEW.md`](docs/RELIABILITY_REVIEW.md)）。
+- **离线归档四类拒收 & 受控 AI 协议边界**：离线 `.epro2` 采集对损坏包（`EPRO2_ZIP_DIRECTORY_MISSING`）、空证据包（`OFFLINE_NO_EVIDENCE`）、超限包（`ARCHIVE_TOO_LARGE`）与路径穿越包（`EPRO2_UNSAFE_PATH`，如 `../`、`/`、`C:\`）均不解压直接拒收并返回结构化错误码。Claude/Gemini/Azure 原生传输强制校验官方 HTTPS 端点与 TLS 证书；免密本地模型（`ollama`/`lmstudio`/`vllm`）锁定固定 `127.0.0.1` 回环端口（`11434`/`1234`/`8000`），外部真实 API 与本地模型联调待补充实测。
 - **全栈 Session Token (`X-OhmWatch-Token`) & 权限加固**：本地服务与 Tauri 桌面端每次启动生成随机 Session Token，除 `/api/health` 与 `OPTIONS` 外所有 `/api/*` 强制鉴权（图片与 PDF 端点支持 `?token=`），Tauri 同步收紧 CSP 并清除 Windows 管理员默认残留 ACE。
 - **`UNKNOWN` 结论严格对齐 & API Key 仅存当前会话**：`assessReviewStatus` 仅在显式 `conclusion === 'FAIL'` 时判定 `ISSUES_FOUND`，缺失或 `UNKNOWN` 结论写入 `evidenceGaps`（`UNKNOWN_FINDING_CONCLUSION`）保持 `INCOMPLETE`。工作台输入的模型 Key 仅留存内存会话，不持久化到浏览器 `localStorage`；长期使用请配置环境变量（如 `DEEPSEEK_API_KEY`）。
 - **EDA 与审查边界**：当前支持嘉立创 EDA 专业版（`lceda-pro` V4.1.70+）`.eprj3`/`.epro`/`.epro2`（`<= 32 MiB`）及标准 RS-274X/Excellon Gerber ZIP，暂不支持 KiCad/Altium。静态规则不能替代电路仿真、实板带载热测或 SI/PI/EMC 认证测试。
@@ -376,10 +408,9 @@ node src/index.ts verify --run <RUN_ID>
 
 | 阶段 | 重点内容 | 状态 |
 |---|---|:---:|
-| **当前版本（`v1.1.0`）** | Batch 2 盲测验证、**83 款内置芯片规格**、**18 工具 + 3 Prompt MCP 武器库**（含 `ohmwatch_investigation_brief`）、`InvestigationPacket` 与双模型交叉复核、Session Token 鉴权与 Windows ACL 加固、**698 项离线测试** | **已就绪（`v1.1.0`）** |
-| **上一版本（`v1.0.0`）** | 三阶段 `SCH → PCB → Gerber/CAM + SYNC` 确定性引擎、**78 款内置芯片规格**、双语桌面工作台与 `ohmwatch_design_brief` | **已发布（`v1.0.0`）** |
-| **下一阶段（`v1.1.x`）** | 社区早期试用反馈收集、100+ 已核验芯片档案、Windows 代码签名安装包 | **即将启动** |
-| **中期（`v1.2.x`）** | 原厂 PDF 局部检索工具与可复用 GitHub Action 打样前门禁 | **规划中** |
+| 当前 v1.2.0 | 95 个芯片档案、原厂 PDF 证据检索、PR 检查模板、1,143 项测试 | 候选版 |
+| 已发布 v1.1.0 | 板级调查与双模型复核 | 已发布 |
+| 后续 v1.2.x | 真实 API 评测、外部仓库 PR 实测与 Windows 代码签名 | 待验证 |
 | **长期（`v2.0+`）** | 探索 KiCad 等多 EDA 适配器（以真实板卡评测达标为前提） | **探索中** |
 
 完整路线图见 **[docs/ROADMAP.md](docs/ROADMAP.md)** · 完整版本历史见 **[CHANGELOG.md](CHANGELOG.md)**。

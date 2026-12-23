@@ -12,6 +12,8 @@ import { checked, na, unknown, type Outcome } from './electrical.ts';
 import { evaluatePoint, uncertain } from './topology.ts';
 
 export interface EngineeringResult {
+  boardId?: string;
+  boardName?: string;
   ruleId: string;
   ruleVersion: string;
   conclusion: Outcome['conclusion'] | 'NOT_RUN';

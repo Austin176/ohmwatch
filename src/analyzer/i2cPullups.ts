@@ -31,7 +31,7 @@ export function i2cLimits(oc: OperatingConditionsPolicy | undefined, net: string
 }
 
 export function auditI2cPullups(snapshot: ProjectSnapshot, ctx: CircuitContext, policy: BoardPolicy | undefined,
-  findings: AuditFinding[], bumpSkipped: (id: string) => void) {
+  findings: AuditFinding[], bumpSkipped: (id: string) => void, onPass?: (id: string, net: string) => void) {
   const oc = policy?.operatingConditions;
   const external = new Set((oc?.externalPullups ?? []).map((s) => s.trim().toUpperCase()));
   const uncertain = new Set((snapshot.uncertainDesignators ?? []).map((s) => s.trim().toUpperCase()));
@@ -100,6 +100,7 @@ export function auditI2cPullups(snapshot: ProjectSnapshot, ctx: CircuitContext, 
       continue;
     }
     passed[I2C_MISSING]++;
+    onPass?.(I2C_MISSING, net);
     if (!requested) continue;
     const speed = oc?.i2cBusSpeedKhz?.[net], cb = oc?.i2cBusCapPf?.[net];
     if (!speed || !cb || !i2cModeForSpeed(speed)) {
@@ -144,7 +145,7 @@ export function auditI2cPullups(snapshot: ProjectSnapshot, ctx: CircuitContext, 
       if (rHigh > max) problems.push('等效阻值过大，上升时间可能超限');
     }
     if (cb > maxI2cBusCapPf(speed)) problems.push('电容超出常规模式负载范围');
-    if (!problems.length) { passed[I2C_SIZING]++; continue; }
+    if (!problems.length) { passed[I2C_SIZING]++; onPass?.(I2C_SIZING, net); continue; }
     const sink = oc?.i2cSinkLimits?.[net];
     findings.push({
       ruleId: I2C_SIZING, category: 'protocol', authority: 'L2', severity: 'medium', conclusion: 'RISK',

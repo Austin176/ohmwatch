@@ -9,6 +9,7 @@ import {
   isIcOrActive,
   isLed,
   isMechanicalOrMountingPart,
+  isPopulated,
   isResistor,
   isSinglePinBomAccessoryPlaceholder,
   isTwoPinDiode,
@@ -343,15 +344,21 @@ export function runPassiveAndDfmRules(ctx: PassiveAndDfmContext): void {
     // Rule 10: DFM-JLCPCB-SMT-EXTENDED
     if (policy?.rules.smtExtendedCheck !== false) {
       if (snapshot.components.some((c) => c.partClass && (isResistor(c) || isCapacitor(c)))) ctx.evaluated?.add('DFM-JLCPCB-SMT-EXTENDED');
-      const ext = snapshot.components.filter((c) => /extended|扩展库/i.test(c.partClass ?? '') && (isResistor(c) || isCapacitor(c)));
+      const ext = snapshot.components.filter((c) => isPopulated(c) && /extended|扩展库/i.test(c.partClass ?? '') && (isResistor(c) || isCapacitor(c)));
       if (ext.length > 0) {
+        const parts = [...new Set(ext.map(c => c.lcscId || c.partNumber).filter(Boolean))];
+        const preferred = ext.filter(c => /preferred|优选/i.test(c.partClass ?? ''));
+        const lowOhm = ext.filter(c => isResistor(c) && (parseResistanceOhms(c) ?? Infinity) < 1);
         findings.push({
           ruleId: 'DFM-JLCPCB-SMT-EXTENDED', category: 'dfm', severity: 'low',
-          title: '被动阻容器件使用了立创 SMT 扩展库（可替换基础库降本）',
+          title: '立创 SMT 扩展库阻容需核对贴装费用',
           designators: ext.map(formatCompLabel), componentIds: ext.map((c) => c.uniqueId).filter(Boolean),
-          relatedParts: ext.map((c) => c.lcscId || c.partNumber).filter(Boolean), nets: [],
-          evidence: `检测到 ${ext.length} 颗常规阻容属于 JLCPCB Extended Part（${ext.map((c) => `${formatCompLabel(c)}=${c.lcscId || c.partNumber}`).join('、')}），SMT 贴片将产生额外换料费（每款约 ¥15~20）。`,
-          suggestion: '建议替换为同参数同封装的立创基础库（Basic Part）料号以显著降低打样贴片成本。', autoFixable: false,
+          relatedParts: parts, nets: [],
+          evidence: `BOM 中有 ${ext.length} 颗扩展库阻容，已识别 ${parts.length} 款料号（${parts.join('、') || '缺少料号'}）。` +
+            (preferred.length ? `其中 ${preferred.length} 颗标为优选，经济型贴装可能免上料费。` : '') +
+            '费用取决于贴装类型及下单时的物料分类。',
+          suggestion: (lowOhm.length ? `${lowOhm.map(formatCompLabel).join('、')} 为低阻器件，替换前核对采样精度、温漂、额定功率和封装。` : '') +
+            '先核对报价，替换前确认阻容精度、耐压、直流偏压特性和电路用途。', autoFixable: false,
         });
       }
     } else {

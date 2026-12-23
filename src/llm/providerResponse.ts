@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import type { NativeProtocol } from './providerConfig.ts';
 import type { LlmStructuredPayload } from './schemas/llmResponseSchema.ts';
 
 export interface LlmTokenUsage {
@@ -14,6 +15,7 @@ export interface LlmGenerateRequest {
   readonly maxOutputTokens: number;
   readonly maxOutputBytes: number;
   readonly abortSignal?: AbortSignal;
+  readonly omitResponseFormat?: boolean;
   readonly responseSchema: Readonly<Record<string, unknown>>;
 }
 
@@ -31,7 +33,7 @@ export interface LlmGenerateResponse {
 }
 
 export interface LlmProviderCapabilities {
-  readonly providerType: 'openai-compatible' | 'mock';
+  readonly providerType: 'openai-compatible' | NativeProtocol | 'mock';
   readonly endpoint: string;
   readonly model: string;
   readonly apiProtocolVersion: string;

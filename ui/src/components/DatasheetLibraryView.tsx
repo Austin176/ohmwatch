@@ -592,7 +592,7 @@ export function DatasheetLibraryView(props: DatasheetLibraryViewProps) {
         <>
           {userLibrary.length === 0 ? (
             <div className="fluent-card rounded-2xl p-10 text-center text-xs text-[var(--text-secondary)]">
-              你的全局芯片库目前为空（内置 {builtinCount} 款已核验芯片随时可用）。点击右上角「上传 PDF 新增芯片」或在缺口页点「自动抓手册」即可永久扩充。
+              你的全局芯片库目前为空（可使用 {builtinCount} 份内置芯片档案）。点击右上角「上传 PDF 新增芯片」或在缺口页点「自动抓手册」即可永久扩充。
             </div>
           ) : (
             <div className="space-y-2.5">

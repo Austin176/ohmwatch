@@ -6,6 +6,8 @@ import type { BoardPolicy } from '../policy/boardPolicy.ts';
 import type { CircuitContext } from './circuitContext.ts';
 import { isCapacitor, isResistor } from './componentClassifiers.ts';
 import { isGroundNet, isPositivePowerRailNet, parseResistanceOhms } from './netParsers.ts';
+import { pointToSegmentDist, segmentCoordsDist } from './geometry2d.ts';
+import { incompletePcbGeometry } from './pcbCopperGeometry.ts';
 import { runPcbPhysicalRules } from './pcbPhysicalRules.ts';
 import type { AuditFinding } from './types.ts';
 
@@ -16,6 +18,46 @@ const DIFF_PAIR_RULES: ReadonlyArray<[RegExp, 'P' | 'N']> = [
 ];
 const BUILTIN_CAP_RESONATOR_RE =
   /内置(?:负载)?电容|built[-_ ]?in\s*(?:load\s*)?cap|ceramic\s*resonator|陶瓷谐振器|\b(?:CSTCE|CSTNE|CSTCR|CSTNR|AWSCR|AWSZT|ZTT(?:CW|CR|CE|CS)?)/i;
+
+// Sum each physically connected group of narrow tracks. This bounds the
+// length of a continuous narrow path without assuming current sharing in pours.
+function longestNarrowGroup(s: ProjectSnapshot, net: string, threshold: number, expected: number, count: number) {
+  const traces = s.pcbTraceSegments;
+  if (!traces || traces.length !== s.pcbRouting?.totalTraceSegments || incompletePcbGeometry(s).vias) return;
+  const all = traces.filter(t => t.net === net);
+  if (all.length !== count || all.some(t => t.estimatedSize || !(t.widthMil > 0))) return;
+  const lines = all.filter(t => t.widthMil < threshold);
+  if (!lines.length || lines.length > 1500) return;
+  const lengths = lines.map(t => Math.hypot(t.x2Mil - t.x1Mil, t.y2Mil - t.y1Mil));
+  if (Math.abs(lengths.reduce((a, b) => a + b, 0) - expected) > 0.051 + lines.length * 0.015) return;
+  const parent = lines.map((_, i) => i);
+  function root(i: number) {
+    while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; }
+    return i;
+  }
+  for (let i = 0; i < lines.length; i++) {
+    const a = lines[i];
+    for (let j = 0; j < i; j++) {
+      const b = lines[j];
+      if (a.layer === b.layer && segmentCoordsDist(a.x1Mil, a.y1Mil, a.x2Mil, a.y2Mil,
+        b.x1Mil, b.y1Mil, b.x2Mil, b.y2Mil) <= (a.widthMil + b.widthMil) / 2 + 0.02) parent[root(i)] = root(j);
+    }
+  }
+  for (const v of s.pcbVias ?? []) {
+    if (v.net !== net) continue;
+    let first = -1;
+    for (let i = 0; i < lines.length; i++) {
+      const t = lines[i];
+      if (v.layers && !v.layers.includes(t.layer)) continue;
+      if (pointToSegmentDist(v.xMil, v.yMil, t.x1Mil, t.y1Mil, t.x2Mil, t.y2Mil) > (v.diameterMil + t.widthMil) / 2 + 0.02) continue;
+      if (first < 0) first = i;
+      else parent[root(i)] = root(first);
+    }
+  }
+  const groups = new Map<number, number>();
+  lengths.forEach((len, i) => groups.set(root(i), (groups.get(root(i)) ?? 0) + len));
+  return { longest: Math.max(...groups.values()), count: groups.size, inner: lines.some(t => t.layer >= 15) };
+}
 
 function estimateIpc2221CurrentA(widthMil: number, copperOz = 1): number {
   const areaMil2 = Math.max(0.5, widthMil) * 1.378 * Math.max(0.5, copperOz);
@@ -53,7 +95,7 @@ export function runRoutingRules(
   const includeSch = options?.includeSch ?? true;
 
   if (includePcb && pcb?.hasRouting) {
-    const narrowPowerNets: Array<{ net: string; minWidthMil: number; narrowMm: number; ampA: number }> = [];
+    const narrowPowerNets: Array<{ net: string; minWidthMil: number; narrowMm: number; ampA: number; group?: ReturnType<typeof longestNarrowGroup> }> = [];
     const extremeTraceNets: string[] = [];
     const upchargeTraceNets: string[] = [];
     const layerCount = options?.policy?.operatingConditions?.pcbLayers ?? snapshot.pcbStackup?.enabledCopperLayerCount ?? snapshot.pcbStackup?.layerCount ?? pcb.copperLayerCount ?? 2;
@@ -69,7 +111,9 @@ export function runRoutingRules(
           ? tr.minWidthMil < 5 && tr.sub5MilLengthMil >= 10 * MIL_PER_MM
           : tr.minWidthMil < 8 && sub8 >= 10 * MIL_PER_MM;
         if (triggered && (isPositivePowerRailNet(tr.net) || isGroundNet(tr.net))) {
+          const group = longestNarrowGroup(snapshot, tr.net, isSixPlusLayer ? 5 : 8, isSixPlusLayer ? tr.sub5MilLengthMil : sub8, tr.segmentCount);
           narrowPowerNets.push({
+            group,
             net: tr.net,
             minWidthMil: tr.minWidthMil,
             narrowMm: Number(((isSixPlusLayer ? tr.sub5MilLengthMil : sub8) / MIL_PER_MM).toFixed(1)),
@@ -90,13 +134,15 @@ export function runRoutingRules(
 
     if (pcb.netTraces.length || pcb.totalVias > 0) options?.evaluated?.add('PCB-JLCPCB-PROCESS-UPCHARGE');
     const powerTraceMinMil = isSixPlusLayer ? 5 : 8;
-    for (const item of narrowPowerNets.slice(0, 6)) {
+    for (const item of narrowPowerNets) {
+      const group = item.group;
+      const dispersed = group && group.count > 1 && group.longest < 10 * MIL_PER_MM;
       findings.push({
-        ruleId: 'PCB-POWER-TRACE-TOO-NARROW', severity: 'high', authority: 'L2', conclusion: 'RISK', reviewStatus: 'REVIEW_REQUIRED', category: 'electrical',
-        title: `电源/地主干走线偏细：${item.net}（最细 ${item.minWidthMil} mil）`,
-        evidence: `PCB 网络 ${item.net} 存在累计 ${item.narrowMm} mm 长度的走线宽度小于 ${powerTraceMinMil} mil（最细仅 ${item.minWidthMil} mil，按 IPC-2221 ${copperOz}oz 铜厚 ΔT=10°C 估算载流约 ${item.ampA} A；因实际负载电流未知，若为小电流采样/偏置支路可能满足要求），已排除焊盘旁短距离扇出。`,
+        ruleId: 'PCB-POWER-TRACE-TOO-NARROW', severity: dispersed ? 'medium' : 'high', authority: 'L2', conclusion: 'RISK', reviewStatus: 'REVIEW_REQUIRED', category: 'electrical',
+        title: `电源/地网络细线累计长度偏大：${item.net}（最细 ${item.minWidthMil} mil）`,
+        evidence: `PCB 网络 ${item.net} 存在累计 ${item.narrowMm} mm 长度的走线宽度小于 ${powerTraceMinMil} mil（最细仅 ${item.minWidthMil} mil，${group?.inner ? '包含内层走线，须按各层实际铜厚及分支电流复核' : `按 IPC-2221 外层 ${copperOz}oz 铜厚 ΔT=10°C 估算约 ${item.ampA} A，仅作参考`}）。${group ? `按同层接触和过孔连接分为 ${group.count} 组，最大一组细线合计 ${(group.longest / MIL_PER_MM).toFixed(2)} mm。未计算焊盘与铺铜分流，需结合实际电流复核。` : '当前数据不足以区分分支和连续主干，保留累计长度预警。'}`,
         suggestion: `请结合实际负载电流复核温升与压降；若承载较大电流，建议将 ${item.net} 主干走线加粗至 20–30 mil 以上或采用铺铜并联。`,
-        assumptions: `基于 IPC-2221 外层 ${copperOz}oz 铜厚 ΔT=10°C 估算；若实际为小电流采样/偏置支路、使用 2oz 铜厚或已由同网铺铜分流，可通过 board policy 声明工况或豁免。`,
+        assumptions: group?.inner ? '内层铜厚与散热条件可能不同，不套用外层载流估算。' : `基于 IPC-2221 外层 ${copperOz}oz 铜厚 ΔT=10°C 估算；若实际为小电流采样/偏置支路、使用 2oz 铜厚或已由同网铺铜分流，可通过 board policy 声明工况或豁免。`,
         manualCheckStep: `在嘉立创 EDA PCB 视图中高亮网络 ${item.net}，定位最细线段（${item.minWidthMil} mil），核对该支路实际峰值电流与温升余量。`,
         designators: [], nets: [item.net], autoFixable: false,
       });
@@ -158,29 +204,31 @@ export function runRoutingRules(
         ? pcb.upchargeVias.filter((v) => v.holeDiameterMil < 7.8 || (v.diameterMil > 0 && v.diameterMil < 17.5))
         : pcb.upchargeVias;
     const effectiveUpchargeTraces = isMultilayer ? [] : upchargeTraceNets;
+    const viaTarget = isSixPlusLayer ? '0.20/0.35' : isMultilayer ? '0.20/0.45' : '0.30/0.45';
+    const countLabel = (snapshot.pcbVias?.length ?? 0) < pcb.totalVias ? '已知至少' : '共';
 
     if (extremeTraceNets.length > 0 || pcb.extremeVias.length > 0) {
       const parts = [
         ...(extremeTraceNets.length > 0 ? [`走线 < 3.5 mil：${extremeTraceNets.slice(0, 5).join(', ')}`] : []),
-        ...(pcb.extremeVias.length > 0 ? [`过孔孔径 < 0.15 mm（共 ${pcb.extremeVias.length} 颗）`] : []),
+        ...(pcb.extremeVias.length > 0 ? [`过孔孔径 < 0.15 mm 或外径 < 0.25 mm（${countLabel} ${pcb.extremeVias.length} 颗）`] : []),
       ];
       findings.push({
         ruleId: 'PCB-JLCPCB-PROCESS-UPCHARGE', severity: 'high', category: 'dfm',
         title: 'PCB 线宽/过孔超出嘉立创常规制造极限',
         evidence: `检测到超高精度工艺特征：${parts.join('；')}。可能无法通过常规工艺审核或产生高额加急/特种工艺费。`,
-        suggestion: isMultilayer ? '建议 4 层板常规线宽 ≥ 3.5 mil、过孔内径 ≥ 0.2 mm / 外径 ≥ 0.45 mm。' : '建议常规 2 层板线宽保持 ≥ 5 mil、过孔内径 ≥ 0.3 mm / 外径 ≥ 0.6 mm。',
+        suggestion: `核对 ${layerCount} 层板的线宽、过孔内外径和表面处理选项，确认板厂能否采用所需的精细工艺。`,
         designators: [], nets: pcb.extremeVias.map((v) => v.net).filter(Boolean).slice(0, 5), autoFixable: false,
       });
     } else if (effectiveUpchargeTraces.length > 0 || filteredUpchargeVias.length > 0) {
       const parts = [
         ...(effectiveUpchargeTraces.length > 0 ? [`双面板走线 < 5 mil（${effectiveUpchargeTraces.slice(0, 5).join(', ')}）`] : []),
-        ...(filteredUpchargeVias.length > 0 ? [`过孔小于${isMultilayer ? '4层板常规 0.2/0.45 mm' : '双面板免费工艺 0.3/0.6 mm'}（共 ${filteredUpchargeVias.length} 颗，示例内径 ${(filteredUpchargeVias[0].holeDiameterMil / MIL_PER_MM).toFixed(2)} mm）`] : []),
+        ...(filteredUpchargeVias.length > 0 ? [`过孔内径或外径低于 ${layerCount} 层板费用筛查参考值 ${viaTarget} mm（${countLabel} ${filteredUpchargeVias.length} 颗，示例内径 ${(filteredUpchargeVias[0].holeDiameterMil / MIL_PER_MM).toFixed(2)} mm）`] : []),
       ];
       findings.push({
         ruleId: 'PCB-JLCPCB-PROCESS-UPCHARGE', severity: 'low', authority: 'L4', conclusion: 'RISK', category: 'dfm',
         title: '嘉立创免费/常规打样工艺加价提示（线宽或过孔偏小）',
         evidence: `检测到可能触发嘉立创工艺加价的布线参数：${parts.join('；')}。`,
-        suggestion: isMultilayer ? '4 层板常规工艺建议线宽 ≥ 3.5 mil、过孔 ≥ 0.2/0.45 mm。' : '若希望走嘉立创免费/低价常规双层板打样，建议将线宽调至 ≥ 5 mil、过孔设为内径 0.3 mm / 外径 0.6 mm。',
+        suggestion: `请按实际叠层和孔径核对报价。费用筛查采用 ${layerCount} 层板过孔内径/外径 ${viaTarget} mm 作为参考，实际收费以板厂报价为准。`,
         designators: [], nets: filteredUpchargeVias.map((v) => v.net).filter(Boolean).slice(0, 5), autoFixable: false,
       });
     }

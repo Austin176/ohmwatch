@@ -219,7 +219,34 @@ export function normalizeLlmBudget(partial?: Partial<LlmRequestBudget>): LlmRequ
   return Object.freeze(b);
 }
 
+export type NativeProtocol = 'anthropic' | 'gemini' | 'azure';
+
+export function nativeProtocol(id?: string): NativeProtocol | undefined {
+  switch (id?.trim().toLowerCase()) {
+    case 'anthropic': case 'claude': return 'anthropic';
+    case 'google': case 'gemini': return 'gemini';
+    case 'azure': case 'azure-openai': case 'azure_openai': return 'azure';
+  }
+}
+
+export const nativeDefaults = {
+  anthropic: { endpoint: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-20250514', key: 'ANTHROPIC_API_KEY' },
+  gemini: { endpoint: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.5-flash', key: 'GEMINI_API_KEY' },
+  azure: { endpoint: '', model: '', key: 'AZURE_OPENAI_API_KEY' },
+} as const;
+
+export function nativeBase(protocol: NativeProtocol, endpoint: string): string {
+  const base = endpoint.trim().replace(/\/$/, '');
+  const valid = protocol === 'azure'
+    ? /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:openai|cognitiveservices)\.azure\.com$/i.test(base)
+    : base === nativeDefaults[protocol].endpoint || base === new URL(nativeDefaults[protocol].endpoint).origin;
+  if (!valid || process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0') cfgErr('Native LLM requires its official HTTPS endpoint and TLS verification.');
+  return protocol === 'azure' ? base : nativeDefaults[protocol].endpoint;
+}
+
 export interface OpenAiCompatibleProviderConfig {
+  readonly native?: NativeProtocol;
+  readonly apiVersion?: string;
   readonly providerId: string;
   readonly endpoint: string;
   readonly model: string;
@@ -233,14 +260,41 @@ export interface OpenAiCompatibleProviderConfig {
   readonly trustedCustomHosts?: ReadonlyArray<string>;
 }
 
+const localPorts = new Map([['ollama', 11434], ['lmstudio', 1234], ['vllm', 8000]]);
+
+// Compare before URL parsing so normalization cannot turn alternate hosts or paths into approved ones.
+export function localModelEndpoint(provider: string, endpoint?: string): string | undefined {
+  const port = localPorts.get(provider);
+  if (!port) return undefined;
+  const base = `http://127.0.0.1:${port}/v1`;
+  if (endpoint !== undefined && endpoint !== base && endpoint !== `http://localhost:${port}/v1`) {
+    cfgErr('Local model requires its fixed HTTP loopback endpoint.');
+  }
+  return base;
+}
+
 export function resolveLlmConfigFromEnv(env: NodeJS.ProcessEnv = process.env): OpenAiCompatibleProviderConfig {
   let presetKey = (env.OHMWATCH_LLM_PROVIDER ?? '').trim().toLowerCase();
   if (!presetKey) {
     presetKey = Object.entries(OPENAI_COMPATIBLE_VENDOR_PRESETS).find(([, p]) => env[p.apiKeyEnv]?.trim())?.[0] ?? 'openai-compatible';
   }
+  const local = localModelEndpoint(presetKey, env.OHMWATCH_LLM_ENDPOINT || undefined);
+  if (local) {
+    return { providerId: `openai-compatible:${presetKey}`, endpoint: local,
+      model: validateModelId(env.OHMWATCH_LLM_MODEL ?? ''), apiKey: '' };
+  }
   const preset = OPENAI_COMPATIBLE_VENDOR_PRESETS[presetKey];
-  if (!preset && (presetKey === 'anthropic' || presetKey === 'gemini' || presetKey === 'ollama')) {
-    cfgErr(`Phase 4.3.1 currently enables HTTPS OpenAI-compatible providers only (provider "${presetKey}" is not enabled in Phase 4.3.1).`);
+  const native = nativeProtocol(presetKey);
+  if (native) {
+    const defaults = nativeDefaults[native];
+    const azure = native === 'azure';
+    const endpoint = nativeBase(native, env.OHMWATCH_LLM_ENDPOINT?.trim() || (azure && env.AZURE_OPENAI_ENDPOINT) || defaults.endpoint);
+    const model = env.OHMWATCH_LLM_MODEL?.trim() || (azure && env.AZURE_OPENAI_DEPLOYMENT) || defaults.model;
+    const apiKeySourceEnv = ['OHMWATCH_LLM_API_KEY', defaults.key, ...(native === 'gemini' ? ['GOOGLE_GENERATIVE_AI_API_KEY'] : [])]
+      .find(key => env[key]?.trim());
+    if (!apiKeySourceEnv) throw new LlmGatewayError('LLM_AUTH_FAILED', 'Missing native LLM API key.');
+    return { native, providerId: native, endpoint, model, apiKeySourceEnv, apiKey: env[apiKeySourceEnv]!.trim(),
+      ...(azure && { apiVersion: env.AZURE_OPENAI_API_VERSION || env.OPENAI_API_VERSION || '2024-10-21' }) };
   }
 
   const customEndpoint = (env.OHMWATCH_LLM_ENDPOINT ?? '').trim();

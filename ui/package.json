@@ -1,6 +1,6 @@
 {
   "name": "ohmwatch-ui",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -24,6 +24,7 @@
     "@assistant-ui/react": "^0.15.38",
     "@assistant-ui/react-ai-sdk": "^1.4.25",
     "@assistant-ui/store": "^0.3.25",
+    "@o.z/ngspice-wasm": "0.0.0",
     "@paper-design/shaders-react": "^0.0.84",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-dialog": "^2.9.0",

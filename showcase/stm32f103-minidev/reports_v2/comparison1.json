@@ -1,0 +1,289 @@
+[
+  {
+    "name": "rev1",
+    "components": 27,
+    "bomSHA256": "17d90cdb286a42edd3382f342098e3a02e9f854f9aef85318c88e7ce1ece47ef",
+    "nets": 23,
+    "netlistSHA256": "c059135b447c965abd47218067b8430362b49ae67de7f19e0be6633892e0d982",
+    "issues": 12,
+    "sch": 8,
+    "schSHA256": "f18e930e005d9ce6d0e79f22b76511eadc990a6a12a7d76214fe8785c3c883f0",
+    "findingsSHA256": "2c4a691e19bc1244288dba6fe60c90527ee5b75122299dbf2a99326d5ba102f9",
+    "findings": [
+      [
+        "DS-CH340-V3-DECOUPLE",
+        "7b05c6d434021954cb67ddbfc668bc7df3c97c7451617e141a104fc70fb2fb8d",
+        "53f41078317ccc16d02e5409e3ce3f1ba1d510228c95d55c97dc6f8cebeff994"
+      ],
+      [
+        "DS-LDO-INPUT-CAP-INSUFFICIENT",
+        "6030b862cf7d12e5375ed5d1db05cee72b040b7dbdd2d8128b7494b5ac92ae28",
+        "508e3062c0aa2ea02ffb6ea7aaefbe71a98ce0782c260f31e8597cc680340987"
+      ],
+      [
+        "DS-STM32-BOOT0-FLOAT",
+        "8f41b57c55f577d03802f0907e36eb374a1b925e88281beb8fe4539ac8384f8e",
+        "5a40d32c58eb0cee2014af489f469ddb5f82c7d28704f1e69a6c8892b08c26ac"
+      ],
+      [
+        "ELEC-CROSS-VOLTAGE-DOMAIN",
+        "5b046e40280a1c8a05b6712bb9e87c41060c4006dd9700addf569829263bbdd8",
+        "5f8ea4cfaec13314e85e86dc555e8ebff1de8ecf7186a1b88389d550f7ad4468"
+      ],
+      [
+        "ELEC-CROSS-VOLTAGE-DOMAIN",
+        "b321a905ef146e7fdf587911c095461cb4adee0725a36926feeca4a483dbac88",
+        "a42e875bda45161359ebae462402a88e4c671bf3544a41cac007ef5206c99262"
+      ],
+      [
+        "ELEC-LED-CURRENT-LIMIT",
+        "178df4a57612cd5894e87012d027965d12eb540de317c1eee76de40e858e5f46",
+        "d1284534812decaf55d9dcb1456bd6ca9a7844f6cefe8c8985c6a99e31ee2312"
+      ],
+      [
+        "PCB-DECOUPLING-LOOP-DISTANCE",
+        "95f8564a9de54f20b44e2188f98c569482993ca3d32ded1899e4d8bfbe4b6daa",
+        "7c9c213a80f22b82657534fd86fd3fd1a00588a5cda55cdbadca5631111de765"
+      ],
+      [
+        "PCB-HIGH-SPEED-RETURN-PATH",
+        "4e549b63429d47bec3e34a3ba9c6e9ec894fd80124439edc046c8a49c1327f33",
+        "117ce7e9bf66713cbad2dca5f7dbf1d7bb2591de347f9d2516d0878e3d87b423"
+      ],
+      [
+        "PCB-HIGH-SPEED-RETURN-PATH",
+        "9a8d116d26d1a10040bfefff40f7613fbeb324155d81c6e63ac32666a6116a45",
+        "a11a184a8eb13b924d64b27d7b19a320adff609ec24d67c00a4bd8b1aacb2e6b"
+      ],
+      [
+        "PCB-HIGH-SPEED-RETURN-PATH",
+        "d5f2045e983a3bab4d8d9bd8ee374b808fea7a3095d3cb8b512af6a293fd3d90",
+        "c99ddb0e969c59510307e1160531b2be5a53964afa45c8ce25e45fb7a354ffec"
+      ],
+      [
+        "PROTO-I2C-MISSING-PULLUP",
+        "7a57b5f234f6958c9f364a4c0feffc2c314bc04a05600af07b468b57b021c326",
+        "f5f2f88d4658e843f59e7373b68778cb4bece6e942014a0f5299f1004404f1b0"
+      ],
+      [
+        "PROTO-I2C-MISSING-PULLUP",
+        "a6ee7fc5e29b7c65e141387298b9658603252b5ffdb223d1bc3a8ae575a8842a",
+        "2ce3a751c1f1ad962c45008f17677dcc769e89e815aa95f835698a81db60dbcf"
+      ]
+    ],
+    "strictErrors": 398,
+    "strictSHA256": "1847061dc618eb7b43fa46d42fe3b0818cfc82a053dd1e1e680892727b2eead1",
+    "lenientOK": true,
+    "lenient": {
+      "error": 0,
+      "warning": 399,
+      "info": 2,
+      "byCode": {
+        "COMPANION_MISSING": 1,
+        "SCHEMA_REQUIRED": 398,
+        "CRLF_DETECTED": 1,
+        "REF_UNVERIFIABLE": 1
+      }
+    },
+    "erc": [
+      [
+        "warn",
+        "ONENETNAME",
+        "VBUS_5V、VBUS_5V"
+      ],
+      [
+        "warn",
+        "ONENETNAME",
+        "USB_DP、USB_DP"
+      ],
+      [
+        "warn",
+        "ONENETNAME",
+        "USB_DM、USB_DM"
+      ],
+      [
+        "warn",
+        "ONENETNAME",
+        "+3V3、+3V3"
+      ],
+      [
+        "warn",
+        "ONENETNAME",
+        "HSE_IN、HSE_IN"
+      ],
+      [
+        "warn",
+        "ONENETNAME",
+        "HSE_OUT、HSE_OUT"
+      ],
+      [
+        "warn",
+        "ONENETNAME",
+        "NRST、NRST、NRST、NRST"
+      ],
+      [
+        "warn",
+        "ATTRMATCHCODE",
+        [
+          "J1($1I80)",
+          "J2($1I85)"
+        ]
+      ],
+      [
+        "warn",
+        "CHECKFLOATPIN",
+        [
+          "U2.4",
+          "U1.44"
+        ]
+      ]
+    ],
+    "geometryCheck": {
+      "ports": 24,
+      "flags": 45,
+      "reversed": 24,
+      "verticalPort": 0,
+      "sideFlag": 4,
+      "reversedFlag": 0,
+      "missing": 0
+    }
+  },
+  {
+    "name": "rev1_v2",
+    "components": 27,
+    "bomSHA256": "17d90cdb286a42edd3382f342098e3a02e9f854f9aef85318c88e7ce1ece47ef",
+    "nets": 23,
+    "netlistSHA256": "c059135b447c965abd47218067b8430362b49ae67de7f19e0be6633892e0d982",
+    "issues": 12,
+    "sch": 8,
+    "schSHA256": "f18e930e005d9ce6d0e79f22b76511eadc990a6a12a7d76214fe8785c3c883f0",
+    "findingsSHA256": "2c4a691e19bc1244288dba6fe60c90527ee5b75122299dbf2a99326d5ba102f9",
+    "findings": [
+      [
+        "DS-CH340-V3-DECOUPLE",
+        "7b05c6d434021954cb67ddbfc668bc7df3c97c7451617e141a104fc70fb2fb8d",
+        "53f41078317ccc16d02e5409e3ce3f1ba1d510228c95d55c97dc6f8cebeff994"
+      ],
+      [
+        "DS-LDO-INPUT-CAP-INSUFFICIENT",
+        "6030b862cf7d12e5375ed5d1db05cee72b040b7dbdd2d8128b7494b5ac92ae28",
+        "508e3062c0aa2ea02ffb6ea7aaefbe71a98ce0782c260f31e8597cc680340987"
+      ],
+      [
+        "DS-STM32-BOOT0-FLOAT",
+        "8f41b57c55f577d03802f0907e36eb374a1b925e88281beb8fe4539ac8384f8e",
+        "5a40d32c58eb0cee2014af489f469ddb5f82c7d28704f1e69a6c8892b08c26ac"
+      ],
+      [
+        "ELEC-CROSS-VOLTAGE-DOMAIN",
+        "5b046e40280a1c8a05b6712bb9e87c41060c4006dd9700addf569829263bbdd8",
+        "5f8ea4cfaec13314e85e86dc555e8ebff1de8ecf7186a1b88389d550f7ad4468"
+      ],
+      [
+        "ELEC-CROSS-VOLTAGE-DOMAIN",
+        "b321a905ef146e7fdf587911c095461cb4adee0725a36926feeca4a483dbac88",
+        "a42e875bda45161359ebae462402a88e4c671bf3544a41cac007ef5206c99262"
+      ],
+      [
+        "ELEC-LED-CURRENT-LIMIT",
+        "178df4a57612cd5894e87012d027965d12eb540de317c1eee76de40e858e5f46",
+        "d1284534812decaf55d9dcb1456bd6ca9a7844f6cefe8c8985c6a99e31ee2312"
+      ],
+      [
+        "PCB-DECOUPLING-LOOP-DISTANCE",
+        "95f8564a9de54f20b44e2188f98c569482993ca3d32ded1899e4d8bfbe4b6daa",
+        "7c9c213a80f22b82657534fd86fd3fd1a00588a5cda55cdbadca5631111de765"
+      ],
+      [
+        "PCB-HIGH-SPEED-RETURN-PATH",
+        "4e549b63429d47bec3e34a3ba9c6e9ec894fd80124439edc046c8a49c1327f33",
+        "117ce7e9bf66713cbad2dca5f7dbf1d7bb2591de347f9d2516d0878e3d87b423"
+      ],
+      [
+        "PCB-HIGH-SPEED-RETURN-PATH",
+        "9a8d116d26d1a10040bfefff40f7613fbeb324155d81c6e63ac32666a6116a45",
+        "a11a184a8eb13b924d64b27d7b19a320adff609ec24d67c00a4bd8b1aacb2e6b"
+      ],
+      [
+        "PCB-HIGH-SPEED-RETURN-PATH",
+        "d5f2045e983a3bab4d8d9bd8ee374b808fea7a3095d3cb8b512af6a293fd3d90",
+        "c99ddb0e969c59510307e1160531b2be5a53964afa45c8ce25e45fb7a354ffec"
+      ],
+      [
+        "PROTO-I2C-MISSING-PULLUP",
+        "7a57b5f234f6958c9f364a4c0feffc2c314bc04a05600af07b468b57b021c326",
+        "f5f2f88d4658e843f59e7373b68778cb4bece6e942014a0f5299f1004404f1b0"
+      ],
+      [
+        "PROTO-I2C-MISSING-PULLUP",
+        "a6ee7fc5e29b7c65e141387298b9658603252b5ffdb223d1bc3a8ae575a8842a",
+        "2ce3a751c1f1ad962c45008f17677dcc769e89e815aa95f835698a81db60dbcf"
+      ]
+    ],
+    "strictErrors": 398,
+    "strictSHA256": "1847061dc618eb7b43fa46d42fe3b0818cfc82a053dd1e1e680892727b2eead1",
+    "lenientOK": true,
+    "lenient": {
+      "error": 0,
+      "warning": 399,
+      "info": 1,
+      "byCode": {
+        "COMPANION_MISSING": 1,
+        "SCHEMA_REQUIRED": 398,
+        "REF_UNVERIFIABLE": 1
+      }
+    },
+    "erc": [
+      [
+        "warn",
+        "ONENETNAME",
+        "VBUS_5V、VBUS_5V"
+      ],
+      [
+        "warn",
+        "ONENETNAME",
+        "+3V3、+3V3"
+      ],
+      [
+        "warn",
+        "ONENETNAME",
+        "HSE_IN、HSE_IN"
+      ],
+      [
+        "warn",
+        "ONENETNAME",
+        "HSE_OUT、HSE_OUT"
+      ],
+      [
+        "warn",
+        "ONENETNAME",
+        "NRST、NRST、NRST、NRST"
+      ],
+      [
+        "warn",
+        "ATTRMATCHCODE",
+        [
+          "J1($1I80)",
+          "J2($1I85)"
+        ]
+      ],
+      [
+        "warn",
+        "CHECKFLOATPIN",
+        [
+          "U2.4",
+          "U1.44"
+        ]
+      ]
+    ],
+    "geometryCheck": {
+      "ports": 24,
+      "flags": 45,
+      "reversed": 0,
+      "verticalPort": 0,
+      "sideFlag": 0,
+      "reversedFlag": 0,
+      "missing": 0
+    }
+  }
+]

@@ -1,3 +1,5 @@
+import { exampleCategory, exampleTitle } from '../../lib/exampleDisplay.ts';
+import { TutorialPreview } from '../TutorialPreview.tsx';
 import {
   AlertOctagon,
   ArrowRight,
@@ -9,11 +11,14 @@ import {
   History,
   Layers,
   Play,
+  ShieldCheck,
+  Sparkles,
   Upload,
 } from 'lucide-react';
 import { useI18n } from '../../lib/i18n.tsx';
 import type { ExampleItem, Finding, NavTab, RunRecordSummary, ScanRecord } from '../../types/workbench.ts';
 import { ConclusionBadge, StageStatePill } from './StatusBadge.tsx';
+import { rigorBadgeClass, summarizeDashboardConclusions } from './autoLabDisplay.ts';
 
 interface Props {
   mode: 'dashboard' | 'projects';
@@ -54,11 +59,277 @@ export function DashboardView({
   const criticalCount = findings.filter((f) => f.severity === 'critical').length;
   const highCount = findings.filter((f) => f.severity === 'high').length;
   const mediumCount = findings.filter((f) => f.severity === 'medium').length;
+  const conclusionSummary = summarizeDashboardConclusions(findings, scan?.stageSummaries);
 
   const schSummary = scan?.stageSummaries?.SCH;
   const pcbSummary = scan?.stageSummaries?.PCB;
   const gbrSummary = scan?.stageSummaries?.GBR;
   const syncSummary = scan?.stageSummaries?.SYNC;
+
+  const description = (ex: ExampleItem) => t(ex.description ?? '', ex.role === 'tutorial-buggy'
+    ? 'Scan the schematic, PCB and Gerber files to locate faults and compare repairs with Rev2.'
+    : 'Use this repaired two-layer board to verify the changes from Rev1.');
+  const tutorialExamples = examples.filter((ex) => ex.group === 'tutorial');
+  const fixtureExamples = examples.filter((ex) => ex.group !== 'tutorial');
+
+  const stageCards = [
+    { id: 'schematic' as NavTab, code: 'SCH', title: t('原理图电气审查', 'Schematic Audit'), icon: <Cpu className="h-4 w-4" />, sum: schSummary },
+    { id: 'pcb' as NavTab, code: 'PCB', title: t('PCB 布局布线', 'PCB Audit'), icon: <Layers className="h-4 w-4" />, sum: pcbSummary },
+    { id: 'gerber' as NavTab, code: 'GBR', title: t('Gerber 制造几何', 'Gerber CAM'), icon: <FileCode2 className="h-4 w-4" />, sum: gbrSummary },
+    { id: 'fullflow' as NavTab, code: 'SYNC', title: t('跨阶段一致性', 'Cross-Stage Consistency'), icon: <GitBranch className="h-4 w-4" />, sum: syncSummary },
+  ];
+
+  // Cold-start empty state: elevate Built-in Tutorial Boards & Offline Quick Import as primary visual focus
+  if (!scan) {
+    return (
+      <div className="h-full overflow-y-auto bg-[var(--bg-main)]">
+        <div className="mx-auto max-w-[1180px] space-y-5 p-5">
+          {/* Compact Top Header */}
+          <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--border-subtle)] pb-4">
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-[19px] font-semibold tracking-tight text-[var(--text-primary)]">
+                  {boardName}
+                </h1>
+                <span className="inline-flex items-center gap-1 rounded-full border border-[var(--ok-border)] bg-[var(--ok-soft)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--ok)]">
+                  <ShieldCheck className="h-3 w-3" />
+                  {t('100% 离线免密钥', '100% Offline · No API Key')}
+                </span>
+              </div>
+              <p className="mt-1 text-[12px] text-[var(--text-secondary)]">
+                {t(
+                  '选择内置教学样板秒级体验，或直接导入本地工程进行原理图 → PCB → Gerber → 一致性只读审查。',
+                  'Try a built-in tutorial board in one click, or import a local project for read-only SCH → PCB → Gerber → Consistency audit.',
+                )}
+              </p>
+            </div>
+          </div>
+
+          {/* Primary Quick-Start Hero Row: Quick Import + Built-in Tutorial Boards */}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+            {/* Built-in Tutorial & Benchmark Boards (Top Primary Card) */}
+            <section className="flex flex-col justify-between rounded-lg border border-[var(--accent-border)] bg-[var(--bg-panel)] p-5 shadow-2xs lg:col-span-7">
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="flex h-7 w-7 items-center justify-center rounded-md bg-[var(--accent-soft)] text-[var(--accent)]">
+                      <Sparkles className="h-4 w-4" />
+                    </span>
+                    <div>
+                      <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">
+                        {t('教学示范样板', 'Built-in Tutorial Boards')}
+                      </h2>
+                      <p className="text-[11px] text-[var(--text-secondary)]">
+                        {t('含 SCH + PCB + Gerber 完整工程，免配置一键离线开扫', 'Complete SCH + PCB + Gerber boards ready for 1-click offline scan')}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {examples.length === 0 ? (
+                  <p className="mt-4 text-[12px] text-[var(--text-secondary)]">
+                    {t('引擎连接后自动列出内置教学样板与示例工程。', 'Demo boards appear once local engine is ready.')}
+                  </p>
+                ) : (
+                  <div className="mt-4 space-y-3">
+                    {tutorialExamples.length > 0 && (
+                      <div className="space-y-2">
+                        <TutorialPreview examples={tutorialExamples} />
+                        {tutorialExamples.map((ex) => (
+                          <button
+                            key={ex.path}
+                            type="button"
+                            onClick={() => onSelectProject(ex.path)}
+                            className={`group flex w-full items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5 text-left transition-colors ${
+                              ex.recommended
+                                ? 'border-[var(--accent)] bg-[var(--accent-soft)]/70 hover:bg-[var(--accent-soft)]'
+                                : 'border-[var(--border-subtle)] bg-[var(--bg-panel-subtle)] hover:border-[var(--accent-border)] hover:bg-[var(--accent-soft)]/40'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-[13px] font-semibold text-[var(--text-primary)]">
+                                  {exampleTitle(ex, t)}
+                                </span>
+                                {ex.recommended && (
+                                  <span className="shrink-0 rounded bg-[var(--accent)] px-1.5 py-[1px] text-[10px] font-semibold text-white">
+                                    {t('推荐首测', 'Recommended')}
+                                  </span>
+                                )}
+                              </div>
+                              {ex.description && (
+                                <div className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                                  {description(ex)}
+                                </div>
+                              )}
+                            </div>
+                            <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[var(--accent)] px-2.5 py-1.5 text-[11px] font-medium text-white group-hover:bg-[var(--accent-hover)]">
+                              <Play className="h-3 w-3" />
+                              {t('一键扫描', 'Scan')}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {fixtureExamples.length > 0 && (
+                      <div className="border-t border-[var(--border-subtle)] pt-3">
+                        <div className="mb-1.5 text-[10.5px] font-medium text-[var(--text-tertiary)]">
+                          {exampleCategory(fixtureExamples[0], t)}
+                        </div>
+                        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                          {fixtureExamples.map((ex) => (
+                            <button
+                              key={ex.path}
+                              type="button"
+                              onClick={() => onSelectProject(ex.path)}
+                              className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel-subtle)] px-2.5 py-2 text-left transition-colors hover:border-[var(--accent-border)] hover:bg-[var(--surface-hover)]"
+                            >
+                              <span className="min-w-0 text-[11px] font-medium text-[var(--text-primary)]" title={exampleTitle(ex, t)}>
+                                {exampleTitle(ex, t)}
+                              </span>
+                              <Play className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </section>
+
+            {/* Quick Local Import Card (100% Offline, No Key) */}
+            <section className="flex flex-col justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-5 shadow-2xs lg:col-span-5">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="flex h-7 w-7 items-center justify-center rounded-md bg-[var(--ok-soft)] text-[var(--ok)]">
+                    <FolderOpen className="h-4 w-4" />
+                  </span>
+                  <div>
+                    <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">
+                      {t('快速导入本地工程', 'Quick Local Import')}
+                    </h2>
+                    <p className="text-[11px] text-[var(--text-secondary)]">
+                      {t('100% 离线确定性规则 · 无需配置大模型密钥', '100% offline deterministic rules · No LLM key required')}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="mt-4 rounded-md border border-dashed border-[var(--border-strong)] bg-[var(--bg-panel-subtle)] p-4">
+                  <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10.5px] text-[var(--text-secondary)]">
+                    <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[var(--text-primary)]">.epro2</span>
+                    <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[var(--text-primary)]">.eprj3</span>
+                    <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[var(--text-primary)]">Gerber.zip</span>
+                  </div>
+                  <p className="mt-2 text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+                    {t(
+                      '支持嘉立创 EDA 专业版归档/工程目录与 Gerber 制造包。审查全程只读，绝不修改原始工程文件。',
+                      'Supports EasyEDA Pro archives/folders and Gerber CAM packages. Read-only inspection never modifies source files.',
+                    )}
+                  </p>
+                  <div className="mt-3.5 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={onImportProject}
+                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 py-2 text-[12px] font-medium text-white hover:bg-[var(--accent-hover)]"
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      {t('打开工程', 'Open Project')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onImportGerber}
+                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-panel)] px-3.5 py-2 text-[12px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)]"
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      {t('导入 Gerber', 'Import Gerber')}
+                    </button>
+                  </div>
+                </div>
+
+                {recentProjects.length > 0 && (
+                  <div className="mt-4 border-t border-[var(--border-subtle)] pt-3">
+                    <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-secondary)]">
+                      <Clock className="h-3 w-3" />
+                      <span>{t('继续最近打开的工程', 'Resume Recent Projects')}</span>
+                    </div>
+                    <div className="divide-y divide-[var(--border-subtle)]">
+                      {recentProjects.slice(0, 4).map((p) => {
+                        const name = p.split(/[/\\]/).filter(Boolean).pop() || p;
+                        return (
+                          <button
+                            key={p}
+                            type="button"
+                            onClick={() => onSelectProject(p)}
+                            className="flex w-full items-center justify-between gap-2 py-1.5 text-left hover:bg-[var(--surface-hover)]"
+                          >
+                            <div className="min-w-0">
+                              <div className="truncate text-[11.5px] font-medium text-[var(--text-primary)]">{name}</div>
+                              <div className="truncate font-mono text-[9.5px] text-[var(--text-tertiary)]">{p}</div>
+                            </div>
+                            <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-tertiary)]" />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </section>
+          </div>
+
+          {/* 4-Stage Audit Pipeline Strip */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {stageCards.map((stage) => (
+              <button
+                key={stage.id}
+                type="button"
+                onClick={() => onNavigate(stage.id)}
+                className="group flex items-center justify-between gap-3 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3.5 py-3 text-left transition-colors hover:border-[var(--accent-border)]"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-mono text-[10px] font-semibold text-[var(--text-tertiary)]">{stage.code}</span>
+                    <StageStatePill runState={stage.sum?.runState} conclusion={stage.sum?.conclusion} isRunning={scanning} locale={locale} compact />
+                  </div>
+                  <div className="mt-1 truncate text-[12.5px] font-semibold text-[var(--text-primary)]">{stage.title}</div>
+                </div>
+                <span className="shrink-0 text-[var(--text-tertiary)] transition-colors group-hover:text-[var(--accent)]">
+                  {stage.icon}
+                </span>
+              </button>
+            ))}
+          </div>
+
+          {/* Show repair history only when records actually exist */}
+          {runs.length > 0 && (
+            <section className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-4">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5">
+                  <History className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                  <h2 className="text-[13px] font-semibold text-[var(--text-primary)]">
+                    {t('最近受控修复记录', 'Recent Repair Runs')}
+                  </h2>
+                </div>
+                <button type="button" onClick={() => onNavigate('history')} className="text-[11px] text-[var(--accent)] hover:underline">
+                  {t('查看历史', 'History')} →
+                </button>
+              </div>
+              <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {runs.slice(0, 4).map((r) => (
+                  <div key={r.runId} className="flex items-center justify-between rounded border border-[var(--border-subtle)] bg-[var(--bg-panel-subtle)] px-2.5 py-1.5 text-[11px]">
+                    <span className="truncate font-mono text-[var(--text-primary)]">{r.projectId}</span>
+                    <ConclusionBadge conclusion={r.state === 'SUCCEEDED' ? 'PASS' : r.state === 'FAILED' ? 'FAIL' : 'UNKNOWN'} />
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="h-full overflow-y-auto bg-[var(--bg-main)]">
@@ -118,12 +389,7 @@ export function DashboardView({
 
         {/* 4 Stage Summary Cards */}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {[
-            { id: 'schematic' as NavTab, code: 'SCH', title: t('原理图电气审查', 'Schematic Audit'), icon: <Cpu className="h-4 w-4" />, sum: schSummary },
-            { id: 'pcb' as NavTab, code: 'PCB', title: t('PCB 布局布线', 'PCB Audit'), icon: <Layers className="h-4 w-4" />, sum: pcbSummary },
-            { id: 'gerber' as NavTab, code: 'GBR', title: t('Gerber 制造几何', 'Gerber CAM'), icon: <FileCode2 className="h-4 w-4" />, sum: gbrSummary },
-            { id: 'fullflow' as NavTab, code: 'SYNC', title: t('跨阶段一致性', 'Cross-Stage SYNC'), icon: <GitBranch className="h-4 w-4" />, sum: syncSummary },
-          ].map((stage) => (
+          {stageCards.map((stage) => (
             <button
               key={stage.id}
               type="button"
@@ -151,6 +417,54 @@ export function DashboardView({
           ))}
         </div>
 
+        {/* Unified 4-State Conclusion Breakdown (PASS / WARN(RISK) / FAIL / UNKNOWN isolated) */}
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+          {([
+            {
+              key: 'PASS' as const,
+              label: t('PASS 通过', 'PASS'),
+              count: conclusionSummary.pass,
+              sub: t('已证实通过项', 'Verified pass'),
+            },
+            {
+              key: 'RISK' as const,
+              label: t('WARN / RISK 风险', 'WARN / RISK'),
+              count: conclusionSummary.risk,
+              sub: t('需工程复核风险', 'Review risk'),
+            },
+            {
+              key: 'FAIL' as const,
+              label: t('FAIL 失败', 'FAIL'),
+              count: conclusionSummary.fail,
+              sub: t('确定性阻断违例', 'Confirmed fail'),
+            },
+            {
+              key: 'UNKNOWN' as const,
+              label: t('UNKNOWN 未核实', 'UNKNOWN'),
+              count: conclusionSummary.unknown,
+              sub:
+                conclusionSummary.stageUnknown > 0
+                  ? t(`另有 ${conclusionSummary.stageUnknown} 阶段未核实`, `+${conclusionSummary.stageUnknown} stage unverified`)
+                  : t('缺证据/盲区待补', 'Unverified / gap'),
+            },
+          ]).map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() => onNavigate('findings')}
+              className={`flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-left transition-colors hover:brightness-105 ${rigorBadgeClass(item.key)}`}
+            >
+              <div className="min-w-0">
+                <div className="font-mono text-[10.5px] font-semibold tracking-wide">{item.label}</div>
+                <div className="mt-0.5 truncate text-[10px] opacity-80">{item.sub}</div>
+              </div>
+              <span className="shrink-0 font-mono text-[18px] font-bold tabular-nums leading-none">
+                {item.count}
+              </span>
+            </button>
+          ))}
+        </div>
+
         {/* Main 2-Column Overview Grid (Open Issues + Runs | Recent + Built-in Boards) */}
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
           <div className="space-y-4 lg:col-span-7">
@@ -163,10 +477,15 @@ export function DashboardView({
                   </h2>
                 </div>
                 {scan && (
-                  <div className="flex items-center gap-2 font-mono text-[10.5px]">
+                  <div className="flex flex-wrap items-center gap-2 font-mono text-[10.5px]">
                     <span className="text-[var(--danger)]">{t('致命', 'Crit')} {criticalCount}</span>
                     <span className="text-[var(--warn)]">{t('高危', 'High')} {highCount}</span>
                     <span className="text-[var(--text-secondary)]">{t('中危', 'Med')} {mediumCount}</span>
+                    <span
+                      className={`inline-flex items-center rounded border px-1.5 py-[0.5px] text-[10px] font-semibold ${rigorBadgeClass('UNKNOWN')}`}
+                    >
+                      UNKNOWN {conclusionSummary.unknown}
+                    </span>
                     <button type="button" onClick={() => onNavigate('findings')} className="ml-1 text-[var(--accent)] hover:underline">
                       {t(`全部 ${findings.length}`, `All ${findings.length}`)} →
                     </button>
@@ -299,15 +618,14 @@ export function DashboardView({
                 </p>
               ) : (
                 <div className="mt-2.5 space-y-3">
-                  {examples.some((ex) => ex.group === 'tutorial') && (
+                  {tutorialExamples.length > 0 && (
                     <div>
                       <div className="mb-1.5 flex items-center gap-1.5 text-[10.5px] font-semibold text-[var(--accent)]">
-                        <span>{t('新手全流程教学样板（SCH + PCB + Gerber）', 'Full-Flow Tutorial Boards (SCH + PCB + Gerber)')}</span>
+                        <span>{t('教学示范样板（SCH + PCB + Gerber）', 'Full-Flow Tutorial Boards (SCH + PCB + Gerber)')}</span>
                       </div>
+                      <TutorialPreview examples={tutorialExamples} />
                       <div className="space-y-1.5">
-                        {examples
-                          .filter((ex) => ex.group === 'tutorial')
-                          .map((ex) => (
+                        {tutorialExamples.map((ex) => (
                             <button
                               key={ex.path}
                               type="button"
@@ -317,7 +635,7 @@ export function DashboardView({
                               <div className="min-w-0">
                                 <div className="flex items-center gap-1.5">
                                   <span className="truncate text-[12px] font-semibold text-[var(--text-primary)]">
-                                    {ex.title ?? ex.label}
+                                    {exampleTitle(ex, t)}
                                   </span>
                                   {ex.recommended && (
                                     <span className="shrink-0 rounded bg-[var(--accent)] px-1 py-[0.5px] text-[9.5px] font-semibold text-white">
@@ -327,7 +645,7 @@ export function DashboardView({
                                 </div>
                                 {ex.description && (
                                   <div className="mt-0.5 line-clamp-2 text-[10.5px] text-[var(--text-secondary)]">
-                                    {ex.description}
+                                    {description(ex)}
                                   </div>
                                 )}
                               </div>
@@ -338,15 +656,13 @@ export function DashboardView({
                     </div>
                   )}
 
-                  {examples.some((ex) => ex.group !== 'tutorial') && (
+                  {fixtureExamples.length > 0 && (
                     <div>
                       <div className="mb-1 text-[10.5px] font-medium text-[var(--text-tertiary)]">
-                        {t('基准验证示例（回归测试用）', 'Benchmark Fixtures')}
+                        {exampleCategory(fixtureExamples[0], t)}
                       </div>
                       <div className="divide-y divide-[var(--border-subtle)]">
-                        {examples
-                          .filter((ex) => ex.group !== 'tutorial')
-                          .map((ex) => (
+                        {fixtureExamples.map((ex) => (
                             <button
                               key={ex.path}
                               type="button"
@@ -355,10 +671,10 @@ export function DashboardView({
                             >
                               <div className="min-w-0">
                                 <div className="truncate text-[12px] font-medium text-[var(--text-primary)]">
-                                  {ex.title ?? ex.label}
+                                  {exampleTitle(ex, t)}
                                 </div>
                                 <div className="truncate font-mono text-[10px] text-[var(--text-tertiary)]">
-                                  {ex.group}
+                                  {t('极简电路', 'Minimal circuit')}
                                 </div>
                               </div>
                               <Play className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />

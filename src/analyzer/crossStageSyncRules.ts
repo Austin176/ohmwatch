@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollector.ts';
+import { GERBER_PARSER_VERSION } from '../gerber/gerberParser.ts';
+import { incompletePcbGeometry } from './pcbCopperGeometry.ts';
 import { indexRegion, pointInRegion } from './gerberRules.ts';
 import { physicalDrillFiles, type GerberPackageSummary } from '../gerber/gerberImporter.ts';
 import { isCapacitor, isFuse, isInductorOrBead, isResistor, isTantalumOrElectrolyticCapacitor } from './componentClassifiers.ts';
@@ -29,7 +31,7 @@ export interface SyncRuleExecutionResult {
   provenance: CrossStageProvenanceSummary;
 }
 
-export const GERBER_PARSER_VERSION = 'gerber-parser-1.0.0';
+export { GERBER_PARSER_VERSION } from '../gerber/gerberParser.ts';
 const MIL_TO_MM = 0.0254;
 const COORD_TOL_MM = 0.05;
 const PAD_TOL_MM = 0.08;
@@ -107,7 +109,7 @@ function isSymmetricNonPolarTwoPinPassive(comp: ProjectComponent): boolean {
   return false;
 }
 
-interface Pt2D { x: number; y: number; diam?: number; slotLength?: number; slotAngle?: number; plated?: boolean; layerSide?: 'top' | 'bottom'; netName?: string; }
+interface Pt2D { x: number; y: number; diam?: number; slotLength?: number; slotAngle?: number; plated?: boolean; explicitNpth?: boolean; layerSide?: 'top' | 'bottom'; netName?: string; }
 interface RigidTransform { name: string; apply: (x: number, y: number) => { x: number; y: number }; dx: number; dy: number; }
 
 // Full 8-element dihedral group D4 of 90-degree rotations and reflections
@@ -257,10 +259,11 @@ export function runCrossStageSyncRules(
     nets: string[] = [],
   ) => findings.push({ ruleId, stage: 'SYNC', conclusion, category: 'dfm', severity, title, designators, nets, evidence, suggestion, autoFixable: false });
 
+  const partial = incompletePcbGeometry(snapshot);
   const hasSch = snapshot.components.length > 0;
   const hasPcb =
     snapshot.pcbDrcState !== 'empty' ||
-    Boolean(snapshot.pcbRouting?.hasRouting) ||
+    Boolean(snapshot.pcbRouting?.hasRouting || snapshot.pcbPadDrills?.length || snapshot.pcbDrillIssues?.length) ||
     Boolean(snapshot.pcbComponents?.length || snapshot.pcbPads?.length || snapshot.pcbVias?.length || snapshot.pcbTraceSegments?.length);
   const gbrPkg = snapshot.gerberData?.packageData as GerberPackageSummary | undefined;
   const hasGbr = Boolean(gbrPkg && gbrPkg.parsed && gbrPkg.securityIssues.length === 0);
@@ -286,7 +289,7 @@ export function runCrossStageSyncRules(
           dnp: isDnpComponent(comp),
           netTie: isNetTieComponent(comp),
           symmetricTwoPin: isSymmetricNonPolarTwoPinPassive(comp),
-          footprint: comp.footprint,
+          footprint: comp.libraryFootprint || comp.footprint,
           wiredPins: new Map(),
         };
         schByDes.set(des, rec);
@@ -294,7 +297,7 @@ export function runCrossStageSyncRules(
         rec.dnp = rec.dnp && isDnpComponent(comp);
         rec.netTie = rec.netTie || isNetTieComponent(comp);
         rec.symmetricTwoPin = false;
-        if (!rec.footprint && comp.footprint) rec.footprint = comp.footprint;
+        rec.footprint ||= comp.libraryFootprint || comp.footprint;
       }
       for (const pin of comp.pins) {
         const net = pin.net?.trim();
@@ -313,7 +316,7 @@ export function runCrossStageSyncRules(
 
     // 1A. SYNC-SCH-PCB-COMPONENT
     const pcbComps = snapshot.pcbComponents ?? [];
-    if (pcbComps.length === 0) {
+    if (partial.components || pcbComps.length === 0) {
       unknownRules.add('SYNC-SCH-PCB-COMPONENT');
     } else {
       const pcbByDes = new Map(pcbComps.map((pc) => [canonicalDesignator(pc.designator), pc]));
@@ -377,9 +380,8 @@ export function runCrossStageSyncRules(
 
     // 1B. SYNC-SCH-PCB-NETLIST
     const pcbPads = snapshot.pcbPads ?? [];
-    if (pcbPads.length === 0) {
-      unknownRules.add('SYNC-SCH-PCB-NETLIST');
-    } else {
+    if (partial.pads || pcbPads.length === 0) unknownRules.add('SYNC-SCH-PCB-NETLIST');
+    if (pcbPads.length) {
       const epToSchNet = new Map<string, string>();
       const schNetToEps = new Map<string, string[]>();
       for (const [des, rec] of schByDes.entries()) {
@@ -408,6 +410,7 @@ export function runCrossStageSyncRules(
       const pcbNetToEps = new Map<string, string[]>();
       for (const [des, padsOfDes] of pcbPadsByDes.entries()) {
         const schRec = schByDes.get(des);
+        if (partial.pads && schRec?.symmetricTwoPin && padsOfDes.length < 2) continue;
         let mappedPads = padsOfDes;
         if (schRec?.symmetricTwoPin && schRec.wiredPins.size === 2 && padsOfDes.length === 2) {
           const schEntries = [...schRec.wiredPins.entries()];
@@ -521,7 +524,7 @@ export function runCrossStageSyncRules(
 
     const pcbDrills: Pt2D[] = [];
     for (const v of snapshot.pcbVias ?? []) pcbDrills.push({ x: v.xMil * MIL_TO_MM, y: v.yMil * MIL_TO_MM, diam: v.holeDiameterMil * MIL_TO_MM, plated: true });
-    for (const p of snapshot.pcbPads ?? []) {
+    for (const p of snapshot.pcbPadDrills ?? snapshot.pcbPads ?? []) {
       if (!p.drillMil || p.drillMil <= 0) continue;
       if (p.slotLengthMil && p.slotAngleDeg === undefined) unknownRules.add('SYNC-PCB-GBR-DRILLS');
       pcbDrills.push({
@@ -535,7 +538,8 @@ export function runCrossStageSyncRules(
     for (const f of physicalDrillFiles(gbrPkg)) {
       const exc = f.excellon!;
       if (exc.errors?.length || exc.unsupportedFeatures?.length) unknownRules.add('SYNC-PCB-GBR-DRILLS');
-      for (const h of exc.hits) gbrDrills.push({ x: h.xMm, y: h.yMm, diam: h.diameterMm, plated: h.plated });
+      for (const h of exc.hits) gbrDrills.push({ x: h.xMm, y: h.yMm, diam: h.diameterMm, plated: h.plated,
+        explicitNpth: !exc.plated && (exc.platedSource === 'type_comment' || exc.platedSource === 'x2_attribute') });
       for (const s of exc.slots) gbrDrills.push({
         x: (s.x1Mm + s.x2Mm) / 2, y: (s.y1Mm + s.y2Mm) / 2, diam: s.widthMm, plated: s.plated,
         slotLength: s.lengthMm, slotAngle: Math.atan2(s.y2Mm - s.y1Mm, s.x2Mm - s.x1Mm),
@@ -543,7 +547,9 @@ export function runCrossStageSyncRules(
     }
 
     let alignedTransform: RigidTransform | undefined;
-    if (pcbDrills.length === 0 && gbrDrills.length === 0) {
+    if (partial.drills) {
+      unknownRules.add('SYNC-PCB-GBR-DRILLS');
+    } else if (pcbDrills.length === 0 && gbrDrills.length === 0) {
       naRules.add('SYNC-PCB-GBR-DRILLS');
     } else if (pcbDrills.length === 0 || gbrDrills.length === 0) {
       verifiedGraphicsMatch = false;
@@ -556,18 +562,22 @@ export function runCrossStageSyncRules(
       alignedTransform = align.transform;
       // Corroborate NPTH geometry only after registration. A circular FILL alone
       // cannot establish manufacturing intent or justify a passing result.
+      if (snapshot.pcbRoundCutouts?.length && align.matchedCount === 0) unknownRules.add('SYNC-PCB-GBR-DRILLS');
       if (snapshot.pcbRoundCutouts?.length && align.matchedCount > 0) {
         const holes = snapshot.pcbRoundCutouts.map(h => ({
           ...align.transform.apply(h.xMil * MIL_TO_MM, h.yMil * MIL_TO_MM), diam: h.diameterMil * MIL_TO_MM,
         }));
-        unknownRules.add('SYNC-PCB-GBR-DRILLS');
+        if (align.matchedCount < 2) unknownRules.add('SYNC-PCB-GBR-DRILLS');
         align.unmatchedGbr = align.unmatchedGbr.filter(g => {
           if (g.plated !== false || g.slotLength !== undefined || g.diam === undefined) return true;
           const i = holes.findIndex(h => Math.hypot(g.x - h.x, g.y - h.y) <= COORD_TOL_MM && Math.abs(g.diam! - h.diam) <= DIAM_TOL_MM);
           if (i < 0) return true;
+          if (!g.explicitNpth || holes.some((h, j) => j !== i && Math.hypot(g.x - h.x, g.y - h.y) <= COORD_TOL_MM &&
+              Math.abs(g.diam! - h.diam) <= DIAM_TOL_MM)) unknownRules.add('SYNC-PCB-GBR-DRILLS');
           holes.splice(i, 1);
           return false;
         });
+        if (holes.length) unknownRules.add('SYNC-PCB-GBR-DRILLS');
       }
       if (align.unmatchedPcb.length > 0 || align.unmatchedGbr.length > 0) {
         verifiedGraphicsMatch = false;
@@ -614,7 +624,7 @@ export function runCrossStageSyncRules(
       }
     }
 
-    if (pcbPadPts.length === 0 || gbrCuPads.length === 0) {
+    if (partial.pads || pcbPadPts.length === 0 || gbrCuPads.length === 0) {
       unknownRules.add('SYNC-PCB-GBR-COPPER-MASK');
     } else {
       const padAlign = alignedTransform

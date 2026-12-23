@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollector.ts';
-import { formatCompLabel, isCapacitor, isIcOrActive, isTantalumOrElectrolyticCapacitor } from '../analyzer/componentClassifiers.ts';
+import { formatCompLabel, isPopulatedResistor, isCapacitor, isIcOrActive, isTantalumOrElectrolyticCapacitor } from '../analyzer/componentClassifiers.ts';
 import type { CircuitContext } from '../analyzer/circuitContext.ts';
-import { GROUND_NET_RE, POSITIVE_POWER_PIN_RE, parseCapacitanceUf, parsePotentialFromNetName, parseVoltageFromNetName } from '../analyzer/netParsers.ts';
+import { GROUND_NET_RE, parseResistanceOhms, POSITIVE_POWER_PIN_RE, parseCapacitanceUf, parsePotentialFromNetName, parseVoltageFromNetName } from '../analyzer/netParsers.ts';
 import type { AuditFinding } from '../analyzer/types.ts';
 import type { BoardPolicy } from '../policy/boardPolicy.ts';
 import { BUILTIN_DATASHEET_PROFILES } from './builtinProfiles.ts';
@@ -336,6 +336,24 @@ function checkMosfetModelRules(
   }
 }
 
+// SLUSDN8 Table 8-2. Logic levels and the adjustable/reserved settings do
+// not define a fixed voltage and must never be treated as a 0 V output.
+const vsetKohm = new Map<number, number>([
+  [205,3.3], [162,2.5], [133,1.8], [105,1.5], [68.1,1.35], [56.2,1.2], [44.2,1.1],
+  [36.5,1.05], [28.7,1], [23.7,0.95], [18.7,0.9], [15.4,0.85], [12.1,0.8],
+]);
+
+function fixedFeedback(comp: ProjectComponent, profile: DatasheetConstraintProfile, ctx: CircuitContext) {
+  if (profile.profileId === 'TPS62825-FIXED') return /^TPS6282518/i.test(comp.partNumber) ? 1.8 : 3.3;
+  if (profile.profileId !== 'TPS62867-RQY') return;
+  const mode = comp.pins.find(p => /^VSET(?:\/MODE)?$/i.test(p.name.trim()))?.net;
+  if (!mode || GROUND_NET_RE.test(mode)) return;
+  const peers = (ctx.netToComponents.get(mode) ?? []).filter(c => c !== comp && c.addIntoBom !== false);
+  if (peers.length !== 1 || !isPopulatedResistor(peers[0]) || peers[0].pins.length !== 2 ||
+      !peers[0].pins.some(p => GROUND_NET_RE.test(p.net))) return;
+  return vsetKohm.get((parseResistanceOhms(peers[0]) ?? 0) / 1000);
+}
+
 export function runCrossDatasheetChecks(
   snapshot: ProjectSnapshot,
   profiles: DatasheetConstraintProfile[] = BUILTIN_DATASHEET_PROFILES,
@@ -350,6 +368,23 @@ export function runCrossDatasheetChecks(
     const compSupplyV = getComponentSupplyVoltage(comp, options?.circuitContext);
     const label = compLabel(comp);
     if (profile.pinRules?.length) checkPinDatasheetRules(snapshot, comp, label, compSupplyV, profile.pinRules, findings, options?.circuitContext?.netToComponents, options?.evaluated);
+    if (options?.circuitContext && snapshot.netlistSource !== 'canvas_fallback') {
+      const expected = fixedFeedback(comp, profile, options.circuitContext);
+      const fb = comp.pins.find(p => /^FB$/i.test(p.name.trim()))?.net;
+      const vos = comp.pins.find(p => /^VOS$/i.test(p.name.trim()))?.net;
+      if (expected && fb) {
+        const rail = options.circuitContext.resolveNetPotential(fb);
+        if (rail != null || (vos && vos !== fb)) options.evaluated?.add('DS-FIXED-BUCK-FEEDBACK');
+        if ((vos && vos !== fb) || (rail != null && Math.abs(rail - expected) > 0.01 * expected + 1e-9)) {
+          pushFinding(findings, comp, label, {
+            ruleId: 'DS-FIXED-BUCK-FEEDBACK', severity: 'high', conclusion: 'RISK',
+            title: `${label} 固定输出与反馈网络不一致`, nets: [...new Set([fb, ...(vos ? [vos] : [])])],
+            evidence: `${profile.documentRevision}，选压 ${expected} V，FB=${fb}，VOS=${vos ?? '无'}。网络标称电压 ${rail ?? '未知'} V。`,
+            suggestion: '核对料号后缀、选压电阻、输出网络名与反馈取样点。',
+          });
+        }
+      }
+    }
     if (profile.epConnection === 'GND') {
       for (const ep of comp.pins) {
         if (!EP_PIN_RE.test(ep.name) || !ep.net) continue;

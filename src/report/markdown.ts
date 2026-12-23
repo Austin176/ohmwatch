@@ -36,6 +36,21 @@ export interface ScanReportData {
   findings: AuditFinding[];
 }
 
+export function summarizeRules(coverage: AuditCoverage) {
+  const conclusions = { PASS: 0, FAIL: 0, RISK: 0, UNKNOWN: 0, NOT_APPLICABLE: 0 };
+  const execution = { NOT_RUN: 0, UNSUPPORTED: 0 };
+  for (const row of coverage.ruleEvaluations ?? []) {
+    if (row.runState === 'UNSUPPORTED') execution.UNSUPPORTED++;
+    else if (row.runState === 'NOT_RUN' || row.conclusion === 'NOT_RUN') execution.NOT_RUN++;
+    else conclusions[row.conclusion ?? 'UNKNOWN']++;
+  }
+  const stages = Object.fromEntries((['SCH', 'PCB', 'GBR', 'SYNC'] as const).map(key => {
+    const stage = coverage.stageSummaries?.[key];
+    return [key, stage?.runState === 'COMPLETED' ? stage.conclusion : stage?.runState ?? 'UNKNOWN'];
+  }));
+  return { conclusions, execution, stages };
+}
+
 const REVIEW_LABELS = {
   ISSUES_FOUND: '发现问题',
   INCOMPLETE: '审查不完整',
@@ -66,6 +81,14 @@ export function renderScanMarkdown(report: ScanReportData, options?: { verbose?:
     `- **证据缺口**：${review.evidenceGaps.join(', ') || '无已知缺口'}；豁免 ${review.waivedCount} 项`,
     `> 审查结果不构成打样许可或硬件安全认证，须结合设计意图、布局、热设计和实测进行工程复核。`,
   ];
+
+  if (cov?.ruleEvaluations) {
+    const { conclusions, execution, stages } = summarizeRules(cov);
+    const counts = (values: Record<string, string | number>) =>
+      Object.entries(values).map(([k, v]) => (k === 'NOT_APPLICABLE' ? 'N/A' : k) + '=' + v).join(' · ');
+    lines.push('- 规则结论 ' + counts(conclusions), '- 执行状态 ' + counts(execution), '- 阶段 ' + counts(stages));
+  }
+  if (offline) lines.push('> 离线审查，原生 DRC 与格式检查未执行。缺层或缺证据无法确认通过，未签核。');
 
   if (proj.coverage) {
     const c = proj.coverage;
@@ -124,7 +147,7 @@ export function renderScanMarkdown(report: ScanReportData, options?: { verbose?:
     if (waived.length) {
       lines.push('', `### ⚠️ 已人工豁免告警（Waivers：${waived.length} 项，强制公示）`, '', '| 规则 ID | 原始级别/结论 | 涉事对象/网络 | 豁免理由 |', '| --- | --- | --- | --- |');
       for (const w of waived) {
-        const subj = [...w.designators, ...w.nets].join(', ') || w.waiver.target;
+        const subj = [w.boardId, ...w.designators, ...w.nets].filter(Boolean).join(', ') || w.waiver.target;
         const orig = [w.originalSeverity?.toUpperCase(), w.originalAuthority, w.originalConclusion].filter(Boolean).join(' / ') || '-';
         lines.push(`| \`${w.ruleId}\` | \`${orig}\` | \`${subj}\` | ${w.waiver.reason} |`);
       }
@@ -146,7 +169,7 @@ export function renderScanMarkdown(report: ScanReportData, options?: { verbose?:
       if (cov.datasheetLoadWarnings?.length) lines.push('', `- **自定义规格书加载告警**：${cov.datasheetLoadWarnings.join('；')}`);
       if (cov.deviceCoverage?.totalActiveIcs) {
         const dc = cov.deviceCoverage;
-        lines.push('', `- **主动 IC 知识覆盖率**：已覆盖 ${dc.matchedBuiltinVerified + dc.matchedProjectApproved + dc.matchedUserLibrary}/${dc.totalActiveIcs} 颗（内置验证 ${dc.matchedBuiltinVerified} · 项目审批 ${dc.matchedProjectApproved} · 用户库 ${dc.matchedUserLibrary} · 未匹配 ${dc.unmatched}）`);
+        lines.push('', `- **主动 IC 知识覆盖率**：已覆盖 ${dc.matchedBuiltinVerified + (dc.matchedBuiltinCited ?? 0) + dc.matchedProjectApproved + dc.matchedUserLibrary}/${dc.totalActiveIcs} 颗（内置已验证 ${dc.matchedBuiltinVerified} · 内置待验证 ${dc.matchedBuiltinCited ?? 0} · 项目审批 ${dc.matchedProjectApproved} · 用户库 ${dc.matchedUserLibrary} · 未匹配 ${dc.unmatched}）`);
       }
       if (cov.missingOperatingConditions?.length) lines.push('', `- **关键缺失工作条件（已聚合）**：${cov.missingOperatingConditions.join('；')}`);
     }
@@ -176,7 +199,7 @@ export function renderScanMarkdown(report: ScanReportData, options?: { verbose?:
   }
 
   report.findings.forEach((f, idx) => {
-    lines.push(`### ${idx + 1}. [${[f.severity.toUpperCase(), f.authority, f.conclusion].filter(Boolean).join(' | ')}] \`${f.ruleId}\` — ${f.title}`);
+    lines.push(`### ${idx + 1}. [${[f.severity.toUpperCase(), f.authority, f.conclusion, f.waiverStatus === 'stale' && '豁免已失效'].filter(Boolean).join(' | ')}] \`${f.ruleId}\` — ${f.title}`);
     if (f.designators.length) lines.push(`- **涉事器件**：\`${f.designators.join(', ')}\``);
     if (f.relatedParts?.length) lines.push(`- **关联料号**：\`${f.relatedParts.join(', ')}\``);
     if (f.objectTypes?.length) lines.push(`- **涉事对象类型**：\`${f.objectTypes.join(', ')}\``);
@@ -194,7 +217,7 @@ export function renderScanMarkdown(report: ScanReportData, options?: { verbose?:
     lines.push('## 工况与拓扑核验', '', '未执行 ' + omitted + ' 项 (NOT_RUN)。各项仅对所列工况有效。', '');
     for (const r of shown) {
       lines.push('- `' + r.ruleId + '@' + r.ruleVersion + '` **' + r.conclusion + '** ' + (r.disposition ? r.disposition + ' ' : '') +
-        [...r.designators,...r.nets].join(' / ') + ' — ' + r.detail + ' · ' + r.source +
+        [r.boardName || r.boardId, ...r.designators, ...r.nets].filter(Boolean).join(' / ') + ' — ' + r.detail + ' · ' + r.source +
         (r.inputs ? ' ' + JSON.stringify(r.inputs) : ''));
     }
     lines.push('');

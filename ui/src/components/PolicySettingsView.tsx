@@ -3,17 +3,20 @@ import { CheckCircle2, FolderOpen, Loader2, RefreshCw, AlertTriangle, Sparkles }
 import { isTauriEnv } from '../lib/api.ts';
 import type { UpdateCheckInfo } from './UpdateModal.tsx';
 import { LiquidGlass } from './LiquidGlass.tsx';
+import { withWaiver } from '../lib/workbenchStorage.ts';
 import { handleSpotlightMove } from './LiquidGlassFilters.tsx';
 import {
   DEFAULT_CUSTOM_POLICY,
   type BoardPolicyModel,
   type BoardProfileData,
+  type Finding,
   type LcedaStatus,
   type PresetItem,
 } from '../types/workbench.ts';
 
 export interface PolicySettingsViewProps {
   projectPath: string;
+  findings: Finding[];
   scanning: boolean;
   policyMode: 'auto' | 'custom';
   customPolicy: BoardPolicyModel;
@@ -60,6 +63,7 @@ export function PolicySettingsView(props: PolicySettingsViewProps) {
     lcedaError,
   } = props;
 
+  const [waiverError, setWaiverError] = useState('');
   const [newWaiver, setNewWaiver] = useState({ ruleId: '', target: '', reason: '' });
   const [manualLcedaInput, setManualLcedaInput] = useState(lcedaStatus.binaryPath ?? '');
 
@@ -74,7 +78,7 @@ export function PolicySettingsView(props: PolicySettingsViewProps) {
               软件版本与安全更新
             </span>
             <span className="rounded-md bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--text-secondary)]">
-              v{props.appVersion || '1.1.0'} ·{' '}
+              v{props.appVersion || '1.2.0'} ·{' '}
               {props.runtimeMode === 'portable'
                 ? '便携版'
                 : props.runtimeMode === 'installed'
@@ -491,6 +495,14 @@ export function PolicySettingsView(props: PolicySettingsViewProps) {
               <button
                 onClick={() => {
                   if (!newWaiver.ruleId.trim() || !newWaiver.target.trim()) return;
+                  const target = newWaiver.target.trim().toUpperCase();
+                  const matches = props.findings.filter(f => f.ruleId.toUpperCase() === newWaiver.ruleId.trim().toUpperCase() &&
+                    [...f.nets, ...f.designators].some(value => value.trim().toUpperCase() === target));
+                  if (matches.length !== 1 || !matches[0].findingKey || !matches[0].evidenceHash) {
+                    setWaiverError('请先扫描工程，并从告警列表选择唯一的位号和网络。');
+                    return;
+                  }
+                  setWaiverError('');
                   const rawReason = newWaiver.reason.trim();
                   const finalReason =
                     rawReason.length >= 6
@@ -500,14 +512,7 @@ export function PolicySettingsView(props: PolicySettingsViewProps) {
                         : '工程师手动确认忽略';
                   props.onCustomPolicyChange((p) => ({
                     ...p,
-                    waivers: [
-                      ...p.waivers,
-                      {
-                        ruleId: newWaiver.ruleId.trim(),
-                        target: newWaiver.target.trim(),
-                        reason: finalReason,
-                      },
-                    ],
+                    waivers: withWaiver(p.waivers, matches[0], finalReason),
                   }));
                   setNewWaiver({ ruleId: '', target: '', reason: '' });
                 }}
@@ -517,6 +522,7 @@ export function PolicySettingsView(props: PolicySettingsViewProps) {
               </button>
             </div>
 
+            {waiverError && <p role="alert" className="text-[11px] text-[var(--warn)]">{waiverError}</p>}
             {customPolicy.waivers.length > 0 && (
               <div className="space-y-1.5 pt-1">
                 {customPolicy.waivers.map((w, i) => (

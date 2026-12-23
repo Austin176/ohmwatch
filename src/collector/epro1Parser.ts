@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { placementLayer } from './lcedaCollector.ts';
 import type {
   PcbComponentPlacement,
   PcbCopperAreaSummary,
@@ -414,7 +415,7 @@ export function parseEpro1Archive(
 
       const lcsc = d.get('Supplier Part') || c.attrs.get('Supplier Part');
       const ds = d.get('Datasheet') || c.attrs.get('Datasheet');
-      const val = d.get('Value') || c.attrs.get('Value') || (c.attrs.get('Name') && c.attrs.get('Name') !== partNumber ? c.attrs.get('Name') : undefined);
+      const val = c.attrs.get('Value') || d.get('Value') || (c.attrs.get('Name') && c.attrs.get('Name') !== partNumber ? c.attrs.get('Name') : undefined);
       const rv = d.get('Voltage Rating') || c.attrs.get('Voltage Rating') || d.get('Rated Voltage') || c.attrs.get('Rated Voltage') || d.get('Voltage - Rated') || c.attrs.get('Voltage - Rated');
       const mfr = d.get('Manufacturer') || c.attrs.get('Manufacturer');
       const partClass = d.get('JLCPCB Part Class') || c.attrs.get('JLCPCB Part Class');
@@ -492,7 +493,7 @@ export function parseEpro1Archive(
       } else if (tag === 'COMPONENT') {
         const id = str(row[1]);
         if (!id) continue;
-        const layer = num(row[3], 1);
+        const layer = placementLayer(row[3]);
         const attrsObj = row[7] && typeof row[7] === 'object' ? (row[7] as Record<string, unknown>) : {};
         rawPcbComps.set(id, {
           id, designator: '', footprint: '', fallbackFpName: str(attrsObj['3D Model Title']),

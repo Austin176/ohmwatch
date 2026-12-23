@@ -2,10 +2,28 @@
 import { createHash } from 'node:crypto';
 import {
   assertResolvedEndpointNotPrivate, LLM_API_PROTOCOL_VERSION, MAX_LLM_OUTPUT_BYTES, MAX_LLM_OUTPUT_TOKENS,
-  MAX_LLM_TIMEOUT_MS, validateModelId, validateStrictLlmEndpoint, type DnsLookupFn, type OpenAiCompatibleProviderConfig,
+  MAX_LLM_TIMEOUT_MS, localModelEndpoint, validateModelId, validateStrictLlmEndpoint, type DnsLookupFn, type OpenAiCompatibleProviderConfig,
 } from '../providerConfig.ts';
 import { LlmGatewayError, redactLlmSecrets, type LlmGatewayErrorCode } from '../providerErrors.ts';
 import type { LLMProvider, LlmConfigValidationResult, LlmGenerateRequest, LlmGenerateResponse, LlmProviderCapabilities } from '../providerResponse.ts';
+
+export class UnsupportedResponseFormatError extends LlmGatewayError {}
+
+function rejectsResponseFormat(body: string): boolean {
+  let message = body.trim();
+  try {
+    const parsed = JSON.parse(body);
+    const error = parsed?.error ?? parsed;
+    if (error?.param === 'response_format' && ['unsupported_parameter', 'unknown_parameter', 'unsupported_value'].includes(error.code)) return true;
+    message = typeof error === 'string' ? error : error?.message;
+    if (typeof message !== 'string') return false;
+  } catch {
+    if (/^[{\[]/.test(message)) return false;
+  }
+  const normalized = message.toLowerCase().replace(/['"\x60]/g, '');
+  return /\bresponse_format\b\s*(?::\s*)?(?:(?:parameter|field|option|type) )?(?:is )?(?:not supported|unsupported|not allowed|not permitted|unrecognized)\b/.test(normalized)
+    || /\b(?:unsupported|unknown|unrecognized|unexpected|does not support)(?: request)?(?: parameter| argument| field| option)?\s*:?\s+\bresponse_format\b/.test(normalized);
+}
 
 const MAX_ERROR_BODY_BYTES = 4 * 1024;
 const VALID_FINISH_REASONS = new Set<LlmGenerateResponse['finishReason']>([
@@ -83,15 +101,25 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
     this.defaultMaxOutputBytes = config.maxOutputBytes ?? MAX_LLM_OUTPUT_BYTES;
   }
 
+  private checkedEndpoint(): URL {
+    const local = localModelEndpoint(this.providerId.replace(/^openai-compatible:/, ''), this.config.endpoint);
+    return local ? new URL(local) : validateStrictLlmEndpoint(this.config.endpoint, {
+      allowCustomEndpoint: this.config.allowCustomEndpoint, trustedCustomHosts: this.config.trustedCustomHosts,
+    });
+  }
+
   validateConfig(): LlmConfigValidationResult {
     const errors: string[] = [];
     for (const check of [
-      () => validateStrictLlmEndpoint(this.config.endpoint, { allowCustomEndpoint: this.config.allowCustomEndpoint, trustedCustomHosts: this.config.trustedCustomHosts }),
+      () => {
+        if (this.checkedEndpoint().protocol === 'https:' && !this.config.apiKey?.trim()) {
+          errors.push('Missing API key in runtime configuration.');
+        }
+      },
       () => validateModelId(this.config.model),
     ]) {
       try { check(); } catch (err) { errors.push(err instanceof Error ? err.message : String(err)); }
     }
-    if (typeof this.config.apiKey !== 'string' || !this.config.apiKey.trim()) errors.push('Missing API key in runtime configuration.');
     return { valid: errors.length === 0, errors };
   }
 
@@ -115,16 +143,17 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
     }
 
     if (process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0') fail('LLM_CONFIG_INVALID', 'Security error [TLS_VERIFICATION_DISABLED]: NODE_TLS_REJECT_UNAUTHORIZED=0 is forbidden.');
-    const parsedEndpoint = validateStrictLlmEndpoint(this.config.endpoint, { allowCustomEndpoint: this.config.allowCustomEndpoint, trustedCustomHosts: this.config.trustedCustomHosts });
+    const parsedEndpoint = this.checkedEndpoint();
     validateModelId(this.config.model);
-    if (!this.config.apiKey?.trim()) fail('LLM_AUTH_FAILED', 'Missing LLM API key.');
-    if (this.usesDefaultFetch || this.dnsLookupFn !== undefined) await assertResolvedEndpointNotPrivate(parsedEndpoint, this.dnsLookupFn);
+    const local = parsedEndpoint.protocol === 'http:';
+    if (!local && !this.config.apiKey?.trim()) fail('LLM_AUTH_FAILED', 'Missing LLM API key.');
+    if (!local && (this.usesDefaultFetch || this.dnsLookupFn !== undefined)) await assertResolvedEndpointNotPrivate(parsedEndpoint, this.dnsLookupFn);
     if (request.abortSignal?.aborted) fail('LLM_ABORTED', 'LLM request was cancelled before dispatch.');
 
     const timeoutMs = Math.min(request.timeoutMs, this.defaultTimeoutMs);
     const maxOutputTokens = Math.min(request.maxOutputTokens, this.defaultMaxOutputTokens);
     const maxOutputBytes = Math.min(request.maxOutputBytes, this.defaultMaxOutputBytes);
-    const base = this.config.endpoint.replace(/\/+$/, '');
+    const base = (local ? parsedEndpoint.href : this.config.endpoint).replace(/\/+$/, '');
     const completionsUrl = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
     const isDeepSeekFlash = parsedEndpoint.hostname === 'api.deepseek.com' && (this.model === 'deepseek-flash' || this.model.startsWith('deepseek-v4'));
     const isDashScopeHost = parsedEndpoint.hostname === 'dashscope.aliyuncs.com' || parsedEndpoint.hostname.endsWith('.aliyuncs.com');
@@ -140,7 +169,7 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
       ...(enableDashScopeSearch ? { enable_search: true } : {}),
       temperature: 0,
       max_tokens: maxOutputTokens,
-      response_format: { type: 'json_object' },
+      ...(!request.omitResponseFormat && { response_format: { type: 'json_object' } }),
       messages: [{ role: 'system', content: request.systemPrompt }, { role: 'user', content: request.userPrompt }],
     };
 
@@ -153,8 +182,8 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
 
     try {
       const response = await this.fetchFn(completionsUrl, {
-        method: 'POST', redirect: 'manual', signal: controller.signal,
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: `Bearer ${this.config.apiKey.trim()}` },
+        method: 'POST', redirect: 'manual', credentials: 'omit', signal: controller.signal,
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...(!local && { Authorization: `Bearer ${this.config.apiKey.trim()}` }) },
         body: JSON.stringify(requestBody),
       });
 
@@ -163,8 +192,14 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
         fail('LLM_CONFIG_INVALID', `Security error [REDIRECT_REJECTED]: provider endpoint returned HTTP redirect (${response.status}); redirects are strictly forbidden.`, { statusCode: response.status });
       }
       if (!response.ok) {
-        let snippet = '[ERROR_BODY_UNAVAILABLE]';
-        try { snippet = redactLlmSecrets((await readStrictUtf8BoundedBody(response, MAX_ERROR_BODY_BYTES, errBase)).slice(0, 240), errBase.knownSecrets); } catch { /* fallback */ }
+        let body = '[ERROR_BODY_UNAVAILABLE]';
+        try { body = await readStrictUtf8BoundedBody(response, MAX_ERROR_BODY_BYTES, errBase); } catch {
+          controller.signal.throwIfAborted();
+        }
+        if (!request.omitResponseFormat && (response.status === 400 || response.status === 422) && rejectsResponseFormat(body)) {
+          throw new UnsupportedResponseFormatError('LLM_RESPONSE_INVALID', 'Provider rejected response_format.', { ...errBase, statusCode: response.status });
+        }
+        const snippet = redactLlmSecrets(body, errBase.knownSecrets).slice(0, 240);
         if (response.status === 401 || response.status === 403) fail('LLM_AUTH_FAILED', `Provider authentication failed (HTTP ${response.status}): ${snippet}`, { statusCode: response.status });
         if (response.status === 429) fail('LLM_RATE_LIMITED', `Provider rate limited request (HTTP 429): ${snippet}`, { retryable: true, statusCode: response.status });
         if (response.status >= 500) fail('LLM_PROVIDER_UNAVAILABLE', `Provider unavailable (HTTP ${response.status}): ${snippet}`, { retryable: true, statusCode: response.status });

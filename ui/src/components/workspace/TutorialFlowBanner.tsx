@@ -127,7 +127,7 @@ export function TutorialFlowBanner({
                 className="inline-flex items-center gap-1 rounded border border-[var(--border-strong)] bg-[var(--bg-panel)] px-2 py-0.5 text-[11px] hover:border-[var(--accent-border)]"
               >
                 <span className="font-mono font-semibold text-[var(--accent)]">1</span>
-                查错与定位 ({scanning ? '...' : `${currentFindings.length} 项`})
+                查错与定位（{scanning ? '...' : `全工程 ${currentFindings.length} 项`}）
               </button>
               <span className="text-[var(--text-tertiary)]">→</span>
               <button

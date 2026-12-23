@@ -11,6 +11,7 @@ import type { ProjectComponent, ProjectSnapshot } from '../src/collector/lcedaCo
 import { runPlannedAgent } from '../src/agent/executor.ts';
 import {
   ControlledLLMGateway,
+  createLlmProviderFromEnv,
   createOpenAiCompatibleProvider,
   LlmGatewayError,
   OpenAiCompatibleLlmProvider,
@@ -73,6 +74,53 @@ function makeOpenAiWireResponse(
   });
 }
 
+test('reasoning blocks are bounded and only a single JSON payload may follow', () => {
+  const json = makeOkJsonPayload('ok', '<think>literal</think>');
+  const raw = ' <think>{"decoy":true}</think> <think>notes</think> ' + json;
+  assert.equal(validateLlmStructuredPayload(raw).content, '<think>literal</think>');
+  assert.throws(() => validateLlmStructuredPayload(raw, { maxOutputBytes: Buffer.byteLength(json) }), { code: 'LLM_OUTPUT_TOO_LARGE' });
+  for (const bad of ['<think>' + json, '<think><think></think>' + json, raw + json, raw + ' extra', 'prefix ' + raw]) {
+    assert.throws(() => validateLlmStructuredPayload(bad), { code: 'LLM_RESPONSE_INVALID' });
+  }
+});
+
+test('response_format fallback shares gateway budget and preserves response validation', async () => {
+  const store = new WorkflowStore(mkdtempSync(join(tmpdir(), 'ow-format-')));
+  const rejected = () => new Response(JSON.stringify({ error: { message: "Parameter 'response_format' is not supported" } }), { status: 400 });
+  const calls: Record<string, unknown>[] = [];
+  const run = (reply: typeof fetch, maxRetries = 1) => {
+    calls.length = 0;
+    const provider = new OpenAiCompatibleLlmProvider({
+      endpoint: 'https://api.openai.com/v1', model: 'gpt-4o', providerId: 'openai-compatible', apiKey: 'dummy-test',
+    }, { fetchFn: async (url, init) => {
+      calls.push(JSON.parse(String(init?.body)));
+      return reply(url, init);
+    } });
+    return new ControlledLLMGateway({ provider, store, enableAiReview: true, budget: { maxRetries, timeoutMs: 150 } })
+      .invoke({ runId: 'format', untrustedData: 'ping' });
+  };
+  const result = await run(async () => calls.length === 1 ? rejected() : makeOpenAiWireResponse('<think>notes</think>' + makeOkJsonPayload()));
+  assert.equal(result.output?.payload.status, 'OK');
+  const { response_format, ...rest } = calls[0];
+  assert.deepEqual(response_format, { type: 'json_object' });
+  assert.deepEqual(calls.slice(1), [rest]);
+  await assert.rejects(run(async () => rejected(), 0), { code: 'LLM_RESPONSE_INVALID' });
+  assert.equal(calls.length, 1);
+  await assert.rejects(run(async () => new Response('response_format is required', { status: 400 })), { code: 'LLM_RESPONSE_INVALID' });
+  assert.equal(calls.length, 1);
+  await assert.rejects(run(async () => rejected(), 2), { code: 'LLM_RESPONSE_INVALID' });
+  assert.equal(calls.length, 2);
+  for (const [code, reply] of [
+    ['LLM_RATE_LIMITED', () => new Response('unsupported response_format', { status: 429 })],
+    ['LLM_RESPONSE_INVALID', () => new Response('{')],
+    ['LLM_OUTPUT_TOO_LARGE', () => makeOpenAiWireResponse(makeOkJsonPayload(), { finishReason: 'length' })],
+    ['LLM_TIMEOUT', (signal: AbortSignal) => new Promise<Response>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))],
+  ] as const) {
+    await assert.rejects(run(async (_, init) => calls.length === 1 ? rejected() : reply(init!.signal!)), { code });
+    assert.equal(calls.length, 2);
+  }
+});
+
 function makeMockProvider(
   impl: (req: LlmGenerateRequest) => Promise<LlmGenerateResponse>,
   opts?: { providerId?: string; model?: string; valid?: boolean; errors?: string[] },
@@ -112,6 +160,39 @@ function readAuditEntries(store: WorkflowStore): Array<Record<string, unknown>> 
 // ============================================================================
 // PART 1: Provider Basic & Endpoint Security Tests (1 ~ 9)
 // ============================================================================
+
+const vendors = [
+  ['qwen', 'DASHSCOPE_API_KEY', 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen-plus'],
+  ['deepseek', 'DEEPSEEK_API_KEY', 'https://api.deepseek.com/v1', 'deepseek-flash'],
+  ['openai', 'OPENAI_API_KEY', 'https://api.openai.com/v1', 'gpt-4o-mini'],
+  ['moonshot', 'MOONSHOT_API_KEY', 'https://api.moonshot.cn/v1', 'kimi-k2-0711-preview'],
+  ['zhipu', 'ZHIPU_API_KEY', 'https://open.bigmodel.cn/api/paas/v4', 'glm-4-plus'],
+] as const;
+
+for (const [vendor, key, endpoint, model] of vendors) {
+  test(`G5 offline ${vendor} isolates credentials, model and endpoint and rejects broken envelopes`, async () => {
+    const env = { ...Object.fromEntries(vendors.map(([name, variable]) => [variable, 'mock-' + name])),
+      OHMWATCH_LLM_PROVIDER: vendor };
+    assert.throws(() => resolveLlmConfigFromEnv({ ...env, [key]: '' }), { code: 'LLM_AUTH_FAILED' });
+    let wire = JSON.stringify({ model, choices: [{ finish_reason: 'stop', message: { content: makeOkJsonPayload() } }] });
+    const provider = createLlmProviderFromEnv(env, { fetchFn: async (url, init) => {
+      assert.equal(String(url), endpoint + '/chat/completions');
+      assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer mock-' + vendor);
+      assert.equal(JSON.parse(String(init?.body)).model, model);
+      assert.ok(!String(init?.body).includes('mock-'));
+      return new Response(wire, { headers: { 'Content-Type': 'application/json' } });
+    } });
+    const generate = () => provider.generate({ requestId: 'g5', systemPrompt: 'sys', userPrompt: 'usr',
+      timeoutMs: 5000, maxOutputTokens: 256, maxOutputBytes: 4096, responseSchema: {} });
+    const result = await generate();
+    assert.equal(result.providerId, 'openai-compatible:' + vendor);
+    assert.equal(result.model, model);
+    assert.equal(result.content, makeOkJsonPayload());
+    for (wire of ['{', '{"choices":[]}', '{"choices":[{"message":{"tool_calls":[{}]}}]}']) {
+      await assert.rejects(generate, { code: 'LLM_RESPONSE_INVALID' });
+    }
+  });
+}
 
 test('P4.3.1-01 ~ 05: valid config, wrong API key (401/403), missing API key, invalid model ID, and invalid endpoint', async () => {
   const fakeKey = 'sk-test-secret-do-not-leak-987654321';
@@ -1061,5 +1142,34 @@ test('P4.3.1-37 ~ 42: malicious component/net/datasheet injections, secret exfil
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('local models bind to their own loopback port without credentials or redirects', async () => {
+  for (const [provider, port] of [['ollama', 11434], ['lmstudio', 1234], ['vllm', 8000]] as const) {
+    const env = { OHMWATCH_LLM_PROVIDER: provider, OHMWATCH_LLM_MODEL: 'local-model' };
+    const base = `http://127.0.0.1:${port}/v1`;
+    assert.equal(resolveLlmConfigFromEnv(env).endpoint, base);
+    for (const endpoint of [base.replace(String(port), String(port + 1)), base.replace('127.0.0.1', '192.168.1.1'),
+      base.replace('127.0.0.1', '127.1'), base.replace('http:', 'https:'), base + '/', base + '?x', base.replace('//', '//user@')]) {
+      assert.throws(() => resolveLlmConfigFromEnv({ ...env, OHMWATCH_LLM_ENDPOINT: endpoint }), { code: 'LLM_CONFIG_INVALID' });
+    }
+    let redirect = false;
+    const client = createLlmProviderFromEnv({ ...env, OHMWATCH_LLM_ENDPOINT: base.replace('127.0.0.1', 'localhost') }, {
+      dnsLookupFn: async () => { throw new Error('Unexpected DNS lookup'); },
+      fetchFn: async (url, init) => {
+        assert.equal(String(url), base + '/chat/completions');
+        assert.equal(init?.redirect, 'manual');
+        assert.equal(init?.credentials, 'omit');
+        assert.equal(new Headers(init?.headers).has('authorization'), false);
+        return redirect ? new Response(null, { status: 302 }) : makeOpenAiWireResponse(makeOkJsonPayload());
+      },
+    });
+    assert.ok(client.validateConfig().valid);
+    const generate = () => client.generate({ requestId: 'local', systemPrompt: 'sys', userPrompt: 'usr',
+      timeoutMs: 5000, maxOutputTokens: 256, maxOutputBytes: 4096, responseSchema: {} });
+    assert.equal((await generate()).content, makeOkJsonPayload());
+    redirect = true;
+    await assert.rejects(generate, /REDIRECT_REJECTED/);
   }
 });

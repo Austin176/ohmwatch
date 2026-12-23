@@ -1,3 +1,5 @@
+import { exampleCategory, exampleTitle } from '../lib/exampleDisplay.ts';
+import { TutorialPreview } from './TutorialPreview.tsx';
 import React, { useEffect, useState } from 'react';
 import { ArrowRight, Bot, Copy, Cpu, FolderOpen, ShieldCheck, Sparkles, Upload, Zap } from 'lucide-react';
 import { apiUrl, isTauriEnv } from '../lib/api.ts';
@@ -38,7 +40,7 @@ export function HeroWorkbench({
   const [tilt, setTilt] = useState({ rx: 4, ry: -6 });
   const [mcpConfigJson, setMcpConfigJson] = useState<string>(() => JSON.stringify(FALLBACK_MCP_CONFIG, null, 2));
   const [mcpToolCount, setMcpToolCount] = useState<number>(18);
-  const [appVersion, setAppVersion] = useState<string>('1.1.0');
+  const [appVersion, setAppVersion] = useState<string>('1.2.0');
 
   useEffect(() => {
     let active = true;
@@ -426,15 +428,10 @@ export function HeroWorkbench({
 
       {/* Interactive Built-in Demo Board Showcase Deck */}
       {examples.length > 0 && (
-        <div className="grid grid-cols-1 gap-3 @lg:grid-cols-3">
-          {examples.slice(0, 3).map((ex, idx) => {
-            const accents = [
-              { badge: 'POWER / 555', dot: 'bg-amber-400' },
-              { badge: 'MCU / STM32', dot: 'bg-sky-400' },
-              { badge: 'BUCK / DC-DC', dot: 'bg-emerald-400' },
-            ];
-            const meta = accents[idx % accents.length];
-            return (
+        <div className="space-y-3">
+          <TutorialPreview examples={examples} />
+          <div className="grid grid-cols-1 gap-3 @lg:grid-cols-2">
+            {examples.map((ex) => (
               <button
                 key={ex.path}
                 onMouseMove={handleSpotlightMove}
@@ -443,19 +440,19 @@ export function HeroWorkbench({
               >
                 <div className="min-w-0">
                   <div className="mb-1 flex items-center gap-1.5 font-mono text-[10px] font-semibold text-[var(--text-tertiary)]">
-                    <span className={`h-1.5 w-1.5 rounded-full ${meta.dot}`} />
-                    <span>{meta.badge}</span>
+                    <span className={`h-1.5 w-1.5 rounded-full ${ex.group === 'tutorial' ? 'bg-sky-400' : 'bg-amber-400'}`} />
+                    <span>{exampleCategory(ex, t)}</span>
                   </div>
-                  <div className="truncate font-mono text-xs font-semibold text-[var(--text-primary)] group-hover:text-[var(--accent)]">
-                    {ex.label}
+                  <div className="font-mono text-xs font-semibold text-[var(--text-primary)] group-hover:text-[var(--accent)]">
+                    {exampleTitle(ex, t)}
                   </div>
                 </div>
                 <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] text-[var(--text-secondary)] transition-colors group-hover:border-[var(--accent-border)] group-hover:bg-[var(--accent-soft)] group-hover:text-[var(--accent)]">
                   <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
                 </div>
               </button>
-            );
-          })}
+            ))}
+          </div>
         </div>
       )}
 

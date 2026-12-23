@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
+import { BUILTIN_DATASHEET_PROFILES } from '../src/datasheet/builtinProfiles.ts';
 import type { ProjectComponent, ProjectSnapshot } from '../src/collector/lcedaCollector.ts';
 import {
   extractStructuredFactsFromText,
@@ -148,15 +149,20 @@ function makeMockUrlAdapter(docsByUrl: Record<string, string>): DeviceKnowledgeS
 
 test('Phase 1: Builtin profile evidence audit is honest and detects zero physics conflicts', () => {
   const report = auditBuiltinProfileEvidence();
-  assert.equal(report.totalProfiles, 90);
+  assert.equal(report.totalProfiles, 95);
   assert.equal(report.physicsConflictCount, 0);
   assert.equal(report.missingCitationCount, 0);
-  assert.equal(report.verifiedWithProvenanceCount, 16);
-  for (const id of ['SN74LS04-LOGIC', 'SN74HCT04-LOGIC', 'CD4001B-LOGIC']) {
+  assert.equal(report.verifiedWithProvenanceCount, 11);
+  assert.ok(report.records.every(r => r.status !== 'VERIFIED_WITH_PROVENANCE' || r.hasDocumentSha256));
+  assert.equal(report.records.find(r => r.profileId === 'STM32F1-MCU')?.status, 'CITED_PENDING_DOCUMENT_HASH');
+  for (const id of ['SN74LS04-LOGIC', 'SN74HCT04-LOGIC', 'CD4001B-LOGIC', 'TPS62825-DMQ', 'TPS62867-RQY']) {
     const rec = report.records.find((r) => r.profileId === id);
     assert.ok(rec?.hasDocumentSha256 && rec.citationCount > 0);
   }
-  assert.equal(report.citedPendingHashCount, 74);
+  assert.equal(report.citedPendingHashCount, 84);
+  const verified = BUILTIN_DATASHEET_PROFILES.find(p => p.profileId === 'SN74LS04-LOGIC')!;
+  const invalid = auditBuiltinProfileEvidence([{...verified, documentSha256: 'invalid'}, {...verified, manufacturer: '   '}]);
+  assert.equal(invalid.verifiedWithProvenanceCount, 0);
 });
 
 test('[Test 1 - Ablation / mocked_adapter] Removing builtin AMS1117-3V3-LDO recovers facts dynamically and catches overvoltage', async () => {

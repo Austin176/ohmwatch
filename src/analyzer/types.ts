@@ -31,6 +31,10 @@ export interface StageExecutionSummary {
 }
 
 export interface AuditFinding {
+  boardId?: string;
+  findingKey?: string;
+  evidenceHash?: string;
+  waiverStatus?: 'stale';
   ruleId: string;
   category: 'electrical' | 'protocol' | 'derating' | 'dfm';
   severity: Severity;
@@ -105,6 +109,7 @@ export interface OverallReleaseVerdict {
 export interface DeviceCoverageSummary {
   totalActiveIcs: number;
   matchedBuiltinVerified: number;
+  matchedBuiltinCited: number;
   matchedProjectApproved: number;
   matchedUserLibrary: number;
   unmatched: number;
@@ -130,6 +135,7 @@ export interface AuditProvenance {
 }
 
 export interface AuditCoverage {
+  passedFindingKeys?: string[];
   engineeringResults?: import('./engineering/run.ts').EngineeringResult[];
   unknownRailNets: string[];
   unknownSupplySpecs: string[];
