@@ -1,0 +1,422 @@
+[
+  {
+    "file": "rev1/sch/Schematic1/p1.esch2",
+    "sha256": "f1e923dfd99aa6f513e442ed814b9dbef6a9ad9a8e2abeb1673ca9c55ce5f51e",
+    "lenient": false,
+    "ok": false,
+    "summary": {
+      "error": 5,
+      "warning": 1,
+      "info": 1,
+      "byCode": {
+        "SCHEMA_REQUIRED": 5,
+        "COMPANION_MISSING": 1,
+        "REF_UNVERIFIABLE": 1
+      }
+    },
+    "problems": [
+      {
+        "fileLine": 2467,
+        "type": "TEXT",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"strikeout\""
+      },
+      {
+        "fileLine": 2468,
+        "type": "TEXT",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"strikeout\""
+      },
+      {
+        "fileLine": 2469,
+        "type": "TEXT",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"strikeout\""
+      },
+      {
+        "fileLine": 2470,
+        "type": "TEXT",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"strikeout\""
+      },
+      {
+        "fileLine": 2473,
+        "type": "TEXT",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"strikeout\""
+      },
+      {
+        "code": "COMPANION_MISSING",
+        "message": "SCH_PAGE 文档段缺少 CANVAS"
+      },
+      {
+        "fileLine": 637,
+        "type": "META",
+        "code": "REF_UNVERIFIABLE",
+        "message": "META.schematic=\"d2906a4b9018ab15\" 指向工程内另一份文档；本文件不含该文档，无法校验"
+      }
+    ]
+  },
+  {
+    "file": "rev1/sch/Schematic1/p1.esch2",
+    "sha256": "f1e923dfd99aa6f513e442ed814b9dbef6a9ad9a8e2abeb1673ca9c55ce5f51e",
+    "lenient": true,
+    "ok": true,
+    "summary": {
+      "error": 0,
+      "warning": 6,
+      "info": 1,
+      "byCode": {
+        "COMPANION_MISSING": 1,
+        "SCHEMA_REQUIRED": 5,
+        "REF_UNVERIFIABLE": 1
+      }
+    },
+    "problems": [
+      {
+        "code": "COMPANION_MISSING",
+        "message": "SCH_PAGE 文档段缺少 CANVAS"
+      },
+      {
+        "fileLine": 2467,
+        "type": "TEXT",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"strikeout\""
+      },
+      {
+        "fileLine": 2468,
+        "type": "TEXT",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"strikeout\""
+      },
+      {
+        "fileLine": 2469,
+        "type": "TEXT",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"strikeout\""
+      },
+      {
+        "fileLine": 2470,
+        "type": "TEXT",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"strikeout\""
+      },
+      {
+        "fileLine": 2473,
+        "type": "TEXT",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"strikeout\""
+      },
+      {
+        "fileLine": 637,
+        "type": "META",
+        "code": "REF_UNVERIFIABLE",
+        "message": "META.schematic=\"d2906a4b9018ab15\" 指向工程内另一份文档；本文件不含该文档，无法校验"
+      }
+    ]
+  },
+  {
+    "file": "rev1/pcb/pcb1.epcb2",
+    "sha256": "bbbdcdda7c8cb167f2e1f8bbe888694efb5327f7143526ff2acb93112bf171cd",
+    "lenient": false,
+    "ok": false,
+    "summary": {
+      "error": 4,
+      "warning": 0,
+      "info": 1,
+      "byCode": {
+        "SCHEMA_REQUIRED": 4,
+        "REF_UNVERIFIABLE": 1
+      }
+    },
+    "problems": [
+      {
+        "fileLine": 919,
+        "type": "PREFERENCE",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"preferenceConfig\""
+      },
+      {
+        "fileLine": 924,
+        "type": "PRIMITIVE",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"display\""
+      },
+      {
+        "fileLine": 925,
+        "type": "PRIMITIVE",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"display\""
+      },
+      {
+        "fileLine": 926,
+        "type": "PRIMITIVE",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"display\""
+      },
+      {
+        "fileLine": 787,
+        "type": "META",
+        "code": "REF_UNVERIFIABLE",
+        "message": "META.board=\"dbe656188ed74d94\" 指向工程内另一份文档；本文件不含该文档，无法校验"
+      }
+    ]
+  },
+  {
+    "file": "rev1/pcb/pcb1.epcb2",
+    "sha256": "bbbdcdda7c8cb167f2e1f8bbe888694efb5327f7143526ff2acb93112bf171cd",
+    "lenient": true,
+    "ok": true,
+    "summary": {
+      "error": 0,
+      "warning": 4,
+      "info": 1,
+      "byCode": {
+        "SCHEMA_REQUIRED": 4,
+        "REF_UNVERIFIABLE": 1
+      }
+    },
+    "problems": [
+      {
+        "fileLine": 919,
+        "type": "PREFERENCE",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"preferenceConfig\""
+      },
+      {
+        "fileLine": 924,
+        "type": "PRIMITIVE",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"display\""
+      },
+      {
+        "fileLine": 925,
+        "type": "PRIMITIVE",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"display\""
+      },
+      {
+        "fileLine": 926,
+        "type": "PRIMITIVE",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"display\""
+      },
+      {
+        "fileLine": 787,
+        "type": "META",
+        "code": "REF_UNVERIFIABLE",
+        "message": "META.board=\"dbe656188ed74d94\" 指向工程内另一份文档；本文件不含该文档，无法校验"
+      }
+    ]
+  },
+  {
+    "file": "rev2/sch/Schematic1/p1.esch2",
+    "sha256": "6ba3239915b31b03f3162c0fe400955f56f7f096697f6b2e3f664b3dcd53e3fa",
+    "lenient": false,
+    "ok": false,
+    "summary": {
+      "error": 5,
+      "warning": 1,
+      "info": 1,
+      "byCode": {
+        "SCHEMA_REQUIRED": 5,
+        "COMPANION_MISSING": 1,
+        "REF_UNVERIFIABLE": 1
+      }
+    },
+    "problems": [
+      {
+        "fileLine": 2467,
+        "type": "TEXT",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"strikeout\""
+      },
+      {
+        "fileLine": 2468,
+        "type": "TEXT",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"strikeout\""
+      },
+      {
+        "fileLine": 2469,
+        "type": "TEXT",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"strikeout\""
+      },
+      {
+        "fileLine": 2470,
+        "type": "TEXT",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"strikeout\""
+      },
+      {
+        "fileLine": 2473,
+        "type": "TEXT",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"strikeout\""
+      },
+      {
+        "code": "COMPANION_MISSING",
+        "message": "SCH_PAGE 文档段缺少 CANVAS"
+      },
+      {
+        "fileLine": 637,
+        "type": "META",
+        "code": "REF_UNVERIFIABLE",
+        "message": "META.schematic=\"d2906a4b9018ab15\" 指向工程内另一份文档；本文件不含该文档，无法校验"
+      }
+    ]
+  },
+  {
+    "file": "rev2/sch/Schematic1/p1.esch2",
+    "sha256": "6ba3239915b31b03f3162c0fe400955f56f7f096697f6b2e3f664b3dcd53e3fa",
+    "lenient": true,
+    "ok": true,
+    "summary": {
+      "error": 0,
+      "warning": 6,
+      "info": 1,
+      "byCode": {
+        "COMPANION_MISSING": 1,
+        "SCHEMA_REQUIRED": 5,
+        "REF_UNVERIFIABLE": 1
+      }
+    },
+    "problems": [
+      {
+        "code": "COMPANION_MISSING",
+        "message": "SCH_PAGE 文档段缺少 CANVAS"
+      },
+      {
+        "fileLine": 2467,
+        "type": "TEXT",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"strikeout\""
+      },
+      {
+        "fileLine": 2468,
+        "type": "TEXT",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"strikeout\""
+      },
+      {
+        "fileLine": 2469,
+        "type": "TEXT",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"strikeout\""
+      },
+      {
+        "fileLine": 2470,
+        "type": "TEXT",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"strikeout\""
+      },
+      {
+        "fileLine": 2473,
+        "type": "TEXT",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"strikeout\""
+      },
+      {
+        "fileLine": 637,
+        "type": "META",
+        "code": "REF_UNVERIFIABLE",
+        "message": "META.schematic=\"d2906a4b9018ab15\" 指向工程内另一份文档；本文件不含该文档，无法校验"
+      }
+    ]
+  },
+  {
+    "file": "rev2/pcb/pcb1.epcb2",
+    "sha256": "b0ea4cbd6424c54c31b7b68a9c39775a609243ff72a220340652c7ae5f1bc3d2",
+    "lenient": false,
+    "ok": false,
+    "summary": {
+      "error": 4,
+      "warning": 0,
+      "info": 1,
+      "byCode": {
+        "SCHEMA_REQUIRED": 4,
+        "REF_UNVERIFIABLE": 1
+      }
+    },
+    "problems": [
+      {
+        "fileLine": 769,
+        "type": "PREFERENCE",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"preferenceConfig\""
+      },
+      {
+        "fileLine": 774,
+        "type": "PRIMITIVE",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"display\""
+      },
+      {
+        "fileLine": 775,
+        "type": "PRIMITIVE",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"display\""
+      },
+      {
+        "fileLine": 776,
+        "type": "PRIMITIVE",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"display\""
+      },
+      {
+        "fileLine": 637,
+        "type": "META",
+        "code": "REF_UNVERIFIABLE",
+        "message": "META.board=\"dbe656188ed74d94\" 指向工程内另一份文档；本文件不含该文档，无法校验"
+      }
+    ]
+  },
+  {
+    "file": "rev2/pcb/pcb1.epcb2",
+    "sha256": "b0ea4cbd6424c54c31b7b68a9c39775a609243ff72a220340652c7ae5f1bc3d2",
+    "lenient": true,
+    "ok": true,
+    "summary": {
+      "error": 0,
+      "warning": 4,
+      "info": 1,
+      "byCode": {
+        "SCHEMA_REQUIRED": 4,
+        "REF_UNVERIFIABLE": 1
+      }
+    },
+    "problems": [
+      {
+        "fileLine": 769,
+        "type": "PREFERENCE",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"preferenceConfig\""
+      },
+      {
+        "fileLine": 774,
+        "type": "PRIMITIVE",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"display\""
+      },
+      {
+        "fileLine": 775,
+        "type": "PRIMITIVE",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"display\""
+      },
+      {
+        "fileLine": 776,
+        "type": "PRIMITIVE",
+        "code": "SCHEMA_REQUIRED",
+        "message": "缺少必填字段 \"display\""
+      },
+      {
+        "fileLine": 637,
+        "type": "META",
+        "code": "REF_UNVERIFIABLE",
+        "message": "META.board=\"dbe656188ed74d94\" 指向工程内另一份文档；本文件不含该文档，无法校验"
+      }
+    ]
+  }
+]
