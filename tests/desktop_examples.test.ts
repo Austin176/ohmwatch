@@ -1,3 +1,6 @@
+import { camBounds, camLayers, drawCamLayer } from '../ui/src/lib/gerberCanvas.ts';
+import { createStandaloneGerberSnapshot, importGerberPackage } from '../src/gerber/gerberImporter.ts';
+import { runGerberRules } from '../src/analyzer/gerberRules.ts';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,20 +14,17 @@ const tutorial = join('showcase', 'stm32f103-minidev');
 
 test('board titles follow project identity and role even in reverse order', () => {
   const items = listProjectExamples(resolve('.')).reverse();
-  assert.equal(items.length, 5);
+  assert.equal(items.length, 2);
   for (const [dir, role, title, zhTitle] of [
     [join(tutorial, 'rev1'), 'tutorial-buggy', 'STM32F103 MiniDev · Rev1 with faults', 'STM32F103 MiniDev · Rev1 故障教学版'],
     [join(tutorial, 'rev2'), 'tutorial-fixed', 'STM32F103 MiniDev · Rev2 fixed reference', 'STM32F103 MiniDev · Rev2 修复对照版'],
-    ['examples/case1-555-charger', 'benchmark', 'Case 1 · 555 + TP4056 charger', 'Case 1 · 555 + TP4056 充电器'],
-    ['examples/case2-mcu-board', 'benchmark', 'Case 2 · STM32 MCU board', 'Case 2 · STM32 MCU 板'],
-    ['examples/case3-buck-power', 'benchmark', 'Case 3 · Buck/LDO power', 'Case 3 · Buck/LDO 电源'],
   ]) {
     const item = items.find(ex => ex.path === resolve(dir));
     assert.ok(item);
     assert.equal(item.role, role);
     assert.equal(exampleTitle(item, (_, en) => en), title);
     assert.equal(exampleTitle(item, zh => zh), zhTitle);
-    assert.equal(exampleCategory(item, zh => zh), role === 'benchmark' ? '仅回归测试夹具 · 极简电路' : '教学示范样板');
+    assert.equal(exampleCategory(item, zh => zh), '教学示范样板');
   }
 });
 
@@ -50,5 +50,35 @@ test('development and bundled tutorials expose only the canonical pair and recom
   }
   for (const path of ['images/private.txt', 'images_v2', 'rev1_v2', 'rev2_v2']) {
     assert.ok(!existsSync(join(bundle, tutorial, path)));
+  }
+});
+
+test('both packaged CAM archives fit the profile and draw finite mm geometry including drills', () => {
+  for (const item of listProjectExamples(resolve('.'))) {
+    assert.ok(item.gerberPath);
+    const pkg = importGerberPackage(item.gerberPath);
+    const layers = camLayers(pkg.files);
+    const bounds = camBounds(layers);
+    assert.ok(bounds && bounds.maxX - bounds.minX < 56 && bounds.maxX - bounds.minX > 54);
+    assert.ok(layers.every(file => file.gerber || file.excellon));
+    const drills = layers.filter(file => file.excellon);
+    assert.ok(camBounds(drills));
+    const calls = new Set<string>();
+    const ctx = new Proxy({}, {
+      get: (_, method) => (...args: unknown[]) => {
+        calls.add(String(method));
+        for (const arg of args) if (typeof arg === 'number') assert.ok(Number.isFinite(arg));
+      },
+    }) as CanvasRenderingContext2D;
+    for (const layer of layers) drawCamLayer(ctx, layer, x => x * 10, y => 400 - y * 10, 10);
+    for (const op of ['closePath', 'lineTo', 'stroke', 'roundRect', 'arc']) assert.ok(calls.has(op), op);
+    const { snapshot } = createStandaloneGerberSnapshot(item.gerberPath, { fabProfileId: 'jlcpcb-fr4' });
+    const gbr = runGerberRules(snapshot, { fabProfileId: 'jlcpcb-fr4' });
+    assert.ok(gbr.findings.length > 0);
+    for (const f of gbr.findings) {
+      assert.ok(f.gerberLayers && f.gerberLayers.length > 0, `missing gerberLayers on ${f.ruleId}: ${f.title}`);
+      assert.ok(f.pcbRegion && typeof f.pcbRegion === 'object' && Number.isFinite(f.pcbRegion.x) && Number.isFinite(f.pcbRegion.y),
+        `missing pcbRegion coord on ${f.ruleId}: ${f.title}`);
+    }
   }
 });

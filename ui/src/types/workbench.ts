@@ -1,3 +1,5 @@
+import type { ClassifiedGerberFile } from '../../../src/gerber/gerberImporter.ts';
+
 export interface ModelConfig {
   provider: string;
   protocol: 'openai-compatible' | 'gemini' | 'anthropic';
@@ -251,29 +253,7 @@ export interface ScanRecord {
         sourceKind?: string;
         sourceSha256?: string;
         jobFile?: { layerCount?: number; boardThicknessMm?: number; sizeMm?: { x: number; y: number } };
-        files?: Array<{
-          relativePath: string;
-          sha256: string;
-          byteLength: number;
-          format: string;
-          role: string;
-          innerLayerIndex?: number;
-          roleSource?: string;
-          gerber?: {
-            units?: 'mm' | 'in';
-            polarity?: string;
-            bbox?: { minX: number; minY: number; maxX: number; maxY: number };
-            segments?: Array<{ x1: number; y1: number; x2: number; y2: number; widthMm?: number }>;
-            flashes?: Array<{ x: number; y: number; widthMm?: number; heightMm?: number }>;
-            regions?: Array<{ points: Array<{ x: number; y: number }> }>;
-            unsupportedFeatures?: string[];
-          };
-          excellon?: {
-            units?: 'mm' | 'in';
-            hits?: Array<{ x: number; y: number; diameterMm?: number }>;
-            slots?: Array<{ x1: number; y1: number; x2: number; y2: number; diameterMm?: number }>;
-          };
-        }>;
+        files?: ClassifiedGerberFile[];
       };
     };
   };

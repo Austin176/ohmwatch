@@ -483,6 +483,7 @@ export function App() {
         clearBoardTransientSelection();
         setScannedPath(cleanPath);
         setScan(nextScan);
+        if (data.standaloneGerber) setActiveTab('gerber');
         setPowerOnModel(data.powerOnModel ?? null);
         setInvestigationPacket(data.investigationPacket ?? null);
         setAiFindings([]);
@@ -994,7 +995,7 @@ export function App() {
     };
   }, [runScan]);
 
-  const handleNativeBrowse = async (pickDirectory = false, forSimulation = false) => {
+  const handleNativeBrowse = async (pickDirectory = false, forSimulation = false, gerber = false) => {
     if (!isTauriEnv()) return;
     try {
       const { open } = await import('@tauri-apps/plugin-dialog');
@@ -1003,6 +1004,7 @@ export function App() {
         directory: pickDirectory,
         ...(pickDirectory
           ? {}
+          : gerber ? { filters: [{ name: 'Gerber ZIP', extensions: ['zip'] }] }
           : { filters: [{ name: 'EasyEDA Pro Project', extensions: ['epro2', 'epro', 'zip', 'eprj3', 'esch2'] }] }),
       });
       if (typeof selected === 'string' && selected) {
@@ -1012,11 +1014,16 @@ export function App() {
           void runScan(selected, undefined, undefined, {engine:'offline',forceFullRescan:true,stageOverride:'ALL'});
           return;
         }
+        if (gerber) {
+          setActiveTab('gerber');
+          void runScan(selected, undefined, undefined, { engine: 'offline', stageOverride: 'GBR' });
+          return;
+        }
         setActiveTab(pickDirectory ? 'schematic' : /\.(zip|rar|7z)$/i.test(selected) && /gerber|cam/i.test(selected) ? 'gerber' : 'schematic');
         void runScan(selected);
       }
-    } catch {
-      // ignore
+    } catch (error) {
+      setScanError(String(error));
     }
   };
 
@@ -1098,7 +1105,6 @@ export function App() {
     const preferred =
       examples.find((e) => e.recommended) ??
       examples.find((e) => e.label.includes('STM32F103-MiniDev-Rev1')) ??
-      examples.find((e) => e.label.includes('case2-mcu-board')) ??
       examples[0];
     if (!preferred) return;
     setTutorialComparison(null);
@@ -1171,9 +1177,10 @@ export function App() {
     }
   };
 
+  const gerberPicker = useRef<HTMLDialogElement>(null);
   const handleImportGerber = () => {
     if (isTauriEnv()) {
-      void handleNativeBrowse(true);
+      gerberPicker.current?.showModal();
     } else {
       setOpenMenu(true);
       setManualPathInput(true);
@@ -2365,6 +2372,20 @@ export function App() {
           </aside>
         )}
       </div>
+
+      <dialog ref={gerberPicker} aria-label={t('导入 Gerber', 'Import Gerber')}
+        className="m-auto rounded-xl bg-[var(--bg-panel)] p-5 text-sm text-[var(--text-primary)] backdrop:bg-black/50">
+        <h3 className="mb-4 font-semibold">{t('导入 Gerber', 'Import Gerber')}</h3>
+        <div className="flex gap-4">
+          {[false, true].map(folder => (
+            <button key={String(folder)} className="rounded bg-[var(--accent)] px-3 py-2 text-white"
+              onClick={() => { gerberPicker.current?.close(); void handleNativeBrowse(folder, false, true); }}>
+              {folder ? t('选择目录', 'Choose folder') : t('选择 ZIP', 'Choose ZIP')}
+            </button>
+          ))}
+          <button onClick={() => gerberPicker.current?.close()}>{t('取消', 'Cancel')}</button>
+        </div>
+      </dialog>
 
       {/* Schematic Lightbox */}
       {lightboxImg && (
