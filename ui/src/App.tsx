@@ -228,7 +228,7 @@ export function App() {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [toastAction, setToastAction] = useState<{ label: string; onClick: () => void } | null>(null);
   const [toastTone, setToastTone] = useState<'ok' | 'error'>('ok');
-  const [appVersion, setAppVersion] = useState<string>('1.2.0');
+  const [appVersion, setAppVersion] = useState<string>('1.3.0');
   const [runtimeMode, setRuntimeMode] = useState<'installed' | 'portable' | 'dev'>('dev');
   const [autoCheckUpdates, setAutoCheckUpdates] = useState<boolean>(() => {
     try {
