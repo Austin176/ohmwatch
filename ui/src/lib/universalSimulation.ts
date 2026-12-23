@@ -400,6 +400,8 @@ export function planSimulation(graph: UniversalGraph, options: Options = {}): Si
           continue;
         }
       }
+      if (!m.simulatable && ['VIN-OUT', 'Polarized port'].includes(m.type))
+        throw Error([parts.get(m.refs[0])?.p.partNumber || '料号未知', '未匹配可核验的端口模型、脚序及负载', ...m.missing].join(' · '));
       if (!m.simulatable) throw Error(m.missing.join(' · ') || '缺少适用的已核验功能模型或边界条件');
       if (!m.ground || !nets.get(m.ground)?.ground) throw Error('参考地缺失');
       if (new Set(m.refs).size !== m.refs.length) throw Error('分区元件重复');

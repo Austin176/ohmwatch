@@ -143,7 +143,8 @@ test('board and sheet scope, NC, conflicting units and duplicate physical pins',
       .length,
     4,
   );
-  const unit = part('u', { VDD: 'power', NC: 'open', GND: 'reference' });
+  const unit = part('u', { VDD: 'power', NC: '', GND: 'reference' });
+  unit.pins![1].noConnect = true;
   const split = analyze(unit.pins!.map((pin, i) => ({ ...unit, page: String(i), pins: [pin] })));
   assert.equal(split.parts.length, 1);
   assert.equal(split.nets.length, 2);

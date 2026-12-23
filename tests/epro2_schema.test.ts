@@ -15,14 +15,19 @@ function record(left: Record<string, unknown>, right: Record<string, unknown>): 
   return JSON.stringify(left) + '||' + JSON.stringify(right);
 }
 
-function schematicRecordStream(): string {
+function schematicRecordStream(capTitle?: string): string {
   return [
     record({ type: 'DOCHEAD', id: 'symbol-doc' }, { docType: 'SYMBOL', uuid: 'symbol-1' }),
     record({ type: 'PIN', id: 'pin-1' }, { x: 0, y: 0 }),
     record({ type: 'ATTR', id: 'pin-number' }, { parentId: 'pin-1', key: 'Pin Number', value: '1' }),
     record({ type: 'ATTR', id: 'pin-name' }, { parentId: 'pin-1', key: 'Pin Name', value: 'VIN' }),
+    ...(capTitle ? [
+      record({ type: 'PIN', id: 'pin-2' }, { x: 10, y: 0 }),
+      record({ type: 'ATTR', id: 'pin-number-2' }, { parentId: 'pin-2', key: 'Pin Number', value: '2' }),
+    ] : []),
     record({ type: 'DOCHEAD', id: 'device-doc' }, { docType: 'DEVICE', uuid: 'device-1' }),
     record({ type: 'META', id: 'device-meta' }, {
+      title: capTitle,
       attributes: {
         'Manufacturer Part': 'TEST-IC',
         Name: 'Test power IC',
@@ -106,6 +111,28 @@ function storedZip(...files: [string, Buffer][]): Buffer {
   end.writeUInt32LE(local.length, 16);
   return Buffer.concat([local, central, end]);
 }
+
+test('a single explicit capacitance in the device title fills an absent value only', () => {
+  function read(title: string, value?: string) {
+    const attr = record({ type: 'ATTR', id: 'v' }, { parentId: 'component-1', key: 'Value', value });
+    return parseEpro2SchematicRecordStream(schematicRecordStream(title) + '\n' + attr).components[0].value;
+  }
+  assert.equal(read('0.1uf陶瓷电容直插'), '0.1uF');
+  assert.equal(read('0.1uf陶瓷电容直插', '22nF'), '22nF');
+  assert.equal(read('0.1uf陶瓷电容直插', 'DNP'), 'DNP');
+  for (const title of ['陶瓷电容', '0.1uf~1uf电容', 'C104', '10uF/1uF电容'])
+    assert.equal(read(title), undefined);
+});
+
+test('NO_CONNECT belongs to an instance pin and does not erase wiring evidence', () => {
+  const parsed = parseEpro2SchematicRecordStream([
+    schematicRecordStream(),
+    record({ type: 'ATTR', id: 'nc' }, { parentId: 'component-1-pin-1', key: 'NO_CONNECT', value: 'yes' }),
+    record({ type: 'ATTR', id: 'used' }, { parentId: 'component-2-pin-1', key: 'NO_CONNECT', value: 'no' }),
+  ].join('\n'));
+  assert.deepEqual(parsed.components.map(c => c.pins[0].noConnect), [true, undefined]);
+  assert.equal(parsed.components[0].pins[0].net, 'VIN');
+});
 
 test('parses .epru schematic components, symbol pins and connected named nets', () => {
   const parsed = parseEpro2SchematicRecordStream(schematicRecordStream());

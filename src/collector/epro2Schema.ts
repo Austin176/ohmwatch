@@ -254,7 +254,12 @@ export function parseEpro2SchematicRecordStream(text: string, pageOffset = 0): E
 
   for (const [pageIndex, page] of pages.entries()) {
     const compById = new Map(page.components.map((c) => [c.id, c])), wireById = new Map(page.wires.map((w) => [w.id, w]));
+    const noConnect = new Set<string>();
     for (const a of page.attributes) {
+      if (a.key === 'NO_CONNECT') {
+        if (a.value === 'yes') noConnect.add(a.parentId);
+        else noConnect.delete(a.parentId);
+      }
       compById.get(a.parentId)?.attrs.set(a.key, a.value);
       const wire = wireById.get(a.parentId);
       if (wire && a.key.toUpperCase() === 'NET' && a.value) wire.netNames.add(a.value);
@@ -373,6 +378,7 @@ export function parseEpro2SchematicRecordStream(text: string, pageOffset = 0): E
         number: pin.number || pin.name || pin.id,
         name: pin.name || pin.number || pin.id,
         net: solved.pinNets[entry.pinStartIdx + idx] ?? '',
+        ...(noConnect.has(c.id + '-' + pin.id) ? { noConnect: true } : {}),
         ...(solved.localWires.has(entry.pinStartIdx+idx) ? { localWire: solved.localWires.get(entry.pinStartIdx+idx) } : {}),
       }));
       const rawCompFp = c.attrs.get('Footprint') ?? '';
@@ -390,8 +396,13 @@ export function parseEpro2SchematicRecordStream(text: string, pageOffset = 0): E
       // A schematic placement may explicitly depopulate a library part.
       // Keep its no-fit marker even when DEVICE supplies a nominal value.
       const placement = c.attrs.get('Value');
+      // A library title may state a single explicit capacitance even if the
+      // Value field is absent. Do not decode part numbers or ranges.
+      const titleCap = pins.length === 2
+        ? /^(\d+(?:\.\d+)?)\s*([pnumµμ]?)[fF]\s*(?:陶瓷|瓷片|薄膜|电解)?电容(?:直插|贴片)?$/.exec(d.get('__title')?.trim() ?? '')
+        : null;
       const val = placement && /\b(DNP|DNI|DNL|NO FIT)\b|不装|不贴/i.test(placement)
-        ? placement : d.get('Value') || placement;
+        ? placement : d.get('Value') || placement || (titleCap && titleCap[1] + titleCap[2] + 'F');
       const rv = d.get('Voltage Rating') || d.get('Rated Voltage') || d.get('Voltage - Rated');
       const ds = d.get('Datasheet'), sp = d.get('Supplier Part');
       outputComponents.push({
