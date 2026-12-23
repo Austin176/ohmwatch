@@ -40,7 +40,7 @@ export function HeroWorkbench({
   const [tilt, setTilt] = useState({ rx: 4, ry: -6 });
   const [mcpConfigJson, setMcpConfigJson] = useState<string>(() => JSON.stringify(FALLBACK_MCP_CONFIG, null, 2));
   const [mcpToolCount, setMcpToolCount] = useState<number>(18);
-  const [appVersion, setAppVersion] = useState<string>('1.1.0');
+  const [appVersion, setAppVersion] = useState<string>('1.2.0');
 
   useEffect(() => {
     let active = true;

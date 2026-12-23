@@ -1,6 +1,6 @@
 # OhmWatch v1.2.0 Release Notes (Draft / 发版说明草稿)
 
-> **Draft Status / 草稿状态：** 基于 `feat/board-lab`（`a4c93e0`）整理，用于 v1.2.0 封板前评审与外部工程师试用预览。文档中标注 **`TBD`** 的条目将在并行分支（外部试用反馈规则、新对照样板）合入并执行最终封板回归后统一刷新，**暂未正式发布**。
+> **v1.2.0 RC · feat/board-lab** — 本地验证完成，尚未发布。 Local verification complete. No public release yet.
 
 - [简体中文版](#简体中文版)
 - [English Version](#english-version)
@@ -73,19 +73,26 @@
   - 提供即插即用的 `ohmwatch.yml` 与 `ohmwatch-gate.mts`，基于 `merge-base` 自动识别变更的 `.epro2`/`.eprj3` 及附属 `.esch2`/`.epcb2` 文件；零密钥、无需安装本机 EDA，通过 `--offline --json` 在 GitHub Actions Job Summary 中输出五态规则汇总（独立列示 `NOT_RUN` 与 `UNSUPPORTED`）及结构化 `error.code` 门禁诊断。
 - **三端四态透明披露与可复验豁免**：
   - CLI、MCP 与桌面工作台统一采用 `PASS` / `FAIL` / `RISK` / `UNKNOWN`（及 `N/A`）状态模型，工作台引入石板蓝 `UNKNOWN` 视觉分层、三元分母透明计数、1000h 双轨校核口径与三列工程单位展示；新豁免绑定 `findingKey` 与 `evidenceHash`，证据变更后自动标为失效并要求复核。
-- **当前基线验证数据（`a4c93e0`，封板前中间基线）**：
-  - 自动化测试基线：**`1,123` 项离线自动化测试**（在无可选 PDN 依赖环境下实测 `1,120 passed / 0 failed / 3 skipped [optional PDN dependencies]`；安装可选 PDN 依赖后为 `1,123 / 1,123` 零跳过）。
+- **封板验证**
+  - 安装可选 PDN 依赖后，1,143 项测试全部通过，0 失败、0 跳过。桌面服务端构建通过。
   - 核心 `npm run typecheck`、UI `npm run typecheck --prefix ui`、`npm run build --prefix ui` 全部通过；桌面端 4 场景实机渲染验收 `console.error = 0`、`pageerror = 0`、`HTTP >= 400 = 0`。
 
 ---
 
-### 5. 封板前待合入项（`TBD` 占位）
+### 5. 底装接插件与 [USB-C 高阶样板](../showcase/usb-diff-sync-lab/)
 
-以下并行开发成果将在合入主干后补充至最终 `v1.2.0` 发版说明并刷新全仓计数：
+`PCB-BOTTOM-CONNECTOR` 依据本体层判断插接面。贯穿焊盘无法说明排母装在哪一面，底装 J3 需人工核对结构要求（RISK）。
 
-- **`[TBD]` 外部试用反馈：底层接插件漏检规则** — 待对应规则分支合入后补充规则 ID、适用场景与回归用例数。
-- **`[TBD]` 新对照样板** — 待新样板分支合入后补充样板简介、故障/修复对照指标与高清导图。
-- **`[TBD]` 最终封板计数与发行校验和** — 最终 `npm test` 总数、内置芯片档案数、Windows MSI / Portable 安装包名与 `SHA256SUMS.txt` 将于封板构建时统一固化。
+[Rev1](../showcase/usb-diff-sync-lab/images/rev1.png) 实扫 6 条发现，包含 J3、USB 差分线长偏差、C1 封装和 R6/R16 位号差异共三条同步发现，以及原生 DRC 违规。[Rev2](../showcase/usb-diff-sync-lab/images/rev2.png) 为 0 条发现。高速回流证据不足，GBR 未运行，均为 UNKNOWN。
+
+| Rev1 | Count |
+|---|---:|
+| PCB-BOTTOM-CONNECTOR · J3 | 1 |
+| PCB-DIFF-PAIR-LENGTH-MISMATCH | 1 |
+| SYNC-SCH-PCB-COMPONENT · C1, R6, R16 | 3 |
+| DFM-PCB-DRC-VIOLATION | 1 |
+
+Windows x64 · `OhmWatch_1.2.0_x64_en-US.msi` · `OhmWatch-Portable.zip` · `SHA256SUMS.txt`
 
 ---
 
@@ -161,19 +168,26 @@
   - Drop-in `ohmwatch.yml` and `ohmwatch-gate.mts` resolve merge-base diffs across `.epro2`/`.eprj3` files and sidecar `.esch2`/`.epcb2` changes with zero secrets and no EDA installation required, emitting five-state rule summaries (separating `NOT_RUN` and `UNSUPPORTED`) and structured `error.code` diagnostics.
 - **Three-Surface Four-State Transparency & Hash-Bound Waivers**:
   - Unified `PASS` / `FAIL` / `RISK` / `UNKNOWN` (plus `N/A`) semantics across CLI, MCP, and Desktop UI, with slate-blue `UNKNOWN` styling, transparent ternary denominators, 1000h dual-track signoff framing, tri-column engineering units, and `findingKey + evidenceHash` waivers that auto-invalidate when evidence changes.
-- **Current Pre-Freeze Verification Baseline (`a4c93e0`)**:
-  - Offline test suite: **`1,123` automated tests** (`1,120 passed / 0 failed / 3 skipped [optional PDN dependencies]` without optional PDN packages; `1,123 / 1,123` with optional PDN packages installed).
+- **Candidate verification**
+  - With optional PDN dependencies installed, 1,143 tests passed, 0 failed and 0 skipped. The desktop server build passed.
   - Core `npm run typecheck`, UI `npm run typecheck --prefix ui`, and `npm run build --prefix ui` all green; 4-scene live desktop capture verified `console.error = 0`, `pageerror = 0`, `HTTP >= 400 = 0`.
 
 ---
 
-### 5. Pending Pre-Freeze Merges (`TBD`)
+### 5. Bottom-mounted connectors and the [USB-C lab](../showcase/usb-diff-sync-lab/)
 
-The following in-flight branches will be filled in and test counts refreshed prior to tagging `v1.2.0`:
+`PCB-BOTTOM-CONNECTOR` uses body placement because through-hole pads span both sides. J3 needs mechanical review (RISK).
 
-- **`[TBD]` External Trial Feedback: Low-Level Connector Missed-Defect Rule** — insert rule ID, coverage scope, and regression assertions once merged.
-- **`[TBD]` New Comparison Reference Board** — insert board overview, before/after defect comparison, and schematic capture links once merged.
-- **`[TBD]` Final Release Baseline & Artifacts** — refresh final `npm test` count, built-in profile count, Windows MSI/Portable asset filenames, and `SHA256SUMS.txt`.
+[Rev1](../showcase/usb-diff-sync-lab/images/rev1.png) produced six findings across four rules. [Rev2](../showcase/usb-diff-sync-lab/images/rev2.png) produced zero. High-speed return lacks evidence and GBR was unrun. Both remain UNKNOWN.
+
+| Rev1 | Count |
+|---|---:|
+| PCB-BOTTOM-CONNECTOR · J3 | 1 |
+| PCB-DIFF-PAIR-LENGTH-MISMATCH | 1 |
+| SYNC-SCH-PCB-COMPONENT · C1, R6, R16 | 3 |
+| DFM-PCB-DRC-VIOLATION | 1 |
+
+Windows x64 · `OhmWatch_1.2.0_x64_en-US.msi` · `OhmWatch-Portable.zip` · `SHA256SUMS.txt`
 
 ---
 
