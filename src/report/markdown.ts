@@ -6,7 +6,10 @@ import { BUILTIN_DATASHEET_PROFILES } from '../datasheet/builtinProfiles.ts';
 import type { UncoveredIcGap } from '../datasheet/draftValidator.ts';
 import type { ResolvedBoardPolicy } from '../policy/boardPolicy.ts';
 
+import type { SimulationPreflight } from '../application/simulationPreflight.ts';
+
 export interface ScanReportData {
+  simulationPreflight?: SimulationPreflight;
   tool: string; version: string; mode: string;
   project: {
     name: string; uuid?: string; boardName?: string; capturedAt: string; netlistSource: string;
@@ -229,6 +232,42 @@ export function renderScanMarkdown(report: ScanReportData, options?: { verbose?:
   if (options?.verbose && cov?.shadowFindings?.length) {
     lines.push('## 影子规则实验输出（Shadow — 不影响正式结论与自动修复）', '',
       ...cov.shadowFindings.map((sf) => `- \`${sf.ruleId}\` [${sf.severity}]: ${sf.title} — ${sf.evidence}`), '');
+  }
+  if (report.simulationPreflight) lines.push('', renderSimulationPreflight(report.simulationPreflight), '');
+  return lines.join('\n');
+}
+
+export function renderSimulationPreflight(report: SimulationPreflight) {
+  // Keep untrusted board labels, net names and solver diagnostics on one line.
+  const safe = (s: string) => s.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/([\\`*_[\]|])/g, '\\$1');
+  const ratio = ({ n, d }: { n: number; d: number }) => d ? n + '/' + d : 'UNKNOWN';
+  const lines = ['## ' + report.scope, '', report.status + ' · ' + safe(report.reason)];
+  for (const board of report.boards) {
+    const { counts: c, coverage: v, emptyPads: pads } = board;
+    lines.push('', '### ' + safe(board.boardId) + ' · ' + safe(board.reason), '',
+      '- 元件分类 ' + ratio(v.classified) + ' · 非 NC 引脚有网 ' + ratio(v.connectedPins) +
+      ' · 实际求解涉及元件 ' + ratio(v.solvedParts) + ' · 工况收敛 ' + ratio(v.converged),
+      '- 计划 ' + c.planned + ' · 成功 ' + c.succeeded + ' · 尝试 ' + c.attempted + ' · 错误 ' + c.errors +
+      ' · 未运行 ' + c.unattempted + ' · 范围外 ' + c.outOfScope + ' · 跳过 ' + c.skipped + ' · 拒绝 ' + c.rejected);
+    for (const s of [...board.skipped, ...board.rejected])
+      lines.push('- ' + (s.kind === 'rejected' ? '拒绝 ' + s.code : '跳过') + ' · ' + safe(s.moduleId + ' · ' + s.reason));
+    for (const j of board.jobs) {
+      const value = j.result ? j.result.value + ' ' + j.result.unit : j.reason;
+      lines.push('- ' + safe([j.moduleId, j.mode, j.probe, j.state, value, j.assumption].join(' · ')));
+    }
+    for (const trace of board.regulatorTraces) {
+      lines.push('- 稳压器追踪 ' + safe(trace.moduleId + ' · ' + trace.refs.join(', ')));
+      for (const [key, step] of Object.entries(trace.steps)) {
+        const pins = step.candidates.map(p => p.ref + '.' + p.pin + '=' + (p.net || p.node)).join(', ');
+        lines.push('  - ' + key + ' ' + step.result + ' ' + safe([step.reason, pins].filter(Boolean).join(' · ')));
+      }
+    }
+    lines.push('- 空网焊盘 ' + (pads.available ?
+      Object.entries(pads.counts).map(([key, count]) => key + ' ' + count).join(' · ') : 'UNKNOWN · 未采集 PCB 焊盘'));
+    for (const pad of pads.items)
+      lines.push('  - ' + pad.reason + ' · ' + safe(pad.designator + '.' + pad.pinNumber + ' ' + (pad.schematicNet || '')));
   }
   return lines.join('\n');
 }

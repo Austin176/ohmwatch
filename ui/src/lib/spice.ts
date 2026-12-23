@@ -33,6 +33,14 @@ export function passiveComponent(part: Part) {
   return { labels: nets, value: value.replace(/M$/, 'Meg') };
 }
 
+export function analysisNumbers(tokens: string[]) {
+  const scale: Record<string, number> = { p: 1e-12, n: 1e-9, u: 1e-6, m: 1e-3, k: 1e3, meg: 1e6, g: 1e9 };
+  return tokens.map((s) => {
+    const match = /^(-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(meg|[pnumkg])?$/i.exec(s);
+    return match ? Number(match[1]) * (scale[match[2]?.toLowerCase()] ?? 1) : NaN;
+  });
+}
+
 export function deck(text: string, mode: Analysis, params: string) {
   const lines = text
     .trim()
@@ -56,11 +64,7 @@ export function deck(text: string, mode: Analysis, params: string) {
   if (mode === 'ac' && !lines.some((l) => /^[VI].*\sAC\s+/i.test(l)))
     throw Error('Missing AC excitation (e.g. V1 in 0 AC 1)');
   const tokens = mode === 'op' ? [] : params.trim().split(/\s+/);
-  const scale: Record<string, number> = { p: 1e-12, n: 1e-9, u: 1e-6, m: 1e-3, k: 1e3, meg: 1e6, g: 1e9 };
-  const nums = tokens.slice(mode === 'dc' ? 1 : 0).map((s) => {
-    const match = /^(-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(meg|[pnumkg])?$/i.exec(s);
-    return match ? Number(match[1]) * (scale[match[2]?.toLowerCase()] ?? 1) : NaN;
-  });
+  const nums = analysisNumbers(tokens.slice(mode === 'dc' ? 1 : 0));
   const [a, b, c] = nums;
   if (
     !nums.every(Number.isFinite) ||

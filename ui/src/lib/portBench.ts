@@ -3,6 +3,10 @@ import type { GraphModule, GraphPart, UniversalGraph } from './universalGraph.ts
 import type { SimulationJob } from './universalSimulation.ts';
 import { deck } from './spice.ts';
 
+export function rejectPort(code: string, reason: string) {
+  return Object.assign(Error(reason), { kind: 'rejected' as const, code });
+}
+
 type Setup = { voltage?: number; loadOhms?: number; currentA?: number };
 const kinds = new Set([
   'Load switch',
@@ -56,11 +60,11 @@ export function portBench(g: UniversalGraph, m: GraphModule, cfg: Setup): Simula
   const lines: string[] = [];
   const jobs: SimulationJob[] = [];
   function map(net: string, id: string) {
-    if (!net || (nodes[net] && nodes[net] !== id)) throw Error('局部端口同网或开路');
+    if (!net || (nodes[net] && nodes[net] !== id)) throw rejectPort('PORT_CONNECTION', '局部端口同网或开路');
     nodes[net] = id;
   }
   function use(p: GraphPart, id: string, line: string) {
-    if (!p.fitted || p.issues.length || devices[p.id]) throw Error('局部器件不可用或重复');
+    if (!p.fitted || p.issues.length || devices[p.id]) throw rejectPort('DEVICE_UNAVAILABLE', '局部器件不可用或重复');
     devices[p.id] = id;
     lines.push(id + ' ' + line);
   }
@@ -358,20 +362,20 @@ export function portBench(g: UniversalGraph, m: GraphModule, cfg: Setup): Simula
   if ((m.type === 'VIN-OUT' && /^(HT7333|HR1117V-3\.3)$/i.test(pn)) ||
       (m.type === 'Polarized port' && /^(YLED0603R|NCD0805R1)$/i.test(pn))) {
     if (!ground || !g.nets.some(n => n.id === ground && n.ground && !n.loads.length))
-      throw Error(pn + ' 参考地未知或冲突');
+      throw rejectPort('GROUND', pn + ' 参考地未知或冲突');
     const desc = main.description ?? '';
     if (m.type === 'VIN-OUT') {
       if (!ordered('GND', 'OUT', 'VIN') || !distinct([a, out, ground]) ||
           pin(/^GND$/) !== ground || pin(/^VIN$/) !== a || pin(/^OUT$/) !== out)
-        throw Error(pn + ' 需核实 1 GND / 2 OUT / 3 VIN 脚序');
+        throw rejectPort('PIN_ORDER', pn + ' 需核实 1 GND / 2 OUT / 3 VIN 脚序');
       const maxV = Number(/工作电压[:：]([\d.]+)V/.exec(desc)?.[1]);
       const rated = /输出电流[:：]([\d.]+)(m?)A/.exec(desc);
       const maxI = rated && Number(rated[1]) * (rated[2] ? 0.001 : 1);
       if (!maxI || !Number.isFinite(maxI) || !maxV || !Number.isFinite(maxV) || !/输出电压[:：]3\.3V/.test(desc))
-        throw Error(pn + ' 缺少工作电压、3.3 V 输出或额定电流证据');
+        throw rejectPort('RATINGS', pn + ' 缺少工作电压、3.3 V 输出或额定电流证据');
       const supply = cfg.voltage ?? 5;
       if (supply < 5 || supply > maxV || 3.3 / load > maxI)
-        throw Error(pn + ' 输入超出夹具范围或负载超过额定电流');
+        throw rejectPort('LOAD_LIMIT', pn + ' 输入超出夹具范围或负载超过额定电流');
       map(a, 'n1');
       map(out, 'reg1');
       map(ground, '0');
@@ -382,22 +386,22 @@ export function portBench(g: UniversalGraph, m: GraphModule, cfg: Setup): Simula
     } else {
       if (!(pn.toUpperCase() === 'YLED0603R' ? ordered('+', '-') : ordered('-', '+')) ||
           ground !== b || !distinct([a, b]) || pin(/^\+$/) !== a || pin(/^-$/) !== b)
-        throw Error(pn + ' 极性脚序或回流不匹配');
+        throw rejectPort('POLARITY', pn + ' 极性脚序或回流不匹配');
       const r = parts.get(m.refs[1]);
       const drive = r?.nodes.find(n => n !== a);
       if (!r || r.kind !== 'R' || !r.si || r.si <= 0 || !Number.isFinite(r.si) || !drive ||
           m.refs.length !== 2 || !pair(r, drive, a) || !distinct([drive, a, b]) ||
           g.nets.some(n => n.id === drive && n.ground) || (cfg.loadOhms !== undefined && cfg.loadOhms !== r.si))
-        throw Error(pn + ' 需要唯一原图串联限流负载');
+        throw rejectPort('SERIES_LOAD', pn + ' 需要唯一原图串联限流负载');
       const vf = /正向压降\(Vf\)[:：]([\d.]+)V~([\d.]+)V/.exec(desc);
       const lo = Number(vf?.[1]), hi = Number(vf?.[2]);
       const current = Number(/正向电流[:：]([\d.]+)mA/.exec(desc)?.[1]) / 1000;
       const power = /功率[:：]([\d.]+)mW/.exec(desc);
       const supply = cfg.voltage ?? 3.3;
       if (!(lo > 0 && hi >= lo && hi < supply && current > 0 && Number.isFinite(current)))
-        throw Error(pn + ' 正向压降、额定电流或激励范围未核实');
+        throw rejectPort('LED_RATINGS', pn + ' 正向压降、额定电流或激励范围未核实');
       if (supply / r.si > current || (power && !(supply ** 2 / (4 * r.si) <= Number(power[1]) / 1000)))
-        throw Error(pn + ' 负载可能超过额定电流或功率');
+        throw rejectPort('LED_LOAD_LIMIT', pn + ' 负载可能超过额定电流或功率');
       const is = current / Math.expm1((lo + hi) / (2 * 2 * 0.02585));
       map(a, 'out');
       map(drive, 'drive');

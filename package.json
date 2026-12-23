@@ -17,6 +17,8 @@
   },
   "files": [
     "src",
+    "dist/simulationWorker.mjs",
+    "dist/ngspice-licenses.txt",
     "README.md",
     "SKILL.md",
     "LICENSE",
@@ -25,6 +27,7 @@
     "models.example.json"
   ],
   "scripts": {
+    "prepack": "node ui/scripts/build-simulation-worker.mjs",
     "doctor": "node src/index.ts doctor",
     "agent": "node src/index.ts agent",
     "scan": "node src/index.ts scan",

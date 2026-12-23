@@ -15,7 +15,7 @@ import type { UniversalGraph, GraphPart, GraphModule } from './universalGraph.ts
 import { semiconductorBench } from './semiconductorBench.ts';
 import { powerBench } from './powerBench.ts';
 import { interfaceBench } from './interfaceBench.ts';
-import { portBench } from './portBench.ts';
+import { portBench, rejectPort } from './portBench.ts';
 import { contactBench, appendPeripheralJobs } from './contactNetwork.ts';
 import { functionalBench } from './functionalBench.ts';
 import { measuredBench } from './measuredBench.ts';
@@ -78,7 +78,7 @@ export type SimulationJob = {
 export type SimulationPlan = {
   models: PartModel[];
   jobs: SimulationJob[];
-  skipped: { moduleId: string; reason: string }[];
+  skipped: { moduleId: string; reason: string; kind?: 'rejected'; code?: string }[];
 };
 const positive = (x?: number): x is number => x !== undefined && Number.isFinite(x) && x > 0;
 function match(p: GraphPart, library?: LocalLibrary): PartModel {
@@ -401,7 +401,7 @@ export function planSimulation(graph: UniversalGraph, options: Options = {}): Si
         }
       }
       if (!m.simulatable && ['VIN-OUT', 'Polarized port'].includes(m.type))
-        throw Error([parts.get(m.refs[0])?.p.partNumber || '料号未知', '未匹配可核验的端口模型、脚序及负载', ...m.missing].join(' · '));
+        throw rejectPort('PORT_MODEL', [parts.get(m.refs[0])?.p.partNumber || '料号未知', '未匹配可核验的端口模型、脚序及负载', ...m.missing].join(' · '));
       if (!m.simulatable) throw Error(m.missing.join(' · ') || '缺少适用的已核验功能模型或边界条件');
       if (!m.ground || !nets.get(m.ground)?.ground) throw Error('参考地缺失');
       if (new Set(m.refs).size !== m.refs.length) throw Error('分区元件重复');
@@ -425,7 +425,12 @@ export function planSimulation(graph: UniversalGraph, options: Options = {}): Si
           reason: '仅闭环小信号增益，无带宽或饱和限制',
         });
     } catch (err) {
-      plan.skipped.push({ moduleId: m.id, reason: err instanceof Error ? err.message : String(err) });
+      const code = err instanceof Error && 'kind' in err && err.kind === 'rejected' &&
+        'code' in err && typeof err.code === 'string' ? err.code : undefined;
+      plan.skipped.push({
+        moduleId: m.id, reason: err instanceof Error ? err.message : String(err),
+        ...(code ? { kind: 'rejected', code } : {}),
+      });
     }
   }
   appendPeripheralJobs(graph, plan, options);

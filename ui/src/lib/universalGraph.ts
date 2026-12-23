@@ -231,7 +231,7 @@ function emptyPadEvidence(parts: GraphPart[], pads: readonly Pad[], ref: ReturnT
     if (pad.net?.trim()) return [];
     const matches = pins.get(JSON.stringify([ref(pad), pad.pinNumber?.trim()]));
     const pin = pad.designator && pad.pinNumber?.trim() && matches?.length === 1 ? matches[0] : undefined;
-    const reason = !pin ? 'MAPPING_MISSING_OR_AMBIGUOUS'
+    const reason: 'MAPPING_MISSING_OR_AMBIGUOUS' | 'SCHEMATIC_NC' | 'PCB_EMPTY' = !pin ? 'MAPPING_MISSING_OR_AMBIGUOUS'
       : pin.noConnect && !pin.node ? 'SCHEMATIC_NC' : 'PCB_EMPTY';
     return [{ padIndex, ...pad, reason, schematicPin: pin?.name, schematicNet: pin?.net,
       noConnect: pin?.noConnect }];

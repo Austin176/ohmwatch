@@ -35,7 +35,7 @@ import {
   loadEffectiveBoardPolicy, profileBoardFromSnapshot, validateBoardPolicy, type BoardPresetName,
 } from './policy/boardPolicy.ts';
 import { ALL_DESIGN_BRIEF_INTERFACES, buildDesignBrief, renderDesignBriefMarkdown } from './policy/designBrief.ts';
-import { renderScanMarkdown, summarizeRules } from './report/markdown.ts';
+import { renderScanMarkdown, renderSimulationPreflight, summarizeRules } from './report/markdown.ts';
 import { assertValidPlanIntegrity, executeInteractiveDatasheetApproval, recordHumanApproval, WorkflowStore } from './security/approval.ts';
 import { resolveTrustedProjectPath } from './security/pathGuard.ts';
 
@@ -149,7 +149,7 @@ async function cmdScan(args: string[]): Promise<void> {
   assertKnownFlags(
     args,
     ['--project', '--gerber', '--fab', '--out', '--out-md', '--dump-snapshot', '--policy', '--preset', '--mode', '--external-budget-ms', '--external-request-timeout-ms', '--external-max-concurrency', '--stage', '--local-pdf', '--provider', '--vendor', '--protocol', '--base-url', '--model', '--api-key-env', '--cross-review-model'],
-    ['--json', '--ai', '--ai-brief', '--enable-web-search', '--verbose', '--allow-external-upload', '--force-rescan', '--offline'],
+    ['--json', '--ai', '--ai-brief', '--enable-web-search', '--verbose', '--allow-external-upload', '--force-rescan', '--offline', '--sim-preflight'],
   );
 
   const projectPath = getArgValue(args, '--project'), gerberPath = getArgValue(args, '--gerber');
@@ -170,6 +170,8 @@ async function cmdScan(args: string[]): Promise<void> {
   const modeRaw = (getArgValue(args, '--mode') ?? 'quick').trim().toLowerCase();
   if (!['quick', 'dynamic', 'deep', 'debug'].includes(modeRaw)) throw new Error(`参数错误：未知 --mode "${modeRaw}"（可选：quick, dynamic, deep, debug）。`);
   const scanMode: ScanMode = modeRaw === 'debug' ? 'dynamic' : (modeRaw as ScanMode);
+  const preflight = args.includes('--sim-preflight');
+  if (preflight && scanMode !== 'quick') throw Error('--sim-preflight 仅支持 quick 模式');
   const externalLookupBudgetMs = getBoundedIntegerArg(args, '--external-budget-ms', 'OHMWATCH_EXTERNAL_LOOKUP_BUDGET_MS', 40_000, 50, 120_000);
   const externalRequestTimeoutMs = getBoundedIntegerArg(args, '--external-request-timeout-ms', 'OHMWATCH_EXTERNAL_REQUEST_TIMEOUT_MS', 10_000, 10, 60_000);
   const maxConcurrentExternalRequests = getBoundedIntegerArg(args, '--external-max-concurrency', 'OHMWATCH_MAX_CONCURRENT_EXTERNAL_REQUESTS', 1, 1, 4);
@@ -278,7 +280,11 @@ async function cmdScan(args: string[]): Promise<void> {
   const allFindings: AuditFinding[] = [...detFindings].sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
   const countSev = (s: Severity) => allFindings.filter((f) => f.severity === s).length;
 
+  const simulationPreflight = preflight
+    ? await (await import('./application/simulationPreflight.ts')).runSimulationPreflight(snapshot)
+    : undefined;
   const report = {
+    ...(simulationPreflight ? { simulationPreflight } : {}),
     tool: 'OhmWatch', version: TOOL_VERSION, mode: modeLabel,
     project: {
       name: snapshot.projectName, uuid: snapshot.projectUuid, boardName: snapshot.boardName, capturedAt: snapshot.capturedAt,
@@ -309,6 +315,7 @@ async function cmdScan(args: string[]): Promise<void> {
 
   console.log(`\n[OhmWatch] Project: ${report.project.name} | Mode: ${modeLabel} | Source: ${report.project.netlistSource} | Components: ${report.project.componentCount} | Nets: ${report.project.netCount}`);
   console.log(`[OhmWatch] Native DRC: SCH=${schematicDrcLabel(report.project)} (items=${report.project.schDrcItemCount}) | PCB=${report.project.pcbDrcState === 'skipped' ? 'NOT_RUN' : report.project.pcbDrcState} (violations=${report.project.pcbDrcCount}) | FormatProblems=${offline ? 'NOT_RUN' : formatValidationProblems}`);
+  if (simulationPreflight) console.log(renderSimulationPreflight(simulationPreflight));
   if (coverage.stageSummaries) {
     const ss = coverage.stageSummaries;
     console.log(`[OhmWatch] Stages: ${(['SCH', 'PCB', 'GBR', 'SYNC'] as const).map((k) => `${k}=${ss[k].runState}:${ss[k].conclusion}`).join(' | ')}`);
@@ -711,7 +718,8 @@ function printUsage(): void {
     '  node src/index.ts doctor',
     '  node src/index.ts brief [--chips <list>] [--project <path>] [--preset <name>] [--interfaces <list>] [--layers <2|4|6>] [--out <file.md>] [--json]',
     '  node src/index.ts policy presets | init --project <path> [--preset <name>] [--out <file>] | validate --file <file>',
-    '  node src/index.ts scan [--project <dir|.eprj3|.epro|.epro2>] [--mode quick|dynamic|deep] [--force-rescan] [--offline] [--ai-brief] [--enable-web-search] [--cross-review-model <id>] [--external-budget-ms <ms>] [--external-request-timeout-ms <ms>] [--external-max-concurrency <1-4>] [--ai (deep only; env config)] [--local-pdf <mpn=file.pdf>] [--policy <file>] [--preset <name>] [--json] [--out <file.json>] [--out-md <file.md>]',
+    '  --sim-preflight (quick only) 离线局部直流/电路预检（非整板功能/实板硬件签核）',
+    '  node src/index.ts scan [--project <dir|.eprj3|.epro|.epro2>] [--mode quick|dynamic|deep] [--force-rescan] [--offline] [--sim-preflight] [--ai-brief] [--enable-web-search] [--cross-review-model <id>] [--external-budget-ms <ms>] [--external-request-timeout-ms <ms>] [--external-max-concurrency <1-4>] [--ai (deep only; env config)] [--local-pdf <mpn=file.pdf>] [--policy <file>] [--preset <name>] [--json] [--out <file.json>] [--out-md <file.md>]',
     '  node src/index.ts knowledge list | clear [--mpn <mpn>] | revalidate [--mpn <mpn>] | audit-builtin [--json]',
     '  node src/index.ts datasheet gaps --project <path> | validate --file <json> [--project <path>] [--strict-quotes] | approve/revoke ...',
     '  node src/index.ts plan --project <dir_or_eprj3> [--policy <file>] [--preset <name>] [--kinds <list>] [--exclude <list>] [--pkg <0402|0603|0805>] [--json]',
