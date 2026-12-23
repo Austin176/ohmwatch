@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readdirSync } from 'node:fs';
+import { existsSync, lstatSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { ExampleItem } from '../src/types/workbench.ts';
 import { existingPathWithin } from './requestGuard.ts';
@@ -33,20 +33,5 @@ export function listProjectExamples(root: string): ExampleItem[] {
     }
   }
 
-  // 2. Compact deterministic benchmark fixtures (kept untouched for automated regression tests)
-  const examplesDir = join(root, 'examples');
-  if (existsSync(examplesDir)) {
-    for (const entry of readdirSync(examplesDir)) {
-      const full = join(examplesDir, entry);
-      if (lstatSync(full).isDirectory()) {
-        items.push({
-          label: `examples/${entry}`,
-          path: full,
-          group: 'examples',
-          role: 'benchmark',
-        });
-      }
-    }
-  }
   return items;
 }

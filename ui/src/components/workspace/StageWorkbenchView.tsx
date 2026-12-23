@@ -1,3 +1,4 @@
+import { camBounds, camLayers, drawCamLayer } from '../../lib/gerberCanvas.ts';
 import { netKind, overviewLimit, schematicLayout, topologyHit } from '../../lib/fallbackSchematicLayout.ts';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -232,7 +233,13 @@ export function StageWorkbenchView({
 
   const components = scan?.snapshot?.components ?? [];
   const nets = scan?.snapshot?.nets ?? [];
-  const gerberFiles = scan?.snapshot?.gerberData?.packageData?.files ?? [];
+  const packageFiles = scan?.snapshot?.gerberData?.packageData?.files;
+  const gerberFiles = useMemo(() => camLayers(packageFiles ?? []), [packageFiles]);
+  const hideAuxiliary = gerberFiles.some(f => f.role !== 'other');
+  useEffect(() => {
+    setGerberHidden({});
+    setGerberOpacity({});
+  }, [projectScan?.scanId]);
   const checkedSet = useMemo(() => new Set(checkedFingerprints), [checkedFingerprints]);
 
   const stageFindings = useMemo(() => {
@@ -328,6 +335,35 @@ export function StageWorkbenchView({
     [stageCode, workbenchCounts, locale],
   );
 
+  const worldBoundsRef = useRef<{ minX: number; minY: number; maxX: number; maxY: number; unit: string } | null>(null);
+
+  const findingCoord = (f: Finding | null | undefined): { x: number; y: number } | null => {
+    const r = f?.pcbRegion;
+    if (r && typeof r === 'object' && Number.isFinite(r.x) && Number.isFinite(r.y)) return { x: r.x, y: r.y };
+    return null;
+  };
+
+  const centerOnWorldCoord = useCallback(
+    (coord: { x: number; y: number }, targetZoom = 2.5) => {
+      const wrap = wrapRef.current;
+      const wb = worldBoundsRef.current;
+      if (!wrap || !wb) return;
+      const rect = wrap.getBoundingClientRect();
+      const bw = Math.max(1, wb.maxX - wb.minX);
+      const bh = Math.max(1, wb.maxY - wb.minY);
+      const nextZoom = Math.max(0.25, Math.min(12, targetZoom));
+      const scale = Math.min((rect.width - 72) / bw, (rect.height - 72) / bh) * nextZoom;
+      const midX = (wb.minX + wb.maxX) / 2;
+      const midY = (wb.minY + wb.maxY) / 2;
+      setZoom(nextZoom);
+      setPan({
+        x: -(coord.x - midX) * scale,
+        y: stageMode === 'schematic' ? -(coord.y - midY) * scale : (coord.y - midY) * scale,
+      });
+    },
+    [stageMode],
+  );
+
   // External locate requests (from Command Palette, Dashboard, Evidence Drawer)
   useEffect(() => {
     if (!locateRequest) return;
@@ -339,7 +375,10 @@ export function StageWorkbenchView({
     if (locateRequest.net) {
       setSelectedNet(locateRequest.net);
     }
-  }, [locateRequest]);
+    if (locateRequest.coord) {
+      centerOnWorldCoord(locateRequest.coord, 2.5);
+    }
+  }, [locateRequest, centerOnWorldCoord]);
 
   // Reset pan/zoom & transient selections when switching stage mode, scan, or board
   useEffect(() => {
@@ -382,9 +421,11 @@ export function StageWorkbenchView({
       setRowIgnoreFp(null);
       if (f.designators[0]) setSelectedDesignator(f.designators[0].toUpperCase());
       if (f.nets[0]) setSelectedNet(f.nets[0]);
+      const coord = findingCoord(f);
+      if (coord && stageMode === 'gerber') centerOnWorldCoord(coord, 2.5);
       setInternalLocateNonce((n) => n + 1);
     },
-    [onSelectFinding],
+    [onSelectFinding, stageMode, centerOnWorldCoord],
   );
 
   // Keyboard triage: J/K/ArrowDown/ArrowUp step findings & auto-zoom, I opens quick-ignore, Esc closes
@@ -506,21 +547,9 @@ export function StageWorkbenchView({
       if (Number.isFinite(minX) && maxX > minX) return { minX, minY, maxX, maxY, unit: 'mil' };
       return null;
     }
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (const f of gerberFiles) {
-      const bb = f.gerber?.bbox;
-      if (bb && Number.isFinite(bb.minX) && bb.maxX > bb.minX) {
-        minX = Math.min(minX, bb.minX); maxX = Math.max(maxX, bb.maxX);
-        minY = Math.min(minY, bb.minY); maxY = Math.max(maxY, bb.maxY);
-      }
-      for (const h of f.excellon?.hits ?? []) {
-        minX = Math.min(minX, h.x); maxX = Math.max(maxX, h.x);
-        minY = Math.min(minY, h.y); maxY = Math.max(maxY, h.y);
-      }
-    }
-    if (Number.isFinite(minX) && maxX > minX) return { minX, minY, maxX, maxY, unit: 'mm' };
-    return null;
+    return camBounds(gerberFiles);
   }, [stageMode, schLayout, scan, gerberFiles]);
+  worldBoundsRef.current = worldBounds;
 
   const hasRenderableData =
     (stageMode === 'schematic' && (components.length > 0 || schLayout.boxes.length > 0)) ||
@@ -691,40 +720,42 @@ export function StageWorkbenchView({
           }
         }
       } else {
+        const hlLayers = new Set(scopedSelectedFinding?.stage === 'GBR' ? (scopedSelectedFinding.gerberLayers ?? []) : []);
         for (const f of gerberFiles) {
-          if (gerberHidden[f.relativePath]) continue;
-          ctx.globalAlpha = (gerberOpacity[f.relativePath] ?? 85) / 100;
+          const isHlLayer = hlLayers.has(f.relativePath);
+          if (!isHlLayer && (gerberHidden[f.relativePath] ?? (hideAuxiliary && f.role === 'other'))) continue;
+          const baseAlpha = (gerberOpacity[f.relativePath] ?? (f.role.startsWith('copper_') ? 55 : 85)) / 100;
+          ctx.globalAlpha = hlLayers.size > 0 ? (isHlLayer ? Math.max(baseAlpha, 0.95) : baseAlpha * 0.32) : baseAlpha;
           const color = GERBER_ROLE_COLORS[f.role] ?? '#5B8CFF';
           ctx.strokeStyle = color;
           ctx.fillStyle = color;
-          for (const reg of (f.gerber?.regions ?? []).slice(0, 2000)) {
-            if (!reg.points || reg.points.length < 3) continue;
-            ctx.beginPath();
-            ctx.moveTo(toX(reg.points[0].x), toY(reg.points[0].y));
-            for (let i = 1; i < reg.points.length; i++) ctx.lineTo(toX(reg.points[i].x), toY(reg.points[i].y));
-            ctx.closePath();
-            ctx.fill();
-          }
-          ctx.lineCap = 'round';
-          for (const seg of (f.gerber?.segments ?? []).slice(0, 20000)) {
-            ctx.lineWidth = Math.max(0.8, (seg.widthMm || 0.15) * scale);
-            ctx.beginPath();
-            ctx.moveTo(toX(seg.x1), toY(seg.y1));
-            ctx.lineTo(toX(seg.x2), toY(seg.y2));
-            ctx.stroke();
-          }
-          for (const fl of (f.gerber?.flashes ?? []).slice(0, 10000)) {
-            const rw = Math.max(1.8, (fl.widthMm || 0.4) * scale);
-            const rh = Math.max(1.8, (fl.heightMm || fl.widthMm || 0.4) * scale);
-            ctx.fillRect(toX(fl.x) - rw / 2, toY(fl.y) - rh / 2, rw, rh);
-          }
-          for (const hit of (f.excellon?.hits ?? []).slice(0, 5000)) {
-            ctx.beginPath();
-            ctx.arc(toX(hit.x), toY(hit.y), Math.max(1.5, ((hit.diameterMm || 0.3) / 2) * scale), 0, Math.PI * 2);
-            ctx.fill();
-          }
+          drawCamLayer(ctx, f, toX, toY, scale);
         }
         ctx.globalAlpha = 1;
+        const coord = scopedSelectedFinding?.stage === 'GBR' ? findingCoord(scopedSelectedFinding) : null;
+        if (coord) {
+          const tx = toX(coord.x);
+          const ty = toY(coord.y);
+          const accent = scopedSelectedFinding?.conclusion === 'FAIL' ? '#EF4444' : '#F59E0B';
+          ctx.strokeStyle = accent;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(tx, ty, 12, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(tx - 18, ty);
+          ctx.lineTo(tx - 6, ty);
+          ctx.moveTo(tx + 6, ty);
+          ctx.lineTo(tx + 18, ty);
+          ctx.moveTo(tx, ty - 18);
+          ctx.lineTo(tx, ty - 6);
+          ctx.moveTo(tx, ty + 6);
+          ctx.lineTo(tx, ty + 18);
+          ctx.stroke();
+          ctx.fillStyle = accent;
+          ctx.font = '600 11px "SF Mono", Consolas, monospace';
+          ctx.fillText(`(${coord.x.toFixed(2)}, ${coord.y.toFixed(2)}) mm`, tx + 16, ty - 10);
+        }
       }
 
       if (measurePts.length === 2) {
@@ -984,7 +1015,9 @@ export function StageWorkbenchView({
             <div className="flex h-full flex-col items-center justify-center p-8 text-center">
               <div className="text-[14px] font-semibold text-[var(--text-primary)]">
                 {stageMode === 'gerber'
-                  ? (en ? 'No Gerber / Excellon files loaded' : '尚未加载 Gerber / Excellon 制造文件')
+                  ? scan?.snapshot?.gerberData
+                    ? scan.snapshot.gerberData.unsupportedReason || (en ? 'No drawable CAM geometry. Check parse findings.' : '未解析出可绘制的 CAM 几何，请查看解析问题。')
+                    : (en ? 'No Gerber / Excellon files loaded' : '尚未加载 Gerber / Excellon 制造文件')
                   : stageMode === 'pcb'
                     ? (en ? 'No renderable PCB data found' : '当前工程暂无可预览的 PCB 图纸')
                     : (en ? 'No schematic project loaded' : '尚未加载原理图工程')}
@@ -1652,6 +1685,7 @@ export function StageWorkbenchView({
                           onLocateTarget(target);
                           if (target.designator) setSelectedDesignator(target.designator.toUpperCase());
                           if (target.net) setSelectedNet(target.net);
+                          if (target.coord) centerOnWorldCoord(target.coord, 2.5);
                           setInternalLocateNonce((n) => n + 1);
                         }}
                         onLocateInEda={onLocateInEda}
@@ -1885,8 +1919,8 @@ export function StageWorkbenchView({
                   </p>
                 ) : (
                   gerberFiles.map((f) => {
-                    const hidden = Boolean(gerberHidden[f.relativePath]);
-                    const opacity = gerberOpacity[f.relativePath] ?? 85;
+                    const hidden = gerberHidden[f.relativePath] ?? (hideAuxiliary && f.role === 'other');
+                    const opacity = gerberOpacity[f.relativePath] ?? (f.role.startsWith('copper_') ? 55 : 85);
                     return (
                       <div key={f.relativePath} className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel-subtle)] p-2">
                         <div className="flex items-center justify-between gap-1.5">
@@ -1896,17 +1930,17 @@ export function StageWorkbenchView({
                               {f.relativePath.split(/[/\\]/).pop()}
                             </span>
                           </span>
-                          <button type="button" onClick={() => setGerberHidden((p) => ({ ...p, [f.relativePath]: !p[f.relativePath] }))}>
+                          <button type="button" aria-label={f.relativePath} aria-pressed={!hidden} onClick={() => setGerberHidden((p) => ({ ...p, [f.relativePath]: !hidden }))}>
                             {hidden ? <EyeOff className="h-3.5 w-3.5 text-[var(--text-tertiary)]" /> : <Eye className="h-3.5 w-3.5 text-[var(--text-secondary)]" />}
                           </button>
                         </div>
                         <div className="mt-1 flex items-center justify-between text-[10px] text-[var(--text-tertiary)]">
                           <span>{f.role}</span>
-                          {f.gerber?.polarity === 'negative' ? (
+                          {f.gerber?.hasNegativePolarity || f.gerber?.x2FilePolarity === 'Negative' ? (
                             <span
                               className={`rounded border px-1 py-[0.5px] font-mono text-[9px] font-semibold ${rigorBadgeClass('UNKNOWN')}`}
                             >
-                              NEGATIVE (UNKNOWN)
+                              {en ? 'Negative · approximate' : '负片 · 近似预览'}
                             </span>
                           ) : (
                             <span>{f.format.toUpperCase()}</span>

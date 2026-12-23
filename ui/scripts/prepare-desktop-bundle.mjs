@@ -1,5 +1,5 @@
 import { copyTutorial } from './copyTutorial.ts';
-import { copyFileSync, cpSync, existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
@@ -52,22 +52,10 @@ copyFileSync(process.execPath, runtimeDest);
 const sizeMb = (statSync(runtimeDest).size / (1024 * 1024)).toFixed(1);
 console.log(`[OhmWatch Bundle] Embedded Node runtime (${process.version}, ${sizeMb} MB) -> ${runtimeDest}`);
 
-// 3. Copy built-in demo example boards so first-time users can try real scans immediately
+// 3. Clear stale packaged benchmark fixtures from previous builds
 if (existsSync(EXAMPLES_OUT_DIR)) {
   rmSync(EXAMPLES_OUT_DIR, { recursive: true, force: true });
 }
-const demoCases = ['case1-555-charger', 'case2-mcu-board', 'case3-buck-power'];
-for (const name of demoCases) {
-  const srcDir = join(REPO_ROOT, 'examples', name);
-  if (existsSync(srcDir)) {
-    cpSync(srcDir, join(EXAMPLES_OUT_DIR, name), {
-      recursive: true,
-      filter: (src) => !src.includes('.ohmwatch') && !src.includes('node_modules'),
-    });
-  }
-}
-console.log(`[OhmWatch Bundle] Copied demo examples -> ${EXAMPLES_OUT_DIR}`);
-
 // 3b. Copy full-flow tutorial showcase (STM32F103 MiniDev Rev1 buggy -> Rev2 0-finding reference)
 const SHOWCASE_SRC_DIR = join(REPO_ROOT, 'showcase', 'stm32f103-minidev');
 const SHOWCASE_OUT_DIR = join(RESOURCES_ROOT, 'showcase', 'stm32f103-minidev');

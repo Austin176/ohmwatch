@@ -51,6 +51,10 @@ export interface AuditFinding {
   relatedParts?: string[];
   /** P1-66: PCB object type pairs (e.g. "Track↔Track") kept separate from component designators. */
   objectTypes?: string[];
+  /** Physical board coordinate / region for PCB or Gerber findings (mm). */
+  pcbRegion?: string | { x: number; y: number; layer?: string };
+  /** Affected Gerber/Excellon relative file paths for CAM findings. */
+  gerberLayers?: string[];
   /** P3-69: Explicit truncation notice when evidence shows only a prefix of violations. */
   truncated?: { shown: number; total: number };
   /** P1-83 (10.2): Total violation count for aggregate findings (directionally evaluated in verify). */

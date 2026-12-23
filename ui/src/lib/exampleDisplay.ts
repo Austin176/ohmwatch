@@ -15,10 +15,5 @@ export function exampleTitle(ex: ExampleItem, t: Translate) {
       : t('Rev2 修复对照版', 'Rev2 fixed reference');
     return 'STM32F103 MiniDev · ' + revision;
   }
-  switch (ex.label) {
-    case 'examples/case1-555-charger': return t('Case 1 · 555 + TP4056 充电器', 'Case 1 · 555 + TP4056 charger');
-    case 'examples/case2-mcu-board': return t('Case 2 · STM32 MCU 板', 'Case 2 · STM32 MCU board');
-    case 'examples/case3-buck-power': return t('Case 3 · Buck/LDO 电源', 'Case 3 · Buck/LDO power');
-    default: return ex.title ?? ex.label;
-  }
+  return ex.title ?? ex.label;
 }

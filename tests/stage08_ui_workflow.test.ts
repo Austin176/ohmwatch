@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { copyTutorial } from '../ui/scripts/copyTutorial.ts';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -94,10 +95,14 @@ function createSampleGerberDir(): string {
 }
 
 describe('Stage 08: Real Workbench Server & Three-Stage UI Workflow', () => {
+  const desktop = mkdtempSync(join(tmpdir(), 'desktop-'));
+  const resources = join(desktop, 'resources');
+  const sample = join('showcase', 'stm32f103-minidev');
   let serverProc: ChildProcess | null = null;
   let gerberDir = '';
 
   before(async () => {
+    copyTutorial(join(REPO_ROOT, sample), join(resources, sample));
     gerberDir = createSampleGerberDir();
     const serverEntry = join(REPO_ROOT, 'ui', 'server', 'index.ts');
     PORT = await reserveAvailablePort();
@@ -106,6 +111,7 @@ describe('Stage 08: Real Workbench Server & Three-Stage UI Workflow', () => {
       cwd: REPO_ROOT,
       env: {
         ...process.env,
+        OHMWATCH_REPO_ROOT: resources,
         OHMWATCH_UI_PORT: String(PORT),
         OHMWATCH_ALLOWED_ROOTS: `${REPO_ROOT};${tmpdir()}`,
         OHMWATCH_SESSION_TOKEN: TEST_SESSION_TOKEN,
@@ -119,6 +125,7 @@ describe('Stage 08: Real Workbench Server & Three-Stage UI Workflow', () => {
     if (serverProc && !serverProc.killed) {
       serverProc.kill();
     }
+    rmSync(desktop, { recursive: true, force: true });
     if (gerberDir) {
       rmSync(gerberDir, { recursive: true, force: true });
     }
@@ -170,10 +177,7 @@ describe('Stage 08: Real Workbench Server & Three-Stage UI Workflow', () => {
     assert.ok(tutorialRev2, 'should return paired tutorial Rev2 reference board');
     assert.ok(tutorialRev1.pairedFixedPath, 'tutorial Rev1 should link to Rev2');
     assert.ok(tutorialRev1.gerberPath, 'tutorial Rev1 should attach a real Gerber ZIP');
-    assert.ok(
-      data.examples.some((ex) => ex.label === 'examples/case2-mcu-board'),
-      'should preserve benchmark examples/case2-mcu-board',
-    );
+    assert.deepEqual(data.examples.map(ex => ex.role), ['tutorial-buggy', 'tutorial-fixed']);
     assert.ok(
       Array.isArray(data.fabProfiles) && data.fabProfiles.some((fp) => fp.id === 'jlcpcb-fr4'),
       'should return built-in fabProfiles including jlcpcb-fr4',
@@ -189,10 +193,16 @@ describe('Stage 08: Real Workbench Server & Three-Stage UI Workflow', () => {
     const response = await fetch(BASE_URL + '/api/examples', { headers: authHeaders() });
     const { examples } = await response.json() as { examples: Array<{ schematicPath?: string }> };
     const paths = examples.flatMap(ex => ex.schematicPath ? [ex.schematicPath] : []);
-    assert.ok(paths.length >= 2);
-    const load = (path: string) => fetch(BASE_URL + '/api/image?path=' + encodeURIComponent(path), { headers: authHeaders() });
+    assert.equal(paths.length, 2);
+    const origin = 'http://tauri.localhost';
+    const image = BASE_URL + '/api/image?path=' + encodeURIComponent(paths[0]);
+    assert.equal((await fetch(image, { headers: { origin } })).status, 401);
+    assert.equal((await fetch(image + '&token=' + TEST_SESSION_TOKEN, { headers: { 'sec-fetch-site': 'cross-site' } })).status, 403);
+    const load = (path: string) => fetch(BASE_URL + '/api/image?path=' + encodeURIComponent(path), { headers: authHeaders({ origin }) });
     for (const path of paths) {
+      assert.ok(path.startsWith(join(resources, sample, 'images')));
       const result = await load(path);
+      assert.equal(result.headers.get('access-control-allow-origin'), origin);
       assert.equal(result.status, 200);
       assert.equal(result.headers.get('content-type'), 'image/png');
       assert.deepEqual(Buffer.from(await result.arrayBuffer()), readFileSync(path));
@@ -200,7 +210,7 @@ describe('Stage 08: Real Workbench Server & Three-Stage UI Workflow', () => {
     for (const path of [
       paths[0].replace(/images(_v2)?([\\/])/, 'images$1$2..$2images$1$2'),
       join(REPO_ROOT, 'docs', 'assets', 'ui-power-on-rev1-en.png'),
-      join(REPO_ROOT, 'showcase', 'stm32f103-minidev', 'images', '02_rev1_pcb_placement.png'),
+      join(resources, sample, 'images', '02_rev1_pcb_placement.png'),
       join(REPO_ROOT, 'README.md'),
     ]) assert.ok([400, 403, 404].includes((await load(path)).status));
   });

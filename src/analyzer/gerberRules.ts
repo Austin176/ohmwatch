@@ -311,8 +311,18 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
   const naRules = new Set<string>();
   const confirmedHoles = new Set<ExcellonDrillHit>();
   let confirmedSegments = 0;
-  const push = (ruleId: string, conclusion: CheckConclusion, severity: Severity, title: string, evidence: string, suggestion: string, objectTypes?: string[]) =>
-    findings.push({ ruleId, stage: 'GBR', conclusion, category: 'dfm', severity, title, designators: [], nets: [], evidence, suggestion, autoFixable: false, ...(objectTypes ? { objectTypes } : {}) });
+  const push = (
+    ruleId: string, conclusion: CheckConclusion, severity: Severity, title: string, evidence: string, suggestion: string,
+    objectTypes?: string[], meta?: { gerberLayers?: string[]; pcbRegion?: { x: number; y: number; layer?: string } },
+  ) => {
+    const layers = meta?.gerberLayers ? [...new Set(meta.gerberLayers.filter(Boolean))] : [];
+    findings.push({
+      ruleId, stage: 'GBR', conclusion, category: 'dfm', severity, title, designators: [], nets: [], evidence, suggestion, autoFixable: false,
+      ...(objectTypes ? { objectTypes } : {}),
+      ...(layers.length ? { gerberLayers: layers } : {}),
+      ...(meta?.pcbRegion ? { pcbRegion: meta.pcbRegion } : {}),
+    });
+  };
 
   const pkg = snapshot.gerberData?.packageData as GerberPackageSummary | undefined;
   if (!pkg) {
@@ -336,13 +346,15 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
     if (errs.length > 0) {
       push('GBR-PARSE-INTEGRITY', 'FAIL', 'high', `Gerber/Excellon 文件解析失败或截断：${f.relativePath}`,
         `文件 ${f.relativePath} (${f.role}) 存在格式错误：${errs.join('；')}`,
-        '检查导出的 RS-274X/Excellon 文件是否完整（包含 %FS/%MO/M02* 或 M30 结束符），重新导出完整制造文件。');
+        '检查导出的 RS-274X/Excellon 文件是否完整（包含 %FS/%MO/M02* 或 M30 结束符），重新导出完整制造文件。',
+        undefined, { gerberLayers: [f.relativePath] });
     }
     const unsup = f.gerber?.unsupportedFeatures ?? f.excellon?.unsupportedFeatures ?? [];
     if (unsup.length > 0) {
       push('GBR-PARSE-INTEGRITY', 'UNKNOWN', 'medium', `Gerber 高级语法超出精确几何验证范围：${f.relativePath}`,
         `文件 ${f.relativePath} 使用了当前引擎未完全展开的高级特性：${unsup.join('；')}。受影响的几何间距/线宽检查将标记为 UNKNOWN，不视为 PASS。`,
-        '使用支持完整宏观表达式/负片/阵列展开的 CAM 工具（如 Ucamco Reference Gerber Viewer）人工复核该层。');
+        '使用支持完整宏观表达式/负片/阵列展开的 CAM 工具（如 Ucamco Reference Gerber Viewer）人工复核该层。',
+        undefined, { gerberLayers: [f.relativePath] });
     }
   }
 
@@ -380,7 +392,8 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
     if (list.length > 1 && roleKey !== 'drill_pth' && roleKey !== 'drill_npth') {
       push('GBR-LAYER-COMPLETENESS', 'FAIL', 'high', `检测到重复/冲突的 Gerber 图层角色：${roleKey}`,
         `图层角色 ${roleKey} 对应多个文件：${list.map((f) => f.relativePath).join(', ')}，板厂 CAM 导入时可能产生误选或叠加风险。`,
-        '移除冗余或旧版本 Gerber 文件，确保每个物理图层角色唯一对应一个制造文件。');
+        '移除冗余或旧版本 Gerber 文件，确保每个物理图层角色唯一对应一个制造文件。',
+        undefined, { gerberLayers: list.map((f) => f.relativePath) });
     }
   }
   if (pkg.jobFile?.layerNumber && copperFiles.length > 0 && pkg.jobFile.layerNumber !== copperFiles.length) {
@@ -415,7 +428,8 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
     if (!closedCheck.closed || !outlineBBox) {
       push('GBR-BOARD-OUTLINE-INVALID', 'FAIL', 'critical', `板框轮廓未闭合或几何无效：${pf.relativePath}`,
         `板框文件 ${pf.relativePath} 共 ${outlineSegments.length} 段轮廓，检测到 ${closedCheck.openEndpointCount} 个未闭合端点（容差 0.05mm）。`,
-        '修复板框缺口或重叠断线，确保外形轮廓完全首尾闭合。');
+        '修复板框缺口或重叠断线，确保外形轮廓完全首尾闭合。',
+        undefined, { gerberLayers: [pf.relativePath] });
     } else {
       outlineValid = true;
       const sx = outlineBBox.maxX - outlineBBox.minX, sy = outlineBBox.maxY - outlineBBox.minY;
@@ -423,18 +437,21 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
         if (sx < effectiveLimits.minBoardSizeMm.x - EPS || sy < effectiveLimits.minBoardSizeMm.y - EPS) {
           push('GBR-BOARD-OUTLINE-INVALID', 'FAIL', 'high', `板框尺寸小于 ${effectiveLimits.profileName} 最小制造能力`,
             `实测板框尺寸 ${sx.toFixed(2)}×${sy.toFixed(2)}mm，低于 ${effectiveLimits.profileName} 最小尺寸 ${effectiveLimits.minBoardSizeMm.x}×${effectiveLimits.minBoardSizeMm.y}mm。`,
-            '增大单板外形或通过拼板（Panelization）满足最小加工尺寸。');
+            '增大单板外形或通过拼板（Panelization）满足最小加工尺寸。',
+            undefined, { gerberLayers: [pf.relativePath] });
         }
         if (sx > effectiveLimits.maxBoardSizeMm.x + EPS || sy > effectiveLimits.maxBoardSizeMm.y + EPS) {
           push('GBR-BOARD-OUTLINE-INVALID', 'FAIL', 'high', `板框尺寸超出 ${effectiveLimits.profileName} 最大制造能力`,
             `实测板框尺寸 ${sx.toFixed(2)}×${sy.toFixed(2)}mm，超过最大允许尺寸 ${effectiveLimits.maxBoardSizeMm.x}×${effectiveLimits.maxBoardSizeMm.y}mm。`,
-            '缩小单板尺寸或确认板厂超大板特殊工艺。');
+            '缩小单板尺寸或确认板厂超大板特殊工艺。',
+            undefined, { gerberLayers: [pf.relativePath] });
         }
       }
       if (pkg.jobFile?.sizeMm && (Math.abs(sx - pkg.jobFile.sizeMm.x) > 0.5 || Math.abs(sy - pkg.jobFile.sizeMm.y) > 0.5)) {
         push('GBR-BOARD-OUTLINE-INVALID', 'RISK', 'medium', '板框实际尺寸与 .gbrjob 声明尺寸偏差超过 0.5mm',
           `实测板框 ${sx.toFixed(2)}×${sy.toFixed(2)}mm，.gbrjob 声明 ${pkg.jobFile.sizeMm.x.toFixed(2)}×${pkg.jobFile.sizeMm.y.toFixed(2)}mm。`,
-          '重新导出同步的板框与 .gbrjob，避免单位或坐标原点不一致。');
+          '重新导出同步的板框与 .gbrjob，避免单位或坐标原点不一致。',
+          undefined, { gerberLayers: [pf.relativePath] });
       }
     }
   }
@@ -491,11 +508,13 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
     if (oobCnt > 0 && firstOob) {
       push('GBR-DRILL-ALIGNMENT', 'FAIL', 'critical', '钻孔坐标超出板框边界（疑似原点偏移或公英制单位错位）',
         `共有 ${oobCnt} 个钻孔/槽孔落在板框外（首个异常：${firstOob.file} ${firstOob.tool} @ ${fmtCoord(firstOob.x, firstOob.y)}，板框范围 X[${outlineBBox.minX.toFixed(2)}, ${outlineBBox.maxX.toFixed(2)}] Y[${outlineBBox.minY.toFixed(2)}, ${outlineBBox.maxY.toFixed(2)}]mm）。`,
-        '统一 Gerber 与 Excellon 的坐标原点、前导/后导零抑制设置及公英制单位（推荐全部使用 Metric + 绝对坐标）。', ['Drill↔Outline']);
+        '统一 Gerber 与 Excellon 的坐标原点、前导/后导零抑制设置及公英制单位（推荐全部使用 Metric + 绝对坐标）。', ['Drill↔Outline'],
+        { gerberLayers: [firstOob.file, ...(profileFiles[0] ? [profileFiles[0].relativePath] : [])], pcbRegion: { x: firstOob.x, y: firstOob.y, layer: firstOob.file } });
     } else if (pthTot >= 2 && pthMiss / pthTot >= 0.5) {
       push('GBR-DRILL-ALIGNMENT', 'FAIL', 'high', '大量金属化钻孔（PTH）未与外层铜焊盘对齐（疑似钻孔偏移或镜像）',
         `${pthMiss}/${pthTot} 个 PTH 钻孔在顶/底层铜箔上找不到对应焊盘，存在钻孔偏移或镜像导出风险。`,
-        '在 CAM 查看器中叠加顶/底层铜箔与钻孔层，检查是否误选了镜像输出或不同原点。', ['Drill↔CopperPad']);
+        '在 CAM 查看器中叠加顶/底层铜箔与钻孔层，检查是否误选了镜像输出或不同原点。', ['Drill↔CopperPad'],
+        { gerberLayers: drillFiles.map((f) => f.relativePath) });
     }
   }
 
@@ -522,7 +541,8 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
           : `铜层 ${cf.relativePath} 包含未展开的高级 Gerber 语法`;
         push('GBR-COPPER-CLEARANCE', 'UNKNOWN', 'medium', `负片极性/复杂语法阻断精确铜间距验证：${cf.relativePath}`,
           `${reason}。反白/减法图形会改变真实铜间距与残铜宽度，当前确定性矢量间距引擎不自动放行为 PASS，需 CAM 布尔运算复核。`,
-          '建议使用正片极性（%LPD*%）重新导出 Gerber，或在板厂 CAM 工具中复核负片清除区域的真实线宽与间距。', ['Copper(LPC)']);
+          '建议使用正片极性（%LPD*%）重新导出 Gerber，或在板厂 CAM 工具中复核负片清除区域的真实线宽与间距。', ['Copper(LPC)'],
+          { gerberLayers: [cf.relativePath] });
       }
 
       const darkSegs = layer.segments.filter((s) => s.polarity === 'dark');
@@ -533,7 +553,8 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
       if (narrowCnt > 0 && worstSeg) {
         push('GBR-COPPER-TRACE-WIDTH', 'FAIL', 'high', `铜线宽低于 ${effectiveLimits.profileName} 最小制程能力：${cf.relativePath}`,
           `${cf.relativePath} (${cf.role}) 检测到 ${narrowCnt} 段走线宽度不足，最窄 ${minW.toFixed(3)}mm @ ${fmtCoord(worstSeg.x1Mm, worstSeg.y1Mm)}→${fmtCoord(worstSeg.x2Mm, worstSeg.y2Mm)}，低于 ${effectiveLimits.profileName} (${effectiveLimits.conditions.layerCount}层/${effectiveLimits.conditions.copperOz}oz) 最小线宽 ${effectiveLimits.minTraceWidthMm.toFixed(3)}mm。`,
-          `将细走线加宽至 ≥ ${effectiveLimits.minTraceWidthMm.toFixed(3)}mm（建议留余量），避免蚀刻断线。`, ['CopperTrack']);
+          `将细走线加宽至 ≥ ${effectiveLimits.minTraceWidthMm.toFixed(3)}mm（建议留余量），避免蚀刻断线。`, ['CopperTrack'],
+          { gerberLayers: [cf.relativePath], pcbRegion: { x: (worstSeg.x1Mm + worstSeg.x2Mm) / 2, y: (worstSeg.y1Mm + worstSeg.y2Mm) / 2, layer: cf.relativePath } });
       }
 
       if (!layer.hasNegativePolarity && !layer.unsupportedFeatures.length) {
@@ -599,6 +620,7 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
         }
 
         let minClear = Infinity, worstLoc = '', shortCnt = 0, violCnt = 0;
+        let worstClearPt: { x: number; y: number } | undefined;
         const netsByRoot = new Map<number, Set<string>>();
         for (let i = 0; i < n; i++) {
           const netName = prims[i].netName;
@@ -622,13 +644,17 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
           const a = prims[i], b = prims[j];
           if (sameNet(a.netName, b.netName) || findRoot(i) === findRoot(j)) continue;
           violCnt++;
-          if (gap < minClear) { minClear = gap; worstLoc = formatCopperPrimPairLoc(a, b); }
+          if (gap < minClear) {
+            minClear = gap; worstLoc = formatCopperPrimPairLoc(a, b);
+            worstClearPt = { x: (a.minX + a.maxX + b.minX + b.maxX) / 4, y: (a.minY + a.maxY + b.minY + b.maxY) / 4 };
+          }
         }
         if (shortCnt > 0 || violCnt > 0) {
           push('GBR-COPPER-CLEARANCE', 'FAIL', shortCnt > 0 ? 'critical' : 'high',
             shortCnt > 0 ? `铜层疑似短路或间距归零：${cf.relativePath}` : `铜间距低于 ${effectiveLimits.profileName} 最小制程能力：${cf.relativePath}`,
             `${cf.relativePath} (${cf.role}) 在合并同层走线、焊盘及 ${regionCount} 个铺铜区域的物理连通域后，检测到 ${shortCnt} 处疑似接触/短路、${violCnt} 处异网间距违规，最小间距 ${Math.max(0, minClear).toFixed(3)}mm（位置：${worstLoc}），低于 ${effectiveLimits.profileName} 最小间距 ${effectiveLimits.minTraceSpacingMm.toFixed(3)}mm。`,
-            `将异网铜皮、焊盘和走线的间距拉开至 ≥ ${effectiveLimits.minTraceSpacingMm.toFixed(3)}mm；同网物理接触/重叠已先合并连通域。`, ['Copper↔Copper']);
+            `将异网铜皮、焊盘和走线的间距拉开至 ≥ ${effectiveLimits.minTraceSpacingMm.toFixed(3)}mm；同网物理接触/重叠已先合并连通域。`, ['Copper↔Copper'],
+            { gerberLayers: [cf.relativePath], ...(worstClearPt ? { pcbRegion: { ...worstClearPt, layer: cf.relativePath } } : {}) });
         }
       }
     }
@@ -638,18 +664,23 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
   if (drillFiles.length === 0) naRules.add('GBR-DRILL-ANNULAR-RING');
   else {
     let smallHoleCnt = 0, minHoleMm = Infinity, smallHoleLoc = '';
+    let smallHoleMeta: { gerberLayers: string[]; pcbRegion: { x: number; y: number; layer: string } } | undefined;
     let badSlotCnt = 0, worstSlot = '';
+    let worstSlotMeta: { gerberLayers: string[]; pcbRegion: { x: number; y: number; layer: string } } | undefined;
     let smallRingCnt = 0, minRingMm = Infinity, worstRing = '', worstRingLimit = 0;
+    let worstRingMeta: { gerberLayers: string[]; pcbRegion: { x: number; y: number; layer: string } } | undefined;
     let worstHoleCuLimit = 0, conflictingFunctions = 0;
     if (!copperFiles.length) unknownRules.add('GBR-DRILL-ANNULAR-RING');
     let holeCuCnt = 0, minHoleCu = Infinity, worstHoleCu = '';
+    let worstHoleCuMeta: { gerberLayers: string[]; pcbRegion: { x: number; y: number; layer: string } } | undefined;
     let ambiguousContacts = 0, arcContacts = 0, firstContact = '', missingViaFaces = 0;
+    let firstContactMeta: { gerberLayers: string[]; pcbRegion: { x: number; y: number; layer: string } } | undefined;
     const contactHoles = new Set<ExcellonDrillHit>();
     for (const df of drillFiles) {
       const exc = df.excellon!;
       for (const h of exc.hits) {
         if (h.diameterMm < effectiveLimits.minDrillHoleMm - EPS) {
-          smallHoleCnt++; if (h.diameterMm < minHoleMm) { minHoleMm = h.diameterMm; smallHoleLoc = `${df.relativePath} ${h.toolCode} @ ${fmtCoord(h.xMm, h.yMm)}`; }
+          smallHoleCnt++; if (h.diameterMm < minHoleMm) { minHoleMm = h.diameterMm; smallHoleLoc = `${df.relativePath} ${h.toolCode} @ ${fmtCoord(h.xMm, h.yMm)}`; smallHoleMeta = { gerberLayers: [df.relativePath], pcbRegion: { x: h.xMm, y: h.yMm, layer: df.relativePath } }; }
         }
         const padsByLayer = new Map<ClassifiedGerberFile, GerberFlash>();
         let via = viaHits.has(h), component = false;
@@ -683,6 +714,7 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
             if (ring < minRingMm) {
               minRingMm = ring; worstRingLimit = required;
               worstRing = `${via ? 'Via' : 'PTH'} ${df.relativePath} ${h.toolCode}, ${worstFace}, 孔径 ${h.diameterMm.toFixed(3)}mm @ ${fmtCoord(h.xMm, h.yMm)}`;
+              worstRingMeta = { gerberLayers: [df.relativePath, worstFace], pcbRegion: { x: h.xMm, y: h.yMm, layer: worstFace || df.relativePath } };
             }
           }
         }
@@ -720,7 +752,8 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
                   if (proof.viaNet !== proof.pourNet) {
                     push('GBR-DRILL-ANNULAR-RING', 'FAIL', 'critical', '过孔接触异网铺铜边界',
                       `${cf.relativePath} ${fmtCoord(h.xMm, h.yMm)} 过孔 ${proof.viaNet} 接触 ${proof.pourNet} 铺铜边界。`,
-                      '请核对网络、避空和导出版本。', ['Drill↔CopperTrack']);
+                      '请核对网络、避空和导出版本。', ['Drill↔CopperTrack'],
+                      { gerberLayers: [df.relativePath, cf.relativePath], pcbRegion: { x: h.xMm, y: h.yMm, layer: cf.relativePath } });
                   } else {
                     confirmedHoles.add(h);
                     confirmedSegments++;
@@ -730,7 +763,10 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
                 ambiguousContacts++;
                 if (seg.isArc) arcContacts++;
                 contactHoles.add(h);
-                firstContact ||= `${df.relativePath} ${h.toolCode} @ ${fmtCoord(h.xMm, h.yMm)} vs ${cf.relativePath}`;
+                if (!firstContact) {
+                  firstContact = `${df.relativePath} ${h.toolCode} @ ${fmtCoord(h.xMm, h.yMm)} vs ${cf.relativePath}`;
+                  firstContactMeta = { gerberLayers: [df.relativePath, cf.relativePath], pcbRegion: { x: h.xMm, y: h.yMm, layer: cf.relativePath } };
+                }
                 continue;
               }
               // Only a verified same-layer path can explain a nearby non-contacting
@@ -738,31 +774,39 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
               if (islands.has(pad) && islands.get(pad) === islands.get(seg)) continue;
             }
             holeCuCnt++;
-            if (gap < minHoleCu) { minHoleCu = gap; worstHoleCuLimit = limit; worstHoleCu = `${df.relativePath} ${h.toolCode} @ ${fmtCoord(h.xMm, h.yMm)} vs ${cf.relativePath}`; }
+            if (gap < minHoleCu) {
+              minHoleCu = gap; worstHoleCuLimit = limit;
+              worstHoleCu = `${df.relativePath} ${h.toolCode} @ ${fmtCoord(h.xMm, h.yMm)} vs ${cf.relativePath}`;
+              worstHoleCuMeta = { gerberLayers: [df.relativePath, cf.relativePath], pcbRegion: { x: h.xMm, y: h.yMm, layer: cf.relativePath } };
+            }
           }
         }
       }
       for (const s of exc.slots) {
         if (s.plated && (s.widthMm < effectiveLimits.minPlatedSlotWidthMm - EPS || s.lengthMm < s.widthMm * 2 - EPS)) {
-          badSlotCnt++; if (!worstSlot) worstSlot = `${df.relativePath} ${s.toolCode} 槽宽 ${s.widthMm.toFixed(3)}mm × 长 ${s.lengthMm.toFixed(3)}mm @ ${fmtCoord(s.x1Mm, s.y1Mm)}`;
+          badSlotCnt++;
+          if (!worstSlot) {
+            worstSlot = `${df.relativePath} ${s.toolCode} 槽宽 ${s.widthMm.toFixed(3)}mm × 长 ${s.lengthMm.toFixed(3)}mm @ ${fmtCoord(s.x1Mm, s.y1Mm)}`;
+            worstSlotMeta = { gerberLayers: [df.relativePath], pcbRegion: { x: (s.x1Mm + s.x2Mm) / 2, y: (s.y1Mm + s.y2Mm) / 2, layer: df.relativePath } };
+          }
         }
       }
     }
-    if (smallHoleCnt > 0) push('GBR-DRILL-ANNULAR-RING', 'FAIL', 'high', `钻孔孔径低于 ${effectiveLimits.profileName} 最小钻孔能力`, `检测到 ${smallHoleCnt} 个过小钻孔，最小孔径 ${minHoleMm.toFixed(3)}mm（${smallHoleLoc}），低于最小要求 ${effectiveLimits.minDrillHoleMm.toFixed(3)}mm。`, `增大钻孔直径至 ≥ ${effectiveLimits.minDrillHoleMm.toFixed(3)}mm。`, ['Drill']);
-    if (badSlotCnt > 0) push('GBR-DRILL-ANNULAR-RING', 'FAIL', 'high', `金属化槽孔（G85）尺寸不符合 ${effectiveLimits.profileName} 制造能力`, `检测到 ${badSlotCnt} 个不合规槽孔（首个：${worstSlot}），要求最小金属化槽宽 ≥ ${effectiveLimits.minPlatedSlotWidthMm.toFixed(2)}mm 且槽长 ≥ 2×槽宽。`, `加宽金属化槽孔至 ≥ ${effectiveLimits.minPlatedSlotWidthMm.toFixed(2)}mm 并确保长宽比 ≥ 2:1。`, ['PlatedSlot']);
+    if (smallHoleCnt > 0) push('GBR-DRILL-ANNULAR-RING', 'FAIL', 'high', `钻孔孔径低于 ${effectiveLimits.profileName} 最小钻孔能力`, `检测到 ${smallHoleCnt} 个过小钻孔，最小孔径 ${minHoleMm.toFixed(3)}mm（${smallHoleLoc}），低于最小要求 ${effectiveLimits.minDrillHoleMm.toFixed(3)}mm。`, `增大钻孔直径至 ≥ ${effectiveLimits.minDrillHoleMm.toFixed(3)}mm。`, ['Drill'], smallHoleMeta);
+    if (badSlotCnt > 0) push('GBR-DRILL-ANNULAR-RING', 'FAIL', 'high', `金属化槽孔（G85）尺寸不符合 ${effectiveLimits.profileName} 制造能力`, `检测到 ${badSlotCnt} 个不合规槽孔（首个：${worstSlot}），要求最小金属化槽宽 ≥ ${effectiveLimits.minPlatedSlotWidthMm.toFixed(2)}mm 且槽长 ≥ 2×槽宽。`, `加宽金属化槽孔至 ≥ ${effectiveLimits.minPlatedSlotWidthMm.toFixed(2)}mm 并确保长宽比 ≥ 2:1。`, ['PlatedSlot'], worstSlotMeta);
     if (missingViaFaces) push('GBR-DRILL-ANNULAR-RING', 'UNKNOWN', 'high', '过孔两面孔环未完整核实',
       `${missingViaFaces} 个过孔未在两面铜层同时找到可测量的焊盘，无法确认最小孔环。`,
-      '请核对钻孔层对和两面铜层图形，确认是否为盲埋孔或由填充图形构成焊环。', ['Drill↔Pad']);
+      '请核对钻孔层对和两面铜层图形，确认是否为盲埋孔或由填充图形构成焊环。', ['Drill↔Pad'], { gerberLayers: drillFiles.map((f) => f.relativePath) });
     if (conflictingFunctions) push('GBR-DRILL-ANNULAR-RING', 'UNKNOWN', 'high', '金属化孔的用途标注冲突',
       `${conflictingFunctions} 个孔同时存在 Via 与 ComponentPad 证据，已保留较严格的插件孔要求。`,
-      '请核对 X2 焊盘属性和钻孔分表。', ['Drill↔Pad']);
+      '请核对 X2 焊盘属性和钻孔分表。', ['Drill↔Pad'], { gerberLayers: drillFiles.map((f) => f.relativePath) });
     if (smallRingCnt > 0) push('GBR-DRILL-ANNULAR-RING', 'FAIL', 'high', '金属化孔环（Annular Ring）宽度不足',
       `检测到 ${smallRingCnt} 个焊盘孔环过小，最小单边孔环 ${Math.max(0, minRingMm).toFixed(3)}mm（${worstRing}），低于 ${effectiveLimits.profileName} 对该孔的最小要求 ${worstRingLimit.toFixed(3)}mm。`,
-      '核对过孔与插件孔分类，检查两面焊盘，增大焊盘外径或减小钻孔直径。', ['Drill↔Pad']);
+      '核对过孔与插件孔分类，检查两面焊盘，增大焊盘外径或减小钻孔直径。', ['Drill↔Pad'], worstRingMeta);
     if (ambiguousContacts > 0) push('GBR-DRILL-ANNULAR-RING', 'UNKNOWN', 'high', '金属化孔焊盘与走线中段接触，网络关系待核实',
       `涉及 ${contactHoles.size} 个钻孔，共 ${ambiguousContacts} 段铜线中段接触同层孔焊盘，其中 ${arcContacts} 段来自圆弧离散。缺少可确认的网络标识（首处 ${firstContact}）。`,
-      '请对照 PCB 网表复核接触位置是否属于同一网络。', ['Drill↔CopperTrack']);
-    if (holeCuCnt > 0) push('GBR-DRILL-ANNULAR-RING', 'FAIL', 'high', '钻孔边到邻近铜线间距不足', `检测到 ${holeCuCnt} 处孔边到铜线间距违规，最小 ${Math.max(0, minHoleCu).toFixed(3)}mm（${worstHoleCu}），低于 ${worstHoleCuLimit.toFixed(3)}mm。`, `将邻近铜线避让钻孔边缘 ≥ ${worstHoleCuLimit.toFixed(2)}mm，防止钻孔偏位导致破孔短路。`, ['Drill↔CopperTrack']);
+      '请对照 PCB 网表复核接触位置是否属于同一网络。', ['Drill↔CopperTrack'], firstContactMeta);
+    if (holeCuCnt > 0) push('GBR-DRILL-ANNULAR-RING', 'FAIL', 'high', '钻孔边到邻近铜线间距不足', `检测到 ${holeCuCnt} 处孔边到铜线间距违规，最小 ${Math.max(0, minHoleCu).toFixed(3)}mm（${worstHoleCu}），低于 ${worstHoleCuLimit.toFixed(3)}mm。`, `将邻近铜线避让钻孔边缘 ≥ ${worstHoleCuLimit.toFixed(2)}mm，防止钻孔偏位导致破孔短路。`, ['Drill↔CopperTrack'], worstHoleCuMeta);
   }
 
   // 8. GBR-COPPER-TO-EDGE
@@ -775,6 +819,7 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
       outlineGrid.insert(i, Math.min(o.x1Mm, o.x2Mm), Math.min(o.y1Mm, o.y2Mm), Math.max(o.x1Mm, o.x2Mm), Math.max(o.y1Mm, o.y2Mm));
     }
     let edgeCnt = 0, minEdge = Infinity, worstEdge = '';
+    let worstEdgeMeta: { gerberLayers: string[]; pcbRegion: { x: number; y: number; layer: string } } | undefined;
     for (const cf of copperFiles) {
       const layer = cf.gerber;
       if (!layer || layer.errors.length > 0) continue;
@@ -783,7 +828,7 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
         const pad = s.widthMm / 2 + edgeMargin;
         outlineGrid.query(Math.min(s.x1Mm, s.x2Mm) - pad, Math.min(s.y1Mm, s.y2Mm) - pad, Math.max(s.x1Mm, s.x2Mm) + pad, Math.max(s.y1Mm, s.y2Mm) + pad, (oi) => {
           const gap = segmentToSegmentDist(s, outlineSegments[oi]) - s.widthMm / 2;
-          if (gap < effectiveLimits.minCopperToEdgeMm - EPS) { edgeCnt++; if (gap < minEdge) { minEdge = gap; worstEdge = `${cf.relativePath} trace @ ${fmtCoord(s.x1Mm, s.y1Mm)}`; } }
+          if (gap < effectiveLimits.minCopperToEdgeMm - EPS) { edgeCnt++; if (gap < minEdge) { minEdge = gap; worstEdge = `${cf.relativePath} trace @ ${fmtCoord(s.x1Mm, s.y1Mm)}`; worstEdgeMeta = { gerberLayers: [cf.relativePath, ...(profileFiles[0] ? [profileFiles[0].relativePath] : [])], pcbRegion: { x: (s.x1Mm + s.x2Mm) / 2, y: (s.y1Mm + s.y2Mm) / 2, layer: cf.relativePath } }; } }
         });
       }
       for (const fl of layer.flashes) {
@@ -792,14 +837,14 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
         outlineGrid.query(fl.xMm - pad, fl.yMm - pad, fl.xMm + pad, fl.yMm + pad, (oi) => {
           const os = outlineSegments[oi];
           const gap = segmentToFlashDist(os, fl);
-          if (gap < effectiveLimits.minCopperToEdgeMm - EPS) { edgeCnt++; if (gap < minEdge) { minEdge = gap; worstEdge = `${cf.relativePath} pad @ ${fmtCoord(fl.xMm, fl.yMm)}`; } }
+          if (gap < effectiveLimits.minCopperToEdgeMm - EPS) { edgeCnt++; if (gap < minEdge) { minEdge = gap; worstEdge = `${cf.relativePath} pad @ ${fmtCoord(fl.xMm, fl.yMm)}`; worstEdgeMeta = { gerberLayers: [cf.relativePath, ...(profileFiles[0] ? [profileFiles[0].relativePath] : [])], pcbRegion: { x: fl.xMm, y: fl.yMm, layer: cf.relativePath } }; } }
         });
       }
     }
     if (edgeCnt > 0) {
       push('GBR-COPPER-TO-EDGE', 'FAIL', 'high', `铜箔距板边距离小于 ${effectiveLimits.profileName} 最小安全距离`,
         `检测到 ${edgeCnt} 处铜箔距板框过近，最小净距 ${Math.max(0, minEdge).toFixed(3)}mm（${worstEdge}），低于 CNC 锣边最小要求 ${effectiveLimits.minCopperToEdgeMm.toFixed(2)}mm。`,
-        `将走线/焊盘/铺铜内缩至距板框 ≥ ${effectiveLimits.minCopperToEdgeMm.toFixed(2)}mm（V-cut 拼板建议 ≥ 0.40mm）。`, ['Copper↔Outline']);
+        `将走线/焊盘/铺铜内缩至距板框 ≥ ${effectiveLimits.minCopperToEdgeMm.toFixed(2)}mm（V-cut 拼板建议 ≥ 0.40mm）。`, ['Copper↔Outline'], worstEdgeMeta);
     }
   }
 
@@ -819,38 +864,58 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
         openingGrid = new SpatialGrid2D(Math.max(0.8, lim * 4), openings.length);
         for (let i = 0; i < openings.length; i++) { const o = openings[i], r = flashEffectiveRadius(o); openingGrid.insert(i, o.xMm - r, o.yMm - r, o.xMm + r, o.yMm + r); }
         let thinCnt = 0, minBr = Infinity, brLoc = '';
+        let brMeta: { gerberLayers: string[]; pcbRegion: { x: number; y: number; layer: string } } | undefined;
         for (let i = 0; i < openings.length; i++) {
           const a = openings[i], pad = flashEffectiveRadius(a) + lim + 0.01;
           openingGrid.query(a.xMm - pad, a.yMm - pad, a.xMm + pad, a.yMm + pad, (j) => {
             if (j <= i) return;
             const b = openings[j], gap = flashToFlashGap(a, b);
-            if (gap > 0.005 && gap < lim - EPS) { thinCnt++; if (gap < minBr) { minBr = gap; brLoc = `${pair.mask!.relativePath} @ ${fmtCoord(a.xMm, a.yMm)} & ${fmtCoord(b.xMm, b.yMm)}`; } }
+            if (gap > 0.005 && gap < lim - EPS) {
+              thinCnt++;
+              if (gap < minBr) {
+                minBr = gap;
+                brLoc = `${pair.mask!.relativePath} @ ${fmtCoord(a.xMm, a.yMm)} & ${fmtCoord(b.xMm, b.yMm)}`;
+                brMeta = { gerberLayers: [pair.mask!.relativePath], pcbRegion: { x: (a.xMm + b.xMm) / 2, y: (a.yMm + b.yMm) / 2, layer: pair.mask!.relativePath } };
+              }
+            }
           });
         }
         if (thinCnt > 0) {
           push('GBR-SOLDERMASK-SILKSCREEN', 'RISK', 'medium', `${pair.side} 阻焊桥（Solder Mask Dam）宽度不足`,
             `检测到 ${thinCnt} 处阻焊开窗间阻焊桥过窄，最小 ${minBr.toFixed(3)}mm（${brLoc}），低于 ${effectiveLimits.conditions.solderMaskColor} 油墨最小阻焊桥能力 ${lim.toFixed(2)}mm，回流焊易发生连锡。`,
-            `减小阻焊开窗单边扩张或选用绿色阻焊油墨，保证焊盘间阻焊桥 ≥ ${lim.toFixed(2)}mm。`, ['SoldermaskDam']);
+            `减小阻焊开窗单边扩张或选用绿色阻焊油墨，保证焊盘间阻焊桥 ≥ ${lim.toFixed(2)}mm。`, ['SoldermaskDam'], brMeta);
         }
       }
       if (silkLayer && silkLayer.errors.length === 0) {
         let thinSilk = 0, minSilk = Infinity, onPad = 0, firstOnPad = '';
+        let thinSilkMeta: { gerberLayers: string[]; pcbRegion: { x: number; y: number; layer: string } } | undefined;
+        let onPadMeta: { gerberLayers: string[]; pcbRegion: { x: number; y: number; layer: string } } | undefined;
         for (const s of silkLayer.segments) {
           if (s.polarity !== 'dark') continue;
-          if (s.widthMm > 0 && s.widthMm < effectiveLimits.minSilkscreenWidthMm - EPS) { thinSilk++; if (s.widthMm < minSilk) minSilk = s.widthMm; }
+          if (s.widthMm > 0 && s.widthMm < effectiveLimits.minSilkscreenWidthMm - EPS) {
+            thinSilk++;
+            if (s.widthMm < minSilk) {
+              minSilk = s.widthMm;
+              thinSilkMeta = { gerberLayers: [pair.silk!.relativePath], pcbRegion: { x: (s.x1Mm + s.x2Mm) / 2, y: (s.y1Mm + s.y2Mm) / 2, layer: pair.silk!.relativePath } };
+            }
+          }
           if (openingGrid) {
             const hw = s.widthMm / 2;
             openingGrid.query(Math.min(s.x1Mm, s.x2Mm) - hw, Math.min(s.y1Mm, s.y2Mm) - hw, Math.max(s.x1Mm, s.x2Mm) + hw, Math.max(s.y1Mm, s.y2Mm) + hw, (oi) => {
               const op = openings[oi];
               if (segmentToFlashDist(s, op) < hw - 0.01) {
-                onPad++; if (!firstOnPad) firstOnPad = `${pair.silk!.relativePath} @ ${fmtCoord(s.x1Mm, s.y1Mm)} 覆盖开窗 ${fmtCoord(op.xMm, op.yMm)}`;
+                onPad++;
+                if (!firstOnPad) {
+                  firstOnPad = `${pair.silk!.relativePath} @ ${fmtCoord(s.x1Mm, s.y1Mm)} 覆盖开窗 ${fmtCoord(op.xMm, op.yMm)}`;
+                  onPadMeta = { gerberLayers: [pair.silk!.relativePath, pair.mask!.relativePath], pcbRegion: { x: (s.x1Mm + s.x2Mm) / 2, y: (s.y1Mm + s.y2Mm) / 2, layer: pair.silk!.relativePath } };
+                }
                 return true;
               }
             });
           }
         }
-        if (onPad > 0) push('GBR-SOLDERMASK-SILKSCREEN', 'RISK', 'medium', `${pair.side} 丝印上焊盘（Silkscreen Over Pad）`, `检测到 ${onPad} 段丝印线条落入阻焊开窗/焊盘区域（首个：${firstOnPad}），可能影响焊接润湿或被板厂自动削字。`, '调整丝印位置避开焊盘阻焊开窗区域（建议保持 ≥ 0.15mm 间距）。', ['Silkscreen↔Pad']);
-        if (thinSilk > 0) push('GBR-SOLDERMASK-SILKSCREEN', 'RISK', 'low', `${pair.side} 丝印线宽低于 ${effectiveLimits.profileName} 最小可印线宽`, `检测到 ${thinSilk} 段丝印线宽过细，最细 ${minSilk.toFixed(3)}mm，低于最小要求 ${effectiveLimits.minSilkscreenWidthMm.toFixed(2)}mm，成品字符可能模糊不清。`, `将丝印线宽调整至 ≥ ${effectiveLimits.minSilkscreenWidthMm.toFixed(2)}mm（6mil）。`, ['Silkscreen']);
+        if (onPad > 0) push('GBR-SOLDERMASK-SILKSCREEN', 'RISK', 'medium', `${pair.side} 丝印上焊盘（Silkscreen Over Pad）`, `检测到 ${onPad} 段丝印线条落入阻焊开窗/焊盘区域（首个：${firstOnPad}），可能影响焊接润湿或被板厂自动削字。`, '调整丝印位置避开焊盘阻焊开窗区域（建议保持 ≥ 0.15mm 间距）。', ['Silkscreen↔Pad'], onPadMeta);
+        if (thinSilk > 0) push('GBR-SOLDERMASK-SILKSCREEN', 'RISK', 'low', `${pair.side} 丝印线宽低于 ${effectiveLimits.profileName} 最小可印线宽`, `检测到 ${thinSilk} 段丝印线宽过细，最细 ${minSilk.toFixed(3)}mm，低于最小要求 ${effectiveLimits.minSilkscreenWidthMm.toFixed(2)}mm，成品字符可能模糊不清。`, `将丝印线宽调整至 ≥ ${effectiveLimits.minSilkscreenWidthMm.toFixed(2)}mm（6mil）。`, ['Silkscreen'], thinSilkMeta);
       }
     }
   }

@@ -1,4 +1,4 @@
-import { exampleCategory, exampleTitle } from '../../lib/exampleDisplay.ts';
+import { exampleTitle } from '../../lib/exampleDisplay.ts';
 import { TutorialPreview } from '../TutorialPreview.tsx';
 import {
   AlertOctagon,
@@ -70,7 +70,6 @@ export function DashboardView({
     ? 'Scan the schematic, PCB and Gerber files to locate faults and compare repairs with Rev2.'
     : 'Use this repaired two-layer board to verify the changes from Rev1.');
   const tutorialExamples = examples.filter((ex) => ex.group === 'tutorial');
-  const fixtureExamples = examples.filter((ex) => ex.group !== 'tutorial');
 
   const stageCards = [
     { id: 'schematic' as NavTab, code: 'SCH', title: t('原理图电气审查', 'Schematic Audit'), icon: <Cpu className="h-4 w-4" />, sum: schSummary },
@@ -172,28 +171,6 @@ export function DashboardView({
                       </div>
                     )}
 
-                    {fixtureExamples.length > 0 && (
-                      <div className="border-t border-[var(--border-subtle)] pt-3">
-                        <div className="mb-1.5 text-[10.5px] font-medium text-[var(--text-tertiary)]">
-                          {exampleCategory(fixtureExamples[0], t)}
-                        </div>
-                        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
-                          {fixtureExamples.map((ex) => (
-                            <button
-                              key={ex.path}
-                              type="button"
-                              onClick={() => onSelectProject(ex.path)}
-                              className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel-subtle)] px-2.5 py-2 text-left transition-colors hover:border-[var(--accent-border)] hover:bg-[var(--surface-hover)]"
-                            >
-                              <span className="min-w-0 text-[11px] font-medium text-[var(--text-primary)]" title={exampleTitle(ex, t)}>
-                                {exampleTitle(ex, t)}
-                              </span>
-                              <Play className="h-3 w-3 shrink-0 text-[var(--accent)]" />
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
                   </div>
                 )}
               </div>
@@ -656,33 +633,6 @@ export function DashboardView({
                     </div>
                   )}
 
-                  {fixtureExamples.length > 0 && (
-                    <div>
-                      <div className="mb-1 text-[10.5px] font-medium text-[var(--text-tertiary)]">
-                        {exampleCategory(fixtureExamples[0], t)}
-                      </div>
-                      <div className="divide-y divide-[var(--border-subtle)]">
-                        {fixtureExamples.map((ex) => (
-                            <button
-                              key={ex.path}
-                              type="button"
-                              onClick={() => onSelectProject(ex.path)}
-                              className="flex w-full items-center justify-between gap-2 py-2 text-left hover:bg-[var(--surface-hover)]"
-                            >
-                              <div className="min-w-0">
-                                <div className="truncate text-[12px] font-medium text-[var(--text-primary)]">
-                                  {exampleTitle(ex, t)}
-                                </div>
-                                <div className="truncate font-mono text-[10px] text-[var(--text-tertiary)]">
-                                  {t('极简电路', 'Minimal circuit')}
-                                </div>
-                              </div>
-                              <Play className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-                            </button>
-                          ))}
-                      </div>
-                    </div>
-                  )}
                 </div>
               )}
             </section>
