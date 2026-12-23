@@ -1,0 +1,2230 @@
+{
+  "tool": "OhmWatch",
+  "version": "1.1.0",
+  "mode": "eprj3-readonly-stage",
+  "project": {
+    "name": "USB_Lab_Rev2",
+    "uuid": "e9ec6d5b3651d511ab89d23d72fc501c28504185d229dfe5be505f6c24fa12c9",
+    "boardName": "Board1",
+    "capturedAt": "2026-12-23T05:18:55.458Z",
+    "netlistSource": "jlceda_netlist_v2",
+    "formatValidationProblems": 0,
+    "formatValidationWarnings": 10,
+    "componentCount": 14,
+    "netCount": 11,
+    "schDrcPassed": true,
+    "schDrcStrictPassed": true,
+    "schDrcDegraded": false,
+    "schDrcItemCount": 0,
+    "pcbDrcState": "passed",
+    "pcbDrcCount": 0,
+    "coverage": {
+      "boardsTotal": 1,
+      "boardsScanned": 1,
+      "pagesTotal": 1,
+      "pagesScanned": 1
+    }
+  },
+  "semanticModel": null,
+  "semanticError": null,
+  "coverage": {
+    "unknownRailNets": [],
+    "unknownSupplySpecs": [],
+    "unknownCapRated": [],
+    "engineeringResults": [
+      {
+        "ruleId": "DS-ADC-AIN-WINDOW",
+        "ruleVersion": "1.0.0",
+        "designators": [],
+        "nets": [],
+        "source": "TI SBAS444E p.4 §5.3, SBAS473F p.4 §6.3",
+        "conclusion": "NOT_APPLICABLE",
+        "detail": "无匹配器件或无完整网表"
+      },
+      {
+        "ruleId": "DS-ADC-BYPASS",
+        "ruleVersion": "1.0.0",
+        "designators": [],
+        "nets": [],
+        "source": "TI SBAS444E §10.2 p.37, SBAS473F §9.3.2 p.33",
+        "conclusion": "NOT_APPLICABLE",
+        "detail": "无匹配器件或无完整网表"
+      },
+      {
+        "ruleId": "PROTO-I2C-STRAP-COLLISION",
+        "ruleVersion": "1.0.0",
+        "designators": [],
+        "nets": [],
+        "source": "TI SBAS444E p.20, SBAS473F p.16, SLYS021A p.19 表7-2, SBOS448G p.14 表1, SBOS547C p.18 表6-2",
+        "conclusion": "NOT_APPLICABLE",
+        "detail": "无匹配器件或无完整网表"
+      },
+      {
+        "ruleId": "PROTO-I2C-PULLUP-WINDOW",
+        "ruleVersion": "1.0.0",
+        "designators": [],
+        "nets": [],
+        "source": "NXP UM10204 §7.1, TI SLVA689A p.3 (1),(5),(6), 表2-1",
+        "conclusion": "NOT_RUN",
+        "detail": "未指定检查工况"
+      },
+      {
+        "ruleId": "PROTO-DC-NOISE-MARGIN",
+        "ruleVersion": "1.0.0",
+        "designators": [],
+        "nets": [],
+        "source": "TI SZZA036C pp.56–57",
+        "conclusion": "NOT_RUN",
+        "detail": "未指定检查工况"
+      },
+      {
+        "ruleId": "ELEC-STARTUP-INRUSH",
+        "ruleVersion": "1.0.0",
+        "designators": [],
+        "nets": [],
+        "source": "TI SLVA670A p.2 (1)",
+        "conclusion": "NOT_RUN",
+        "detail": "未指定检查工况"
+      },
+      {
+        "ruleId": "ELEC-BUCK-PEAK-CURRENT",
+        "ruleVersion": "1.0.0",
+        "designators": [],
+        "nets": [],
+        "source": "TI SLVA477C pp.2–3,5–6 (2),(4)",
+        "conclusion": "NOT_RUN",
+        "detail": "未指定检查工况"
+      },
+      {
+        "ruleId": "ELEC-BUCK-RIPPLE",
+        "ruleVersion": "1.0.0",
+        "designators": [],
+        "nets": [],
+        "source": "TI SLVA477C pp.2–3,5–6 (12),(13), TI SLUP346 fig.15",
+        "conclusion": "NOT_RUN",
+        "detail": "未指定检查工况"
+      },
+      {
+        "ruleId": "ELEC-BUCK-UNLOAD",
+        "ruleVersion": "1.0.0",
+        "designators": [],
+        "nets": [],
+        "source": "TI SLVA477C pp.2–3,5–6 (14)",
+        "conclusion": "NOT_RUN",
+        "detail": "未指定检查工况"
+      },
+      {
+        "ruleId": "ELEC-OPAMP-WINDOW",
+        "ruleVersion": "1.0.0",
+        "designators": [],
+        "nets": [],
+        "source": "TI TLV900x SBOS833R p.26 §8.3.2–3 (方法示例，限值取目标器件)",
+        "conclusion": "NOT_RUN",
+        "detail": "未指定检查工况"
+      },
+      {
+        "ruleId": "ELEC-OPAMP-SLEW",
+        "ruleVersion": "1.0.0",
+        "designators": [],
+        "nets": [],
+        "source": "TI Op Amps for Everyone SLOD006B ch.16 表16-3 前, ADI Basic Linear Design ch.1 PDF p.70",
+        "conclusion": "NOT_RUN",
+        "detail": "未指定检查工况"
+      },
+      {
+        "ruleId": "ELEC-INAMP-BIAS-RETURN",
+        "ruleVersion": "1.0.0",
+        "designators": [],
+        "nets": [],
+        "source": "ADI A Designer’s Guide to Instrumentation Amplifiers 3rd ed. ch.5 figs.5-3A,5-4",
+        "conclusion": "NOT_RUN",
+        "detail": "未指定检查工况"
+      },
+      {
+        "ruleId": "ELEC-ADC-ACQUISITION",
+        "ruleVersion": "1.0.0",
+        "designators": [],
+        "nets": [],
+        "source": "Microchip ADC Acquisition Requirements §43.3 eq.43-1",
+        "conclusion": "NOT_RUN",
+        "detail": "未指定检查工况"
+      },
+      {
+        "ruleId": "ELEC-XTAL-LOAD-VALUE",
+        "ruleVersion": "1.0.0",
+        "designators": [],
+        "nets": [],
+        "source": "ST AN2867 Rev 24 §3.3 p.12",
+        "conclusion": "NOT_RUN",
+        "detail": "未指定检查工况"
+      },
+      {
+        "ruleId": "ELEC-GATE-CHARGE",
+        "ruleVersion": "1.0.0",
+        "designators": [],
+        "nets": [],
+        "source": "TI SLUA618A pp.12–14 (9)",
+        "conclusion": "NOT_RUN",
+        "detail": "未指定检查工况"
+      },
+      {
+        "ruleId": "ELEC-MILLER-TURNON",
+        "ruleVersion": "1.0.0",
+        "designators": [],
+        "nets": [],
+        "source": "TI SLUA618A pp.12–14 (11)–(14)",
+        "conclusion": "NOT_RUN",
+        "detail": "未指定检查工况"
+      },
+      {
+        "ruleId": "ELEC-ADJ-OUTPUT",
+        "ruleVersion": "1.0.0",
+        "designators": [],
+        "nets": [],
+        "source": "Horowitz & Hill, The Art of Electronics 3e p.605 (9.1), TI LM317 Rev Z p.8",
+        "conclusion": "NOT_RUN",
+        "detail": "未指定检查工况"
+      },
+      {
+        "ruleId": "ELEC-HEATSINK-JUNCTION",
+        "ruleVersion": "1.0.0",
+        "designators": [],
+        "nets": [],
+        "source": "Horowitz & Hill, The Art of Electronics 3e §9.4.1 p.624 (9.2)",
+        "conclusion": "NOT_RUN",
+        "detail": "未指定检查工况"
+      },
+      {
+        "ruleId": "ELEC-BUCK-CCM-BOUNDARY",
+        "ruleVersion": "1.0.0",
+        "designators": [],
+        "nets": [],
+        "source": "Horowitz & Hill, The Art of Electronics 3e §9.6 pp.643–644 (9.3c,e,h), Ex.9.8",
+        "conclusion": "NOT_RUN",
+        "detail": "未指定检查工况"
+      },
+      {
+        "ruleId": "ELEC-COMMON-IMPEDANCE",
+        "ruleVersion": "1.0.0",
+        "designators": [],
+        "nets": [],
+        "source": "Henry W. Ott, Electromagnetic Compatibility Engineering §1.13.2 Figs.1-9,1-10，按共用阻抗压降换算",
+        "conclusion": "NOT_RUN",
+        "detail": "未指定检查工况"
+      },
+      {
+        "ruleId": "PCB-DC-PATH",
+        "ruleVersion": "1.0.0",
+        "designators": [],
+        "nets": [],
+        "source": "TI TIDUCS7 pp.8–9, copper resistance and Eq.7",
+        "conclusion": "NOT_RUN",
+        "detail": "未指定检查工况"
+      },
+      {
+        "ruleId": "PCB-EDGE-DELAY",
+        "ruleVersion": "1.0.0",
+        "designators": [],
+        "nets": [],
+        "source": "ADI MT-097 p.1, High Speed System Applications §4 slides 4.35–4.37",
+        "conclusion": "NOT_RUN",
+        "detail": "未指定检查工况"
+      },
+      {
+        "ruleId": "PCB-RS485-STUB",
+        "ruleVersion": "1.0.0",
+        "designators": [],
+        "nets": [],
+        "source": "TI SLLA272D §6 p.3 (1)",
+        "conclusion": "NOT_RUN",
+        "detail": "未指定检查工况"
+      },
+      {
+        "ruleId": "PCB-ESD-BEND",
+        "ruleVersion": "1.0.0",
+        "designators": [],
+        "nets": [],
+        "source": "TI SLVA680A §2.2 p.5 fig.2-3",
+        "conclusion": "NOT_RUN",
+        "detail": "未指定检查工况"
+      },
+      {
+        "ruleId": "PCB-FIRST-ARRIVAL",
+        "ruleVersion": "1.0.0",
+        "designators": [],
+        "nets": [],
+        "source": "Eric Bogatin, Signal and Power Integrity – Simplified 3e §7.12 Fig.7-17, ADI TNJ-039 (13) Figs.9–11",
+        "conclusion": "NOT_RUN",
+        "detail": "未指定检查工况"
+      }
+    ],
+    "ruleEvaluations": [
+      {
+        "ruleId": "DS-ADC-AIN-WINDOW",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "COMPLETED",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 1
+        },
+        "conclusion": "NOT_APPLICABLE"
+      },
+      {
+        "ruleId": "DS-ADC-BYPASS",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "COMPLETED",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 1
+        },
+        "conclusion": "NOT_APPLICABLE"
+      },
+      {
+        "ruleId": "PROTO-I2C-STRAP-COLLISION",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "COMPLETED",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 1
+        },
+        "conclusion": "NOT_APPLICABLE"
+      },
+      {
+        "ruleId": "PROTO-I2C-PULLUP-WINDOW",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "PROTO-DC-NOISE-MARGIN",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-STARTUP-INRUSH",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-BUCK-PEAK-CURRENT",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-BUCK-RIPPLE",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-BUCK-UNLOAD",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-OPAMP-WINDOW",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-OPAMP-SLEW",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-INAMP-BIAS-RETURN",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-ADC-ACQUISITION",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-XTAL-LOAD-VALUE",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-GATE-CHARGE",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-MILLER-TURNON",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "PCB-DC-PATH",
+        "ruleVersion": "1.0.0",
+        "stage": "PCB",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "PCB-EDGE-DELAY",
+        "ruleVersion": "1.0.0",
+        "stage": "PCB",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "PCB-RS485-STUB",
+        "ruleVersion": "1.0.0",
+        "stage": "PCB",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "PCB-ESD-BEND",
+        "ruleVersion": "1.0.0",
+        "stage": "PCB",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-ADJ-OUTPUT",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-HEATSINK-JUNCTION",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-BUCK-CCM-BOUNDARY",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-COMMON-IMPEDANCE",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "PCB-FIRST-ARRIVAL",
+        "ruleVersion": "1.0.0",
+        "stage": "PCB",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "DS-ADS-ADDR-FLOAT",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "DS-INA226-ADDR-FLOAT",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-POWER-VOLTAGE-RANGE",
+        "ruleVersion": "1.2.0",
+        "stage": "SCH",
+        "authority": "L0",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-AMP-DC-RETURN",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-DECOUPLING-RETURN",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-RAIL-TRANSIENT",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-GATE-DRIVE-BUDGET",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "PCB-EDGE-FLIGHT-TIME",
+        "ruleVersion": "1.0.0",
+        "stage": "PCB",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-LOGIC-NOISE-MARGIN",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-CROSS-VOLTAGE-DOMAIN",
+        "ruleVersion": "1.3.0",
+        "stage": "SCH",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-POWER-RAIL-SHORT-RESISTOR",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L0",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-DIODE-POLARITY-REVERSED",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L0",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-CAP-POLARITY-REVERSED",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L0",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-IC-UNCONNECTED-POWER",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L0",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-EP-CONNECTION-REVIEW",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-LED-CURRENT-LIMIT",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-ISOLATED-COMPONENT",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "COMPLETED",
+        "counts": {
+          "PASS": 1,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "PASS"
+      },
+      {
+        "ruleId": "ELEC-PASSIVE-SINGLE-ENDED-OPEN",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "COMPLETED",
+        "counts": {
+          "PASS": 1,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "PASS"
+      },
+      {
+        "ruleId": "ELEC-BUCK-FB-VOUT-MISMATCH",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-UART-TX-RX-CONFLICT",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-IC-DECOUPLING-MISSING",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-XTAL-LOAD-CAP-MISSING",
+        "ruleVersion": "1.1.0",
+        "stage": "SCH",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-SCH-DRC-ERROR",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "COMPLETED",
+        "counts": {
+          "PASS": 1,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "PASS"
+      },
+      {
+        "ruleId": "ELEC-POWER-COVERAGE-NOTICE",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "PROTO-USBC-CC-PULLDOWN",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "COMPLETED",
+        "counts": {
+          "PASS": 1,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "PASS"
+      },
+      {
+        "ruleId": "PROTO-I2C-PULLUP-RANGE",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "PROTO-I2C-MISSING-PULLUP",
+        "ruleVersion": "1.2.0",
+        "stage": "SCH",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "PROTO-USB-DP-DM-ERROR",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L0",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "DERATE-CAP-VOLTAGE",
+        "ruleVersion": "1.2.0",
+        "stage": "SCH",
+        "authority": "L3",
+        "lifecycle": "ACTIVE",
+        "runState": "COMPLETED",
+        "counts": {
+          "PASS": 1,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "PASS"
+      },
+      {
+        "ruleId": "DERATE-CAP-UNKNOWN-POTENTIAL",
+        "ruleVersion": "1.1.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "PCB-POWER-TRACE-TOO-NARROW",
+        "ruleVersion": "1.3.0",
+        "stage": "PCB",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "COMPLETED",
+        "counts": {
+          "PASS": 1,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "PASS"
+      },
+      {
+        "ruleId": "PCB-UNROUTED-RATLINE",
+        "ruleVersion": "1.0.0",
+        "stage": "PCB",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "COMPLETED",
+        "counts": {
+          "PASS": 1,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "PASS"
+      },
+      {
+        "ruleId": "PCB-VIA-ANNULAR-RING-SMALL",
+        "ruleVersion": "1.0.0",
+        "stage": "PCB",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "COMPLETED",
+        "counts": {
+          "PASS": 1,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "PASS"
+      },
+      {
+        "ruleId": "PCB-DIFF-PAIR-LENGTH-MISMATCH",
+        "ruleVersion": "1.1.0",
+        "stage": "PCB",
+        "authority": "L3",
+        "lifecycle": "ACTIVE",
+        "runState": "COMPLETED",
+        "counts": {
+          "PASS": 1,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "PASS"
+      },
+      {
+        "ruleId": "PCB-JLCPCB-PROCESS-UPCHARGE",
+        "ruleVersion": "1.2.0",
+        "stage": "PCB",
+        "authority": "L4",
+        "lifecycle": "ACTIVE",
+        "runState": "COMPLETED",
+        "counts": {
+          "PASS": 1,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "PASS"
+      },
+      {
+        "ruleId": "SCH-DETACHED-NET-LABEL",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "COMPLETED",
+        "counts": {
+          "PASS": 1,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "PASS"
+      },
+      {
+        "ruleId": "SCH-DANGLING-WIRE",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "COMPLETED",
+        "counts": {
+          "PASS": 1,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "PASS"
+      },
+      {
+        "ruleId": "DFM-UNANNOTATED-DESIGNATOR",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L4",
+        "lifecycle": "ACTIVE",
+        "runState": "COMPLETED",
+        "counts": {
+          "PASS": 1,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "PASS"
+      },
+      {
+        "ruleId": "DFM-JLCPCB-SMT-EXTENDED",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L4",
+        "lifecycle": "ACTIVE",
+        "runState": "COMPLETED",
+        "counts": {
+          "PASS": 1,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "PASS"
+      },
+      {
+        "ruleId": "DFM-PCB-DRC-VIOLATION",
+        "ruleVersion": "1.0.0",
+        "stage": "PCB",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "COMPLETED",
+        "counts": {
+          "PASS": 1,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "PASS"
+      },
+      {
+        "ruleId": "DS-INTERNAL-LDO-EXTERNAL-LOAD",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "DS-PIN-CAP-LOAD-EXCEEDED",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "DS-VREG-CAP-DIELECTRIC-ESR",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "DS-FIXED-BUCK-FEEDBACK",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "DS-EP-WRONG-NET",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L0",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "DS-LDO-DROPOUT-UNDERVOLT",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "DS-LDO-THERMAL-DISSIPATION",
+        "ruleVersion": "1.1.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "DS-LDO-INPUT-CAP-INSUFFICIENT",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "DS-MOSFET-VDS-EXCEEDED",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L0",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "DS-MOSFET-VGS-EXCEEDED",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L0",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "DS-MOSFET-INSUFFICIENT-VGS",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "DS-MOSFET-THERMAL-RISK",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "DS-MOSFET-BODY-DIODE-REVERSED",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L0",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-DCDC-INDUCTOR-MISSING",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L0",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-BACKFEED-PATH",
+        "ruleVersion": "1.1.0",
+        "stage": "SCH",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "DERATE-RESISTOR-POWER",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L0",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "PROTO-CAN-RS485-TERMINATION",
+        "ruleVersion": "1.1.0",
+        "stage": "SCH",
+        "authority": "L3",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-BJT-OPEN-EMITTER",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "DFM-DUPLICATE-DESIGNATOR",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "COMPLETED",
+        "counts": {
+          "PASS": 1,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "PASS"
+      },
+      {
+        "ruleId": "PCB-FOOTPRINT-PIN-MISMATCH",
+        "ruleVersion": "1.0.0",
+        "stage": "PCB",
+        "authority": "L0",
+        "lifecycle": "ACTIVE",
+        "runState": "COMPLETED",
+        "counts": {
+          "PASS": 1,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "PASS"
+      },
+      {
+        "ruleId": "PCB-POWER-BOTTLENECK",
+        "ruleVersion": "1.1.0",
+        "stage": "PCB",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "COMPLETED",
+        "counts": {
+          "PASS": 1,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "PASS"
+      },
+      {
+        "ruleId": "PCB-DECOUPLING-LOOP-DISTANCE",
+        "ruleVersion": "1.0.0",
+        "stage": "PCB",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "PCB-HIGH-SPEED-RETURN-PATH",
+        "ruleVersion": "1.3.0",
+        "stage": "PCB",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "COMPLETED",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 1,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "UNKNOWN"
+      },
+      {
+        "ruleId": "PCB-SWITCHING-NOISE-PROXIMITY",
+        "ruleVersion": "1.0.0",
+        "stage": "PCB",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "PCB-ISOLATION-CLEARANCE",
+        "ruleVersion": "1.1.0",
+        "stage": "PCB",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "PCB-THERMAL-VIA-INSUFFICIENT",
+        "ruleVersion": "1.0.0",
+        "stage": "PCB",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "PCB-STACKUP-LAYER-MISMATCH",
+        "ruleVersion": "1.0.0",
+        "stage": "PCB",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "COMPLETED",
+        "counts": {
+          "PASS": 1,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "PASS"
+      },
+      {
+        "ruleId": "PCB-BOTTOM-CONNECTOR",
+        "ruleVersion": "1.0.0",
+        "stage": "PCB",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "COMPLETED",
+        "counts": {
+          "PASS": 1,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "PASS"
+      },
+      {
+        "ruleId": "PCB-USB-ESD-PLACEMENT",
+        "ruleVersion": "1.0.0",
+        "stage": "PCB",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "PROTO-USB-VBUS-CAP-EXCEEDED",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "COMPLETED",
+        "counts": {
+          "PASS": 1,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "PASS"
+      },
+      {
+        "ruleId": "ELEC-POWER-PROTECTION-ORDER",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-BOOTSTRAP-CAP-MISSING",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "ELEC-ISOLATION-GROUND-SHORT",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L0",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "PROTO-SPI-CS-CONFLICT",
+        "ruleVersion": "1.0.0",
+        "stage": "SCH",
+        "authority": "L2",
+        "lifecycle": "SHADOW",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "GBR-PARSE-INTEGRITY",
+        "ruleVersion": "1.1.0",
+        "stage": "GBR",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "GBR-LAYER-COMPLETENESS",
+        "ruleVersion": "1.0.0",
+        "stage": "GBR",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "GBR-BOARD-OUTLINE-INVALID",
+        "ruleVersion": "1.0.0",
+        "stage": "GBR",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "GBR-DRILL-ALIGNMENT",
+        "ruleVersion": "1.0.0",
+        "stage": "GBR",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "GBR-COPPER-TRACE-WIDTH",
+        "ruleVersion": "1.1.0",
+        "stage": "GBR",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "GBR-COPPER-CLEARANCE",
+        "ruleVersion": "1.1.0",
+        "stage": "GBR",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "GBR-DRILL-ANNULAR-RING",
+        "ruleVersion": "1.3.0",
+        "stage": "GBR",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "GBR-COPPER-TO-EDGE",
+        "ruleVersion": "1.0.0",
+        "stage": "GBR",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "GBR-SOLDERMASK-SILKSCREEN",
+        "ruleVersion": "1.0.0",
+        "stage": "GBR",
+        "authority": "L2",
+        "lifecycle": "ACTIVE",
+        "runState": "NOT_RUN",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "NOT_RUN"
+      },
+      {
+        "ruleId": "SYNC-SCH-PCB-COMPONENT",
+        "ruleVersion": "1.1.0",
+        "stage": "SYNC",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "COMPLETED",
+        "counts": {
+          "PASS": 1,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "PASS"
+      },
+      {
+        "ruleId": "SYNC-SCH-PCB-NETLIST",
+        "ruleVersion": "1.1.0",
+        "stage": "SYNC",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "COMPLETED",
+        "counts": {
+          "PASS": 1,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "conclusion": "PASS"
+      },
+      {
+        "ruleId": "SYNC-PCB-GBR-LAYERS",
+        "ruleVersion": "1.0.0",
+        "stage": "SYNC",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "COMPLETED",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 1
+        },
+        "conclusion": "NOT_APPLICABLE"
+      },
+      {
+        "ruleId": "SYNC-PCB-GBR-DRILLS",
+        "ruleVersion": "1.3.0",
+        "stage": "SYNC",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "COMPLETED",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 1
+        },
+        "conclusion": "NOT_APPLICABLE"
+      },
+      {
+        "ruleId": "SYNC-PCB-GBR-COPPER-MASK",
+        "ruleVersion": "1.2.0",
+        "stage": "SYNC",
+        "authority": "L1",
+        "lifecycle": "ACTIVE",
+        "runState": "COMPLETED",
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 1
+        },
+        "conclusion": "NOT_APPLICABLE"
+      }
+    ],
+    "deviceCoverage": {
+      "totalActiveIcs": 0,
+      "matchedBuiltinVerified": 0,
+      "matchedBuiltinCited": 0,
+      "matchedProjectApproved": 0,
+      "matchedUserLibrary": 0,
+      "unmatched": 0,
+      "unknownParts": []
+    },
+    "stageSummaries": {
+      "SCH": {
+        "stage": "SCH",
+        "runState": "COMPLETED",
+        "conclusion": "PASS",
+        "executedRules": 11,
+        "counts": {
+          "PASS": 11,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 3
+        },
+        "findingsCount": 0,
+        "releaseImpact": "NONE",
+        "dependencyHash": "9f35622b801a542403033423addabdf742c2450d5908d747a099b16ad2d50376"
+      },
+      "PCB": {
+        "stage": "PCB",
+        "runState": "COMPLETED",
+        "conclusion": "UNKNOWN",
+        "executedRules": 11,
+        "counts": {
+          "PASS": 10,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 1,
+          "NOT_APPLICABLE": 0
+        },
+        "findingsCount": 0,
+        "releaseImpact": "UNVERIFIED_STAGE",
+        "dependencyHash": "72ff992865b2db01a42f9f259701a0bf2b979db51da8380f0388cf78d1c6eedd"
+      },
+      "GBR": {
+        "stage": "GBR",
+        "runState": "NOT_RUN",
+        "conclusion": "UNKNOWN",
+        "executedRules": 0,
+        "counts": {
+          "PASS": 0,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 0
+        },
+        "findingsCount": 0,
+        "releaseImpact": "UNVERIFIED_STAGE",
+        "dependencyHash": "NONE"
+      },
+      "SYNC": {
+        "stage": "SYNC",
+        "runState": "COMPLETED",
+        "conclusion": "PASS",
+        "executedRules": 2,
+        "counts": {
+          "PASS": 2,
+          "FAIL": 0,
+          "RISK": 0,
+          "UNKNOWN": 0,
+          "NOT_APPLICABLE": 3
+        },
+        "findingsCount": 0,
+        "coverageNote": "本次审查未包含 Gerber 外部导出包。",
+        "releaseImpact": "NONE",
+        "dependencyHash": "8ff380db8b19741ec5767560e0f284b2bbceb90ca3f0e09942f4da5aa70cca4a"
+      }
+    },
+    "stageHashes": {
+      "schHash": "9f35622b801a542403033423addabdf742c2450d5908d747a099b16ad2d50376",
+      "pcbHash": "72ff992865b2db01a42f9f259701a0bf2b979db51da8380f0388cf78d1c6eedd",
+      "gbrHash": "NONE",
+      "policyHash": "c7d14d80054a85604fe380f52736e86516ac620bcb954ac0843579c8e287f478",
+      "processHash": "275e4989dd83977d9a12e534359819f296667e9019ce1329d8a8b1c10611bce0",
+      "rulesVersionHash": "f42c9fd899d19f45354adadd24239c568969c7ea8840686d57831682b213f8eb",
+      "combinedHash": "8ff380db8b19741ec5767560e0f284b2bbceb90ca3f0e09942f4da5aa70cca4a"
+    },
+    "provenance": {
+      "parserVersion": "gerber-parser-1.3.0",
+      "gerberExportTrust": "not_applicable",
+      "verifiedGraphicsMatch": null,
+      "provenanceNote": "本次审查未包含 Gerber 外部导出包。"
+    },
+    "overallReleaseVerdict": {
+      "status": "INCOMPLETE",
+      "message": "存在未完成、已过期或含关键 UNKNOWN 的审查阶段（PCB），暂未满足完整审核条件。",
+      "blockingStages": [],
+      "unverifiedStages": [
+        "PCB"
+      ],
+      "guaranteesFabricationSuccess": false
+    }
+  },
+  "uncoveredIcs": [],
+  "activePolicy": {
+    "policy": {
+      "schemaVersion": 1,
+      "preset": "mcu-mainboard",
+      "description": "通用 MCU 主控开发板（标准 1.5x 电容降额、本板 I2C 上拉 4.7kΩ、开启 SMT 降本提示、全套一档安全修复）",
+      "rules": {
+        "capDeratingFactor": 1.5,
+        "i2cPullupPolicy": "required",
+        "smtExtendedCheck": true,
+        "usbcRoleOverride": "auto"
+      },
+      "autofix": {
+        "allowedKinds": [
+          "assign_designator",
+          "ground_exposed_pad",
+          "attach_pin_passive",
+          "add_i2c_pullup"
+        ],
+        "preferredPackage": "auto",
+        "i2cPullupValue": "4.7k",
+        "placementMode": "hybrid"
+      },
+      "waivers": []
+    },
+    "source": "default",
+    "presetName": "mcu-mainboard"
+  },
+  "summary": {
+    "rules": {
+      "conclusions": {
+        "PASS": 23,
+        "FAIL": 0,
+        "RISK": 0,
+        "UNKNOWN": 1,
+        "NOT_APPLICABLE": 6
+      },
+      "execution": {
+        "NOT_RUN": 83,
+        "UNSUPPORTED": 0
+      },
+      "stages": {
+        "SCH": "PASS",
+        "PCB": "UNKNOWN",
+        "GBR": "NOT_RUN",
+        "SYNC": "PASS"
+      }
+    },
+    "total": 0,
+    "deterministicCount": 0,
+    "semanticCount": 0,
+    "critical": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "autoFixable": 0
+  },
+  "findings": []
+}
