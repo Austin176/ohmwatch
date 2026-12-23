@@ -2,7 +2,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, extname, join, resolve } from 'node:path';
 import { parseEpro2SchematicRecordStream, archivePackages, MAX_EPRO2_ARCHIVE_BYTES, type Epro2SchematicParseResult } from './epro2Schema.ts';
-import { combineBoardSnapshots, summarizeViaIssues } from './lcedaCollector.ts';
+import { combineBoardSnapshots, placementLayer, summarizeViaIssues } from './lcedaCollector.ts';
 import { partitionBoardSources, partitionLegacySources, type ProjectProfile, type BoardSource } from './boardScopes.ts';
 import { parseEpro1Archive } from './epro1Parser.ts';
 import { scanUnannotatedComponentsFromEsch2, type UnannotatedSourceComponent } from './eprj3Loader.ts';
@@ -468,7 +468,7 @@ export function parsePcbRecordStream(text: string): ParsedPcbData {
         else copperAreas.push(area);
       }
     } else if (type === 'COMPONENT' && id) {
-      const layer = num(body.layerId ?? body.layer, 1);
+      const layer = placementLayer(body.layerId ?? body.layer ?? body.side);
       const attrs = body.attrs && typeof body.attrs === 'object' ? (body.attrs as Record<string, unknown>) : undefined;
       const reuseBlock = attrs ? str(attrs['Reuse Block']) : '';
       if (reuseBlock) reuseBlockCount++;
