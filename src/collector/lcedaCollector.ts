@@ -89,6 +89,7 @@ export interface PcbComponentPlacement {
   designator: string; footprint?: string; layer: number; xMil: number; yMil: number; rotationDeg?: number; mirrored?: boolean;
 }
 export interface PcbPadSummary {
+  uniqueId?: string;
   estimatedSize?: boolean;
   id?: string; designator: string; pinNumber: string; net: string; layer: number;
   xMil: number; yMil: number; drillMil?: number; padWidthMil?: number; padHeightMil?: number;

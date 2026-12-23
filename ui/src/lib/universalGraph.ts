@@ -29,7 +29,7 @@ import { appendBoardPower } from './boardPower.ts';
 import { fixedCodeVoltage, powerFamily } from './devicePorts.ts';
 import { enrichGraph } from './interfaceBench.ts';
 import { BUILTIN_DATASHEET_PROFILES } from '../../../src/datasheet/builtinProfiles.ts';
-import type { Part } from './edaCircuit.ts';
+import { physicalRefs, type Part } from './edaCircuit.ts';
 import { passiveComponent } from './spice.ts';
 
 type Pin = NonNullable<Part['pins']>[number] & {
@@ -189,7 +189,7 @@ function identify(p: GraphSource) {
 
 // EDA auto-numbers unnamed nets independently. Accept an alias only when
 // both complete sets of physical terminals agree, including repeated copper pads.
-function generatedAliases(input: GraphSource[], pads: readonly Pad[]) {
+function generatedAliases(input: GraphSource[], pads: readonly Pad[], ref: ReturnType<typeof physicalRefs>) {
   const sch = new Map<string, Set<string>>(), pcb = new Map<string, Set<string>>();
   if (!pads.length || new Set(input.map(p => p.boardId)).size > 1) return new Map<string, string>();
   function record(map: typeof sch, net: string, ref: string, number: string) {
@@ -197,9 +197,9 @@ function generatedAliases(input: GraphSource[], pads: readonly Pad[]) {
     map.get(net)!.add(ref && number?.trim() ? JSON.stringify([ref, number.trim()]) : '');
   }
   for (const p of input) for (const pin of p.pins ?? [])
-    if (/^\$N_P\d+_\d+$/.test(pin.net)) record(sch, pin.net, p.designator, pin.number ?? '');
+    if (/^\$N_P\d+_\d+$/.test(pin.net)) record(sch, pin.net, ref(p), pin.number ?? '');
   for (const pad of pads)
-    if (/^\$\d+N\d+$/.test(pad.net)) record(pcb, pad.net, pad.designator, pad.pinNumber);
+    if (/^\$\d+N\d+$/.test(pad.net)) record(pcb, pad.net, ref(pad), pad.pinNumber);
   const signature = (pins: Set<string>) => JSON.stringify([...pins].sort());
   function byPins(nets: typeof sch) {
     const names = new Map<string, string>();
@@ -219,39 +219,42 @@ function generatedAliases(input: GraphSource[], pads: readonly Pad[]) {
   return aliases;
 }
 
-function emptyPadEvidence(parts: GraphPart[], pads: readonly Pad[]) {
+function emptyPadEvidence(parts: GraphPart[], pads: readonly Pad[], ref: ReturnType<typeof physicalRefs>) {
   if (!pads.length) return [];
   const pins = new Map<string, Endpoint[]>();
   for (const part of parts) for (const pin of part.endpoints) {
-    const key = JSON.stringify([part.designator, pin.number]);
+    const key = JSON.stringify([ref(part), pin.number]);
     if (!pins.has(key)) pins.set(key, []);
     pins.get(key)!.push(pin);
   }
   return pads.flatMap((pad, padIndex) => {
     if (pad.net?.trim()) return [];
-    const matches = pins.get(JSON.stringify([pad.designator, pad.pinNumber?.trim()]));
+    const matches = pins.get(JSON.stringify([ref(pad), pad.pinNumber?.trim()]));
     const pin = pad.designator && pad.pinNumber?.trim() && matches?.length === 1 ? matches[0] : undefined;
     const reason = !pin ? 'MAPPING_MISSING_OR_AMBIGUOUS'
-      : (pin.noConnect || /^N\/?C$/i.test(pin.role)) && !pin.node ? 'SCHEMATIC_NC' : 'PCB_EMPTY';
+      : pin.noConnect && !pin.node ? 'SCHEMATIC_NC' : 'PCB_EMPTY';
     return [{ padIndex, ...pad, reason, schematicPin: pin?.name, schematicNet: pin?.net,
       noConnect: pin?.noConnect }];
   });
 }
 
 export function buildUniversalGraph(input: GraphSource[],pads:readonly Pad[]=[]): UniversalGraph {
+  const physicalRef = physicalRefs(input);
   const units = new Map<string, GraphSource[]>(),
     netMap = new Map<string, GraphNet>();
   for (const [i, p] of input.entries()) {
-    const ref = p.designator || '?' + (p.uniqueId ?? i);
+    const ref = physicalRef(p) || '?' + (p.uniqueId ?? i);
     const id = p.boardId ? JSON.stringify([p.boardId, ref]) : ref;
     if (!units.has(id)) units.set(id, []);
     units.get(id)!.push(p);
   }
-  const aliases = generatedAliases(input, pads);
+  const aliases = generatedAliases(input, pads, physicalRef);
+  const padRefs = new Set<string>();
   const padNets = new Map<string, Set<string>>();
   for (const pad of pads) {
+    padRefs.add(pad.designator);
     if (!pad.pinNumber || !pad.net?.trim()) continue;
-    const key = JSON.stringify([pad.designator, pad.pinNumber.trim()]);
+    const key = JSON.stringify([physicalRef(pad), pad.pinNumber.trim()]);
     if (!padNets.has(key)) padNets.set(key, new Set());
     padNets.get(key)!.add(aliases.get(pad.net) ?? pad.net);
   }
@@ -271,7 +274,7 @@ export function buildUniversalGraph(input: GraphSource[],pads:readonly Pad[]=[])
         const r = role(pin.name ?? '');
         const key = pin.netId || pin.net;
         const node =
-          !key?.trim() || r === 'NC' || /^N\/?C$/i.test(key)
+          !key?.trim() || pin.noConnect
             ? ''
             : p.boardId || pin.scope || pin.netId
               ? JSON.stringify([p.boardId, pin.scope, pin.netId, key])
@@ -279,7 +282,10 @@ export function buildUniversalGraph(input: GraphSource[],pads:readonly Pad[]=[])
         const number = pin.number?.trim() ?? '';
         const old = byNumber.get(number);
         if (!number) issues.push('缺少物理脚号');
-        const mapped = padNets.get(JSON.stringify([p.designator, number]));
+        const mapped = padNets.get(JSON.stringify([physicalRef(p), number]));
+        if (pin.noConnect && key?.trim() && !/^N\/?C$/i.test(key)) issues.push('UNKNOWN 显式 NC 与原理图网络冲突 ' + number);
+        if (!mapped && node && physicalRef(p) !== p.designator && padRefs.has(p.designator))
+          issues.push('UNKNOWN 重位号缺少实例焊盘映射 ' + number);
         if (mapped && (mapped.size !== 1 || !mapped.has(pin.net) || !node))
           issues.push('UNKNOWN 焊盘网络冲突 ' + number);
         const repeated = seenNumbers.has(number);
@@ -317,7 +323,7 @@ export function buildUniversalGraph(input: GraphSource[],pads:readonly Pad[]=[])
       !issues.length &&
       p.fitted !== false &&
       !/\b(DNP|DNI|DNL|NO FIT)\b|不装|不贴/i.test([p.value, p.description, p.displayName].join(' '));
-    const connectedPins = pins.filter((e) => e.role !== 'NC');
+    const connectedPins = pins.filter((e) => !e.noConnect && (e.role !== 'NC' || !!e.node));
     const physical = identify({ ...p, pins: connectedPins });
     // Preserve NC pads for mapping, but never put them in a passive branch.
     const branch = ['R', 'C', 'L', 'Boundary'].includes(physical.kind) ? connectedPins : pins;
@@ -1346,7 +1352,7 @@ export function buildUniversalGraph(input: GraphSource[],pads:readonly Pad[]=[])
     if (comp.length > 1) for (const id of comp) byId.get(id)!.feedback = true;
   }
   const graph = {
-    emptyPads: emptyPadEvidence(parts, pads),
+    emptyPads: emptyPadEvidence(parts, pads, physicalRef),
     parts,
     nets,
     modules,

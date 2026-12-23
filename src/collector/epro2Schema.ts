@@ -396,8 +396,13 @@ export function parseEpro2SchematicRecordStream(text: string, pageOffset = 0): E
       // A schematic placement may explicitly depopulate a library part.
       // Keep its no-fit marker even when DEVICE supplies a nominal value.
       const placement = c.attrs.get('Value');
+      // A library title may state a single explicit capacitance even if the
+      // Value field is absent. Do not decode part numbers or ranges.
+      const titleCap = pins.length === 2
+        ? /^(\d+(?:\.\d+)?)\s*([pnumµμ]?)[fF]\s*(?:陶瓷|瓷片|薄膜|电解)?电容(?:直插|贴片)?$/.exec(d.get('__title')?.trim() ?? '')
+        : null;
       const val = placement && /\b(DNP|DNI|DNL|NO FIT)\b|不装|不贴/i.test(placement)
-        ? placement : d.get('Value') || placement;
+        ? placement : d.get('Value') || placement || (titleCap && titleCap[1] + titleCap[2] + 'F');
       const rv = d.get('Voltage Rating') || d.get('Rated Voltage') || d.get('Voltage - Rated');
       const ds = d.get('Datasheet'), sp = d.get('Supplier Part');
       outputComponents.push({

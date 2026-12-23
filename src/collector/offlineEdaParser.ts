@@ -70,6 +70,7 @@ interface FootprintDef {
 
 interface RawPcbComponent {
   id: string;
+  uniqueId?: string;
   designator: string;
   footprint: string;
   xMil: number;
@@ -475,6 +476,7 @@ export function parsePcbRecordStream(text: string): ParsedPcbData {
       rawComps.set(id, {
         id,
         designator: str(body.designator || body.name || ''),
+        uniqueId: str(attrs?.['Unique ID']),
         footprint: str(body.footprint || body.footprintName || ''),
         xMil: num(body.x),
         yMil: num(body.y),
@@ -487,6 +489,7 @@ export function parsePcbRecordStream(text: string): ParsedPcbData {
       const comp = rawComps.get(str(body.parentId)), key = str(body.key), val = str(body.value);
       if (comp && val) {
         if (key === 'Designator') comp.designator = val;
+        if (key === 'Unique ID') comp.uniqueId = val;
         if (key === 'Footprint') comp.footprint = val;
       }
     }
@@ -519,6 +522,7 @@ export function parsePcbRecordStream(text: string): ParsedPcbData {
           : (comp.rotationDeg + fpPad.padAngle);
         pads.push({
           id: `${comp.id}:${fpPad.id}`,
+          ...(comp.uniqueId ? { uniqueId: comp.uniqueId } : {}),
           designator: comp.designator,
           pinNumber: fpPad.num,
           net,

@@ -4,12 +4,32 @@ import { device, terminals, library, type Device, type Sheet } from './schematic
 import type { ScanRecord } from '../types/workbench.ts';
 
 export type Part = NonNullable<NonNullable<ScanRecord['snapshot']>['components']>[number];
+
+// Split repeated complete pin sets with independent instance IDs. Disjoint
+// units of one package (and units sharing only supply pins) still merge.
+export function physicalRefs(parts: Part[]) {
+  const seen = new Map<string, string>();
+  const repeated = new Set<string>();
+  for (const p of parts) {
+    if (!p.uniqueId || !p.designator || !p.pins?.length) continue;
+    const numbers = p.pins.map(pin => pin.number?.trim()).sort();
+    if (!numbers.every(Boolean)) continue;
+    const key = JSON.stringify([p.designator, numbers]);
+    const prev = seen.get(key);
+    if (prev && prev !== p.uniqueId) repeated.add(p.designator);
+    seen.set(key, p.uniqueId);
+  }
+  return (p: Pick<Part, 'designator' | 'uniqueId'>) =>
+    repeated.has(p.designator) ? JSON.stringify([p.designator, p.uniqueId]) : p.designator;
+}
+
 export function mergeSymbols(parts: Part[]) {
+  const ref = physicalRefs(parts);
   const grouped = new Map<string, Part>();
   for (const p of parts) {
-    const prev = grouped.get(p.designator);
+    const prev = grouped.get(ref(p));
     if (!prev) {
-      grouped.set(p.designator, { ...p, pins: [...(p.pins ?? [])] });
+      grouped.set(ref(p), { ...p, pins: [...(p.pins ?? [])] });
       continue;
     }
     if (prev.lcscId !== p.lcscId) prev.lcscId = undefined;
