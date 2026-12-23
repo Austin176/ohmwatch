@@ -48,12 +48,8 @@ jobs:
         run: npm test
 
       - name: Verify case1 offline CLI exit and expected defects
-        shell: bash
-        run: |
-          npm run --silent scan:case1 -- --offline --json > "$RUNNER_TEMP/case1.json"
-          node --test tests/pr-gate.test.ts
-        env:
-          CASE1_REPORT: ${{ runner.temp }}/case1.json
+        # The test runs the CLI directly. Git Bash shadows Windows whoami, which ACL checks require.
+        run: node --test tests/pr-gate.test.ts
 
       - name: CLI smoke check (--help and --version)
         run: |
