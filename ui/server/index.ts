@@ -134,7 +134,7 @@ const registeredImages = new Map<string, string>();
 const allowedOpenPaths = new Set<string>();
 const allowedExportFiles = new Set<string>();
 
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.2.0';
 const GITHUB_RELEASES_API = 'https://api.github.com/repos/Austin176/ohmwatch/releases/latest';
 const ALLOWED_RELEASE_DOWNLOAD_HOSTS = new Set([
   'github.com',
