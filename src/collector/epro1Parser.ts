@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { placementLayer } from './lcedaCollector.ts';
 import type {
   PcbComponentPlacement,
   PcbCopperAreaSummary,
@@ -492,7 +493,7 @@ export function parseEpro1Archive(
       } else if (tag === 'COMPONENT') {
         const id = str(row[1]);
         if (!id) continue;
-        const layer = num(row[3], 1);
+        const layer = placementLayer(row[3]);
         const attrsObj = row[7] && typeof row[7] === 'object' ? (row[7] as Record<string, unknown>) : {};
         rawPcbComps.set(id, {
           id, designator: '', footprint: '', fallbackFpName: str(attrsObj['3D Model Title']),

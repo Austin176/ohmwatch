@@ -384,16 +384,18 @@ describe('Stage 06: Cross-Stage Consistency & Provenance', () => {
     const collect = new Function('pcbPadsRaw', `
       const r2 = n => Number(n.toFixed(2)), pcbPadRecords = [], pcbPadDrills = [], pcbDrillIssues = new Set();
       const pcbComponentRecords = [], pcbDrcApiFailures = [], pcbComps = [{
-        getState_Designator: () => 'J1', getState_PrimitiveId: () => 'c1', getState_Pads: () => [{ primitiveId: 'e3' }]
+        getState_Designator: () => 'J1', getState_Layer: () => 'BottomLayer', getState_PrimitiveId: () => 'c1', getState_Pads: () => [{ primitiveId: 'e3' }]
       }];
       ${loop}
-      return { pcbPadDrills, pcbDrillIssues, pcbPadRecords };
+      return { pcbPadDrills, pcbDrillIssues, pcbPadRecords, pcbComponentRecords };
     `);
     const pad = { getState_X: () => 1, getState_Y: () => 2, getState_Layer: () => 12, getState_Hole: () => ['ROUND', 20] };
     const result = collect([pad, { ...pad, getState_Layer: () => 1 },
       { ...pad, getState_Hole: () => ['SLOT', 12, 30], getState_HoleRotation: () => 90 }]);
     const live = collect([{ ...pad, getState_Layer: () => 1, getState_PrimitiveId: () => 'c1e3',
       getState_PadNumber: () => '3', getState_Pad: () => ['RECT', 12, 18, 0] }]);
+    assert.equal(live.pcbComponentRecords[0].layer, 2);
+    assert.equal(live.pcbComponentRecords[0].mirrored, true);
     assert.equal(live.pcbPadRecords[0].designator, 'J1');
     assert.ok(collect([{ ...pad, getState_PadNumber: () => '2' }]).pcbDrillIssues.has('PAD_OWNER_UNAVAILABLE'));
     assert.equal(live.pcbPadRecords[0].padHeightMil, 18);

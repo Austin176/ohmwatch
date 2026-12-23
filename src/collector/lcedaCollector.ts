@@ -76,6 +76,15 @@ export function summarizeViaIssues(vias: PcbViaRecord[], precisionMil = 0.0001) 
   return { upchargeVias, extremeVias, annularRingVias };
 }
 
+// Keep this function self-contained: it also runs inside the CLI collector script.
+// Zero denotes an unknown placement side, never a top-side observation.
+export function placementLayer(raw: unknown): number {
+  const side = String(raw).trim().toLowerCase();
+  if (side === '1' || side === 'top' || side === 'toplayer') return 1;
+  if (side === '2' || side === 'bottom' || side === 'bottomlayer') return 2;
+  return 0;
+}
+
 export interface PcbComponentPlacement {
   designator: string; footprint?: string; layer: number; xMil: number; yMil: number; rotationDeg?: number; mirrored?: boolean;
 }
@@ -450,6 +459,7 @@ try {
     // getAll() can return through pads but omits footprint FILL cutouts.
     if (pcbComps.length) pcbDrillIssues.add('FOOTPRINT_DRILLS_UNAVAILABLE');
     const padOwners = new Map();
+    const placementLayer = ${placementLayer.toString()};
     for (const pc of pcbComps) {
       try {
         const designator = String(pc.getState_Designator?.() || '').trim();
@@ -462,8 +472,8 @@ try {
           const id = ownerId + child.primitiveId;
           padOwners.set(id, padOwners.has(id) ? '' : designator);
         }
-        const layer = Number(pc.getState_Layer?.() ?? 1), rot = Number(pc.getState_Rotation?.() ?? 0);
-        pcbComponentRecords.push({ designator, layer: Number.isFinite(layer) ? layer : 1, xMil: r2(Number(pc.getState_X?.() ?? 0)), yMil: r2(Number(pc.getState_Y?.() ?? 0)), rotationDeg: Number.isFinite(rot) ? rot : 0, mirrored: layer === 2 });
+        const layer = placementLayer(pc.getState_Layer?.()), rot = Number(pc.getState_Rotation?.() ?? 0);
+        pcbComponentRecords.push({ designator, layer, xMil: r2(Number(pc.getState_X?.() ?? 0)), yMil: r2(Number(pc.getState_Y?.() ?? 0)), rotationDeg: Number.isFinite(rot) ? rot : 0, mirrored: layer === 2 });
       } catch { pcbDrcApiFailures.push('pcb_PrimitiveComponent.getAll: unreadable component'); }
     }
     for (const pad of pcbPadsRaw) {

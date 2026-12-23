@@ -3,7 +3,7 @@ import type { PcbCopperAreaSummary, PcbPadSummary, PcbTraceSegment, PcbViaRecord
 import type { BoardPolicy } from '../policy/boardPolicy.ts';
 import type { CircuitContext } from './circuitContext.ts';
 import { matchDatasheetProfile } from '../datasheet/profileLoader.ts';
-import { isCapacitor, isIcOrActive, isInductorOrBead, isPopulated } from './componentClassifiers.ts';
+import { isCapacitor, isConnectorPlacement, isIcOrActive, isInductorOrBead, isPopulated } from './componentClassifiers.ts';
 import { SpatialGrid2D, segmentCoordsDist } from './geometry2d.ts';
 import { EXPOSED_PAD_PIN_RE, isGroundNet, isPositivePowerRailNet, parseCapacitanceUf, parsePotentialFromNetName, parseVoltageFromNetName } from './netParsers.ts';
 import { onReferenceCopper, supportedWidthMil, incompletePcbGeometry, copperDistanceMil, copperFeatures, referencePlaneGap, type CopperFeature } from './pcbCopperGeometry.ts';
@@ -90,11 +90,54 @@ function groupInto<K, V>(map: Map<K, V[]>, key: K, item: V): void {
   else map.set(key, [item]);
 }
 
+function checkConnectorSide(snapshot: ProjectSnapshot, findings: AuditFinding[], evaluated?: Set<string>, uncertain?: Set<string>): void {
+  const ruleId = 'PCB-BOTTOM-CONNECTOR';
+  const placements = snapshot.pcbComponents ?? [];
+  const parts = new Map(snapshot.components.map(c => [c.designator, c]));
+  const mounted = placements.filter(c => {
+    const part = parts.get(c.designator);
+    return !part || isPopulated(part);
+  });
+  const connectors = mounted.filter(c => isConnectorPlacement(c.designator, c.footprint ?? '', parts.get(c.designator)));
+  const top = connectors.filter(c => c.layer === 1).length;
+  const bottom = connectors.filter(c => c.layer === 2);
+  const unknown = connectors.length - top - bottom.length;
+  const topParts = mounted.filter(c => c.layer === 1).length;
+  if (unknown || snapshot.pcbDrcApiFailures?.some(s => s.includes('pcb_PrimitiveComponent')) ||
+      (!placements.length && snapshot.pcbDrcState !== 'empty') ||
+      (!topParts && mounted.some(c => c.layer !== 2))) uncertain?.add(ruleId);
+  // Through-hole pads span both copper faces. Only the body determines the mating side.
+  if (!topParts || !connectors.length) return;
+  evaluated?.add(ruleId);
+  for (const c of bottom) {
+    const part = parts.get(c.designator);
+    const label = [c.designator, c.footprint || part?.footprint, part?.partNumber || part?.displayName].filter(Boolean).join(' ');
+    findings.push({
+      ruleId, category: 'dfm', severity: 'medium', authority: 'L2', conclusion: 'RISK',
+      factSources: ['eda_direct'], autoFixable: false, reviewStatus: 'REVIEW_REQUIRED',
+      title: `底层接插件需确认装配面：${c.designator} (BottomLayer)`,
+      designators: [c.designator], nets: [],
+      evidence: `${label} 位于底层 BottomLayer (2)。已识别 ${connectors.length} 个接插件，顶层 ${top} 个，底层 ${bottom.length} 个，面未知 ${unknown} 个。全板有 ${topParts} 个顶层器件。`,
+      suggestion: '核对插接方向、1 脚线序和机壳开孔，防止镜像反接或结构干涉。若误翻面，请移回顶层并复核布线；若有意底装，请确认双面过炉或手工补焊的成本与良率。',
+      manualCheckStep: '将 PCB 装配图与接口图纸、线束及外壳逐项对照，直插件以本体所在面为准。',
+      structuredEvidence: {
+        target: label, actualValue: `BottomLayer (2). Connectors: ${connectors.length} total, ${top} top, ${bottom.length} bottom, ${unknown} unknown`,
+        allowedValue: 'Mounting side specified by the assembly drawing',
+        basis: 'PCB component placement, independent of pad layers',
+        applicability: 'Connectors on boards with top-side components',
+        impact: 'Mirrored pin order, enclosure interference, extra reflow or hand soldering costs and yield loss',
+        remediation: 'Check pin 1, mating direction and enclosure cutout. Move to TopLayer and recheck routing if flipped unintentionally.',
+      },
+    });
+  }
+}
+
 export function runPcbPhysicalRules(
   snapshot: ProjectSnapshot,
   findings: AuditFinding[],
   options?: { policy?: BoardPolicy; circuitContext?: CircuitContext; evaluated?: Set<string>; uncertain?: Set<string> },
 ): void {
+  checkConnectorSide(snapshot, findings, options?.evaluated, options?.uncertain);
   const partial = incompletePcbGeometry(snapshot);
   const segments = snapshot.pcbTraceSegments ?? [];
   const vias = snapshot.pcbVias ?? [];

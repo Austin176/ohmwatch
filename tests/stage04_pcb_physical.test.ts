@@ -463,3 +463,70 @@ test('a fixed buck feedback stub stops at loads, vias and branches', () => {
   assert.ok(review({ pcbPads: [pad, { ...pad, id: 'load', designator: 'U2', xMil: 60 }] }).length);
   assert.ok(review({ pcbCopperAreas: undefined }).length);
 });
+
+const connectorRule = 'PCB-BOTTOM-CONNECTOR';
+function placement(designator: string, layer: number, footprint = '') {
+  return { designator, layer, footprint, xMil: 0, yMil: 0 };
+}
+function connectorAudit(pcbComponents: ProjectSnapshot['pcbComponents'], components: ProjectComponent[] = []) {
+  const result = runDeterministicAuditWithCoverage(makePcbSnapshot(components, { pcbComponents, pcbRouting: undefined }));
+  return {
+    findings: result.findings.filter(f => f.ruleId === connectorRule),
+    counts: result.coverage.ruleEvaluations!.find(r => r.ruleId === connectorRule)!.counts,
+  };
+}
+
+test('epcb2 THT headers share Multi-Layer pads but only the BottomLayer body is flagged', () => {
+  const pcb = parsePcbRecordStream([
+    ['DOCHEAD', { docType: 'FOOTPRINT', uuid: 'fp' }],
+    ['ATTR', { key: 'Name', value: 'HDR-TH_2P' }],
+    ['PAD', { num: '1', layerId: 12, centerX: 50, centerY: 0, defaultPad: { padType: 'RECT', width: 70, height: 70 } }],
+    ['DOCHEAD', { docType: 'PCB' }],
+    ['COMPONENT', { designator: 'P1', footprint: 'fp', layerId: 1 }],
+    ['COMPONENT', { designator: 'P2', footprint: 'fp', layer: 'BottomLayer' }],
+    ['COMPONENT', { designator: 'R1', side: 'TOP' }],
+    ['COMPONENT', { designator: 'C1', layerId: 2 }],
+    ['COMPONENT', { designator: 'R2', layer: 'TopLayer' }],
+    ['COMPONENT', { designator: 'C2', side: 'BOTTOM' }],
+  ].map(([type, body], i) => JSON.stringify({ type, id: String(i) }) + '||' + JSON.stringify(body) + '|').join('\n'));
+  assert.deepEqual(pcb.components.map(c => [c.layer, c.mirrored]), [[1,false],[2,true],[1,false],[2,true],[1,false],[2,true]]);
+  assert.deepEqual(pcb.pads.map(p => p.layer), [12,12]);
+  const { findings } = connectorAudit(pcb.components);
+  assert.deepEqual(findings.map(f => f.designators), [['P2']]);
+  assert.match(findings[0].evidence, /P2 HDR-TH_2P.*BottomLayer.*2 个接插件，顶层 1 个，底层 1 个/);
+});
+
+for (const footprint of ['PinHeader', 'FemaleHeader', 'HDR-TH', 'KF301-2P', 'XH2.54', 'PH2.0', 'VH3.96',
+  'TerminalBlock', 'Screw Terminal', 'USB-C_SMD', 'JST-SMD', 'FPC-12P', 'FFC', 'MicroSD Card', 'RJ45', 'DC-JACK']) {
+  test(`PCB bottom connector by footprint alone: ${footprint}`, () => {
+    const { findings } = connectorAudit([placement('R1', 1), placement('C1', 1), placement('X3', 2, footprint)]);
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].conclusion, 'RISK');
+    assert.deepEqual(findings[0].designators, ['X3']);
+    assert.ok(findings[0].evidence.includes(footprint));
+    assert.match(findings[0].evidence, /BottomLayer/);
+  });
+}
+
+test('Top connectors, bottom passives, oscillator and USB controller are not bottom connectors', () => {
+  const { findings, counts } = connectorAudit([placement('J1', 1), placement('CN2', 1), placement('C1', 2, 'C0603'),
+    placement('R1', 2, 'R0402'), placement('X1', 2, 'Crystal'), placement('U1', 2, 'USB-C Controller')]);
+  assert.equal(findings.length, 0);
+  assert.equal(counts.PASS, 1);
+});
+
+test('Bottom-only boards and DNP connectors do not trigger placement review', () => {
+  assert.equal(connectorAudit([placement('J1', 2), placement('P1', 2), placement('U1', 2)]).findings.length, 0);
+  const dnp = { uniqueId: 'j', designator: 'J1', displayName: 'JST', partNumber: '', pins: [], addIntoBom: false };
+  assert.equal(connectorAudit([placement('J1', 2), placement('U1', 1)], [dnp]).findings.length, 0);
+});
+
+test('Missing or invalid component side cannot establish TopLayer or a placement PASS', () => {
+  for (const layer of [undefined, 'InnerLayer']) {
+    const pcb = parsePcbRecordStream('{"type":"DOCHEAD"}||{"docType":"PCB"}|\n{"type":"COMPONENT","id":"c"}||'
+      + JSON.stringify({ designator: 'J1', layer }) + '|');
+    assert.equal(pcb.components[0].layer, 0);
+    assert.equal(connectorAudit([...pcb.components, placement('U1', 1)]).counts.UNKNOWN, 1);
+    assert.equal(connectorAudit([...pcb.components, placement('CN1', 2)]).counts.UNKNOWN, 1);
+  }
+});
