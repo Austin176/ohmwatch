@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { invokeCode, LCEDA_BARRIER_GUARD_SOURCE } from '../cli/lceda.ts';
 
-export interface ComponentPin { number: string; name: string; net: string }
+export interface ComponentPin { number: string; name: string; net: string; noConnect?: boolean }
 export interface ProjectComponent {
   uniqueId: string; designator: string; partNumber: string; displayName: string;
   manufacturer?: string; lcscId?: string; footprint?: string; libraryFootprint?: string; partClass?: string; datasheetUrl?: string;

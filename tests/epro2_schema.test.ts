@@ -107,6 +107,16 @@ function storedZip(...files: [string, Buffer][]): Buffer {
   return Buffer.concat([local, central, end]);
 }
 
+test('NO_CONNECT belongs to an instance pin and does not erase wiring evidence', () => {
+  const parsed = parseEpro2SchematicRecordStream([
+    schematicRecordStream(),
+    record({ type: 'ATTR', id: 'nc' }, { parentId: 'component-1-pin-1', key: 'NO_CONNECT', value: 'yes' }),
+    record({ type: 'ATTR', id: 'used' }, { parentId: 'component-2-pin-1', key: 'NO_CONNECT', value: 'no' }),
+  ].join('\n'));
+  assert.deepEqual(parsed.components.map(c => c.pins[0].noConnect), [true, undefined]);
+  assert.equal(parsed.components[0].pins[0].net, 'VIN');
+});
+
 test('parses .epru schematic components, symbol pins and connected named nets', () => {
   const parsed = parseEpro2SchematicRecordStream(schematicRecordStream());
   assert.equal(parsed.schematicAvailable, true);

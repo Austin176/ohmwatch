@@ -254,7 +254,12 @@ export function parseEpro2SchematicRecordStream(text: string, pageOffset = 0): E
 
   for (const [pageIndex, page] of pages.entries()) {
     const compById = new Map(page.components.map((c) => [c.id, c])), wireById = new Map(page.wires.map((w) => [w.id, w]));
+    const noConnect = new Set<string>();
     for (const a of page.attributes) {
+      if (a.key === 'NO_CONNECT') {
+        if (a.value === 'yes') noConnect.add(a.parentId);
+        else noConnect.delete(a.parentId);
+      }
       compById.get(a.parentId)?.attrs.set(a.key, a.value);
       const wire = wireById.get(a.parentId);
       if (wire && a.key.toUpperCase() === 'NET' && a.value) wire.netNames.add(a.value);
@@ -373,6 +378,7 @@ export function parseEpro2SchematicRecordStream(text: string, pageOffset = 0): E
         number: pin.number || pin.name || pin.id,
         name: pin.name || pin.number || pin.id,
         net: solved.pinNets[entry.pinStartIdx + idx] ?? '',
+        ...(noConnect.has(c.id + '-' + pin.id) ? { noConnect: true } : {}),
         ...(solved.localWires.has(entry.pinStartIdx+idx) ? { localWire: solved.localWires.get(entry.pinStartIdx+idx) } : {}),
       }));
       const rawCompFp = c.attrs.get('Footprint') ?? '';

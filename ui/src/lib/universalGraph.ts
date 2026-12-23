@@ -37,6 +37,7 @@ type Pin = NonNullable<Part['pins']>[number] & {
   netId?: string;
   electricalType?: string;
   allowOpen?: boolean;
+  noConnect?: boolean;
 };
 export type GraphSource = Omit<Part, 'pins'> & {
   libraryFootprint?: string;
@@ -73,7 +74,13 @@ export type GraphNet = {
   sources: string[];
   loads: string[];
 };
+type RegulatorStep = {
+  result: 'MATCHED' | 'UNKNOWN' | 'SHORT_TO_GROUND' | 'OPEN';
+  reason: string;
+  candidates: { ref: string; pin: string; net: string; node: string }[];
+};
 export type GraphModule = {
+  regulatorTrace?: Record<'sw' | 'inductor' | 'feedback' | 'inputCap' | 'outputCap' | 'output', RegulatorStep>;
   id: string;
   type: string;
   refs: string[];
@@ -97,6 +104,7 @@ export type UniversalGraph = {
   nets: GraphNet[];
   modules: GraphModule[];
   unclassified: string[];
+  emptyPads?: ReturnType<typeof emptyPadEvidence>;
 };
 const profiles = BUILTIN_DATASHEET_PROFILES.map((profile) => ({
   profile,
@@ -179,6 +187,57 @@ function identify(p: GraphSource) {
   return { kind: 'Unknown' };
 }
 
+// EDA auto-numbers unnamed nets independently. Accept an alias only when
+// both complete sets of physical terminals agree, including repeated copper pads.
+function generatedAliases(input: GraphSource[], pads: readonly Pad[]) {
+  const sch = new Map<string, Set<string>>(), pcb = new Map<string, Set<string>>();
+  if (!pads.length || new Set(input.map(p => p.boardId)).size > 1) return new Map<string, string>();
+  function record(map: typeof sch, net: string, ref: string, number: string) {
+    if (!map.has(net)) map.set(net, new Set());
+    map.get(net)!.add(ref && number?.trim() ? JSON.stringify([ref, number.trim()]) : '');
+  }
+  for (const p of input) for (const pin of p.pins ?? [])
+    if (/^\$N_P\d+_\d+$/.test(pin.net)) record(sch, pin.net, p.designator, pin.number ?? '');
+  for (const pad of pads)
+    if (/^\$\d+N\d+$/.test(pad.net)) record(pcb, pad.net, pad.designator, pad.pinNumber);
+  const signature = (pins: Set<string>) => JSON.stringify([...pins].sort());
+  function byPins(nets: typeof sch) {
+    const names = new Map<string, string>();
+    for (const [name, pins] of nets) {
+      if (pins.size < 2 || pins.has('')) continue;
+      const key = signature(pins);
+      names.set(key, names.has(key) ? '' : name);
+    }
+    return names;
+  }
+  const names = byPins(sch);
+  const aliases = new Map<string, string>();
+  for (const [key, net] of byPins(pcb)) {
+    const name = names.get(key);
+    if (name && net) aliases.set(net, name);
+  }
+  return aliases;
+}
+
+function emptyPadEvidence(parts: GraphPart[], pads: readonly Pad[]) {
+  if (!pads.length) return [];
+  const pins = new Map<string, Endpoint[]>();
+  for (const part of parts) for (const pin of part.endpoints) {
+    const key = JSON.stringify([part.designator, pin.number]);
+    if (!pins.has(key)) pins.set(key, []);
+    pins.get(key)!.push(pin);
+  }
+  return pads.flatMap((pad, padIndex) => {
+    if (pad.net?.trim()) return [];
+    const matches = pins.get(JSON.stringify([pad.designator, pad.pinNumber?.trim()]));
+    const pin = pad.designator && pad.pinNumber?.trim() && matches?.length === 1 ? matches[0] : undefined;
+    const reason = !pin ? 'MAPPING_MISSING_OR_AMBIGUOUS'
+      : (pin.noConnect || /^N\/?C$/i.test(pin.role)) && !pin.node ? 'SCHEMATIC_NC' : 'PCB_EMPTY';
+    return [{ padIndex, ...pad, reason, schematicPin: pin?.name, schematicNet: pin?.net,
+      noConnect: pin?.noConnect }];
+  });
+}
+
 export function buildUniversalGraph(input: GraphSource[],pads:readonly Pad[]=[]): UniversalGraph {
   const units = new Map<string, GraphSource[]>(),
     netMap = new Map<string, GraphNet>();
@@ -188,12 +247,13 @@ export function buildUniversalGraph(input: GraphSource[],pads:readonly Pad[]=[])
     if (!units.has(id)) units.set(id, []);
     units.get(id)!.push(p);
   }
+  const aliases = generatedAliases(input, pads);
   const padNets = new Map<string, Set<string>>();
   for (const pad of pads) {
-    if (!pad.pinNumber || !pad.net) continue;
+    if (!pad.pinNumber || !pad.net?.trim()) continue;
     const key = JSON.stringify([pad.designator, pad.pinNumber.trim()]);
     if (!padNets.has(key)) padNets.set(key, new Set());
-    padNets.get(key)!.add(pad.net);
+    padNets.get(key)!.add(aliases.get(pad.net) ?? pad.net);
   }
   const parts: GraphPart[] = [];
   for (const [id, group] of units) {
@@ -761,11 +821,42 @@ export function buildUniversalGraph(input: GraphSource[],pads:readonly Pad[]=[])
         params.Vout = profile.fbVrefV / params.ratio;
       } else gaps.push('输出设定与基准电压待核实');
       if (uncertain.length === 1) gaps.push('经 SW、反馈分压和电容定位输出，二极管极性 UNKNOWN，限平均模型');
-      if (!l) gaps.push('SW 电感缺失或不唯一');
-      if (!out || isG(out)) gaps.push('输出断开或与地短接');
-      if (!cout.length) gaps.push('无明确输出电容');
-      if (!cin.length) gaps.push('无明确输入电容');
-      block(
+      const swPins = pins.filter(e => e.role === 'SW' || (sw && e.role === 'L' && e.node === sw));
+      const switches = unique(swPins.map(e => e.node));
+      const inductors = [...new Set(switches.flatMap(n => at(n, 'L')))];
+      const possibleOutputs = out ? [out] : unique([
+        ...matches(/^OUT$/), ...inductors.flatMap(t => t.nodes.filter(n => !switches.includes(n) && n !== vin)),
+      ]);
+      const step = (eps: Endpoint[], reason: string, result?: RegulatorStep['result']): RegulatorStep => ({
+        result: result ?? (reason ? 'UNKNOWN' : 'MATCHED'),
+        reason,
+        candidates: eps.map(e => ({ ref: e.ref, pin: e.number ?? '', net: e.net, node: e.node })),
+      });
+      const ends = (ps: GraphPart[]) => ps.flatMap(t => t.endpoints);
+      const caps = (nodes: string[], matched: GraphPart[], resolved = true) =>
+        step([...pins.filter(e => nodes.includes(e.node)), ...ends([...new Set(nodes.flatMap(n => at(n, 'C')))])],
+          !resolved || !nodes.length ? '端口网络未知' : !g ? '参考地未知' :
+          nodes.length > 1 ? '候选网络不唯一' : !matched.length ? '未匹配端口至参考地的电容' : '');
+      const outputPins = out ? netMap.get(out)?.pins ?? [] : [
+        ...pins.filter(e => e.role === 'OUT'),
+        ...ends(inductors).filter(e => !switches.includes(e.node) && e.node !== vin),
+      ];
+      const isolated = out && !isG(out) && netMap.get(out)?.pins.length === 1;
+      const trace: NonNullable<GraphModule['regulatorTrace']> = {
+        sw: step(swPins, sw ? '' : switches.length > 1 ? '多个 SW 网络，拓扑未匹配' : '无可用 SW 网络'),
+        inductor: step(ends(inductors), !sw ? 'SW 未唯一定位' : !l ? '未匹配唯一双端电感' : ''),
+        feedback: step([...pins.filter(e => e.role === 'FB'), ...ends([...top, ...bottom])],
+          !fb ? '未匹配唯一 FB 网络' : !params.ratio && fb !== out ? '未匹配反馈分压' : ''),
+        inputCap: caps([vin], cin),
+        outputCap: caps(possibleOutputs, cout, !!out),
+        output: !out ? step(outputPins, '输出网络未知，无法判断通断')
+          : isG(out) ? step(outputPins, '输出与地同网', 'SHORT_TO_GROUND')
+          : isolated ? step(outputPins, '输出网仅一个端点，图内断开', 'OPEN') : step(outputPins, ''),
+      };
+      const labels = { sw: 'SW', inductor: '电感', feedback: 'FB', inputCap: '输入电容', outputCap: '输出电容', output: '输出' };
+      for (const key of Object.keys(trace) as (keyof typeof trace)[])
+        if (trace[key].reason && (key !== 'feedback' || !params.Vout)) gaps.push(labels[key] + ' ' + trace[key].reason);
+      const regulator = block(
         !l ? 'Switching regulator' : boost ? 'Boost' : 'Buck',
         [vin],
         [out, ...matches(/^PG$/)],
@@ -787,6 +878,9 @@ export function buildUniversalGraph(input: GraphSource[],pads:readonly Pad[]=[])
         gaps,
         params,
       );
+      regulator.regulatorTrace = trace;
+    } else if (vin && vo && !g && /^(HT7333|HR1117V-3\.3)$/i.test(p.partNumber ?? '')) {
+      block('VIN-OUT', [vin], [vo], '输入输出可定位，缺少唯一参考地');
     } else if (vin && vo && g && !(pos && neg)) {
       const type =
         /理想二极管|ideal diode/i.test(info) && one(/^CE#?$/)
@@ -1084,6 +1178,18 @@ export function buildUniversalGraph(input: GraphSource[],pads:readonly Pad[]=[])
   // Keep physical test contacts, mechanical markings and external ports distinct
   // from a validated load. A mounting pad may still be electrically connected.
   const owned = new Set(modules.flatMap((m) => m.refs));
+  const families: [RegExp, string][] = [
+    [/^ESP32-S3(?:F[HN]\d+|R\d+|FN\d+R\d+)?$/i, 'SoC'],
+    [/^NodeMCU(?:[- ]?(?:32S?|ESP8266|ESP32)(?:Lua)?)?$/i, 'MCU module'],
+    [/^FP7209(?:MR)?(?:-G1)?$/i, 'Switching controller'],
+    [/^PY32F0\d{2}[A-Z]\d{2}[A-Z]\d(?:TR)?$/i, 'MCU'],
+    [/^MBR2045(?:MFST1G|CT|FCT)?$/i, 'Schottky diode'],
+    [/^(?:PESD\d+V\d+S1U[AB]|USBLC6-[24]SC6)$/i, 'ESD protection'],
+    [/^ESP-PSRAM(?:16|32|64)H?$/i, 'PSRAM'],
+    [/^SMD1206-\d{3}-\d{2}$/i, 'Resettable fuse'],
+    [/^CA-C03$/i, 'Antenna'],
+    [/^STW0L8PA$/i, 'LED'],
+  ];
   const classified: [RegExp, string][] = [
     [/test[ _-]?point|测试点/i, 'Test point'],
     [/mark[ _-]?point|fiducial|基准点/i, 'Fiducial'],
@@ -1095,7 +1201,8 @@ export function buildUniversalGraph(input: GraphSource[],pads:readonly Pad[]=[])
   for (const p of parts) {
     if (p.kind === 'Unknown') {
       const label = [p.displayName, p.footprint].join(' ');
-      p.kind = classified.find(([pattern]) => pattern.test(label))?.[1] ?? p.kind;
+      p.kind = families.find(([pattern]) => pattern.test(p.partNumber?.trim() ?? ''))?.[1] ??
+        classified.find(([pattern]) => pattern.test(label))?.[1] ?? p.kind;
     }
   }
   // Only test a port when both terminals have real connectivity. The
@@ -1239,6 +1346,7 @@ export function buildUniversalGraph(input: GraphSource[],pads:readonly Pad[]=[])
     if (comp.length > 1) for (const id of comp) byId.get(id)!.feedback = true;
   }
   const graph = {
+    emptyPads: emptyPadEvidence(parts, pads),
     parts,
     nets,
     modules,

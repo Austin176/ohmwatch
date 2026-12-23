@@ -351,6 +351,64 @@ export function portBench(g: UniversalGraph, m: GraphModule, cfg: Setup): Simula
       ],
     );
   }
+  // Only the local DC operating point is exercised. Ratings are from the
+  // actual component record, never inferred from a similar part number.
+  const ordered = (...roles: string[]) => main.endpoints.length === roles.length &&
+    roles.every((role, i) => main.endpoints.some(e => e.number === String(i + 1) && e.role === role && e.node));
+  if ((m.type === 'VIN-OUT' && /^(HT7333|HR1117V-3\.3)$/i.test(pn)) ||
+      (m.type === 'Polarized port' && /^(YLED0603R|NCD0805R1)$/i.test(pn))) {
+    if (!ground || !g.nets.some(n => n.id === ground && n.ground && !n.loads.length))
+      throw Error(pn + ' 参考地未知或冲突');
+    const desc = main.description ?? '';
+    if (m.type === 'VIN-OUT') {
+      if (!ordered('GND', 'OUT', 'VIN') || !distinct([a, out, ground]) ||
+          pin(/^GND$/) !== ground || pin(/^VIN$/) !== a || pin(/^OUT$/) !== out)
+        throw Error(pn + ' 需核实 1 GND / 2 OUT / 3 VIN 脚序');
+      const maxV = Number(/工作电压[:：]([\d.]+)V/.exec(desc)?.[1]);
+      const rated = /输出电流[:：]([\d.]+)(m?)A/.exec(desc);
+      const maxI = rated && Number(rated[1]) * (rated[2] ? 0.001 : 1);
+      if (!maxI || !Number.isFinite(maxI) || !maxV || !Number.isFinite(maxV) || !/输出电压[:：]3\.3V/.test(desc))
+        throw Error(pn + ' 缺少工作电压、3.3 V 输出或额定电流证据');
+      const supply = cfg.voltage ?? 5;
+      if (supply < 5 || supply > maxV || 3.3 / load > maxI)
+        throw Error(pn + ' 输入超出夹具范围或负载超过额定电流');
+      map(a, 'n1');
+      map(out, 'reg1');
+      map(ground, '0');
+      use(main, 'Breg', 'reg1 0 V=(v(n1,0)>1)*max(0,min(v(n1,0)-0,3.3))');
+      job('dc', scan(supply), 'v(reg1)', pn + ' 理想限幅，假设零压差，负载 ' + load +
+        ' Ω，工程上限 ' + maxV + ' V / ' + maxI + ' A，不验证启动、稳定性和散热',
+        ['Vtest n1 0 0', 'Rload reg1 0 ' + load]);
+    } else {
+      if (!(pn.toUpperCase() === 'YLED0603R' ? ordered('+', '-') : ordered('-', '+')) ||
+          ground !== b || !distinct([a, b]) || pin(/^\+$/) !== a || pin(/^-$/) !== b)
+        throw Error(pn + ' 极性脚序或回流不匹配');
+      const r = parts.get(m.refs[1]);
+      const drive = r?.nodes.find(n => n !== a);
+      if (!r || r.kind !== 'R' || !r.si || r.si <= 0 || !Number.isFinite(r.si) || !drive ||
+          m.refs.length !== 2 || !pair(r, drive, a) || !distinct([drive, a, b]) ||
+          g.nets.some(n => n.id === drive && n.ground) || (cfg.loadOhms !== undefined && cfg.loadOhms !== r.si))
+        throw Error(pn + ' 需要唯一原图串联限流负载');
+      const vf = /正向压降\(Vf\)[:：]([\d.]+)V~([\d.]+)V/.exec(desc);
+      const lo = Number(vf?.[1]), hi = Number(vf?.[2]);
+      const current = Number(/正向电流[:：]([\d.]+)mA/.exec(desc)?.[1]) / 1000;
+      const power = /功率[:：]([\d.]+)mW/.exec(desc);
+      const supply = cfg.voltage ?? 3.3;
+      if (!(lo > 0 && hi >= lo && hi < supply && current > 0 && Number.isFinite(current)))
+        throw Error(pn + ' 正向压降、额定电流或激励范围未核实');
+      if (supply / r.si > current || (power && !(supply ** 2 / (4 * r.si) <= Number(power[1]) / 1000)))
+        throw Error(pn + ' 负载可能超过额定电流或功率');
+      const is = current / Math.expm1((lo + hi) / (2 * 2 * 0.02585));
+      map(a, 'out');
+      map(drive, 'drive');
+      map(b, '0');
+      use(r, 'Rlimit', 'drive out ' + r.si);
+      use(main, 'Dled', 'out 0 lamp');
+      job('dc', scan(supply), 'i(vtest)', pn + ' 原图 ' + r.si + ' Ω，按 Vf 中值和 ' + current +
+        ' A 假设标定，N=2，未验证光强或温升', ['Vtest drive 0 0', '.model lamp D (IS=' + is + ' N=2)']);
+    }
+    return jobs;
+  }
   if (m.type === 'Polarized port' && distinct([a, b])) {
     const r = parts.get(m.refs[1]);
     if (!r && /电池底座|battery holder/i.test(main.description ?? '')) {
