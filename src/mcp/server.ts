@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createHash } from 'node:crypto';
 import { lstat, open, realpath } from 'node:fs/promises';
-import { isAbsolute, join, parse, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, parse, relative, resolve } from 'node:path';
 import { buildPdfPageIndex, type PdfPageIndex } from '../datasheet/datasheetExtractor.ts';
 import { createInterface } from 'node:readline';
 import { dispatchMcpTool, MCP_TOOL_DEFINITIONS } from '../agent/toolRegistry.ts';
@@ -178,7 +178,8 @@ async function readHostFile(root: string, path: string, limit: number): Promise<
   }
   const canonical = await realpath(file);
   const rel = relative(root, canonical);
-  if (isAbsolute(rel) || rel.startsWith('..') || canonical !== file) throw new Error('Outside root');
+  // path.relative compares Windows paths case-insensitively and preserves POSIX case.
+  if (isAbsolute(rel) || rel.startsWith('..') || relative(file, canonical) !== '') throw new Error('Outside root');
   const before = await lstat(file);
   if (!before.isFile() || before.nlink !== 1 || before.size > limit) throw new Error('Invalid file');
   const handle = await open(file, 'r');
@@ -205,8 +206,15 @@ export async function loadTrustedPdfIndexes(root = process.env.OHMWATCH_PDF_ROOT
   const indexes = new Map<string, PdfPageIndex>();
   if (!root || !isAbsolute(root)) return indexes;
   try {
-    const dir = resolve(root);
-    if (dir === parse(dir).root || (await lstat(dir)).isSymbolicLink() || await realpath(dir) !== dir) return indexes;
+    const supplied = resolve(root);
+    const volume = parse(supplied).root;
+    if (supplied === volume) return indexes;
+    // Windows realpath expands 8.3 names. Reject links before using the expanded root.
+    for (let part = supplied; part !== volume; part = dirname(part)) {
+      if ((await lstat(part)).isSymbolicLink()) return indexes;
+    }
+    const dir = await realpath(supplied);
+    if (dir === parse(dir).root || (process.platform !== 'win32' && dir !== supplied)) return indexes;
     const entries: unknown = JSON.parse((await readHostFile(dir, 'manifest.json', 65536)).toString('utf8'));
     if (!Array.isArray(entries) || entries.length > 16 ||
         new Set(entries.map(entry => entry?.pdfIndexId)).size !== entries.length) return indexes;

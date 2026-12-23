@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadTrustedPdfIndexes } from '../src/mcp/server.ts';
@@ -82,6 +82,7 @@ test('host manifest pins PDF bytes and excludes traversal, absolute paths, links
   mkdirSync(join(root, 'docs'));
   writeFileSync(join(root, 'docs', 'manual.pdf'), pdf);
   writeFileSync(join(dir, 'outside.pdf'), pdf);
+  linkSync(join(dir, 'outside.pdf'), join(root, 'hard.pdf'));
   symlinkSync(join(root, 'docs'), join(root, 'alias'), process.platform === 'win32' ? 'junction' : 'dir');
   const entry = { pdfIndexId: 'manual', path: 'docs/manual.pdf', sha256: documentSha256 };
   writeFileSync(join(root, 'manifest.json'), JSON.stringify([
@@ -89,8 +90,24 @@ test('host manifest pins PDF bytes and excludes traversal, absolute paths, links
     { ...entry, pdfIndexId: 'outside', path: '../outside.pdf' },
     { ...entry, pdfIndexId: 'absolute', path: join(root, 'docs', 'manual.pdf') },
     { ...entry, pdfIndexId: 'link', path: 'alias/manual.pdf' },
+    { ...entry, pdfIndexId: 'hardlink', path: 'hard.pdf' },
   ]));
   const indexes = await loadTrustedPdfIndexes(root);
   assert.deepEqual([...indexes.keys()], ['manual']);
   assert.equal(indexes.get('manual')?.pages[2].trim(), quote);
+});
+
+test('host PDF root accepts Windows case variants but rejects linked ancestors', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ohmwatch-case-'));
+  const root = join(dir, 'Parent', 'Manuals');
+  mkdirSync(root, { recursive: true });
+  writeFileSync(join(root, 'Manual.pdf'), pdf);
+  const windows = process.platform === 'win32';
+  writeFileSync(join(root, 'manifest.json'), JSON.stringify([
+    { pdfIndexId: 'manual', path: windows ? 'manual.pdf' : 'Manual.pdf', sha256: documentSha256 },
+  ]));
+  const supplied = windows ? join(dir, 'pARENT', 'manuals').replace(/^[A-Z]:/, drive => drive.toLowerCase()) : root;
+  assert.deepEqual([...(await loadTrustedPdfIndexes(supplied)).keys()], ['manual']);
+  symlinkSync(join(dir, 'Parent'), join(dir, 'alias'), windows ? 'junction' : 'dir');
+  assert.equal((await loadTrustedPdfIndexes(join(dir, 'alias', 'Manuals'))).size, 0);
 });
