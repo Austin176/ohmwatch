@@ -4,7 +4,12 @@ import {
   assertResolvedEndpointNotPrivate, LLM_API_PROTOCOL_VERSION, MAX_LLM_OUTPUT_BYTES, MAX_LLM_OUTPUT_TOKENS,
   MAX_LLM_TIMEOUT_MS, localModelEndpoint, validateModelId, validateStrictLlmEndpoint, type DnsLookupFn, type OpenAiCompatibleProviderConfig,
 } from '../providerConfig.ts';
-import { LlmGatewayError, redactLlmSecrets, type LlmGatewayErrorCode } from '../providerErrors.ts';
+import {
+  LlmGatewayError,
+  createHttpStatusLlmError,
+  parseRetryAfterSeconds,
+  type LlmGatewayErrorCode,
+} from '../providerErrors.ts';
 import type { LLMProvider, LlmConfigValidationResult, LlmGenerateRequest, LlmGenerateResponse, LlmProviderCapabilities } from '../providerResponse.ts';
 
 export class UnsupportedResponseFormatError extends LlmGatewayError {}
@@ -199,11 +204,11 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
         if (!request.omitResponseFormat && (response.status === 400 || response.status === 422) && rejectsResponseFormat(body)) {
           throw new UnsupportedResponseFormatError('LLM_RESPONSE_INVALID', 'Provider rejected response_format.', { ...errBase, statusCode: response.status });
         }
-        const snippet = redactLlmSecrets(body, errBase.knownSecrets).slice(0, 240);
-        if (response.status === 401 || response.status === 403) fail('LLM_AUTH_FAILED', `Provider authentication failed (HTTP ${response.status}): ${snippet}`, { statusCode: response.status });
-        if (response.status === 429) fail('LLM_RATE_LIMITED', `Provider rate limited request (HTTP 429): ${snippet}`, { retryable: true, statusCode: response.status });
-        if (response.status >= 500) fail('LLM_PROVIDER_UNAVAILABLE', `Provider unavailable (HTTP ${response.status}): ${snippet}`, { retryable: true, statusCode: response.status });
-        fail('LLM_RESPONSE_INVALID', `Provider rejected request (HTTP ${response.status}): ${snippet}`, { statusCode: response.status });
+        throw createHttpStatusLlmError(response.status, {
+          bodySnippet: body,
+          retryAfterSec: parseRetryAfterSeconds(response.headers),
+          ...errBase,
+        });
       }
 
       const rawWireText = await readStrictUtf8BoundedBody(response, Math.min(maxOutputBytes + 16 * 1024, 256 * 1024), errBase);
@@ -255,5 +260,104 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
       clearTimeout(timer);
       request.abortSignal?.removeEventListener('abort', onExternalAbort);
     }
+  }
+}
+
+export interface OpenAiCompatibleModelsFetchParams {
+  readonly providerId: string;
+  readonly url: URL;
+  readonly local: boolean;
+  readonly apiKey: string;
+  readonly timeoutMs: number;
+  readonly maxResponseBytes: number;
+  readonly abortSignal?: AbortSignal;
+  readonly fetchFn?: typeof fetch;
+  readonly dnsLookupFn?: DnsLookupFn;
+}
+
+/**
+ * Authorized OpenAI-compatible GET /models transport (single egress boundary).
+ * Enforces DNS SSRF checks, redirect: 'manual', bounded UTF-8 reading,
+ * and unified 401/402/403/429 Chinese circuit-breaker diagnostics.
+ */
+export async function fetchOpenAiCompatibleModelsBody(
+  params: OpenAiCompatibleModelsFetchParams,
+): Promise<{ readonly status: number; readonly rawText: string }> {
+  const errBase = { providerId: params.providerId, requestId: 'model_discovery', knownSecrets: [params.apiKey] };
+  if (process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0') {
+    throw new LlmGatewayError(
+      'LLM_CONFIG_INVALID',
+      'Security error [TLS_VERIFICATION_DISABLED]: NODE_TLS_REJECT_UNAUTHORIZED=0 is forbidden.',
+      { retryable: false, ...errBase },
+    );
+  }
+  const usesDefaultFetch = params.fetchFn === undefined;
+  const fetchFn = params.fetchFn ?? globalThis.fetch;
+  if (!params.local && (usesDefaultFetch || params.dnsLookupFn !== undefined)) {
+    await assertResolvedEndpointNotPrivate(params.url, params.dnsLookupFn);
+  }
+  if (params.abortSignal?.aborted) {
+    throw new LlmGatewayError('LLM_ABORTED', '模型列表发现请求已取消。', { retryable: false, ...errBase });
+  }
+
+  const controller = new AbortController();
+  let timedOut = false;
+  const onExternalAbort = (): void => controller.abort('EXTERNAL_ABORT');
+  params.abortSignal?.addEventListener('abort', onExternalAbort, { once: true });
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort('REQUEST_TIMEOUT');
+  }, params.timeoutMs);
+
+  try {
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (params.apiKey) headers['Authorization'] = `Bearer ${params.apiKey}`;
+    const response = await fetchFn(params.url.href, {
+      method: 'GET',
+      redirect: 'manual',
+      credentials: 'omit',
+      headers,
+      signal: controller.signal,
+    });
+    if (response.redirected || response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
+      try { await response.body?.cancel('REDIRECT_REJECTED'); } catch { /* ignore */ }
+      throw new LlmGatewayError(
+        'LLM_CONFIG_INVALID',
+        `Security error [REDIRECT_REJECTED]: model discovery endpoint returned HTTP redirect (${response.status}); redirects are strictly forbidden.`,
+        { retryable: false, statusCode: response.status, ...errBase },
+      );
+    }
+    if (!response.ok) {
+      let body = '';
+      try {
+        body = await readStrictUtf8BoundedBody(response, MAX_ERROR_BODY_BYTES, errBase);
+      } catch {
+        controller.signal.throwIfAborted();
+      }
+      throw createHttpStatusLlmError(response.status, {
+        bodySnippet: body,
+        retryAfterSec: parseRetryAfterSeconds(response.headers),
+        contextLabel: 'Model discovery',
+        ...errBase,
+      });
+    }
+    const rawText = await readStrictUtf8BoundedBody(response, params.maxResponseBytes, errBase);
+    return { status: response.status, rawText };
+  } catch (err) {
+    if (err instanceof LlmGatewayError) throw err;
+    if (params.abortSignal?.aborted) {
+      throw new LlmGatewayError('LLM_ABORTED', '模型列表发现请求已取消。', { retryable: false, ...errBase });
+    }
+    if (timedOut || (err as { name?: string })?.name === 'AbortError') {
+      throw new LlmGatewayError('LLM_TIMEOUT', `模型列表发现请求超时（>${params.timeoutMs}ms）。`, { retryable: false, ...errBase });
+    }
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    throw new LlmGatewayError('LLM_PROVIDER_UNAVAILABLE', `模型发现网络/TLS 失败（${params.providerId}）：${rawMsg}`, {
+      retryable: true,
+      ...errBase,
+    });
+  } finally {
+    clearTimeout(timer);
+    params.abortSignal?.removeEventListener('abort', onExternalAbort);
   }
 }
