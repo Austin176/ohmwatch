@@ -4,9 +4,11 @@ import { lstat, open, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join, parse, relative, resolve } from 'node:path';
 import { buildPdfPageIndex, type PdfPageIndex } from '../datasheet/datasheetExtractor.ts';
 import { createInterface } from 'node:readline';
-import { dispatchMcpTool, MCP_TOOL_DEFINITIONS } from '../agent/toolRegistry.ts';
+import { dispatchMcpTool } from '../agent/toolRegistry.ts';
 import type { ToolExecutionContext } from '../agent/types.ts';
 import { WorkflowStore } from '../security/approval.ts';
+import type { Batch2ReadonlyAdapters } from './contracts.ts';
+import { ALL_MCP_TOOL_DEFINITIONS, dispatchBatch2McpTool, isBatch2McpTool } from './ext.ts';
 
 interface JsonRpcRequest {
   jsonrpc: '2.0';
@@ -113,7 +115,9 @@ function renderMcpPrompt(name: string, rawArgs: Record<string, unknown>): { desc
 const SUPPORTED_MCP_PROTOCOLS = new Set(['2024-11-05', '2025-03-26', '2025-06-18']);
 const IGNORED_NOTIFICATIONS = new Set(['notifications/initialized', 'notifications/cancelled']);
 
-export type McpContextOverrides = Partial<Omit<ToolExecutionContext, 'channel' | 'store'>>;
+export type McpContextOverrides = Partial<Omit<ToolExecutionContext, 'channel' | 'store'>> & {
+  batch2Adapters?: Partial<Batch2ReadonlyAdapters>;
+};
 
 const ok = (id: JsonRpcRequest['id'], result: unknown) => ({ jsonrpc: '2.0', id, result });
 const toolErr = (id: JsonRpcRequest['id'], text: string) =>
@@ -138,10 +142,19 @@ export async function handleMcpRequest(
       });
     }
     if (req.method === 'ping') return ok(req.id, {});
-    if (req.method === 'tools/list') return ok(req.id, { tools: MCP_TOOL_DEFINITIONS });
+    if (req.method === 'tools/list') return ok(req.id, { tools: ALL_MCP_TOOL_DEFINITIONS });
     if (req.method === 'tools/call') {
       const name = String(req.params?.name || '');
-      const outcome = await dispatchMcpTool(name, req.params?.arguments, { store: wfStore, ...ctxOverrides });
+      const outcome = isBatch2McpTool(name)
+        ? await dispatchBatch2McpTool(name, req.params?.arguments, {
+            store: wfStore,
+            toolVersion,
+            allowedRoots: ctxOverrides?.allowedRoots,
+            authorizedProjectId: ctxOverrides?.authorizedProjectId,
+            authorizedProjectPath: ctxOverrides?.authorizedProjectPath,
+            batch2Adapters: ctxOverrides?.batch2Adapters,
+          })
+        : await dispatchMcpTool(name, req.params?.arguments, { store: wfStore, ...ctxOverrides });
       if (!outcome.ok) return toolErr(req.id, outcome.error?.message || `Tool call failed: ${name}`);
       return ok(req.id, { content: [{ type: 'text', text: JSON.stringify(outcome.output, null, 2) }] });
     }

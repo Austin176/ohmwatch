@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { assertResolvedEndpointNotPrivate, nativeBase, DEFAULT_LLM_REQUEST_BUDGET,
   type NativeProtocol, type OpenAiCompatibleProviderConfig } from '../providerConfig.ts';
-import { LlmGatewayError } from '../providerErrors.ts';
+import { LlmGatewayError, createHttpStatusLlmError, parseRetryAfterSeconds } from '../providerErrors.ts';
 import { readBoundedResponseText, ProviderError } from '../provider.ts';
 import type { LLMProvider, LlmGenerateRequest, LlmGenerateResponse } from '../providerResponse.ts';
 import type { OpenAiCompatibleProviderDeps } from './openaiCompatibleProvider.ts';
@@ -108,10 +108,19 @@ export function nativeTransport(config: OpenAiCompatibleProviderConfig, protocol
     if (response.ok && !response.redirected) return response;
     void response.body?.cancel().catch(() => {});
     const status = response.status;
-    const code = response.redirected || response.type === 'opaqueredirect' || (status >= 300 && status < 400)
-      ? 'LLM_CONFIG_INVALID' : status === 429 ? 'LLM_RATE_LIMITED' : status === 401 || status === 403
-        ? 'LLM_AUTH_FAILED' : status >= 500 ? 'LLM_PROVIDER_UNAVAILABLE' : 'LLM_RESPONSE_INVALID';
-    throw new LlmGatewayError(code, 'Native request rejected (HTTP ' + status + ').', { statusCode: status });
+    if (response.redirected || response.type === 'opaqueredirect' || (status >= 300 && status < 400)) {
+      throw new LlmGatewayError(
+        'LLM_CONFIG_INVALID',
+        `Security error [REDIRECT_REJECTED]: Native request redirected (HTTP ${status}); redirects are strictly forbidden.`,
+        { retryable: false, statusCode: status, providerId: config.providerId, knownSecrets: [apiKey] },
+      );
+    }
+    throw createHttpStatusLlmError(status, {
+      retryAfterSec: parseRetryAfterSeconds(response.headers),
+      providerId: config.providerId,
+      knownSecrets: [apiKey],
+      contextLabel: 'Native',
+    });
   };
 }
 
@@ -149,11 +158,123 @@ export function createNativeProvider(config: OpenAiCompatibleProviderConfig, pro
         if (signal.aborted) throw new LlmGatewayError(timer.aborted ? 'LLM_TIMEOUT' : 'LLM_ABORTED', 'Native request interrupted.');
         if (err instanceof ProviderError) throw new LlmGatewayError('LLM_OUTPUT_TOO_LARGE', 'Native envelope exceeds byte budget.');
         if (err instanceof LlmGatewayError) throw new LlmGatewayError(err.code, err.message, {
-          retryable: err.retryable, statusCode: err.statusCode, knownSecrets: [config.apiKey] });
+          retryable: err.retryable,
+          statusCode: err.statusCode,
+          providerId: err.providerId ?? providerId,
+          circuitBreakerTripped: err.circuitBreakerTripped,
+          retryAfterSec: err.retryAfterSec,
+          guidance: err.guidance,
+          knownSecrets: [config.apiKey],
+        });
         throw new LlmGatewayError('LLM_PROVIDER_UNAVAILABLE', 'Native network request failed.');
       } finally {
         clearTimeout(timeout);
       }
     },
   };
+}
+
+export interface NativeModelsFetchParams {
+  readonly protocol: Exclude<NativeProtocol, 'azure'>;
+  readonly providerId: string;
+  readonly baseUrl: string;
+  readonly url: URL;
+  readonly apiKey: string;
+  readonly timeoutMs: number;
+  readonly maxResponseBytes: number;
+  readonly abortSignal?: AbortSignal;
+  readonly fetchFn?: typeof fetch;
+  readonly dnsLookupFn?: OpenAiCompatibleProviderDeps['dnsLookupFn'];
+}
+
+/**
+ * Authorized native GET /models transport for Anthropic and Gemini (single egress boundary).
+ * Uses header-based auth only (x-api-key / x-goog-api-key), never URL query keys.
+ */
+export async function fetchNativeModelsBody(
+  params: NativeModelsFetchParams,
+): Promise<{ readonly status: number; readonly rawText: string }> {
+  const errBase = { providerId: params.providerId, knownSecrets: [params.apiKey] };
+  nativeBase(params.protocol, params.baseUrl);
+  const usesDefaultFetch = params.fetchFn === undefined;
+  const fetchFn = params.fetchFn ?? globalThis.fetch;
+  if (usesDefaultFetch || params.dnsLookupFn !== undefined) {
+    await assertResolvedEndpointNotPrivate(params.url, params.dnsLookupFn);
+  }
+  if (params.abortSignal?.aborted) {
+    throw new LlmGatewayError('LLM_ABORTED', '模型列表发现请求已取消。', { retryable: false, ...errBase });
+  }
+
+  const headers = new Headers({ Accept: 'application/json' });
+  if (params.protocol === 'anthropic') {
+    headers.set('x-api-key', params.apiKey);
+    headers.set('anthropic-version', '2023-06-01');
+  } else {
+    headers.set('x-goog-api-key', params.apiKey);
+  }
+
+  const controller = new AbortController();
+  let timedOut = false;
+  const onExternalAbort = (): void => controller.abort('EXTERNAL_ABORT');
+  params.abortSignal?.addEventListener('abort', onExternalAbort, { once: true });
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort('REQUEST_TIMEOUT');
+  }, params.timeoutMs);
+
+  try {
+    const response = await fetchFn(params.url.href, {
+      method: 'GET',
+      redirect: 'manual',
+      credentials: 'omit',
+      headers,
+      signal: controller.signal,
+    });
+    if (response.redirected || response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
+      void response.body?.cancel().catch(() => {});
+      throw new LlmGatewayError(
+        'LLM_CONFIG_INVALID',
+        `Security error [REDIRECT_REJECTED]: model discovery endpoint returned HTTP redirect (${response.status}); redirects are strictly forbidden.`,
+        { retryable: false, statusCode: response.status, ...errBase },
+      );
+    }
+    if (!response.ok) {
+      let body = '';
+      try {
+        body = await readBoundedResponseText(response, 4096);
+      } catch {
+        controller.signal.throwIfAborted();
+      }
+      throw createHttpStatusLlmError(response.status, {
+        bodySnippet: body,
+        retryAfterSec: parseRetryAfterSeconds(response.headers),
+        contextLabel: 'Model discovery',
+        ...errBase,
+      });
+    }
+    const rawText = await readBoundedResponseText(response, params.maxResponseBytes);
+    return { status: response.status, rawText };
+  } catch (err) {
+    if (err instanceof LlmGatewayError) throw err;
+    if (err instanceof ProviderError) {
+      throw new LlmGatewayError('LLM_OUTPUT_TOO_LARGE', 'Model discovery response exceeded byte budget.', {
+        retryable: false,
+        ...errBase,
+      });
+    }
+    if (params.abortSignal?.aborted) {
+      throw new LlmGatewayError('LLM_ABORTED', '模型列表发现请求已取消。', { retryable: false, ...errBase });
+    }
+    if (timedOut || (err as { name?: string })?.name === 'AbortError') {
+      throw new LlmGatewayError('LLM_TIMEOUT', `模型列表发现请求超时（>${params.timeoutMs}ms）。`, { retryable: false, ...errBase });
+    }
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    throw new LlmGatewayError('LLM_PROVIDER_UNAVAILABLE', `模型发现网络/TLS 失败（${params.providerId}）：${rawMsg}`, {
+      retryable: true,
+      ...errBase,
+    });
+  } finally {
+    clearTimeout(timer);
+    params.abortSignal?.removeEventListener('abort', onExternalAbort);
+  }
 }

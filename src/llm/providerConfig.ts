@@ -2,6 +2,12 @@
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { LlmGatewayError } from './providerErrors.ts';
+import {
+  BUILTIN_TRUSTED_OPENAI_COMPAT_HOSTS,
+  LOCAL_VENDOR_PORTS,
+  OPENAI_COMPATIBLE_VENDOR_PRESET_MAP,
+  getVendorPreset,
+} from './vendorRegistry.ts';
 
 export const DEEPSEEK_V4_1_FLASH_OFFICIAL_SPEC = Object.freeze({
   modelId: 'deepseek-flash',
@@ -31,13 +37,7 @@ export function estimateLlmCostUsd(model: string, inputTokens: number, outputTok
 
 export const OPENAI_COMPATIBLE_VENDOR_PRESETS: Readonly<
   Record<string, { readonly vendor: string; readonly baseUrl: string; readonly defaultModel: string; readonly apiKeyEnv: string }>
-> = Object.freeze({
-  qwen: { vendor: 'Alibaba-Qwen', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', defaultModel: 'qwen-plus', apiKeyEnv: 'DASHSCOPE_API_KEY' },
-  deepseek: { vendor: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', defaultModel: 'deepseek-flash', apiKeyEnv: 'DEEPSEEK_API_KEY' },
-  openai: { vendor: 'OpenAI', baseUrl: 'https://api.openai.com/v1', defaultModel: 'gpt-4o-mini', apiKeyEnv: 'OPENAI_API_KEY' },
-  moonshot: { vendor: 'Moonshot-Kimi', baseUrl: 'https://api.moonshot.cn/v1', defaultModel: 'kimi-k2-0711-preview', apiKeyEnv: 'MOONSHOT_API_KEY' },
-  zhipu: { vendor: 'Zhipu-GLM', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', defaultModel: 'glm-4-plus', apiKeyEnv: 'ZHIPU_API_KEY' },
-});
+> = OPENAI_COMPATIBLE_VENDOR_PRESET_MAP;
 
 export const MAX_LLM_INPUT_BYTES = 32 * 1024;
 export const MAX_LLM_OUTPUT_BYTES = 64 * 1024;
@@ -58,9 +58,7 @@ const SAFE_TRUSTED_HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9]
 const BLOCKED_HOSTNAMES: ReadonlySet<string> = new Set([
   'localhost', 'localhost.localdomain', 'metadata', 'metadata.google.internal', 'metadata.goog', 'instance-data',
 ]);
-const TRUSTED_BUILTIN_OPENAI_COMPAT_HOSTS: ReadonlySet<string> = new Set(
-  Object.values(OPENAI_COMPATIBLE_VENDOR_PRESETS).filter((p) => p.baseUrl.startsWith('https://')).map((p) => new URL(p.baseUrl).hostname.toLowerCase()),
-);
+const TRUSTED_BUILTIN_OPENAI_COMPAT_HOSTS: ReadonlySet<string> = BUILTIN_TRUSTED_OPENAI_COMPAT_HOSTS;
 
 export type DnsLookupFn = (hostname: string) => Promise<ReadonlyArray<{ readonly address: string; readonly family?: number }>>;
 
@@ -260,7 +258,7 @@ export interface OpenAiCompatibleProviderConfig {
   readonly trustedCustomHosts?: ReadonlyArray<string>;
 }
 
-const localPorts = new Map([['ollama', 11434], ['lmstudio', 1234], ['vllm', 8000]]);
+const localPorts = LOCAL_VENDOR_PORTS;
 
 // Compare before URL parsing so normalization cannot turn alternate hosts or paths into approved ones.
 export function localModelEndpoint(provider: string, endpoint?: string): string | undefined {
@@ -277,6 +275,9 @@ export function resolveLlmConfigFromEnv(env: NodeJS.ProcessEnv = process.env): O
   let presetKey = (env.OHMWATCH_LLM_PROVIDER ?? '').trim().toLowerCase();
   if (!presetKey) {
     presetKey = Object.entries(OPENAI_COMPATIBLE_VENDOR_PRESETS).find(([, p]) => env[p.apiKeyEnv]?.trim())?.[0] ?? 'openai-compatible';
+  } else {
+    const resolved = getVendorPreset(presetKey);
+    if (resolved) presetKey = resolved.id;
   }
   const local = localModelEndpoint(presetKey, env.OHMWATCH_LLM_ENDPOINT || undefined);
   if (local) {
@@ -317,7 +318,7 @@ export function resolveLlmConfigFromEnv(env: NodeJS.ProcessEnv = process.env): O
   }
 
   if (!endpoint) {
-    cfgErr('Missing LLM API endpoint: set OHMWATCH_LLM_PROVIDER to a built-in HTTPS provider (qwen, deepseek, openai, moonshot, zhipu) or configure OHMWATCH_LLM_ENDPOINT with OHMWATCH_LLM_TRUSTED_HOSTS.');
+    cfgErr(`Missing LLM API endpoint: set OHMWATCH_LLM_PROVIDER to a built-in HTTPS provider (${Object.keys(OPENAI_COMPATIBLE_VENDOR_PRESETS).join(', ')}) or configure OHMWATCH_LLM_ENDPOINT with OHMWATCH_LLM_TRUSTED_HOSTS.`);
   }
 
   const model = validateModelId((env.OHMWATCH_LLM_MODEL ?? '').trim() || preset?.defaultModel || '');
