@@ -124,6 +124,42 @@ test('a single explicit capacitance in the device title fills an absent value on
     assert.equal(read(title), undefined);
 });
 
+test('modern placements override a shared DEVICE without changing its other instances', () => {
+  const source = schematicRecordStream('resistor').replace('"Manufacturer Part"', '"Value":"10K","Manufacturer Part"')
+    .replace('"U1"', '"R6"').replace('"U2"', '"R7"');
+  const attr = (key: string, value: string | number) => record({ type: 'ATTR', id: key }, { parentId: 'component-1', key, value });
+  const read = (...attrs: string[]) => parseEpro2SchematicRecordStream([source, ...attrs].join('\n')).components;
+  const [placed, inherited] = read(attr('Value', 120));
+  assert.equal(placed.value, '120');
+  assert.equal(placed.libraryValue, '10K');
+  assert.equal(inherited.value, '10K');
+  assert.equal(inherited.libraryValue, undefined);
+  assert.equal(read(attr('Value', '={Value}'))[0].value, '10K');
+  assert.equal(read(attr('Value', '={Resistance}'), attr('阻值', '4k7'))[0].value, '4k7');
+  assert.equal(read(attr('Resistance', 0))[0].value, '0');
+  assert.equal(read(attr('Value', 'DNP'), attr('Resistance', '1k'))[0].value, 'DNP');
+  assert.equal(read(attr('Capacitance', '5pF'))[0].value, '10K');
+});
+
+test('missing nominal values can use dedicated passive attributes in both archive generations', () => {
+  const stream = schematicRecordStream('MLCC').replace('"U1"', '"C1"')
+    .replace('"Manufacturer Part"', '"Capacitance":"104","Manufacturer Part"');
+  const [cap, ic] = parseEpro2SchematicRecordStream(stream).components;
+  assert.equal(cap.value, '104');
+  assert.equal(ic.value, undefined);
+  const files = legacyFiles();
+  files[0]!.text = JSON.stringify({ devices: { r: { attributes: { Resistance: '1k' } } } });
+  files[2]!.text = files[2]!.text.replace('"Designator"', '"Device":"r","电阻值":"2k2","Designator"').replace('GND', 'OUT');
+  const snapshot = readWrappedProject('legacy.epro', storedZip(...files.map(({ name, text }): [string, Buffer] => [name, Buffer.from(text)])));
+  const resistor = snapshot.components[0]!;
+  assert.equal(resistor.value, '2k2');
+  assert.equal(resistor.libraryValue, '1k');
+  const graph = buildUniversalGraph([resistor, { designator: 'R2', value: '1k',
+    pins: [{ number: '1', name: '', net: 'OUT' }, { number: '2', name: '', net: 'GND' }] }]);
+  assert.equal(graph.parts[0].si, 2200);
+  assert.match(planSimulation(graph, { voltage: 3 }).jobs[0].assumption, /R10.*2k2.*1k/);
+});
+
 test('NO_CONNECT belongs to an instance pin and does not erase wiring evidence', () => {
   const parsed = parseEpro2SchematicRecordStream([
     schematicRecordStream(),

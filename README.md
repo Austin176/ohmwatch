@@ -57,7 +57,16 @@
 
 Use `scan --offline --project board.epro2 --json` (or `node scripts/check-interfaces.mjs --hardware --project board.epro2 --policy docs/ohmwatch.hardware.example.json`) to collect without native EDA. Read `coverage.engineeringResults` for individual limits and missing inputs. No result grants manufacturing approval.
 
+Add `--sim-preflight` for local DC checks on each board. Offline imports of `.epro`, `.epro2` and `.eprj3` use explicit schematic instance values first. When a library default differs, affected simulations show both values so you can check the assembly BOM. A resistor marked `R010` means 0.01 Ω and a capacitor marked `104` means 100 nF. Include units for uncoded capacitors and inductors, such as `4.7 µF` and `10 µH`. Board functionality remains `UNKNOWN` even when the solver converges.
+
 Multi-board projects are audited one board at a time. Switch boards below the schematic or PCB canvas. Automatic fixes, power-on simulation and AI topology review require a single-board project. New workbench waivers bind to `findingKey` and `evidenceHash` and require review when evidence changes. Legacy waivers without hashes apply only to unique matches on a single board. Rescans separate waivers, changed evidence and unconfirmed fixes.
+
+### Map unfamiliar parts with your own AI
+
+1. Open **Circuit → EasyEDA Pro**, import a project, choose a board and expand **Map models with your AI**. These gaps apply to schematic simulation. Automatic diagnostic coverage is tracked separately.
+2. Review part IDs, packages, values, pin names, aliased connections and local model ports before sharing. Copy the batch to your AI without configuring an API key in OhmWatch. Copy again after changing batches or reimporting.
+3. Paste the JSON reply and click **Check locally**. Check the pin order and function against the datasheet before selecting a mapping. Use an existing local subcircuit or supply your own R, C, L or current sink equivalent in Ω, F, H or A.
+4. Confirm the selection, set the reference ground, stimulus and probe, then **Run in place**. Mappings apply to this import only. The source project and audit results stay unchanged. Local checks cover model availability and pin connectivity. Function still requires independent validation.
 
 ## What's New in v1.2.0
 

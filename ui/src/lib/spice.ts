@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { ScanRecord } from '../types/workbench.ts';
+import { parsePassiveValue } from '../../../src/analyzer/netParsers.ts';
 
 type Part = NonNullable<NonNullable<ScanRecord['snapshot']>['components']>[number];
 export type Analysis = 'op' | 'tran' | 'ac' | 'dc';
@@ -20,17 +21,8 @@ export function passiveComponent(part: Part) {
     .map((p) => (/^gnd$/i.test(p.net) ? '0' : p.net));
   if (nets.some((n) => !n?.trim()) || nets[0].toLowerCase() === nets[1].toLowerCase())
     return;
-  const units: Record<string, string> = { R: '(?:Ω|ohms?|R)', C: 'F', L: 'H' };
-  const unit = units[id[0].toUpperCase()];
-  const value = part.value
-    ?.trim()
-    .replace(/[μµ]/g, 'u')
-    .replace(new RegExp(unit + '$', 'i'), '')
-    .trim()
-    .replace(/^(\d+)([pnumkKMG])(\d+)$/, '$1.$3$2')
-    .replace(id[0].toUpperCase() === 'R' ? /^(\d+)[Rr](\d+)$/ : /^$/, '$1.$2');
-  if (!value || !/^(?:\d+\.?\d*|\.\d+)(?:[pnumkKgG]|Meg|meg|M)?$/.test(value) || !parseFloat(value)) return;
-  return { labels: nets, value: value.replace(/M$/, 'Meg') };
+  const parsed = parsePassiveValue(id[0].toUpperCase() as 'R' | 'C' | 'L', part.value);
+  if (parsed?.si) return { labels: nets, value: parsed.spice };
 }
 
 export function analysisNumbers(tokens: string[]) {

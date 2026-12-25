@@ -35,6 +35,33 @@ export interface Epro2SchematicParseResult {
 const asRecord = (v: unknown): Record<string, unknown> | null =>
   v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
 const textValue = (v: unknown): string => (typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '');
+
+// Both archive generations keep placement attributes separate from shared DEVICE defaults.
+const passiveKeys = {
+  R: ['Resistance', '阻值', '电阻值'],
+  C: ['Capacitance', '容值', '电容值'],
+  L: ['Inductance', '感值', '电感值'],
+};
+export function schematicValue(designator: string, pinCount: number, placement: ReadonlyMap<string, string | null>,
+  device: ReadonlyMap<string, string>, fallback?: string): Pick<ProjectComponent, 'value' | 'libraryValue'> {
+  const kind = pinCount === 2 && /^([RCL])(?:\d|\?|_)/i.exec(designator)?.[1].toUpperCase();
+  function read(attrs: ReadonlyMap<string, string | null>) {
+    const value = attrs.get('Value');
+    if (value && !/^=\{[^{}]+\}$/.test(value)) return value;
+    if (kind === 'R' || kind === 'C' || kind === 'L') {
+      for (const key of passiveKeys[kind]) {
+        const v = attrs.get(key);
+        if (v && !/^=\{[^{}]+\}$/.test(v)) return v;
+      }
+    }
+  }
+  const placed = read(placement), library = read(device);
+  const value = placed || library || fallback || placement.get('Value') || device.get('Value');
+  if (placed && library && placed !== library && !/\b(DNP|DNI|DNL|NO FIT)\b|不装|不贴/i.test(placed))
+    return { value: placed, libraryValue: library };
+  return value ? { value } : {};
+}
+
 const numberValue = (v: unknown): number | null => { const n = typeof v === 'number' ? v : Number(v); return Number.isFinite(n) ? n : null; };
 
 const MAX_ENTRIES = 10000;
@@ -345,7 +372,8 @@ export function parseEpro2SchematicRecordStream(text: string, pageOffset = 0): E
     const solved = solvePageSchematicNets(pageOffset + pageIndex, page.wires, netMarkers, solverPins);
     totalWireSegments += solved.totalWireSegments;
     conflictingNetLabelCount += solved.conflictingNetLabelCount;
-    for (const pIdx of solved.uncertainPinIndices) {
+    const uncertainIndices = new Set(solved.uncertainPinIndices);
+    for (const pIdx of uncertainIndices) {
       const sp = solverPins[pIdx]!;
       uncertainDesignators.add(sp.designator.trim().toUpperCase());
       uncertainPinKeys.add(`${sp.designator.trim().toUpperCase()}.${sp.pinNumber.trim().toUpperCase()}`);
@@ -393,19 +421,23 @@ export function parseEpro2SchematicRecordStream(text: string, pageOffset = 0): E
         d.get('Footprint') ||
         resolvedFpFromUuid ||
         rawCompFp;
-      // A schematic placement may explicitly depopulate a library part.
-      // Keep its no-fit marker even when DEVICE supplies a nominal value.
-      const placement = c.attrs.get('Value');
       // A library title may state a single explicit capacitance even if the
       // Value field is absent. Do not decode part numbers or ranges.
       const titleCap = pins.length === 2
         ? /^(\d+(?:\.\d+)?)\s*([pnumµμ]?)[fF]\s*(?:陶瓷|瓷片|薄膜|电解)?电容(?:直插|贴片)?$/.exec(d.get('__title')?.trim() ?? '')
         : null;
-      const val = placement && /\b(DNP|DNI|DNL|NO FIT)\b|不装|不贴/i.test(placement)
-        ? placement : d.get('Value') || placement || (titleCap && titleCap[1] + titleCap[2] + 'F');
       const rv = d.get('Voltage Rating') || d.get('Rated Voltage') || d.get('Voltage - Rated');
       const ds = d.get('Datasheet'), sp = d.get('Supplier Part');
+      const pinOnly = entry.sym && !entry.reuseBlock && entry.pins.some((_, i) =>
+        uncertainIndices.has(entry.pinStartIdx + i));
+      // Imported libraries may leave a template in Name but retain an
+      // explicit optical classification on the schematic instance.
+      const description = c.attrs.get('Description') ?? '';
+      const indicator = /\bLED Illumination Color:\s*[A-Za-z]/i.test(description) &&
+        !/\b(TVS|ESD|driver|controller|protector)\b/i.test(description);
       outputComponents.push({
+        ...(indicator ? { connectionHint: 'indicator' as const } : {}),
+        ...(pinOnly ? { uncertainPinsOnly: true } : {}),
         uniqueId, designator, partNumber, displayName,
         ...(d.get('Manufacturer') ? { manufacturer: d.get('Manufacturer') } : {}),
         ...(sp && /^C\d+$/i.test(sp) ? { lcscId: sp } : {}),
@@ -414,7 +446,7 @@ export function parseEpro2SchematicRecordStream(text: string, pageOffset = 0): E
         ...(d.get('JLCPCB Part Class') ? { partClass: d.get('JLCPCB Part Class') } : {}),
         ...(ds && /^https?:\/\//i.test(ds) ? { datasheetUrl: ds } : {}),
         ...(d.get('Voltage - Supply') ? { supplyVoltage: d.get('Voltage - Supply') } : {}),
-        ...(val ? { value: val } : {}),
+        ...schematicValue(designator, pins.length, c.attrs, d, titleCap ? titleCap[1] + titleCap[2] + 'F' : undefined),
         ...(rv ? { ratedVoltage: rv } : {}),
         ...(d.get('Description') ? { description: d.get('Description') } : {}),
         addIntoBom: bomTxt !== 'no' && bomTxt !== 'false',

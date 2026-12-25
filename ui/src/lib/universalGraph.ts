@@ -30,7 +30,7 @@ import { fixedCodeVoltage, powerFamily } from './devicePorts.ts';
 import { enrichGraph } from './interfaceBench.ts';
 import { BUILTIN_DATASHEET_PROFILES } from '../../../src/datasheet/builtinProfiles.ts';
 import { physicalRefs, type Part } from './edaCircuit.ts';
-import { passiveComponent } from './spice.ts';
+import { parsePassiveValue } from '../../../src/analyzer/netParsers.ts';
 
 type Pin = NonNullable<Part['pins']>[number] & {
   scope?: string;
@@ -40,6 +40,8 @@ type Pin = NonNullable<Part['pins']>[number] & {
   noConnect?: boolean;
 };
 export type GraphSource = Omit<Part, 'pins'> & {
+  uncertainPinsOnly?: boolean;
+  connectionHint?: 'pushbutton' | 'indicator';
   libraryFootprint?: string;
   boardId?: string;
   page?: string;
@@ -104,6 +106,7 @@ export type UniversalGraph = {
   nets: GraphNet[];
   modules: GraphModule[];
   unclassified: string[];
+  pcbEvidence?: ReturnType<typeof pinEvidence>;
   emptyPads?: ReturnType<typeof emptyPadEvidence>;
 };
 const profiles = BUILTIN_DATASHEET_PROFILES.map((profile) => ({
@@ -136,18 +139,6 @@ function role(name: string) {
   if (/^(RESET|RST|NRST|RESET#)$/.test(n)) return 'RESET';
   return n;
 }
-const scales: Record<string, number> = {
-  p: 1e-12,
-  n: 1e-9,
-  u: 1e-6,
-  m: 1e-3,
-  k: 1e3,
-  K: 1e3,
-  Meg: 1e6,
-  meg: 1e6,
-  g: 1e9,
-  G: 1e9,
-};
 function identify(p: GraphSource) {
   const text = [p.displayName, p.partClass, p.description, p.partNumber].join(' ');
   const label = p.displayName?.trim() ?? '';
@@ -158,31 +149,17 @@ function identify(p: GraphSource) {
   if (p.partNumber === 'BLM21PG221SN1D') return { kind: 'Boundary' };
   if (/磁珠|ferrite|net[ -]?tie/i.test(text)) return { kind: 'Boundary' };
   if (p.pins?.length === 2) {
-    const kind =
-      /电容|capacitor|\bCAP\b/i.test(text) || /[\dµμupnm]F$/i.test(v)
+    const refKind = p.designator.match(/^([RCL])(?:\d|_)/i)?.[1].toUpperCase();
+    const kind = refKind ?? (
+      /电容|capacitor|\bCAP\b/i.test(text) || /(?:[\dµμupnm]F|[皮纳微毫]法)(?=$|[\s/±])/i.test(v)
         ? 'C'
-        : /电感|inductor/i.test(text) || /[\dµμupnm]H$/i.test(v)
+        : /电感|inductor/i.test(text) || /(?:[\dµμupnm]H|[皮纳微毫]亨)(?=$|[\s/±])/i.test(v)
           ? 'L'
-          : /电阻|resistor|\bRES\b/i.test(text) || /Ω$|ohms?$|\d[Rr]\d*$|^\d+(\.\d+)?[kK]$/i.test(v)
+          : /电阻|resistor|\bRES\b/i.test(text) || /(?:Ω|Ω|欧姆?|ohms?|\d[Rr]\d*|^\d+(\.\d+)?[kK]\d*)(?=$|[\s/±])/i.test(v)
             ? 'R'
-            : (p.footprint?.match(/^([RCL])[_-]?\d/i)?.[1]?.toUpperCase() ??
-              p.designator.match(/^([RCL])\d/i)?.[1]?.toUpperCase());
-    if (kind) {
-      if (kind === 'R' && /^0+(\.0+)?\s*(Ω|R|ohms?)?$/i.test(v)) return { kind, si: 0 };
-      // Reuse the EDA value grammar without using the original reference as the device type.
-      const parsed = passiveComponent({
-        ...p,
-        value: v.replace(/(\d)\s+(?=[pnumµμkKMG])/, '$1'),
-        designator: kind + '0',
-        pins: [
-          { name: '', number: '1', net: 'a' },
-          { name: '', number: '2', net: 'b' },
-        ],
-      });
-      const value = parsed?.value;
-      const si = value ? parseFloat(value) * (scales[value.replace(/^[\d.]+/, '')] ?? 1) : undefined;
-      return { kind, si: si && Number.isFinite(si) ? si : undefined };
-    }
+            : p.footprint?.match(/^([RCL])[_-]?\d/i)?.[1]?.toUpperCase());
+    if (kind === 'R' || kind === 'C' || kind === 'L')
+      return { kind, si: parsePassiveValue(kind, v)?.si };
   }
   return { kind: 'Unknown' };
 }
@@ -198,13 +175,19 @@ function generatedAliases(input: GraphSource[], pads: readonly Pad[], ref: Retur
   }
   for (const p of input) for (const pin of p.pins ?? [])
     if (/^\$N_P\d+_\d+$/.test(pin.net)) record(sch, pin.net, ref(p), pin.number ?? '');
-  for (const pad of pads)
+  const assigned = new Map<string,string>(), conflicts = new Set<string>();
+  for (const pad of pads) {
+    const terminal = JSON.stringify([ref(pad), pad.pinNumber?.trim()]);
+    const prior = assigned.get(terminal);
+    if (prior !== undefined && prior !== pad.net) conflicts.add(terminal);
+    assigned.set(terminal, pad.net);
     if (/^\$\d+N\d+$/.test(pad.net)) record(pcb, pad.net, ref(pad), pad.pinNumber);
+  }
   const signature = (pins: Set<string>) => JSON.stringify([...pins].sort());
   function byPins(nets: typeof sch) {
     const names = new Map<string, string>();
     for (const [name, pins] of nets) {
-      if (pins.size < 2 || pins.has('')) continue;
+      if (pins.size < 2 || pins.has('') || [...pins].some(pin => conflicts.has(pin))) continue;
       const key = signature(pins);
       names.set(key, names.has(key) ? '' : name);
     }
@@ -217,6 +200,36 @@ function generatedAliases(input: GraphSource[], pads: readonly Pad[], ref: Retur
     if (name && net) aliases.set(net, name);
   }
   return aliases;
+}
+
+// Keep the actual PCB net name for review. Matching a name or an exact
+// generated-net signature is evidence of assignment, not copper continuity.
+function pinEvidence(parts: GraphPart[], pads: readonly Pad[], ref: ReturnType<typeof physicalRefs>,
+  aliases: Map<string,string>) {
+  const out: Record<string,{ net:string; pcbDesignator?:string }> = {};
+  if (!pads.length || new Set(parts.map(p => p.boardId)).size > 1) return out;
+  const lands = new Map<string, Pad[]>();
+  const key = (id: string, number: string) => JSON.stringify([id, number.trim()]);
+  for (const pad of pads) {
+    if (!pad.designator || !pad.pinNumber?.trim()) continue;
+    const id = key(ref(pad), pad.pinNumber);
+    if (!lands.has(id)) lands.set(id, []);
+    lands.get(id)!.push(pad);
+  }
+  for (const p of parts) {
+    if (p.issues.some(i => !i.startsWith('UNKNOWN 焊盘网络冲突 '))) continue;
+    for (const e of p.endpoints) {
+      if (e.noConnect || !e.node || !e.net || !e.number) continue;
+      const found = lands.get(key(ref(p),e.number));
+      if (!found?.length) continue;
+      const {net,pcbDesignator} = found[0];
+      if (!net || (aliases.get(net) ?? net) !== e.net ||
+          found.some(x => x.net !== net || x.pcbDesignator !== pcbDesignator ||
+            (x.uniqueId && p.uniqueId && x.uniqueId !== p.uniqueId))) continue;
+      out[p.id + '.' + e.number] = {net, ...(pcbDesignator ? {pcbDesignator} : {})};
+    }
+  }
+  return out;
 }
 
 function emptyPadEvidence(parts: GraphPart[], pads: readonly Pad[], ref: ReturnType<typeof physicalRefs>) {
@@ -1352,6 +1365,7 @@ export function buildUniversalGraph(input: GraphSource[],pads:readonly Pad[]=[])
     if (comp.length > 1) for (const id of comp) byId.get(id)!.feedback = true;
   }
   const graph = {
+    pcbEvidence: pinEvidence(parts, pads, physicalRef, aliases),
     emptyPads: emptyPadEvidence(parts, pads, physicalRef),
     parts,
     nets,

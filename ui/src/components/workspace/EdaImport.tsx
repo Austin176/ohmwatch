@@ -9,8 +9,10 @@ import { AutoLab } from './AutoLab.tsx';
 import type { ModelConfig, ScanRecord } from '../../types/workbench.ts';
 import { device, type Sheet } from '../../lib/schematic.ts';
 import { EasyEdaViewerFrame, type ViewerDocumentItem } from './EasyEdaViewerFrame.tsx';
+import { BoardEvidence } from './BoardEvidence.tsx';
 import { BoardModels } from './BoardModels.tsx';
-import { ModelAdvisor } from './ModelAdvisor.tsx';
+import { ExternalModelAdvice, ModelAdvisor } from './ModelAdvisor.tsx';
+import { adviceBatches } from '../../lib/modelAdvice.ts';
 import { PspiceRail } from './PspiceRail.tsx';
 import { PdnLab } from './PdnLab.tsx';
 
@@ -76,6 +78,10 @@ export function EdaImport({
   const available = useMemo(() => {
     return parts.flatMap((p) => originalModel(p, lib, settings[p.designator]) ?? []);
   }, [parts, lib, settings]);
+  const batches = useMemo(() => adviceBatches(graph, new Set([
+    ...available.map(m => m.id), ...rails.map(r => r.reg),
+    ...Object.keys(settings).filter(id => settings[id].binding),
+  ]), board?.uncertainDesignators, board?.uncertainPinKeys), [graph, available, rails, settings, board]);
   const key = JSON.stringify([
     boardId,
     ground,
@@ -252,6 +258,24 @@ export function EdaImport({
           </button>
         ))}
       </div>
+      <ExternalModelAdvice
+        key={JSON.stringify([scan.scanId, scan.sourceHash, boardId, models])}
+        {...batches}
+        lib={lib}
+        apply={items => {
+          const next = { ...settings };
+          for (const { ref, binding } of items) next[ref] = { binding };
+          setSettings(next);
+          setSelected([...new Set([...selected, ...items.map(item => item.ref)])]);
+          setRail('');
+          setAuto(false);
+          setFocus(items[0].ref);
+          setQuery('');
+          setError('');
+        }}
+      />
+      <BoardEvidence key={JSON.stringify([scan.scanId, scan.sourceHash, boardId])} graph={graph}
+        uncertain={board?.uncertainDesignators} pins={board?.uncertainPinKeys} />
       <BoardModels
         key={boardId}
         graph={graph}
