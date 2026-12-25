@@ -39,6 +39,7 @@ import { runSimulationPreflight, type SimulationPreflight } from '../../src/appl
 import { collectOfflineSnapshotFromProject } from '../../src/collector/offlineEdaParser.ts';
 import { BUILTIN_FAB_PROFILES } from '../../src/gerber/processProfile.ts';
 import { renderScanMarkdown } from '../../src/report/markdown.ts';
+import { renderInteractiveHtmlReport } from '../../src/report/interactiveHtml.ts';
 import { runDualEngineHardwareReview } from '../../src/ai/dualEngineReview.ts';
 import { buildInvestigationPacket } from '../../src/ai/investigationPacket.ts';
 import { buildCircuitContext } from '../../src/analyzer/circuitContext.ts';
@@ -2412,7 +2413,13 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/report') {
-      const body = await readJsonBody<{ projectPath?: string; scanId?: string; sourceHash?: string; verbose?: boolean }>(req);
+      const body = await readJsonBody<{
+        projectPath?: string;
+        scanId?: string;
+        sourceHash?: string;
+        verbose?: boolean;
+        format?: 'markdown' | 'html';
+      }>(req);
       const scanKey = body.projectPath?.trim() ? getProjectCacheKey(body.projectPath) : '';
       const scan = scanKey ? latestScansByProject.get(scanKey) : undefined;
       if (!scan) {
@@ -2432,52 +2439,64 @@ const server = createServer(async (req, res) => {
       const policy = latestPoliciesByProject.get(scanKey);
       const snap = scan.snapshot;
       const isGerberOnly = snap.sourceProvenance?.format === 'gerber';
-      const markdown = renderScanMarkdown(
-        {
-          tool: 'OhmWatch',
-          version: APP_VERSION,
-          mode: isGerberOnly ? 'gerber-standalone-readonly' : 'workbench-readonly',
-          ...(scan.simulationPreflight ? { simulationPreflight: scan.simulationPreflight } : {}),
-          project: {
-            name: snap.projectName || scan.projectId,
-            uuid: snap.projectUuid,
-            boardName: snap.boardName,
-            capturedAt: snap.capturedAt || scan.createdAt,
-            netlistSource: snap.netlistSource,
-            schDocumentState: snap.schDocumentState,
-            formatValidationProblems: scan.formatValidationProblems ?? 0,
-            componentCount: snap.components.length,
-            netCount: snap.nets.length,
-            nativeDrcExecuted: snap.nativeDrcExecuted,
-            schDrcPassed: snap.schDrcPassed,
-            schDrcStrictPassed: snap.schDrcStrictPassed,
-            schDrcDegraded: snap.schDrcDegraded,
-            schDrcItemCount: snap.schDrcItems.length,
-            pcbDrcState: snap.pcbDrcState,
-            pcbDrcApiFailures: snap.pcbDrcApiFailures,
-            pcbDrcCount: snap.pcbDrcItems.length,
-            coverage: snap.coverage,
-          },
-          semanticModel: null,
-          coverage: scan.coverage,
-          activePolicy: policy ? { source: 'default', policy } : undefined,
-          summary: {
-            total: scan.findings.length,
-            deterministicCount: scan.findings.length,
-            semanticCount: 0,
-            critical: scan.findings.filter((f) => f.severity === 'critical').length,
-            high: scan.findings.filter((f) => f.severity === 'high').length,
-            medium: scan.findings.filter((f) => f.severity === 'medium').length,
-            low: scan.findings.filter((f) => f.severity === 'low').length,
-            autoFixable: scan.findings.filter((f) => f.autoFixable).length,
-          },
-          findings: scan.findings,
+      const reportData = {
+        tool: 'OhmWatch',
+        version: APP_VERSION,
+        mode: isGerberOnly ? 'gerber-standalone-readonly' : 'workbench-readonly',
+        ...(scan.simulationPreflight ? { simulationPreflight: scan.simulationPreflight } : {}),
+        project: {
+          name: snap.projectName || scan.projectId,
+          uuid: snap.projectUuid,
+          boardName: snap.boardName,
+          capturedAt: snap.capturedAt || scan.createdAt,
+          netlistSource: snap.netlistSource,
+          schDocumentState: snap.schDocumentState,
+          formatValidationProblems: scan.formatValidationProblems ?? 0,
+          componentCount: snap.components.length,
+          netCount: snap.nets.length,
+          nativeDrcExecuted: snap.nativeDrcExecuted,
+          schDrcPassed: snap.schDrcPassed,
+          schDrcStrictPassed: snap.schDrcStrictPassed,
+          schDrcDegraded: snap.schDrcDegraded,
+          schDrcItemCount: snap.schDrcItems.length,
+          pcbDrcState: snap.pcbDrcState,
+          pcbDrcApiFailures: snap.pcbDrcApiFailures,
+          pcbDrcCount: snap.pcbDrcItems.length,
+          coverage: snap.coverage,
         },
-        { verbose: Boolean(body.verbose) },
-      );
+        semanticModel: null,
+        coverage: scan.coverage,
+        activePolicy: policy ? { source: 'default' as const, policy } : undefined,
+        summary: {
+          total: scan.findings.length,
+          deterministicCount: scan.findings.length,
+          semanticCount: 0,
+          critical: scan.findings.filter((f) => f.severity === 'critical').length,
+          high: scan.findings.filter((f) => f.severity === 'high').length,
+          medium: scan.findings.filter((f) => f.severity === 'medium').length,
+          low: scan.findings.filter((f) => f.severity === 'low').length,
+          autoFixable: scan.findings.filter((f) => f.autoFixable).length,
+        },
+        findings: scan.findings,
+      };
+      const safeSlug = scan.projectId.replace(/[^a-zA-Z0-9._-]+/g, '_');
+      if (body.format === 'html') {
+        const html = renderInteractiveHtmlReport(reportData, {
+          snapshot: snap,
+          presetName: policy?.preset ?? 'default',
+          sourceHash: scan.sourceHash,
+          verbose: Boolean(body.verbose),
+        });
+        return sendJson(res, 200, {
+          html,
+          filename: `${safeSlug}-ohmwatch-report.html`,
+          scanId: scan.scanId,
+        });
+      }
+      const markdown = renderScanMarkdown(reportData, { verbose: Boolean(body.verbose) });
       return sendJson(res, 200, {
         markdown,
-        filename: `${scan.projectId.replace(/[^a-zA-Z0-9._-]+/g, '_')}-ohmwatch-report.md`,
+        filename: `${safeSlug}-ohmwatch-report.md`,
         scanId: scan.scanId,
       });
     }

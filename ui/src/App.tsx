@@ -834,17 +834,40 @@ export function App() {
       ? { ...scan, simulationPreflight: bound.preflight }
       : { ...scan, simulationPreflight: undefined };
     const label = policyMode === 'auto' ? `auto (${boardProfile?.recommendedPreset ?? 'adaptive'})` : 'custom';
-    const html = buildInteractiveHtmlReport(exportScan, label);
-    const filename = `${exportScan.projectId || 'ohmwatch'}-report.html`;
+    let html = '';
+    let filename = `${exportScan.projectId || 'ohmwatch'}-report.html`;
+    try {
+      const resp = await fetch(apiUrl('/api/report'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectPath: scannedPath || exportScan.projectPath || projectPath,
+          scanId: exportScan.scanId,
+          sourceHash: exportScan.sourceHash,
+          verbose: true,
+          format: 'html',
+        }),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        if (typeof data.html === 'string' && data.html.trim()) {
+          html = data.html;
+          if (typeof data.filename === 'string' && data.filename.trim()) filename = data.filename;
+        }
+      }
+    } catch {
+      // Fallback to local report builder if server is unreachable
+    }
+    if (!html) html = buildInteractiveHtmlReport(exportScan, label);
     const res = await saveTextDocument(html, filename, 'html', 'text/html;charset=utf-8');
     if (res.cancelled) return;
     if (!res.ok) {
-      showToast(res.error || '导出网页报告失败', undefined, 'error');
+      showToast(res.error || '导出交互式离线 HTML 报告失败', undefined, 'error');
       return;
     }
     const saved = res.savedPath;
     showToast(
-      `已导出网页报告：${filename}`,
+      `已导出交互式离线 HTML 报告：${filename}`,
       saved ? { label: '在文件夹中查看', onClick: () => void handleOpenPath(saved) } : undefined,
     );
   };
