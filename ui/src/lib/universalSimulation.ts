@@ -435,6 +435,13 @@ export function planSimulation(graph: UniversalGraph, options: Options = {}): Si
   }
   appendPeripheralJobs(graph, plan, options);
   plan.jobs.push(...antennaRoutes(graph,new Set(plan.jobs.map(j=>j.moduleId))));
+  for (const job of plan.jobs) {
+    for (const ref of job.refs) {
+      const p = parts.get(ref)?.p;
+      if (p?.libraryValue && p.si !== undefined)
+        job.assumption += ' · ' + ref + ' 原理图 ' + p.value + '（库默认 ' + p.libraryValue + '，请核对装配）';
+    }
+  }
   return plan;
 }
 

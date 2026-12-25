@@ -51,7 +51,61 @@ export function isPositivePowerRailNet(netName: string): boolean {
   return Boolean(t) && !GROUND_NET_RE.test(t) && !t.startsWith('-') && (parseVoltageFromNetName(t) !== null || GENERIC_POSITIVE_RAIL_RE.test(t));
 }
 
+type PassiveKind = 'R' | 'C' | 'L';
+const passiveScale: Record<string, number> = {
+  '': 1, p: 1e-12, n: 1e-9, u: 1e-6, m: 1e-3, k: 1e3, K: 1e3, Meg: 1e6, G: 1e9, g: 1e9,
+};
+
+const chinesePrefix: Record<string, string> = { 皮: 'p', 纳: 'n', 微: 'u', 毫: 'm' };
+
+// Parse one EDA value field. Never pass arbitrary suffixes or a second value to SPICE.
+export function parsePassiveValue(kind: PassiveKind, raw?: string) {
+  if (!raw || raw.length > 128 || /[\r\n]/.test(raw)) return;
+  let token = raw.trim()
+    .replace(/[０-９Ａ-Ｚａ-ｚ．，％]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .replace(/[µμ]/g, 'u').replace(/[Ωω]|ohms?/gi, 'Ω')
+    .replace(/千欧姆?/g, 'kΩ').replace(/兆欧姆?/g, 'MΩ').replace(/毫欧姆?/g, 'mΩ').replace(/欧姆?/g, 'Ω')
+    .replace(/([皮纳微毫])([法亨])/g, (_, scale: string, unit: string) =>
+      chinesePrefix[scale] + (unit === '法' ? 'F' : 'H'));
+  // Strip only complete, delimited ratings. Keep ranges and ambiguous lists unresolved.
+  const tolerance = /(?:\s*±\s*|\s+\+\/-\s*|\s+)\d+(?:\.\d+)?\s*%$/;
+  const rating = /(?:\s*\/\s*|\s+)\d+(?:\.\d+)?\s*(?:[vV](?:DC)?|m?W)$/;
+  token = token.replace(tolerance, '').trim().replace(rating, '').trim().replace(tolerance, '').trim();
+  if (kind === 'C' && /^\d{3}$/.test(token)) {
+    const code = /^([1-9]\d)([0-6])$/.exec(token);
+    if (!code) return;
+    token = String(Number(code[1]) * 10 ** Number(code[2])) + 'p';
+  }
+  const unit = kind === 'R' ? /(?:Ω|[rR])$/ : kind === 'C' ? /[fF]$/ : /[hH]$/;
+  const explicitUnit = unit.test(token);
+  token = token.replace(unit, '').trim()
+    .replace(/^(\d+),(\d{1,2})(?!\d)/, '$1.$2')
+    .replace(/^(\d+(?:\.\d+)?|\.\d+)\s+([a-zA-Z]+)$/, '$1$2')
+    .replace(/^(\d+)([pnuPNUmkKMG])(\d+)$/, '$1.$3$2');
+  if (kind === 'R') token = token.replace(/^(\d*)[rR](\d+)$/, '$1.$2');
+  else token = token.replace(/[PNU]$/, c => c.toLowerCase());
+  const match = /^(\d+\.?\d*|\.\d+)([pnumkKgGM]|[Mm][Ee][Gg])?$/.exec(token);
+  if (!match) return;
+  const prefix = match[2] ?? '';
+  // Unmarked C/L numbers have no unambiguous unit apart from the EIA code above.
+  if (kind !== 'R' && !(prefix ? /^[pnum]$/.test(prefix) : explicitUnit)) return;
+  const scale = prefix === 'M' || prefix.length === 3 ? 'Meg' : prefix;
+  const si = Number(match[1]) * passiveScale[scale];
+  if (!Number.isFinite(si) || (si === 0 && kind !== 'R')) return;
+  return { si, spice: match[1] + scale };
+}
+
+// The descriptive fallback must not select one side of a range, an alternative
+// value, or a library default when the instance specifies an unreadable override.
+function ambiguousValue(c: ProjectComponent) {
+  return c.libraryValue !== undefined ||
+    /[\r\n~～]|\d,\d|[0-9a-zΩΩµμ]\s*[-–—/]\s*\d|\d\s*(?:[pnumµμ]f|[kmr]Ω?|Ω)\s+\d+(?:\.\d+)?\s*(?:[pnumµμ]f|[kmr]Ω?|Ω)(?=$|\s)/i.test(c.value ?? '');
+}
+
 export function parseResistanceOhms(c: ProjectComponent): number | null {
+  const nominal = parsePassiveValue('R', c.value);
+  if (nominal) return nominal.si;
+  if (ambiguousValue(c)) return null;
   const parseToken = (raw: string, allowBare: boolean): number | null => {
     const s = raw.trim().replace(/Ω/g, 'Ω').replace(/ohms?\b/gi, 'Ω');
     if (!allowBare && s.toLowerCase() === c.designator.toLowerCase()) return null;
@@ -77,11 +131,10 @@ export function parseResistanceOhms(c: ProjectComponent): number | null {
 
 export function parseCapacitanceUf(c: ProjectComponent): number | null {
   if (!isCapacitor(c)) return null;
-  // RKM and abbreviated SI tokens are meaningful in a value field, not inside a part number.
-  const value = (c.value ?? '').trim()
-    .replace(/^(\d+)([pnuµμ])(\d+)[fF]?(?=$|[\s,;:/)%±])/, '$1.$3$2F')
-    .replace(/^(\d+(?:\.\d+)?)\s*([pnuµμ])(?=$|[\s,;:/)%±])/, '$1$2F');
-  for (const src of [value, c.displayName, c.partNumber]) {
+  const nominal = parsePassiveValue('C', c.value);
+  if (nominal) return Number((nominal.si * 1e6).toPrecision(12));
+  if (ambiguousValue(c)) return null;
+  for (const src of [c.value ?? '', c.displayName, c.partNumber]) {
     const m = src.trim().match(/(?:^|[\s,;:/(])(\d+(?:\.\d+)?)\s*(p|n|u|µ|μ|m)f(?=$|[\s,;:/)%±])/i);
     if (m) {
       const val = Number(m[1]);
@@ -94,9 +147,9 @@ export function parseCapacitanceUf(c: ProjectComponent): number | null {
       }
     }
   }
-  for (const src of [c.value ?? '', c.partNumber]) {
-    const eia = src.trim().match(/^(\d{2})([0-6])$/);
-    if (eia) return Number(((Number(eia[1]) * Math.pow(10, Number(eia[2]))) / 1e6).toPrecision(10));
+  if (/^\d{3}$/.test(c.partNumber.trim())) {
+    const eia = parsePassiveValue('C', c.partNumber);
+    if (eia) return Number((eia.si * 1e6).toPrecision(12));
   }
   return null;
 }

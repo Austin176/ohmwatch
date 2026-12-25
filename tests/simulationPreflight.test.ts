@@ -44,6 +44,18 @@ test('preflight solves rated HR1117 and LED separately and keeps functional stat
   assert.ok(!JSON.stringify(report).includes('netlist'));
 });
 
+test('preflight uses the placement resistance and discloses the different library default', async () => {
+  const top = { ...part('R1', ['', '3V3'], ['', 'OUT']), value: '2k2', libraryValue: '10K' };
+  const bottom = { ...part('R2', ['', 'OUT'], ['', 'GND']), value: '1 kΩ ±1%' };
+  const report = await runSimulationPreflight(board('divider', [top, bottom]));
+  assert.equal(report.status, 'UNKNOWN');
+  const job = report.boards[0].jobs.find(j => j.mode === 'op' && j.refs.length === 2);
+  assert.equal(job?.state, 'succeeded');
+  assert.match(job.assumption, /假设 1 V/);
+  assert.ok(Math.abs(job.result!.value - 1 / 3.2) < 1e-6);
+  assert.match(renderSimulationPreflight(report), /R1 原理图 2k2.*库默认 10K/);
+});
+
 test('refusal codes survive planning and never count as ordinary skips or attempted jobs', async () => {
   const { boards } = await runSimulationPreflight({ ...board('parent', []), boards: [
     board('load', [led, { ...resistor, value: '10Ω' }]),

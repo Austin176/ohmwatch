@@ -3,6 +3,7 @@ import type { GraphModule, UniversalGraph } from './universalGraph.ts';
 import type { SimulationJob } from './universalSimulation.ts';
 import { deck } from './spice.ts';
 export type Pad = {
+  pcbDesignator?: string;
   uniqueId?: string;
   designator: string;
   pinNumber: string;

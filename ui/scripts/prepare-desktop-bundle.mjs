@@ -45,12 +45,8 @@ for (const file of ['solve.py', 'requirements.txt']) {
   copyFileSync(join(REPO_ROOT, 'src', 'analyzer', 'pdn', file), join(SERVER_OUT_DIR, file));
 }
 
-// Reuse Stage 1 simulation worker assets beside ohmwatch-server.mjs (zero duplicate WASM).
-const simWorkerSrc = join(REPO_ROOT, 'dist', 'simulationWorker.mjs');
-const simLicenseSrc = join(REPO_ROOT, 'dist', 'ngspice-licenses.txt');
-if (!existsSync(simWorkerSrc) || !existsSync(simLicenseSrc)) {
-  await import('./build-simulation-worker.mjs');
-}
+// A previous prepack may have bundled an older EDA parser. Build both from this checkout.
+await import('./build-simulation-worker.mjs');
 for (const file of ['simulationWorker.mjs', 'ngspice-licenses.txt']) {
   copyFileSync(join(REPO_ROOT, 'dist', file), join(SERVER_OUT_DIR, file));
 }

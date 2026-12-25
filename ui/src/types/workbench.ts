@@ -205,6 +205,8 @@ export interface ScanRecord {
       displayName?: string;
       footprint?: string;
       value?: string;
+      libraryValue?: string;
+      addIntoBom?: boolean;
       partClass?: string;
       supplyVoltage?: string;
       ratedVoltage?: string;
@@ -242,7 +244,7 @@ export interface ScanRecord {
     };
     pcbTraceSegments?: Array<{ id?: string; net: string; layer: number; x1Mil: number; y1Mil: number; x2Mil: number; y2Mil: number; widthMil: number }>;
     pcbVias?: Array<{ id?: string; net: string; xMil: number; yMil: number; holeDiameterMil: number; diameterMil: number }>;
-    pcbPads?: Array<{ id?: string; designator: string; pinNumber: string; net: string; layer: number; xMil: number; yMil: number; drillMil?: number; padWidthMil?: number; padHeightMil?: number }>;
+    pcbPads?: Array<{ id?: string; uniqueId?: string; pcbDesignator?: string; designator: string; pinNumber: string; net: string; layer: number; xMil: number; yMil: number; drillMil?: number; padWidthMil?: number; padHeightMil?: number }>;
     pcbComponents?: Array<{ designator: string; footprint?: string; layer: number; xMil: number; yMil: number; rotationDeg?: number }>;
     pcbCopperAreas?: Array<{ id?: string; net: string; layer: number; areaMm2?: number; bboxMil?: { minX: number; minY: number; maxX: number; maxY: number } }>;
     pcbBoardOutlineMil?: { minX: number; minY: number; maxX: number; maxY: number };

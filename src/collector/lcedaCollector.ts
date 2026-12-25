@@ -6,9 +6,12 @@ import { invokeCode, LCEDA_BARRIER_GUARD_SOURCE } from '../cli/lceda.ts';
 
 export interface ComponentPin { number: string; name: string; net: string; noConnect?: boolean }
 export interface ProjectComponent {
+  /** Solver-local uncertainty only. Never grants whole-device clearance. */
+  uncertainPinsOnly?: boolean;
+  connectionHint?: 'pushbutton' | 'indicator';
   uniqueId: string; designator: string; partNumber: string; displayName: string;
   manufacturer?: string; lcscId?: string; footprint?: string; libraryFootprint?: string; partClass?: string; datasheetUrl?: string;
-  supplyVoltage?: string; value?: string; ratedVoltage?: string; description?: string; addIntoBom?: boolean;
+  supplyVoltage?: string; value?: string; libraryValue?: string; ratedVoltage?: string; description?: string; addIntoBom?: boolean;
   pins: ComponentPin[];
 }
 export interface ProjectNet {
@@ -86,9 +89,11 @@ export function placementLayer(raw: unknown): number {
 }
 
 export interface PcbComponentPlacement {
+  uniqueId?: string; pcbDesignator?: string;
   designator: string; footprint?: string; layer: number; xMil: number; yMil: number; rotationDeg?: number; mirrored?: boolean;
 }
 export interface PcbPadSummary {
+  pcbDesignator?: string;
   uniqueId?: string;
   estimatedSize?: boolean;
   id?: string; designator: string; pinNumber: string; net: string; layer: number;
