@@ -37,6 +37,7 @@ import {
   loadEffectiveBoardPolicy, profileBoardFromSnapshot, validateBoardPolicy, type BoardPresetName,
 } from './policy/boardPolicy.ts';
 import { ALL_DESIGN_BRIEF_INTERFACES, buildDesignBrief, renderDesignBriefMarkdown } from './policy/designBrief.ts';
+import { renderInteractiveHtmlReport } from './report/interactiveHtml.ts';
 import { renderScanMarkdown, renderSimulationPreflight, summarizeRules } from './report/markdown.ts';
 import { assertValidPlanIntegrity, executeInteractiveDatasheetApproval, recordHumanApproval, WorkflowStore } from './security/approval.ts';
 import { resolveTrustedProjectPath } from './security/pathGuard.ts';
@@ -150,13 +151,13 @@ async function cmdScan(args: string[]): Promise<void> {
   if (args.includes('--help') || args.includes('-h')) { printUsage(); return; }
   assertKnownFlags(
     args,
-    ['--project', '--gerber', '--fab', '--out', '--out-md', '--dump-snapshot', '--policy', '--preset', '--mode', '--external-budget-ms', '--external-request-timeout-ms', '--external-max-concurrency', '--stage', '--local-pdf', '--provider', '--vendor', '--protocol', '--base-url', '--model', '--api-key-env', '--cross-review-model'],
+    ['--project', '--gerber', '--fab', '--out', '--out-md', '--out-html', '--dump-snapshot', '--policy', '--preset', '--mode', '--external-budget-ms', '--external-request-timeout-ms', '--external-max-concurrency', '--stage', '--local-pdf', '--provider', '--vendor', '--protocol', '--base-url', '--model', '--api-key-env', '--cross-review-model'],
     ['--json', '--ai', '--ai-brief', '--enable-web-search', '--verbose', '--allow-external-upload', '--force-rescan', '--offline', '--sim-preflight'],
   );
 
   const projectPath = getArgValue(args, '--project'), gerberPath = getArgValue(args, '--gerber');
   const fabProfileId = getArgValue(args, '--fab') ?? (gerberPath ? 'jlcpcb-fr4' : undefined);
-  const outPath = getArgValue(args, '--out'), outMdPath = getArgValue(args, '--out-md');
+  const outPath = getArgValue(args, '--out'), outMdPath = getArgValue(args, '--out-md'), outHtmlPath = getArgValue(args, '--out-html');
   const dumpSnapshotPath = getArgValue(args, '--dump-snapshot'), policyPath = getArgValue(args, '--policy');
   const presetName = parsePresetFlag(getArgValue(args, '--preset'));
   const stageRaw = getArgValue(args, '--stage');
@@ -313,6 +314,17 @@ async function cmdScan(args: string[]): Promise<void> {
 
   if (outPath) writeFileEnsuringDir(outPath, JSON.stringify(report, null, 2));
   if (outMdPath) writeFileEnsuringDir(outMdPath, renderScanMarkdown(report, { verbose }));
+  if (outHtmlPath) {
+    writeFileEnsuringDir(
+      outHtmlPath,
+      renderInteractiveHtmlReport(report, {
+        snapshot,
+        presetName: resolvedPolicy.presetName ?? resolvedPolicy.policy.preset,
+        sourceHash: quickScanRecord?.sourceHash,
+        verbose,
+      }),
+    );
+  }
   if (asJson) { printJson(report); return; }
 
   console.log(`\n[OhmWatch] Project: ${report.project.name} | Mode: ${modeLabel} | Source: ${report.project.netlistSource} | Components: ${report.project.componentCount} | Nets: ${report.project.netCount}`);
@@ -783,7 +795,7 @@ function printUsage(): void {
     '  node src/index.ts brief [--chips <list>] [--project <path>] [--preset <name>] [--interfaces <list>] [--layers <2|4|6>] [--out <file.md>] [--json]',
     '  node src/index.ts policy presets | init --project <path> [--preset <name>] [--out <file>] | validate --file <file>',
     '  --sim-preflight (quick only) 离线局部直流/电路预检（非整板功能/实板硬件签核）',
-    '  node src/index.ts scan [--project <dir|.eprj3|.epro|.epro2>] [--mode quick|dynamic|deep] [--force-rescan] [--offline] [--sim-preflight] [--ai-brief] [--enable-web-search] [--cross-review-model <id>] [--external-budget-ms <ms>] [--external-request-timeout-ms <ms>] [--external-max-concurrency <1-4>] [--ai (deep only; env config)] [--local-pdf <mpn=file.pdf>] [--policy <file>] [--preset <name>] [--json] [--out <file.json>] [--out-md <file.md>]',
+    '  node src/index.ts scan [--project <dir|.eprj3|.epro|.epro2>] [--mode quick|dynamic|deep] [--force-rescan] [--offline] [--sim-preflight] [--ai-brief] [--enable-web-search] [--cross-review-model <id>] [--external-budget-ms <ms>] [--external-request-timeout-ms <ms>] [--external-max-concurrency <1-4>] [--ai (deep only; env config)] [--local-pdf <mpn=file.pdf>] [--policy <file>] [--preset <name>] [--json] [--out <file.json>] [--out-md <file.md>] [--out-html <file.html>]',
     '  node src/index.ts diff --base <path> --head <path> [--offline] [--policy <file>] [--preset <name>] [--json] [--out <file.json>] [--out-md <file.md>]',
     '  node src/index.ts knowledge list | clear [--mpn <mpn>] | revalidate [--mpn <mpn>] | audit-builtin [--json]',
     '  node src/index.ts datasheet gaps --project <path> | validate --file <json> [--project <path>] [--strict-quotes] | approve/revoke ...',

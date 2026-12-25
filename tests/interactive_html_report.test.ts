@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -611,4 +611,43 @@ test('POST /api/report supports format: "html" with tamper checks and preserves 
     }),
   });
   assert.equal(staleResp.status, 409);
+});
+
+test('CLI scan --offline --out-html writes self-contained sanitized interactive HTML with CSP', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ow-cli-out-html-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const target = resolve('showcase/stm32f103-minidev/STM32F103_MiniDev_Rev2.epro2');
+  const outHtml = join(dir, 'nested', 'minidev-rev2.html');
+  const fakeSecret = 'sk-cli-out-html-secret-9876543210';
+
+  const res = spawnSync(
+    process.execPath,
+    ['src/index.ts', 'scan', '--offline', '--project', target, '--out-html', outHtml],
+    {
+      cwd: process.cwd(),
+      encoding: 'utf-8',
+      maxBuffer: 16 * 1024 * 1024,
+      env: {
+        ...process.env,
+        OHMWATCH_LLM_API_KEY: fakeSecret,
+        OPENAI_API_KEY: fakeSecret,
+      },
+    },
+  );
+
+  assert.equal(res.status, 0, `CLI scan --out-html failed: ${res.stderr}`);
+  assert.ok(existsSync(outHtml), 'expected --out-html output file to exist');
+
+  const html = readFileSync(outHtml, 'utf-8');
+  assert.ok(html.startsWith('<!doctype html>'));
+  assert.ok(html.includes(OFFLINE_REPORT_CSP), 'HTML must enforce offline CSP');
+  assert.doesNotMatch(html, /<(?:script|link)\b[^>]*(?:src|href)\s*=\s*['"]https?:\/\//i, 'no external CDN scripts/styles');
+  assert.ok(!html.includes(target), 'HTML must not leak local absolute project path');
+  assert.ok(!html.includes(dir), 'HTML must not leak local output temp path');
+  assert.ok(!html.includes(fakeSecret), 'HTML must not leak API secrets');
+
+  const payload = extractEmbeddedJson(html);
+  assert.ok(Array.isArray(payload.boards) && payload.boards.length >= 1, 'embedded payload should contain board data');
+  assert.ok(Array.isArray(payload.findings), 'embedded payload should contain findings array');
 });
