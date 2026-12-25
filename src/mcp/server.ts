@@ -7,8 +7,11 @@ import { createInterface } from 'node:readline';
 import { dispatchMcpTool } from '../agent/toolRegistry.ts';
 import type { ToolExecutionContext } from '../agent/types.ts';
 import { WorkflowStore } from '../security/approval.ts';
-import type { Batch2ReadonlyAdapters } from './contracts.ts';
+import { registerDefaultBatch2ReadonlyAdapters } from './batch2Adapters.ts';
+import { getBatch2ReadonlyAdapters, type Batch2ReadonlyAdapters } from './contracts.ts';
 import { ALL_MCP_TOOL_DEFINITIONS, dispatchBatch2McpTool, isBatch2McpTool } from './ext.ts';
+
+registerDefaultBatch2ReadonlyAdapters();
 
 interface JsonRpcRequest {
   jsonrpc: '2.0';
@@ -250,6 +253,10 @@ export async function loadTrustedPdfIndexes(root = process.env.OHMWATCH_PDF_ROOT
 }
 
 export async function startMcpStdioServer(toolVersion: string): Promise<void> {
+  const currentAdapters = getBatch2ReadonlyAdapters();
+  if (!currentAdapters.bomCostdown && !currentAdapters.whatIfPreview && !currentAdapters.bringupPlan) {
+    registerDefaultBatch2ReadonlyAdapters();
+  }
   const trustedPdfIndexes = await loadTrustedPdfIndexes();
   const rl = createInterface({ input: process.stdin, terminal: false });
   for await (const line of rl) {

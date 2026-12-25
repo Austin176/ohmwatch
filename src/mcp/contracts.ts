@@ -121,10 +121,17 @@ export function clearBatch2ReadonlyAdapters(): void {
 export function getBatch2ReadonlyAdapters(
   overrides?: Partial<Batch2ReadonlyAdapters>,
 ): Batch2ReadonlyAdapters {
+  if (!overrides) {
+    return {
+      bomCostdown: registeredAdapters.bomCostdown,
+      whatIfPreview: registeredAdapters.whatIfPreview,
+      bringupPlan: registeredAdapters.bringupPlan,
+    };
+  }
   return {
-    bomCostdown: overrides?.bomCostdown ?? registeredAdapters.bomCostdown,
-    whatIfPreview: overrides?.whatIfPreview ?? registeredAdapters.whatIfPreview,
-    bringupPlan: overrides?.bringupPlan ?? registeredAdapters.bringupPlan,
+    bomCostdown: 'bomCostdown' in overrides ? overrides.bomCostdown : registeredAdapters.bomCostdown,
+    whatIfPreview: 'whatIfPreview' in overrides ? overrides.whatIfPreview : registeredAdapters.whatIfPreview,
+    bringupPlan: 'bringupPlan' in overrides ? overrides.bringupPlan : registeredAdapters.bringupPlan,
   };
 }
 

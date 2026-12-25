@@ -140,19 +140,19 @@ export const MCP_BATCH2_TOOL_DEFINITIONS: readonly McpToolDefinition[] = Object.
   Object.freeze({
     name: 'ohmwatch_bom_costdown',
     description:
-      'Read-only BOM cost-down & alternative-part analysis (returns structured NOT_AVAILABLE until the 2A BOM adapter is bound). Never mutates project files.',
+      'Read-only LCSC/JLCPCB SMT basic-library BOM cost-down & non-degrading passive replacement audit. Never mutates project files or fabricates live price/stock.',
     inputSchema: BOM_COSTDOWN_SCHEMA,
   }),
   Object.freeze({
     name: 'ohmwatch_whatif_preview',
     description:
-      'Read-only in-memory what-if simulation preview for hypothetical component/net edits without modifying the project (returns structured NOT_AVAILABLE until the 2A What-If adapter is bound).',
+      'Read-only in-memory what-if simulation preview for hypothetical passive value/ratedVoltage or DNP edits without modifying the project or sourceHash.',
     inputSchema: WHATIF_PREVIEW_SCHEMA,
   }),
   Object.freeze({
     name: 'ohmwatch_bringup_plan',
     description:
-      'Read-only staged hardware bring-up checklist & safe power-on verification plan (returns structured NOT_AVAILABLE until the 2B Bring-Up adapter is bound). Never mutates project files.',
+      'Read-only 3-stage anti-smoke hardware bring-up checklist, rail topology ordering, and safe probe-pad ranking plan. Never mutates project files.',
     inputSchema: BRINGUP_PLAN_SCHEMA,
   }),
 ]);
