@@ -6,6 +6,12 @@ import { assessReviewStatus, schematicDrcLabel, type ReviewStatus } from '../ana
 import type { CheckConclusion, ReviewStage, RuleEvaluationRecord } from '../analyzer/ruleContract.ts';
 import type { AuditCoverage, AuditFinding, StageExecutionSummary } from '../analyzer/types.ts';
 import type { PreflightBoard, SimulationPreflight } from '../application/simulationPreflight.ts';
+import {
+  buildBringupPlan,
+  lookupBringupFaultTree,
+  type BringupCheckItem,
+  type BringupFaultTreeResult,
+} from '../bringup/index.ts';
 import { isGroundNet } from '../netClass.ts';
 import type { ScanReportData } from './markdown.ts';
 import {
@@ -81,6 +87,9 @@ export interface InteractiveHtmlSnapshotBoard {
   boardId?: string;
   boardName?: string;
   projectName?: string;
+  netlistSource?: string;
+  sourceProvenance?: { format?: string; sourcePath?: string; sourceHash?: string };
+  gerberData?: { parsed?: boolean; files?: ReadonlyArray<unknown> };
   boards?: InteractiveHtmlSnapshotBoard[];
   components?: Array<{
     designator: string;
@@ -88,8 +97,11 @@ export interface InteractiveHtmlSnapshotBoard {
     displayName?: string;
     value?: string;
     footprint?: string;
+    libraryFootprint?: string;
     partClass?: string;
-    pins?: Array<{ number: string; name: string; net: string }>;
+    description?: string;
+    addIntoBom?: boolean;
+    pins?: Array<{ number: string; name: string; net: string; noConnect?: boolean }>;
   }>;
   nets?: Array<{
     name: string;
@@ -333,7 +345,77 @@ interface EmbeddedReportPayload {
   };
   boards: CompactBoardPayload[];
   findings: SanitizedFindingPayload[];
+  bringup: SanitizedBringupBoardPayload[];
   hasPreflight: boolean;
+}
+
+interface SanitizedBringupPadPayload {
+  designator: string;
+  pinNumber: string;
+  net: string;
+  categoryLabel: string;
+  coordinateStatus: 'EXACT' | 'UNKNOWN';
+  layerLabel: string;
+  xMm: number | null;
+  yMm: number | null;
+  probeWarning?: string;
+  reason: string;
+}
+
+interface SanitizedBringupFaultPayload {
+  faultMode: string;
+  headline: string;
+  relatedFindings: Array<{
+    findingId: string;
+    ruleId: string;
+    severity: string;
+    title: string;
+    evidence: string;
+    suggestion: string;
+    designators: string[];
+  }>;
+  steps: Array<{
+    step: number;
+    title: string;
+    action: string;
+    involvedDesignators: string[];
+  }>;
+}
+
+interface SanitizedBringupItemPayload {
+  id: string;
+  boardId: string;
+  stage: 0 | 1 | 2;
+  order: number;
+  kind: string;
+  title: string;
+  subtitle?: string;
+  net?: string;
+  referenceNet?: string;
+  designators: string[];
+  targetStatus: 'SPECIFIED' | 'UNSPECIFIED';
+  targetSummary: string;
+  thresholds: BringupCheckItem['thresholds'];
+  isLowResistanceCoreRail?: boolean;
+  lowResistanceWarning?: string;
+  currentLimitAdvice?: string;
+  cautionNotes: string[];
+  coordinateStatus: 'EXACT' | 'UNKNOWN';
+  bestPad: SanitizedBringupPadPayload | null;
+  recommendedPads: SanitizedBringupPadPayload[];
+  faultTrees: Record<string, SanitizedBringupFaultPayload>;
+}
+
+interface SanitizedBringupBoardPayload {
+  boardId: string;
+  boardName: string;
+  status: 'READY' | 'PARTIAL' | 'UNKNOWN';
+  statusReason?: string;
+  coordinateStatus: 'EXACT' | 'UNKNOWN';
+  topologySource: string;
+  coverageWarnings: string[];
+  topologyWarnings: string[];
+  items: SanitizedBringupItemPayload[];
 }
 
 const round1 = (v: number): number => (Number.isFinite(v) ? Math.round(v * 10) / 10 : 0);
@@ -951,6 +1033,140 @@ function buildReportPayload(
       )
     : undefined;
 
+  // Build sanitized 3-stage bring-up checklist payload (strictly per-board isolated)
+  const rawBringupPlan = buildBringupPlan({
+    snapshot: rawSnap,
+    findings: report.findings,
+    derivedRails: cov?.derivedRails,
+    policy: report.activePolicy?.policy,
+    projectName,
+    sourceHash: options?.sourceHash,
+  });
+
+  const findingIdByKey = new Map<string, string>();
+  const findingIdByRuleBoard = new Map<string, string>();
+  for (const sf of findings) {
+    findingIdByKey.set(sf.id, sf.id);
+    const rbKey = `${sf.ruleId}|${sf.boardId}`;
+    if (!findingIdByRuleBoard.has(rbKey)) findingIdByRuleBoard.set(rbKey, sf.id);
+    if (!findingIdByRuleBoard.has(`${sf.ruleId}|`)) findingIdByRuleBoard.set(`${sf.ruleId}|`, sf.id);
+  }
+
+  const sanitizeFaultTree = (
+    ft: BringupFaultTreeResult,
+    boardIdForLookup: string,
+  ): SanitizedBringupFaultPayload => ({
+    faultMode: clean(ft.faultMode),
+    headline: clean(ft.headline),
+    relatedFindings: ft.relatedFindings.map((rf) => {
+      const cleanedKey = clean(rf.findingKey);
+      const resolvedId =
+        findingIdByKey.get(cleanedKey) ??
+        findingIdByRuleBoard.get(`${clean(rf.ruleId)}|${boardIdForLookup}`) ??
+        findingIdByRuleBoard.get(`${clean(rf.ruleId)}|`) ??
+        cleanedKey;
+      return {
+        findingId: resolvedId,
+        ruleId: clean(rf.ruleId),
+        severity: clean(rf.severity),
+        title: clean(rf.title),
+        evidence: clean(rf.evidence),
+        suggestion: clean(rf.suggestion),
+        designators: sanitizeStringArray(rf.designators, knownSecrets),
+      };
+    }),
+    steps: ft.steps.map((st) => ({
+      step: st.step,
+      title: clean(st.title),
+      action: clean(st.action),
+      involvedDesignators: sanitizeStringArray(st.involvedDesignators, knownSecrets),
+    })),
+  });
+
+  const bringup: SanitizedBringupBoardPayload[] = rawBringupPlan.boards.map((bp, idx) => {
+    const matchedBoardId = boards[idx]?.boardId ?? clean(bp.boardId);
+    const mapPad = (p: NonNullable<BringupCheckItem['bestPad']>): SanitizedBringupPadPayload => ({
+      designator: clean(p.designator),
+      pinNumber: clean(p.pinNumber),
+      net: clean(p.net),
+      categoryLabel: clean(p.categoryLabel),
+      coordinateStatus: p.coordinateStatus,
+      layerLabel: clean(p.layerLabel),
+      xMm: p.xMm,
+      yMm: p.yMm,
+      ...(p.probeWarning ? { probeWarning: clean(p.probeWarning) } : {}),
+      reason: clean(p.reason),
+    });
+
+    return {
+      boardId: matchedBoardId,
+      boardName: clean(bp.boardName),
+      status: bp.status,
+      ...(bp.statusReason ? { statusReason: clean(bp.statusReason) } : {}),
+      coordinateStatus: bp.coordinateStatus,
+      topologySource: clean(bp.topologySource),
+      coverageWarnings: sanitizeStringArray(bp.coverageWarnings, knownSecrets),
+      topologyWarnings: sanitizeStringArray(bp.topologyWarnings, knownSecrets),
+      items: bp.items.map((item) => {
+        const faultTrees: Record<string, SanitizedBringupFaultPayload> = {};
+        if (item.kind === 'rail_voltage_check') {
+          faultTrees.rail_zero_volt = sanitizeFaultTree(
+            lookupBringupFaultTree(bp, item, { measuredValue: 0 }),
+            matchedBoardId,
+          );
+          if (typeof item.thresholds.min === 'number') {
+            faultTrees.rail_undervoltage = sanitizeFaultTree(
+              lookupBringupFaultTree(bp, item, { measuredValue: Math.max(0.2, item.thresholds.min * 0.6) }),
+              matchedBoardId,
+            );
+          }
+          if (typeof item.thresholds.max === 'number') {
+            faultTrees.rail_overvoltage = sanitizeFaultTree(
+              lookupBringupFaultTree(bp, item, { measuredValue: item.thresholds.max * 1.4 }),
+              matchedBoardId,
+            );
+          }
+        } else {
+          const ft = lookupBringupFaultTree(bp, item, { manualStatus: 'FAIL' });
+          faultTrees[ft.faultMode] = sanitizeFaultTree(ft, matchedBoardId);
+        }
+
+        return {
+          id: clean(item.id),
+          boardId: matchedBoardId,
+          stage: item.stage,
+          order: item.order,
+          kind: clean(item.kind),
+          title: clean(item.title),
+          ...(item.subtitle ? { subtitle: clean(item.subtitle) } : {}),
+          ...(item.net ? { net: clean(item.net) } : {}),
+          ...(item.referenceNet ? { referenceNet: clean(item.referenceNet) } : {}),
+          designators: sanitizeStringArray(item.designators, knownSecrets),
+          targetStatus: item.targetStatus,
+          targetSummary: clean(item.targetSummary),
+          thresholds: {
+            ...item.thresholds,
+            ...(item.thresholds.toleranceBasis
+              ? { toleranceBasis: clean(item.thresholds.toleranceBasis) }
+              : {}),
+          },
+          ...(item.isLowResistanceCoreRail ? { isLowResistanceCoreRail: true } : {}),
+          ...(item.lowResistanceWarning
+            ? { lowResistanceWarning: clean(item.lowResistanceWarning) }
+            : {}),
+          ...(item.currentLimitAdvice
+            ? { currentLimitAdvice: clean(item.currentLimitAdvice) }
+            : {}),
+          cautionNotes: sanitizeStringArray(item.cautionNotes, knownSecrets),
+          coordinateStatus: item.coordinateStatus,
+          bestPad: item.bestPad ? mapPad(item.bestPad) : null,
+          recommendedPads: item.recommendedPads.map(mapPad),
+          faultTrees,
+        };
+      }),
+    };
+  });
+
   return {
     schemaVersion: '1b-1',
     meta: {
@@ -1013,6 +1229,7 @@ function buildReportPayload(
     ...(aiReview ? { aiReview } : {}),
     boards,
     findings,
+    bringup,
     hasPreflight: Boolean(report.simulationPreflight),
   };
 }
@@ -1295,6 +1512,52 @@ table.tbl tr:last-child td { border-bottom:none; }
   font-size:12px; z-index:99; box-shadow:0 4px 16px rgba(0,0,0,.25); opacity:0; pointer-events:none; transition:opacity .2s;
 }
 .toast.show { opacity:1; }
+.bu-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px; }
+.bu-stage-row { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px; }
+.bu-warn-box {
+  border:1px solid rgba(217,119,6,.4); background:var(--warn-soft); color:var(--text);
+  border-radius:9px; padding:7px 10px; font-size:12px; margin-bottom:8px; word-break:break-word;
+}
+.bu-card {
+  border:1px solid var(--border); border-radius:11px; background:var(--surface);
+  margin-bottom:9px; overflow:hidden;
+}
+.bu-card.v-pass { border-color:rgba(5,150,105,.45); }
+.bu-card.v-fail { border-color:rgba(220,38,38,.5); }
+.bu-card.v-manual { border-color:rgba(217,119,6,.45); }
+.bu-card-head {
+  display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px;
+  padding:8px 11px; border-bottom:1px solid var(--border); background:var(--surface-2);
+}
+.bu-card-body { padding:9px 11px; font-size:12px; display:flex; flex-direction:column; gap:7px; }
+.bu-pad-box {
+  border:1px solid var(--border); background:var(--surface-2); border-radius:8px; padding:7px 9px;
+}
+.bu-pad-row { display:flex; flex-wrap:wrap; align-items:center; gap:5px; }
+.bu-inputs { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+.bu-num {
+  width:104px; border:1px solid var(--border-strong); background:var(--surface); color:var(--text);
+  border-radius:7px; padding:4px 7px; font-family:ui-monospace,Consolas,monospace; font-size:12px;
+}
+.bu-note {
+  flex:1 1 150px; min-width:0; border:1px solid var(--border); background:var(--surface); color:var(--text);
+  border-radius:7px; padding:4px 8px; font-size:12px;
+}
+.bu-verdict {
+  font-family:ui-monospace,Consolas,monospace; font-size:11px; font-weight:700;
+  padding:2px 8px; border-radius:99px; border:1px solid var(--border);
+}
+.bu-verdict.v-pass { border-color:rgba(5,150,105,.45); background:var(--ok-soft); color:var(--ok); }
+.bu-verdict.v-fail { border-color:rgba(220,38,38,.5); background:var(--danger-soft); color:var(--danger); }
+.bu-verdict.v-manual { border-color:rgba(217,119,6,.45); background:var(--warn-soft); color:var(--warn); }
+.bu-verdict.v-pending { background:var(--surface-2); color:var(--muted); }
+.bu-fault {
+  border:1px solid rgba(220,38,38,.42); background:var(--danger-soft); border-radius:9px;
+  padding:8px 10px; display:flex; flex-direction:column; gap:6px;
+}
+.bu-fault-item {
+  border:1px solid var(--border); background:var(--surface); border-radius:7px; padding:6px 8px;
+}
 
 @media (max-width: 1023px) {
   .workspace { grid-template-columns:minmax(0, 1fr); }
@@ -2092,6 +2355,7 @@ const CLIENT_SCRIPT = `(function () {
     }
     renderInspector();
     applyFindingFilters();
+    renderBringupPanel();
     requestRender();
   }
 
@@ -2336,15 +2600,445 @@ const CLIENT_SCRIPT = `(function () {
 
   // Right-pane sub-tabs
   var rTabs = document.querySelectorAll('[data-rtab]');
+  function switchRightTab(tab) {
+    state.rightTab = tab;
+    for (var k = 0; k < rTabs.length; k++) rTabs[k].classList.toggle('active', rTabs[k].getAttribute('data-rtab') === tab);
+    ['findings', 'rules', 'waivers', 'bringup'].forEach(function (p) {
+      var panel = document.getElementById('ow-panel-' + p);
+      if (panel) panel.classList.toggle('hidden', p !== tab);
+    });
+    if (tab === 'bringup') renderBringupPanel();
+  }
   for (var rti = 0; rti < rTabs.length; rti++) {
     rTabs[rti].addEventListener('click', function () {
-      var tab = this.getAttribute('data-rtab');
-      state.rightTab = tab;
-      for (var k = 0; k < rTabs.length; k++) rTabs[k].classList.toggle('active', rTabs[k].getAttribute('data-rtab') === tab);
-      ['findings', 'rules', 'waivers'].forEach(function (p) {
-        var panel = document.getElementById('ow-panel-' + p);
-        if (panel) panel.classList.toggle('hidden', p !== tab);
+      switchRightTab(this.getAttribute('data-rtab') || 'findings');
+    });
+  }
+
+  // Bring-up 4th tab state & pure-DOM interactive renderer
+  var buStorageKey = 'ohmwatch_offline_bu_v1:' + (DATA.meta.sourceHash || DATA.meta.projectName || 'board');
+  var buMeas = Object.create(null);
+  try {
+    var savedBu = safeGet(buStorageKey);
+    if (savedBu) {
+      var parsedBu = JSON.parse(savedBu);
+      if (parsedBu && typeof parsedBu === 'object') {
+        Object.keys(parsedBu).forEach(function (k) { buMeas[k] = parsedBu[k]; });
+      }
+    }
+  } catch (_) {}
+  var buStage = 0;
+  var buFaultOpen = Object.create(null);
+
+  function saveBuMeas() {
+    safeSet(buStorageKey, JSON.stringify(buMeas));
+  }
+  function getCurrentBringupBoard() {
+    var list = DATA.bringup || [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].boardId === state.boardId) return list[i];
+    }
+    return list[0] || null;
+  }
+  function evalBuItem(item, m) {
+    if (!m) return { verdict: 'PENDING', reason: '尚未录入实测数据', reading: '—', faultMode: null };
+    var hasNum = typeof m.measuredValue === 'number' && Number.isFinite(m.measuredValue);
+    var v = hasNum ? m.measuredValue : null;
+    var beep = Boolean(m.continuityBeep);
+    var manual = m.manualStatus || null;
+    var th = item.thresholds || {};
+    if (item.kind === 'rail_short_check') {
+      var shortLim = typeof th.shortThresholdOhm === 'number' ? th.shortThresholdOhm : (item.isLowResistanceCoreRail ? 0.5 : 10);
+      if (v !== null) {
+        var rStr = (Math.round(v * 100) / 100) + ' Ω' + (beep ? ' (蜂鸣)' : '');
+        if (v < 0) return { verdict: 'MANUAL', reason: '阻值读数为负，请断电放净余电后重测', reading: rStr, faultMode: null };
+        if (v < shortLim) return { verdict: 'FAIL', reason: '实测 ' + (Math.round(v * 100) / 100) + ' Ω 低于短路阈值 ' + shortLim + ' Ω，严禁通电！', reading: rStr, faultMode: 'short_to_gnd' };
+        if (item.isLowResistanceCoreRail && typeof th.manualBandMaxOhm === 'number' && v < th.manualBandMaxOhm) {
+          return { verdict: 'MANUAL', reason: '低阻核轨实测落入人工复核低阻带 (' + shortLim + '~' + th.manualBandMaxOhm + ' Ω)，请对照手册/良板确认', reading: rStr, faultMode: null };
+        }
+        return { verdict: 'PASS', reason: '实测对地阻值高于安全门槛', reading: rStr, faultMode: null };
+      }
+      if (beep) {
+        if (item.isLowResistanceCoreRail) return { verdict: 'MANUAL', reason: '低阻核轨蜂鸣档易误报，请用电阻档录入精确阻值', reading: '蜂鸣档导通', faultMode: null };
+        return { verdict: 'FAIL', reason: '蜂鸣档导通报警，判定对地短路！', reading: '蜂鸣档短路', faultMode: 'short_to_gnd' };
+      }
+      if (manual) return { verdict: manual, reason: manual === 'PASS' ? '人工确认无短路' : manual === 'FAIL' ? '人工标记短路异常' : '人工复核', reading: manual, faultMode: manual === 'FAIL' ? 'short_to_gnd' : null };
+      return { verdict: 'PENDING', reason: '尚未录入实测数据', reading: '—', faultMode: null };
+    }
+    if (item.kind === 'rail_voltage_check') {
+      if (v !== null) {
+        var vStr = (Math.round(v * 1000) / 1000) + ' V';
+        if (item.targetStatus === 'UNSPECIFIED' || typeof th.min !== 'number' || typeof th.max !== 'number') {
+          return { verdict: 'MANUAL', reason: '缺少明确目标电压范围，诚实标为 MANUAL（不瞎判 PASS/FAIL）', reading: vStr, faultMode: null };
+        }
+        if (v >= th.min && v <= th.max) return { verdict: 'PASS', reason: '实测落在允许范围 [' + th.min + 'V, ' + th.max + 'V] 内', reading: vStr, faultMode: null };
+        if (v <= 0.1) return { verdict: 'FAIL', reason: '实测 ' + vStr + '（0V 无输出），期望 [' + th.min + 'V, ' + th.max + 'V]', reading: vStr, faultMode: 'rail_zero_volt' };
+        if (v > th.max) return { verdict: 'FAIL', reason: '实测 ' + vStr + ' 超过上限 ' + th.max + 'V（过压危险，立即断电！）', reading: vStr, faultMode: 'rail_overvoltage' };
+        return { verdict: 'FAIL', reason: '实测 ' + vStr + ' 低于下限 ' + th.min + 'V（欠压异常）', reading: vStr, faultMode: 'rail_undervoltage' };
+      }
+      if (manual) {
+        var coerced = (item.targetStatus === 'UNSPECIFIED' && manual !== 'FAIL') ? 'MANUAL' : manual;
+        return { verdict: coerced, reason: coerced === 'FAIL' ? '人工判定轨压异常' : coerced === 'PASS' ? '人工确认轨压正常' : '人工复核', reading: coerced, faultMode: coerced === 'FAIL' ? 'rail_zero_volt' : null };
+      }
+      return { verdict: 'PENDING', reason: '尚未录入实测电压', reading: '—', faultMode: null };
+    }
+    var defMode = item.kind === 'visual_check' ? 'visual_fault' : item.kind === 'clock_check' ? 'clock_fault' : item.kind === 'reset_boot_check' ? 'reset_fault' : 'bus_fault';
+    if (v !== null) {
+      var unit = th.unit && th.unit !== 'check' ? (' ' + th.unit) : '';
+      var fStr = (Math.round(v * 1000) / 1000) + unit;
+      if (item.targetStatus === 'UNSPECIFIED' || typeof th.min !== 'number' || typeof th.max !== 'number') {
+        return { verdict: 'MANUAL', reason: '缺少确定性数值阈值，已记录实测并标为 MANUAL', reading: fStr, faultMode: null };
+      }
+      if (v >= th.min && v <= th.max) return { verdict: 'PASS', reason: '实测落在目标范围 [' + th.min + ', ' + th.max + ']' + unit + ' 内', reading: fStr, faultMode: null };
+      return { verdict: 'FAIL', reason: '实测超出目标范围 [' + th.min + ', ' + th.max + ']' + unit, reading: fStr, faultMode: defMode };
+    }
+    if (manual) return { verdict: manual, reason: manual === 'PASS' ? '已勾选通过' : manual === 'FAIL' ? '已标记异常' : '人工复核', reading: manual, faultMode: manual === 'FAIL' ? defMode : null };
+    return { verdict: 'PENDING', reason: '尚未录入实测结果', reading: '—', faultMode: null };
+  }
+  function pickFaultTree(item, faultMode) {
+    var fts = item.faultTrees || {};
+    if (faultMode && fts[faultMode]) return fts[faultMode];
+    var keys = Object.keys(fts);
+    return keys.length ? fts[keys[0]] : null;
+  }
+  function triggerBlobDownload(content, filename, mime) {
+    try {
+      var blob = new Blob([content], { type: mime });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+      showToast('已导出 ' + filename);
+    } catch (_) {
+      showToast('导出失败：当前环境不支持 Blob 下载');
+    }
+  }
+  function exportBringup(format) {
+    var bp = getCurrentBringupBoard();
+    if (!bp) return;
+    var safeProj = (DATA.meta.projectName || 'ohmwatch').replace(/[^a-zA-Z0-9._-]+/g, '_');
+    var nowIso = new Date().toISOString();
+    if (format === 'json') {
+      var out = {
+        schemaVersion: '1.0',
+        projectName: DATA.meta.projectName,
+        exportedAt: nowIso,
+        boardId: bp.boardId,
+        boardName: bp.boardName,
+        status: bp.status,
+        coordinateStatus: bp.coordinateStatus,
+        items: bp.items.map(function (it) {
+          var m = buMeas[it.id] || null;
+          var ev = evalBuItem(it, m);
+          return {
+            id: it.id, stage: it.stage, order: it.order, title: it.title, net: it.net || null,
+            targetSummary: it.targetSummary, bestPad: it.bestPad, measurement: m, evaluation: ev
+          };
+        })
+      };
+      triggerBlobDownload(JSON.stringify(out, null, 2) + '\\n', safeProj + '_bringup_plan.json', 'application/json;charset=utf-8');
+      return;
+    }
+    var stageNames = ['Stage 0 · 断电外观与测短路', 'Stage 1 · 限流上电按拓扑测轨压', 'Stage 2 · 晶振/复位/通信接口核对'];
+    var lines = [
+      '# OhmWatch 回板防冒烟上电点测记录 — ' + DATA.meta.projectName,
+      '',
+      '- **板卡**：' + bp.boardName + ' (' + bp.boardId + ')',
+      '- **坐标状态**：' + bp.coordinateStatus + ' · **导出时间**：' + nowIso,
+      ''
+    ];
+    [0, 1, 2].forEach(function (stId) {
+      var stItems = bp.items.filter(function (x) { return x.stage === stId; });
+      if (!stItems.length) return;
+      lines.push('## ' + stageNames[stId], '', '| # | 点测项 | 推荐测点 | 目标判据 | 实测值 | 判定 | 备注 |', '| :---: | --- | --- | --- | --- | :---: | --- |');
+      stItems.forEach(function (it) {
+        var m = buMeas[it.id] || null;
+        var ev = evalBuItem(it, m);
+        var padTxt = it.bestPad
+          ? (it.bestPad.designator + '.' + (it.bestPad.pinNumber || '?') + (it.bestPad.coordinateStatus === 'EXACT' && it.bestPad.xMm !== null ? (' (' + it.bestPad.xMm + ',' + it.bestPad.yMm + 'mm)') : ' (UNKNOWN)'))
+          : 'UNKNOWN';
+        lines.push('| ' + it.order + ' | ' + it.title.replace(/\\|/g, '/') + ' | ' + padTxt.replace(/\\|/g, '/') + ' | ' + it.targetSummary.replace(/\\|/g, '/') + ' | ' + ev.reading + ' | \`' + ev.verdict + '\` | ' + ((m && m.note) ? String(m.note).replace(/\\|/g, '/') : '—') + ' |');
       });
+      lines.push('');
+    });
+    triggerBlobDownload(lines.join('\\n'), safeProj + '_bringup_plan.md', 'text/markdown;charset=utf-8');
+  }
+  function renderBringupPanel() {
+    var root = document.getElementById('ow-panel-bringup');
+    if (!root) return;
+    clearNode(root);
+    var bp = getCurrentBringupBoard();
+    if (!bp) {
+      root.appendChild(el('div', 'empty', '当前报告未包含上电点测数据。'));
+      return;
+    }
+
+    var head = el('div', 'bu-head');
+    var headLeft = el('div', 'filter-row');
+    headLeft.appendChild(el('strong', '', '回板防冒烟 3 阶段点测 · ' + bp.boardName));
+    headLeft.appendChild(el('span', 'pill', bp.coordinateStatus === 'EXACT' ? 'PCB 坐标精确' : '坐标 UNKNOWN'));
+    head.appendChild(headLeft);
+
+    var actions = el('div', 'filter-row');
+    var btnMd = el('button', 'btn sm', '导出 Markdown');
+    btnMd.type = 'button';
+    btnMd.addEventListener('click', function () { exportBringup('md'); });
+    var btnJson = el('button', 'btn sm', '导出 JSON');
+    btnJson.type = 'button';
+    btnJson.addEventListener('click', function () { exportBringup('json'); });
+    var btnReset = el('button', 'btn sm', '清空记录');
+    btnReset.type = 'button';
+    btnReset.addEventListener('click', function () {
+      bp.items.forEach(function (it) { delete buMeas[it.id]; });
+      saveBuMeas();
+      renderBringupPanel();
+      showToast('已清空本板实测记录');
+    });
+    actions.appendChild(btnMd);
+    actions.appendChild(btnJson);
+    actions.appendChild(btnReset);
+    head.appendChild(actions);
+    root.appendChild(head);
+
+    (bp.coverageWarnings || []).concat(bp.topologyWarnings || []).forEach(function (w) {
+      root.appendChild(el('div', 'bu-warn-box', w));
+    });
+
+    if (bp.status === 'UNKNOWN') {
+      root.appendChild(el('div', 'empty', 'UNKNOWN · ' + (bp.statusReason || '无法生成电气上电点测工单。')));
+      return;
+    }
+
+    var counts = { total: 0, PASS: 0, FAIL: 0, MANUAL: 0, PENDING: 0 };
+    var stCounts = [{ t: 0, p: 0, f: 0 }, { t: 0, p: 0, f: 0 }, { t: 0, p: 0, f: 0 }];
+    bp.items.forEach(function (it) {
+      var ev = evalBuItem(it, buMeas[it.id]);
+      counts.total++;
+      counts[ev.verdict]++;
+      stCounts[it.stage].t++;
+      if (ev.verdict === 'PASS') stCounts[it.stage].p++;
+      if (ev.verdict === 'FAIL') stCounts[it.stage].f++;
+    });
+
+    var kpi = el('div', 'kpi-grid');
+    [
+      ['总计', counts.total, ''],
+      ['PASS', counts.PASS, 'color:var(--ok)'],
+      ['FAIL', counts.FAIL, 'color:var(--danger)'],
+      ['MANUAL', counts.MANUAL, 'color:var(--warn)'],
+      ['待测', counts.PENDING, '']
+    ].forEach(function (pair) {
+      var k = el('div', 'kpi');
+      var num = el('div', 'k-num', String(pair[1]));
+      if (pair[2]) num.setAttribute('style', pair[2]);
+      k.appendChild(num);
+      k.appendChild(el('div', 'k-lbl', pair[0]));
+      kpi.appendChild(k);
+    });
+    root.appendChild(kpi);
+
+    var stageRow = el('div', 'bu-stage-row');
+    ['Stage 0 断电测短路', 'Stage 1 拓扑测轨压', 'Stage 2 晶振/复位/接口'].forEach(function (lbl, idx) {
+      var sc = stCounts[idx];
+      var b = el('button', buStage === idx ? 'tab active' : 'tab', lbl + ' (' + sc.p + '/' + sc.t + (sc.f ? ' · ' + sc.f + 'F' : '') + ')');
+      b.type = 'button';
+      b.setAttribute('data-bu-stage', String(idx));
+      b.addEventListener('click', function () {
+        buStage = idx;
+        renderBringupPanel();
+      });
+      stageRow.appendChild(b);
+    });
+    root.appendChild(stageRow);
+
+    var visible = bp.items.filter(function (it) { return it.stage === buStage; });
+    if (!visible.length) {
+      root.appendChild(el('div', 'empty', '当前阶段无可执行点测项。'));
+      return;
+    }
+
+    visible.forEach(function (it) {
+      var m = buMeas[it.id] || null;
+      var ev = evalBuItem(it, m);
+      var vCls = 'v-' + ev.verdict.toLowerCase();
+      var card = el('article', 'bu-card ' + vCls);
+      card.setAttribute('data-bu-item', it.id);
+
+      var ch = el('div', 'bu-card-head');
+      var left = el('div', 'filter-row');
+      left.appendChild(el('strong', '', it.order + '. ' + it.title));
+      if (it.net) {
+        var netChip = el('button', 'chip net', it.net);
+        netChip.type = 'button';
+        netChip.addEventListener('click', function () { selectCanvasNet(it.net); });
+        left.appendChild(netChip);
+      }
+      if (it.isLowResistanceCoreRail) {
+        left.appendChild(el('span', 'pill warn', '<=1.2V 低阻核轨'));
+      }
+      ch.appendChild(left);
+
+      var right = el('div', 'filter-row');
+      right.appendChild(el('span', 'bu-verdict ' + vCls, ev.verdict === 'PENDING' ? '待测' : ev.verdict));
+      var ftShown = Object.prototype.hasOwnProperty.call(buFaultOpen, it.id) ? Boolean(buFaultOpen[it.id]) : (ev.verdict === 'FAIL');
+      var ftBtn = el('button', 'btn sm', ftShown ? '收起排查树' : '故障树');
+      ftBtn.type = 'button';
+      ftBtn.addEventListener('click', function () {
+        buFaultOpen[it.id] = !ftShown;
+        renderBringupPanel();
+      });
+      right.appendChild(ftBtn);
+      ch.appendChild(right);
+      card.appendChild(ch);
+
+      var body = el('div', 'bu-card-body');
+      if (it.subtitle) body.appendChild(el('div', 'meta', it.subtitle));
+      if (it.lowResistanceWarning) body.appendChild(el('div', 'bu-warn-box', it.lowResistanceWarning));
+      if (it.currentLimitAdvice) body.appendChild(el('div', 'note-line', '上电建议：' + it.currentLimitAdvice));
+
+      if (it.bestPad) {
+        var padBox = el('div', 'bu-pad-box');
+        var padRow = el('div', 'bu-pad-row');
+        padRow.appendChild(el('strong', '', '推荐测点：'));
+        var padBtn = el('button', 'chip dev', it.bestPad.designator + '.' + (it.bestPad.pinNumber || '?'));
+        padBtn.type = 'button';
+        padBtn.addEventListener('click', function () { selectCanvasDes(it.bestPad.designator); });
+        padRow.appendChild(padBtn);
+        padRow.appendChild(el('span', 'pill', it.bestPad.categoryLabel));
+        padRow.appendChild(el('span', 'pill', it.bestPad.coordinateStatus === 'EXACT' && it.bestPad.xMm !== null ? (it.bestPad.layerLabel + ' (' + it.bestPad.xMm + ', ' + it.bestPad.yMm + ' mm)') : '坐标 UNKNOWN'));
+        if (it.bestPad.probeWarning === 'FINE_PITCH_AVOID') padRow.appendChild(el('span', 'pill warn', '密脚避让兜底'));
+        padBox.appendChild(padRow);
+        padBox.appendChild(el('div', 'meta', it.bestPad.reason));
+        body.appendChild(padBox);
+      }
+
+      body.appendChild(el('div', 'note-line', '目标判据：' + it.targetSummary));
+
+      var inputs = el('div', 'bu-inputs');
+      if (it.thresholds && it.thresholds.unit && it.thresholds.unit !== 'check') {
+        var numIn = document.createElement('input');
+        numIn.type = 'number';
+        numIn.step = 'any';
+        numIn.className = 'bu-num';
+        numIn.placeholder = '实测 (' + it.thresholds.unit + ')';
+        numIn.setAttribute('data-bu-num', it.id);
+        if (m && typeof m.measuredValue === 'number' && Number.isFinite(m.measuredValue)) {
+          numIn.value = String(m.measuredValue);
+        }
+        numIn.addEventListener('change', function () {
+          var raw = numIn.value.trim();
+          var cur = buMeas[it.id] ? Object.assign({}, buMeas[it.id]) : {};
+          if (!raw) { cur.measuredValue = null; }
+          else {
+            var n = Number(raw);
+            if (Number.isFinite(n)) { cur.measuredValue = n; delete cur.manualStatus; }
+          }
+          buMeas[it.id] = cur;
+          saveBuMeas();
+          renderBringupPanel();
+        });
+        inputs.appendChild(numIn);
+        inputs.appendChild(el('span', 'pill', it.thresholds.unit));
+      }
+
+      if (it.kind === 'rail_short_check') {
+        var beepLbl = el('label', 'chk-wrap');
+        var beepCb = document.createElement('input');
+        beepCb.type = 'checkbox';
+        beepCb.checked = Boolean(m && m.continuityBeep);
+        beepCb.addEventListener('change', function () {
+          var cur = buMeas[it.id] ? Object.assign({}, buMeas[it.id]) : {};
+          cur.continuityBeep = beepCb.checked;
+          buMeas[it.id] = cur;
+          saveBuMeas();
+          renderBringupPanel();
+        });
+        beepLbl.appendChild(beepCb);
+        beepLbl.appendChild(el('span', 'meta', ' 蜂鸣响'));
+        inputs.appendChild(beepLbl);
+      }
+
+      var manualBtns = (it.targetStatus !== 'UNSPECIFIED' || it.kind === 'visual_check' || (it.thresholds && it.thresholds.unit === 'check'))
+        ? ['PASS', 'MANUAL', 'FAIL']
+        : ['MANUAL', 'FAIL'];
+      manualBtns.forEach(function (stVal) {
+        var mb = el('button', (m && m.manualStatus === stVal) ? 'btn sm active' : 'btn sm', stVal);
+        mb.type = 'button';
+        mb.setAttribute('data-bu-verdict-btn', stVal);
+        mb.addEventListener('click', function () {
+          var cur = buMeas[it.id] ? Object.assign({}, buMeas[it.id]) : {};
+          cur.manualStatus = cur.manualStatus === stVal ? undefined : stVal;
+          buMeas[it.id] = cur;
+          saveBuMeas();
+          renderBringupPanel();
+        });
+        inputs.appendChild(mb);
+      });
+
+      var noteIn = document.createElement('input');
+      noteIn.type = 'text';
+      noteIn.className = 'bu-note';
+      noteIn.placeholder = '实测备注...';
+      noteIn.value = (m && m.note) ? String(m.note) : '';
+      noteIn.addEventListener('change', function () {
+        var cur = buMeas[it.id] ? Object.assign({}, buMeas[it.id]) : {};
+        cur.note = noteIn.value;
+        buMeas[it.id] = cur;
+        saveBuMeas();
+      });
+      inputs.appendChild(noteIn);
+      body.appendChild(inputs);
+      body.appendChild(el('div', 'meta', ev.reason + (ev.reading !== '—' ? (' · 记录：' + ev.reading) : '')));
+
+      if (ftShown) {
+        var ft = pickFaultTree(it, ev.faultMode);
+        if (ft) {
+          var ftBox = el('div', 'bu-fault');
+          ftBox.appendChild(el('strong', '', ft.headline + ' [' + ft.faultMode + ']'));
+          if (ft.relatedFindings && ft.relatedFindings.length) {
+            ft.relatedFindings.forEach(function (rf) {
+              var fi = el('div', 'bu-fault-item');
+              var fHead = el('div', 'bu-pad-row');
+              fHead.appendChild(el('span', 'badge ' + rf.severity, rf.ruleId));
+              fHead.appendChild(el('strong', '', rf.title));
+              var jmp = el('button', 'btn sm', '查看告警');
+              jmp.type = 'button';
+              jmp.addEventListener('click', function () {
+                switchRightTab('findings');
+                selectFinding(rf.findingId);
+              });
+              fHead.appendChild(jmp);
+              fi.appendChild(fHead);
+              if (rf.evidence) fi.appendChild(el('div', 'meta', rf.evidence));
+              ftBox.appendChild(fi);
+            });
+          }
+          (ft.steps || []).forEach(function (st) {
+            var si = el('div', 'bu-fault-item');
+            si.appendChild(el('strong', '', st.step + '. ' + st.title));
+            si.appendChild(el('div', 'meta', st.action));
+            if (st.involvedDesignators && st.involvedDesignators.length) {
+              var dRow = el('div', 'bu-pad-row');
+              st.involvedDesignators.forEach(function (des) {
+                var dc = el('button', 'chip dev', des);
+                dc.type = 'button';
+                dc.addEventListener('click', function () { selectCanvasDes(des); });
+                dRow.appendChild(dc);
+              });
+              si.appendChild(dRow);
+            }
+            ftBox.appendChild(si);
+          });
+          body.appendChild(ftBox);
+        }
+      }
+
+      card.appendChild(body);
+      root.appendChild(card);
     });
   }
 
@@ -2407,6 +3101,7 @@ const CLIENT_SCRIPT = `(function () {
   applyTheme(state.theme);
   renderInspector();
   applyFindingFilters();
+  renderBringupPanel();
   requestRender();
 })();`;
 
@@ -2664,6 +3359,7 @@ export function renderInteractiveHtmlReport(
           <button type="button" class="btn sm active" data-rtab="findings">告警明细 (${payload.findings.length})</button>
           <button type="button" class="btn sm" data-rtab="rules">规则与覆盖</button>
           <button type="button" class="btn sm" data-rtab="waivers">豁免公示 (${payload.waivers.length})</button>
+          <button type="button" class="btn sm" data-rtab="bringup">上电点测 (${payload.bringup.reduce((s, b) => s + b.items.length, 0)})</button>
         </div>
         <span class="meta mono" id="ow-visible-count">显示 ${payload.findings.length} / ${payload.findings.length} 项</span>
       </div>
@@ -2720,6 +3416,8 @@ export function renderInteractiveHtmlReport(
         <div class="sec-title">已人工豁免告警公示（Waivers）</div>
         ${waiversHtml}
       </div>
+
+      <div class="right-body hidden" id="ow-panel-bringup"></div>
     </section>
   </div>
 </div>

@@ -650,4 +650,56 @@ test('CLI scan --offline --out-html writes self-contained sanitized interactive 
   const payload = extractEmbeddedJson(html);
   assert.ok(Array.isArray(payload.boards) && payload.boards.length >= 1, 'embedded payload should contain board data');
   assert.ok(Array.isArray(payload.findings), 'embedded payload should contain findings array');
+  assert.ok(Array.isArray(payload.bringup) && payload.bringup.length >= 1, 'embedded payload should contain bringup plan');
+  assert.ok(html.includes('data-rtab="bringup"'), 'interactive HTML must expose 4th tab 上电点测');
+  assert.ok(html.includes('id="ow-panel-bringup"'), 'interactive HTML must include bringup panel container');
+});
+
+test('interactive HTML 4th tab bringup enforces multi-board isolation, low-resistance core warning, and safe DOM script', () => {
+  const snap: InteractiveHtmlSnapshotBoard = {
+    projectName: 'BringupHtmlBoard',
+    components: [
+      {
+        designator: 'TP1',
+        partNumber: 'TestPoint',
+        pins: [{ number: '1', name: '1', net: 'VDD_CORE_1V0' }],
+      },
+      {
+        designator: 'U1',
+        partNumber: 'AMS1117-3.3',
+        pins: [
+          { number: '3', name: 'VIN', net: '5V' },
+          { number: '2', name: 'VOUT', net: '3V3' },
+        ],
+      },
+    ],
+    nets: [
+      { name: '5V', pins: [{ designator: 'U1', pinNumber: '3', pinName: 'VIN' }] },
+      { name: '3V3', pins: [{ designator: 'U1', pinNumber: '2', pinName: 'VOUT' }] },
+      { name: 'VDD_CORE_1V0', pins: [{ designator: 'TP1', pinNumber: '1', pinName: '1' }] },
+      { name: 'GND', pins: [] },
+    ],
+  };
+  const html = renderInteractiveHtmlReport(makeBaseReport(), {
+    snapshot: snap,
+    knownSecrets: ['sk-bringup-secret-999999'],
+  });
+  assert.ok(html.includes('data-rtab="bringup"'));
+  assert.ok(html.includes('id="ow-panel-bringup"'));
+  assert.ok(html.includes(OFFLINE_REPORT_CSP));
+  const payload = extractEmbeddedJson(html) as {
+    bringup: Array<{
+      boardId: string;
+      items: Array<{ stage: number; net?: string; isLowResistanceCoreRail?: boolean; lowResistanceWarning?: string }>;
+    }>;
+  };
+  assert.equal(payload.bringup.length, 1);
+  const coreS0 = payload.bringup[0].items.find((i) => i.stage === 0 && i.net === 'VDD_CORE_1V0');
+  assert.ok(coreS0, 'expected Stage 0 item for 1.0V core rail');
+  assert.equal(coreS0.isLowResistanceCoreRail, true);
+  assert.match(coreS0.lowResistanceWarning ?? '', /<=1\.2V|蜂鸣档/);
+  // Still zero innerHTML / outerHTML / eval in client JS
+  const scriptMatches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+  assert.equal(scriptMatches.length, 1);
+  assert.doesNotMatch(scriptMatches[0][1], /\.innerHTML\b|\.outerHTML\b|insertAdjacentHTML|document\.write|\beval\(/);
 });
