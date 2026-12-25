@@ -26,6 +26,7 @@ export type NavTab =
   | 'gerber'
   | 'fullflow'
   | 'poweron'
+  | 'bringup'
   | 'circuit'
   | 'findings'
   | 'gaps'
@@ -177,6 +178,14 @@ export interface ScanRecord {
   coverage?: {
     waivedFindings?: Array<{ findingKey?: string; evidenceHash?: string }>;
     passedFindingKeys?: string[];
+    derivedRails?: Array<{
+      net: string;
+      voltageV: number;
+      minV?: number;
+      maxV?: number;
+      source?: string;
+      basis?: string;
+    }>;
     engineeringResults?: Array<{
       boardName?: string; boardId?: string;
       ruleId: string; ruleVersion: string; designators: string[]; nets: string[];
@@ -218,6 +227,7 @@ export interface ScanRecord {
       pins?: Array<{ designator: string; pinNumber: string; pinName: string }>;
     }>;
     netlistSource?: string;
+    sourceProvenance?: { format?: string; sourcePath?: string; sourceHash?: string };
     offlineCoverageWarnings?: string[];
     uncertainDesignators?: string[];
     uncertainPinKeys?: string[];
@@ -359,6 +369,9 @@ export interface BoardPolicyModel {
     placementMode: 'hybrid' | 'safe-zone-only';
   };
   waivers: Array<{ findingKey?: string; evidenceHash?: string; ruleId: string; target: string; reason: string }>;
+  operatingConditions?: {
+    railVoltages?: Record<string, { min?: number; nom: number; max?: number }>;
+  };
 }
 
 export interface BoardProfileData {
