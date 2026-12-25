@@ -25,6 +25,8 @@ import {
   auditBuiltinProfileEvidence, clearDynamicKnowledgeCache, listDynamicKnowledgeEntries,
   markDynamicKnowledgeForRevalidation, runAdaptiveAudit, validateProjectDatasheetProfile,
 } from './datasheet/specs.ts';
+import { renderRevisionDiffMarkdown } from './diff/markdown.ts';
+import { diffRevisionTargets } from './diff/revisionDiff.ts';
 import { ALL_FIX_OPERATION_KINDS, formatOperationSummary, isFixOperationKind, type FixOperationKind } from './fixer/operations.ts';
 import { isSupportedPassivePackage, type PassivePackage } from './fixer/passiveCatalog.ts';
 import { createStandaloneGerberSnapshot, importGerberPackage, toGerberDataSummary } from './gerber/gerberImporter.ts';
@@ -712,6 +714,68 @@ async function cmdMcp(args: string[]): Promise<void> {
   await startMcpStdioServer(TOOL_VERSION);
 }
 
+async function cmdDiff(args: string[]): Promise<void> {
+  if (args.includes('--help') || args.includes('-h')) {
+    console.log([
+      'Usage:',
+      '  node src/index.ts diff --base <path> --head <path> [--offline] [--policy <file>] [--preset <name>] [--stage <SCH,PCB,GBR,SYNC|ALL>] [--json] [--out <file.json>] [--out-md <file.md>]',
+      '',
+      'Inputs:',
+      '  --base <path>    Base revision (.epro2/.epro/.eprj3/dir or existing scan JSON report)',
+      '  --head <path>    Head revision (.epro2/.epro/.eprj3/dir or existing scan JSON report)',
+      '  --offline        Parse EasyEDA projects offline without invoking lceda-pro CLI',
+      '  --policy <file>  Optional board policy JSON (used to evaluate waiver validity)',
+      '  --preset <name>  Optional built-in board policy preset',
+      '  --json           Print structured RevisionDiffReport JSON to stdout',
+      '  --out <file>     Write structured RevisionDiffReport JSON to file',
+      '  --out-md <file>  Write Markdown revision diff report to file',
+    ].join('\n'));
+    return;
+  }
+  assertKnownFlags(args, ['--base', '--head', '--policy', '--preset', '--stage', '--out', '--out-md'], ['--offline', '--json']);
+  const basePath = requireArg(args, '--base', '参数错误：diff 命令必须提供 --base <path>。');
+  const headPath = requireArg(args, '--head', '参数错误：diff 命令必须提供 --head <path>。');
+  const policyPath = getArgValue(args, '--policy');
+  const presetName = parsePresetFlag(getArgValue(args, '--preset'));
+  const stageRaw = getArgValue(args, '--stage');
+  const outPath = getArgValue(args, '--out');
+  const outMdPath = getArgValue(args, '--out-md');
+  const offline = args.includes('--offline');
+  const asJson = args.includes('--json');
+
+  let stages: Array<'SCH' | 'PCB' | 'GBR' | 'SYNC'> | undefined;
+  if (stageRaw) {
+    const tokens = stageRaw.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
+    if (!tokens.includes('ALL')) {
+      for (const tok of tokens) {
+        if (!['SCH', 'PCB', 'GBR', 'SYNC'].includes(tok)) {
+          throw new Error(`参数错误：未知 --stage "${tok}"（可选：SCH, PCB, GBR, SYNC, ALL）。`);
+        }
+      }
+      stages = [...new Set(tokens)] as Array<'SCH' | 'PCB' | 'GBR' | 'SYNC'>;
+    }
+  }
+
+  const resolvedPolicy = policyPath || presetName
+    ? loadEffectiveBoardPolicy({ explicitPolicyPath: policyPath, presetName }).policy
+    : undefined;
+
+  const report = await diffRevisionTargets({
+    basePath,
+    headPath,
+    offline,
+    policyPath,
+    policy: resolvedPolicy,
+    stages,
+    toolVersion: TOOL_VERSION,
+  });
+
+  if (outPath) writeFileEnsuringDir(outPath, JSON.stringify(report, null, 2) + '\n');
+  if (outMdPath) writeFileEnsuringDir(outMdPath, renderRevisionDiffMarkdown(report));
+  if (asJson) printJson(report);
+  else console.log(renderRevisionDiffMarkdown(report));
+}
+
 function printUsage(): void {
   console.log([
     'Usage:',
@@ -720,6 +784,7 @@ function printUsage(): void {
     '  node src/index.ts policy presets | init --project <path> [--preset <name>] [--out <file>] | validate --file <file>',
     '  --sim-preflight (quick only) 离线局部直流/电路预检（非整板功能/实板硬件签核）',
     '  node src/index.ts scan [--project <dir|.eprj3|.epro|.epro2>] [--mode quick|dynamic|deep] [--force-rescan] [--offline] [--sim-preflight] [--ai-brief] [--enable-web-search] [--cross-review-model <id>] [--external-budget-ms <ms>] [--external-request-timeout-ms <ms>] [--external-max-concurrency <1-4>] [--ai (deep only; env config)] [--local-pdf <mpn=file.pdf>] [--policy <file>] [--preset <name>] [--json] [--out <file.json>] [--out-md <file.md>]',
+    '  node src/index.ts diff --base <path> --head <path> [--offline] [--policy <file>] [--preset <name>] [--json] [--out <file.json>] [--out-md <file.md>]',
     '  node src/index.ts knowledge list | clear [--mpn <mpn>] | revalidate [--mpn <mpn>] | audit-builtin [--json]',
     '  node src/index.ts datasheet gaps --project <path> | validate --file <json> [--project <path>] [--strict-quotes] | approve/revoke ...',
     '  node src/index.ts plan --project <dir_or_eprj3> [--policy <file>] [--preset <name>] [--kinds <list>] [--exclude <list>] [--pkg <0402|0603|0805>] [--json]',
@@ -740,7 +805,7 @@ async function main(): Promise<void> {
   if (cmd === '--help' || cmd === '-h' || cmd === 'help') { printUsage(); return; }
   if (cmd === '--version' || cmd === '-v') { console.log(`ohmwatch v${TOOL_VERSION}`); return; }
   const handlers: Record<string, (a: string[]) => Promise<void> | void> = {
-    doctor: () => cmdDoctor(), brief: cmdBrief, policy: cmdPolicy, agent: cmdAgent, llm: cmdLlm, scan: cmdScan,
+    doctor: () => cmdDoctor(), brief: cmdBrief, policy: cmdPolicy, agent: cmdAgent, llm: cmdLlm, scan: cmdScan, diff: cmdDiff,
     plan: cmdPlan, approve: cmdApprove, datasheet: cmdDatasheet, knowledge: cmdKnowledge,
     apply: cmdApply, verify: cmdVerify, cleanup: cmdCleanup, fix: cmdFix,
     bench: () => { throw new Error('安全限制 [LEGACY_LLM_PATH_DISABLED]：旧版 bench CLI 直接真实模型网络出口已停用，防止绕过 ControlledLLMGateway 策略、预算与审计。'); },

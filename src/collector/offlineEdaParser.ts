@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, extname, join, resolve } from 'node:path';
 import { parseEpro2SchematicRecordStream, archivePackages, MAX_EPRO2_ARCHIVE_BYTES, type Epro2SchematicParseResult } from './epro2Schema.ts';
 import { combineBoardSnapshots, placementLayer, summarizeViaIssues } from './lcedaCollector.ts';
+import { enrichMigratedSnapshot } from './migrationEnricher.ts';
 import { partitionBoardSources, partitionLegacySources, type ProjectProfile, type BoardSource } from './boardScopes.ts';
 import { parseEpro1Archive } from './epro1Parser.ts';
 import { scanUnannotatedComponentsFromEsch2, type UnannotatedSourceComponent } from './eprj3Loader.ts';
@@ -784,7 +785,7 @@ function offlineSnapshot(projectName: string, sourceFormat: 'eprj3' | 'epro2', a
   const boards = Math.max(pcb.boardCount, hasPcbLayout ? 1 : 0);
   const offlineCoverageWarnings = [...sch.warnings, ...pcb.warnings];
 
-  return {
+  return enrichMigratedSnapshot({
     projectName, capturedAt: new Date().toISOString(), netlistSource: 'epro2_schema',
     schDocumentState: sch.schematicAvailable ? 'available' : 'not_available',
     sourceProvenance: { format: sourceFormat, sourcePath: abs, trusted: true },
@@ -808,5 +809,5 @@ function offlineSnapshot(projectName: string, sourceFormat: 'eprj3' | 'epro2', a
     unannotatedFromSource: unannotatedComponents.map((c) => `${c.designator}[${c.partId}]`),
     unannotatedSourceComponents: unannotatedComponents,
     coverage: { boardsTotal: boards, boardsScanned: boards, pagesTotal: sch.pageCount, pagesScanned: sch.pageCount },
-  } as ProjectSnapshot;
+  } as ProjectSnapshot);
 }
