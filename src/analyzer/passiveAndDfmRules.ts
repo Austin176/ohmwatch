@@ -23,6 +23,7 @@ import {
   parseResistorRatedPowerW,
   parseVoltageFromNetName,
 } from './netParsers.ts';
+import { auditBomSmtCostdown } from '../bom/smtCostAudit.ts';
 import type { AuditFinding } from './types.ts';
 
 export interface PassiveAndDfmContext {
@@ -349,6 +350,21 @@ export function runPassiveAndDfmRules(ctx: PassiveAndDfmContext): void {
         const parts = [...new Set(ext.map(c => c.lcscId || c.partNumber).filter(Boolean))];
         const preferred = ext.filter(c => /preferred|优选/i.test(c.partClass ?? ''));
         const lowOhm = ext.filter(c => isResistor(c) && (parseResistanceOhms(c) ?? Infinity) < 1);
+        const smtAudit = auditBomSmtCostdown(snapshot, { extendedOnly: true });
+        const replaceable = smtAudit.items.filter((i) => i.action === 'REPLACEABLE' && i.candidate);
+        const blockedPseudoOrShunt = smtAudit.items.filter(
+          (i) => i.rejectReason === 'PSEUDO_LCSC_ID' || i.rejectReason === 'LOW_OHM_SHUNT_RESISTOR',
+        );
+        const unknownParams = smtAudit.items.filter((i) => i.action === 'UNKNOWN');
+        const candidateNote = replaceable.length
+          ? ` 核验基础库无损平替候选（${replaceable.length} 颗，价格/库存=${smtAudit.summary.priceDataStatus}/${smtAudit.summary.stockDataStatus}）：` +
+            replaceable.slice(0, 6).map((i) => `${i.designator}->${i.candidate!.lcscId}(${i.candidate!.package} ${i.candidate!.valueDisplay})`).join('、') +
+            (replaceable.length > 6 ? ` 等共 ${replaceable.length} 颗。` : '。')
+          : '';
+        const guardNote =
+          blockedPseudoOrShunt.length || unknownParams.length
+            ? ` 防降级拦截：${blockedPseudoOrShunt.length ? `${blockedPseudoOrShunt.length} 颗（伪料号/低阻采样阻）禁替；` : ''}${unknownParams.length ? `${unknownParams.length} 颗缺关键参数标 UNKNOWN 禁盲替。` : ''}`
+            : '';
         findings.push({
           ruleId: 'DFM-JLCPCB-SMT-EXTENDED', category: 'dfm', severity: 'low',
           title: '立创 SMT 扩展库阻容需核对贴装费用',
@@ -358,7 +374,10 @@ export function runPassiveAndDfmRules(ctx: PassiveAndDfmContext): void {
             (preferred.length ? `其中 ${preferred.length} 颗标为优选，经济型贴装可能免上料费。` : '') +
             '费用取决于贴装类型及下单时的物料分类。',
           suggestion: (lowOhm.length ? `${lowOhm.map(formatCompLabel).join('、')} 为低阻器件，替换前核对采样精度、温漂、额定功率和封装。` : '') +
-            '先核对报价，替换前确认阻容精度、耐压、直流偏压特性和电路用途。', autoFixable: false,
+            '先核对报价，替换前确认阻容精度、耐压、直流偏压特性和电路用途。' +
+            candidateNote +
+            guardNote,
+          autoFixable: false,
         });
       }
     } else {
