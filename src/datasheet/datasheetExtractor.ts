@@ -8,7 +8,7 @@ import { canonicalizeManufacturer, packageTokensIn, partVariantsIn } from './dev
 import type { FetchedDocumentArtifact, KnowledgeSourceId } from './sourceAdapters.ts';
 
 export const DATASHEET_EXTRACTOR_VERSION = 'phase3-open-extractor-v2';
-export type FactParameterType = 'min' | 'typ' | 'max' | 'abs_max' | 'range' | 'nominal' | 'categorical';
+export type FactParameterType = 'min' | 'typ' | 'max' | 'recommended' | 'abs_max' | 'range' | 'nominal' | 'categorical';
 export type DeviceFactKey =
   | 'operating_voltage_range' | 'absolute_maximum_voltage' | 'ldo_vout_nominal' | 'ldo_dropout_voltage'
   | 'ldo_max_output_current' | 'ldo_min_input_cap_uf' | 'ldo_min_output_cap_uf' | 'ldo_esr_range_ohm'
@@ -45,9 +45,9 @@ const MFR_HEAD_RE = /\b(Texas Instruments|STMicroelectronics|NXP|Microchip|Analo
 const UNIT_MULT: Record<'V' | 'A' | 'Ohm' | 'uF', Array<[RegExp, number]>> = {
   V: [[/^mv$/i, 1e-3], [/^v$/i, 1]], A: [[/^ma$/i, 1e-3], [/^[uµ]a$/i, 1e-6], [/^a$/i, 1]],
   Ohm: [[/^m(?:ohm|Ω)$/i, 1e-3], [/^(?:ohm|Ω)$/i, 1], [/^k(?:ohm|Ω)$/i, 1e3]],
-  uF: [[/^pf$/i, 1e-6], [/^nf$/i, 1e-3], [/^[uµ]f$/i, 1]],
+  uF: [[/^pf$/i, 1e-6], [/^nf$/i, 1e-3], [/^[uµμ]f$/i, 1]],
 };
-const unitMult = (u: string, base: keyof typeof UNIT_MULT): number | null => UNIT_MULT[base].find(([re]) => re.test(u.trim()))?.[1] ?? null;
+const unitMult = (u: string, base: keyof typeof UNIT_MULT): number | null => /^[MUNP]/.test(u) ? null : UNIT_MULT[base].find(([re]) => re.test(u.trim()))?.[1] ?? null;
 
 function layoutText(pdfBuffer: Buffer): { text: string; issue?: string } {
   const proc = spawnSync('pdftotext', ['-layout', '-enc', 'UTF-8', '-', '-'], {
@@ -257,7 +257,12 @@ export function extractStructuredFactsFromText(params: {
       documentSha256: params.documentSha256, source: params.source, ...(params.sourceUrl ? { sourceUrl: params.sourceUrl } : {}),
     });
   };
-  const typOrMax = (line: string): FactParameterType => (/\btyp(?:ical)?\b/i.test(line) && !/\bmax(?:imum)?\b/i.test(line) ? 'typ' : 'max');
+  const direction = (line: string): FactParameterType => {
+    if (/\brecommend(?:ed|ation)?\b|建议/i.test(line)) return 'recommended';
+    if (/\btyp(?:ical)?\b|典型/i.test(line)) return 'typ';
+    if (/\bmin(?:imum)?\b|at\s+least|>=|≥|最小/i.test(line)) return 'min';
+    return /\bmax(?:imum)?\b|<=|≤|最大/i.test(line) ? 'max' : 'nominal';
+  };
 
   // Do not carry table headers, sections or numbered notes across physical pages.
   for (const pageText of pages) {
@@ -328,12 +333,12 @@ export function extractStructuredFactsFromText(params: {
     }
     if (!inAbs && /(?:output\s+current|maximum\s+output\s+current|iout\s*\(?max\)?|最大输出电流)/i.test(line) && !/quiescent|ground|shutdown|leakage/i.test(line)) {
       const m = line.match(/(\d+(?:\.\d+)?)\s*(m?A)\b/), mult = m ? unitMult(m[2], 'A') : null, valA = m && mult ? Number(m[1]) * mult : NaN;
-      if (Number.isFinite(valA) && valA > 0 && valA <= 100) pushFact('ldo_max_output_current', valA, typOrMax(line), line, 'A');
+      if (Number.isFinite(valA) && valA > 0 && valA <= 100) pushFact('ldo_max_output_current', valA, direction(line), line, 'A');
     }
     for (const [re, key] of [[/(?:input\s+capacitor|cin\b|输入电容)/i, 'ldo_min_input_cap_uf'], [/(?:output\s+capacitor|cout\b|输出电容)/i, 'ldo_min_output_cap_uf']] as const) {
       if (!re.test(line)) continue;
-      const m = line.match(/(?:min(?:imum)?|at\s+least|>=|≥|recommended)?\s*(\d+(?:\.\d+)?)\s*([uµn]F)\b/i), mult = m ? unitMult(m[2], 'uF') : null;
-      if (m && mult) pushFact(key, Number(m[1]) * mult, 'min', line, 'uF');
+      const m = line.match(/(\d+(?:\.\d+)?)\s*([uµμnp]F)\b/), mult = m ? unitMult(m[2], 'uF') : null;
+      if (m && mult) pushFact(key, Number(m[1]) * mult, direction(line), line, 'uF');
     }
     if (/\bESR\b/i.test(line)) {
       const m = line.match(/(\d+(?:\.\d+)?)\s*(m?(?:ohm|Ω))?\s*(?:to|~|～|-|–)\s*(\d+(?:\.\d+)?)\s*(m?(?:ohm|Ω))/i);
@@ -348,26 +353,26 @@ export function extractStructuredFactsFromText(params: {
     else if (/\bP-?Channel\b/i.test(line)) pushFact('mosfet_channel', 'P', 'categorical', line);
     if (/(?:drain-to-source\s+voltage|drain-source\s+voltage|V_?DS(?:S)?\b)/i.test(line)) {
       const v = Math.abs(Number(line.match(/[-+]?(\d+(?:\.\d+)?)\s*V\b/)?.[1]));
-      if (Number.isFinite(v) && v >= 5 && v <= 1500) pushFact('mosfet_vds_max', v, inAbs ? 'abs_max' : 'max', line, 'V');
+      if (Number.isFinite(v) && v >= 5 && v <= 1500) pushFact('mosfet_vds_max', v, inAbs ? 'abs_max' : direction(line), line, 'V');
     }
     if (/(?:gate-to-source\s+voltage|gate-source\s+voltage|V_?GS(?:S)?\b)/i.test(line) && !/threshold|VGS\(th\)|RDS/i.test(line)) {
       const v = Math.abs(Number(line.match(/(?:±|\+\/-)?\s*(\d+(?:\.\d+)?)\s*V\b/)?.[1]));
-      if (Number.isFinite(v) && v >= 3 && v <= 50) pushFact('mosfet_vgs_max', v, inAbs ? 'abs_max' : 'max', line, 'V');
+      if (Number.isFinite(v) && v >= 3 && v <= 50) pushFact('mosfet_vgs_max', v, inAbs ? 'abs_max' : direction(line), line, 'V');
     }
     if (/(?:RDS\(on\)|static\s+drain-source\s+on-resistance)/i.test(line)) {
       const vgsT = line.match(/VGS\s*=\s*[-+]?(\d+(?:\.\d+)?)\s*V/i);
       if (vgsT) pushFact('mosfet_vgs_test', Math.abs(Number(vgsT[1])), 'nominal', line, 'V');
       const rds = line.match(/(?:max(?:imum)?\s*[:=]?\s*)?(\d+(?:\.\d+)?)\s*(m?(?:ohm|Ω))\b/i), mult = rds ? unitMult(rds[2], 'Ohm') : null;
-      if (rds && mult) pushFact('mosfet_rds_on_max', Number(rds[1]) * mult, typOrMax(line), line, 'Ohm');
+      if (rds && mult) pushFact('mosfet_rds_on_max', Number(rds[1]) * mult, direction(line), line, 'Ohm');
     }
     if (/(?:continuous\s+drain\s+current|I_?D\b)/i.test(line) && !/pulsed|leakage|gate/i.test(line)) {
       const m = line.match(/(\d+(?:\.\d+)?)\s*(m?A)\b/), mult = m ? unitMult(m[2], 'A') : null, valA = m && mult ? Number(m[1]) * mult : NaN;
-      if (valA > 0 && valA <= 500) pushFact('mosfet_id_cont_max', valA, 'max', line, 'A');
+      if (valA > 0 && valA <= 500) pushFact('mosfet_id_cont_max', valA, inAbs ? 'abs_max' : direction(line), line, 'A');
     }
     if (/(?<![\w.])5\s*V[- ]?tolerant\b/i.test(line)) pushFact('digital_io_five_volt_tolerant', true, 'categorical', line);
     if ((section === 'rec_op' || section === 'elec_char' || inAbs) && /(?:input\s+voltage|VI\b|VIH\b)/i.test(line)) {
       const vih = line.match(/\bVIH\b[^0-9]{0,20}(\d+(?:\.\d+)?)\s*V\b/i);
-      if (vih) pushFact('digital_io_vih_min', Number(vih[1]), 'min', line, 'V');
+      if (vih) pushFact('digital_io_vih_min', Number(vih[1]), direction(line), line, 'V');
     }
     if (/(?:exposed\s+(?:thermal\s+)?pad|thermal\s+pad|\bEP\b)/i.test(line)) {
       if (/\bconnect(?:ed)?\s+(?:(?:the\s+)?(?:(?:exposed\s+)?(?:thermal\s+)?pad|EP)\s+)?to\s+(?:GND|ground|VSS|AGND|PGND)\b/i.test(line)) pushFact('exposed_pad_connection', 'GND', 'categorical', line);

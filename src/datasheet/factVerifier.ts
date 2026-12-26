@@ -46,14 +46,6 @@ function quoteAppearsInDocument(sourceQuote: string, rawDocumentText: string): b
   return quote.length >= 6 && normalize(rawDocumentText).includes(quote);
 }
 
-function numericValuesMatchQuote(fact: ExtractedDeviceFact): boolean {
-  if (typeof fact.value === 'boolean' || typeof fact.value === 'string') return true;
-  const nums = Array.from(fact.sourceQuote.matchAll(/\d+(?:\.\d+)?/g), (m) => Number(m[0])).filter(Number.isFinite);
-  const hit = (t: number) =>
-    nums.some((n) => [1, 1e-3, 1e-6, 1e3].some((s) => Math.abs(n * s - t) <= Math.max(s === 1 ? 1e-4 : s === 1e-3 ? 1e-5 : s === 1e-6 ? 1e-7 : 1e-2, t * 1e-3)));
-  return typeof fact.value === 'number' ? hit(fact.value) : hit(fact.value.min) && hit(fact.value.max);
-}
-
 function factValuesEqual(a: ExtractedDeviceFact['value'], b: ExtractedDeviceFact['value']): boolean {
   if (typeof a === 'number' && typeof b === 'number') return approxEq(a, b);
   if (typeof a === 'object' && typeof b === 'object' && a && b) return approxEq(a.min, b.min) && approxEq(a.max, b.max);
@@ -104,6 +96,7 @@ function semanticIssues(f: ExtractedDeviceFact): string[] {
   if (f.negativeOrException || [f.sourceQuote, f.conditions ?? '', ...(f.footnoteTexts ?? [])].some(negatedOrExcepted)) {
     reasons.push('NEGATION_OR_EXCEPTION');
   }
+  if (f.factKey === 'digital_io_vih_min' && f.parameterType !== 'min') reasons.push('MINIMUM_UNCONFIRMED');
   if (f.factKey.startsWith('digital_io_') && !f.pinNames?.length) reasons.push('PIN_SCOPE_UNCONFIRMED');
   if (f.factKey === 'digital_io_five_volt_tolerant' && !namesTolerantPins(f.sourceQuote)) {
     reasons.push('AMBIGUOUS_PIN_SCOPE');
@@ -120,6 +113,23 @@ function semanticIssues(f: ExtractedDeviceFact): string[] {
       (digitalPinNames(f.sourceQuote).length || /\b(?:pins?|balls?|signals?|I\/?O|VDD\w+|VCC\w+|AVDD|DVDD|VBAT|VIO)\b/i.test(f.sourceQuote))) {
     reasons.push('PIN_SPECIFIC_VOLTAGE_NOT_GLOBAL');
   }
+  if (f.factKey === 'ldo_min_input_cap_uf' || f.factKey === 'ldo_min_output_cap_uf') {
+    const subject = f.factKey === 'ldo_min_input_cap_uf' ? /^(?:input\s+capacitor|cin\b|输入电容)/i : /^(?:output\s+capacitor|cout\b|输出电容)/i;
+    const claim = f.sourceQuote.replace(subject, '#');
+    if (f.parameterType !== 'min' || f.unit !== 'uF' ||
+        !/^#\s*[:=]?\s*(?:min(?:imum)?|at\s+least|>=|≥|最小)\s*[:=]?\s*\d+(?:\.\d+)?\s*[uµμnp]F(?:\s+ceramic)?[.]?$/i.test(claim))
+      reasons.push('MINIMUM_CAPACITANCE_UNCONFIRMED');
+  }
+  if (/^(?:ldo_max_output_current|ldo_dropout_voltage|mosfet_(?:vds_max|vgs_max|rds_on_max|id_cont_max))$/.test(f.factKey) &&
+      f.parameterType !== 'max' && f.parameterType !== 'abs_max') reasons.push('MAXIMUM_UNCONFIRMED');
+  if (f.parameterType === 'max' && /\b(?:min(?:imum)?|typ(?:ical)?|recommended)\b/i.test(f.sourceQuote))
+    reasons.push('AMBIGUOUS_MAXIMUM');
+  if (f.parameterType === 'abs_max' && /\b(?:min(?:imum)?|typ(?:ical)?|recommended)\b/i.test(f.sourceQuote))
+    reasons.push('ABSOLUTE_MAXIMUM_UNCONFIRMED');
+  if (f.parameterType === 'range' && /\btyp(?:ical)?\b/i.test(f.sourceQuote))
+    reasons.push('TYPICAL_RANGE_NOT_GUARANTEED');
+  if (f.factKey === 'ldo_vout_nominal' && /\b(?:min(?:imum)?|max(?:imum)?|recommended|typ(?:ical)?)\b/i.test(f.sourceQuote))
+    reasons.push('NOMINAL_OUTPUT_UNCONFIRMED');
   if (f.parameterType === 'typ') reasons.push('TYPICAL_VALUE_NOT_GUARANTEED_BOUND');
   return reasons;
 }
@@ -142,8 +152,8 @@ export function verifyExtractedDeviceFacts(params: {
   const identityEligible = identity.eligibleForMandatoryRules && Boolean(identity.fullMpn) && identity.conflicts.length === 0;
   const verifiedFor = buildDynamicKnowledgeKey({ ...identity, fullMpn: identity.fullMpn ?? '' });
   // Reconstruct whole rows from the trusted index. A substring alone could omit "not", a package or a footnote.
-  const indexed = pdfIndex && extraction.facts.length ? extractStructuredFactsFromText({
-    text: '', pdfIndex, documentSha256: pdfIndex.documentSha256, source: extraction.facts[0].source,
+  const indexed = extraction.facts.length ? extractStructuredFactsFromText({
+    text: extraction.rawText, pdfIndex, documentSha256: extraction.documentSha256, source: extraction.facts[0].source,
     targetMpn: identity.fullMpn, targetManufacturer: identity.manufacturer,
     requestedFactKeys: [...new Set(extraction.facts.map(f => f.factKey))],
   }) : undefined;
@@ -170,24 +180,21 @@ export function verifyExtractedDeviceFacts(params: {
     if (!validDocHash || candidate.documentSha256 !== extraction.documentSha256 ||
         (pdfIndex && pdfIndex.documentSha256 !== extraction.documentSha256)) reasons.push('DOCUMENT_SHA256_MISMATCH');
     if (!documentApplicable) reasons.push(`DOCUMENT_APPLICABILITY_UNCONFIRMED(${document.applicabilityReason})`);
-    if (isPdf) {
-      if (citationStatus !== 'PASS') reasons.push(pdfIndex ? 'DOCUMENT_CITATION_UNVERIFIED' : 'PDF_INDEX_UNAVAILABLE');
-      else if (!row || JSON.stringify(row.value) !== JSON.stringify(candidate.value) || row.parameterType !== candidate.parameterType ||
-          row.unit !== candidate.unit || row.conditions !== candidate.conditions) reasons.push('PDF_ROW_OR_VALUE_UNCONFIRMED');
-      if (row) {
-        reasons.push(...scopeIssues(row, identity, document));
-        if (candidate.applicableVariants?.some(v => v.toUpperCase() !== identity.fullMpn?.toUpperCase())) reasons.push('VARIANT_MISMATCH');
-        if (candidate.applicablePackages?.some(p => !row.applicablePackages?.includes(p))) reasons.push('PACKAGE_MISMATCH');
-        if (candidate.pinNames?.some(pin => !row.pinNames?.includes(pin))) reasons.push('PIN_SCOPE_MISMATCH');
-        if (!row.negativeOrException && denied.some(d => d.factKey === row.factKey &&
-          (!d.pinNames?.length || d.pinNames.some(p => row.pinNames?.includes(p))))) reasons.push('CONTRADICTORY_NEGATION_OR_EXCEPTION');
-      }
+    if (isPdf && citationStatus !== 'PASS') reasons.push(pdfIndex ? 'DOCUMENT_CITATION_UNVERIFIED' : 'PDF_INDEX_UNAVAILABLE');
+    if (!row || JSON.stringify(row.value) !== JSON.stringify(candidate.value) || row.parameterType !== candidate.parameterType ||
+          row.unit !== candidate.unit || row.conditions !== candidate.conditions) reasons.push(isPdf ? 'PDF_ROW_OR_VALUE_UNCONFIRMED' : 'TEXT_ROW_OR_VALUE_UNCONFIRMED');
+    if (row) {
+      reasons.push(...scopeIssues(row, identity, document));
+      if (candidate.applicableVariants?.some(v => v.toUpperCase() !== identity.fullMpn?.toUpperCase())) reasons.push('VARIANT_MISMATCH');
+      if (candidate.applicablePackages?.some(p => !row.applicablePackages?.includes(p))) reasons.push('PACKAGE_MISMATCH');
+      if (candidate.pinNames?.some(pin => !row.pinNames?.includes(pin))) reasons.push('PIN_SCOPE_MISMATCH');
+      if (!row.negativeOrException && denied.some(d => d.factKey === row.factKey &&
+        (!d.pinNames?.length || d.pinNames.some(p => row.pinNames?.includes(p))))) reasons.push('CONTRADICTORY_NEGATION_OR_EXCEPTION');
     }
     const f = row ? { ...row, source: candidate.source, sourceUrl: candidate.sourceUrl } : candidate;
     if (!f.sourceQuote || !(isPdf ? extraction.rawText.includes(f.sourceQuote) : quoteAppearsInDocument(f.sourceQuote, extraction.rawText))) {
       reasons.push('SOURCE_QUOTE_NOT_FOUND_IN_RAW_DOCUMENT');
     }
-    if (!numericValuesMatchQuote(f)) reasons.push('NUMERIC_VALUE_MISMATCH_WITH_SOURCE_QUOTE');
     reasons.push(...semanticIssues(f));
     if (reasons.length) {
       pendingFacts.push({ ...candidate, citationStatus, verificationStatus: 'pending_verification', verificationReasons: reasons });

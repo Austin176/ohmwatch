@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, extname, resolve } from 'node:path';
+import { legacyFindingRefs } from '../analyzer/findingEvidence.ts';
 import { assessReviewStatus } from '../analyzer/reviewStatus.ts';
 import type { ReviewStage } from '../analyzer/ruleContract.ts';
 import { runDeterministicAuditWithCoverage, type AuditFinding } from '../analyzer/rules.ts';
@@ -22,7 +23,7 @@ import { computeDirectoryHash, computeFileHash } from '../security/integrity.ts'
 export function findingFingerprint(f: AuditFinding): string {
   const ids = [...(f.componentIds ?? [])].map((d) => d.trim()).filter(Boolean).sort().join(',');
   const des = [...f.designators].map((d) => d.trim().toUpperCase()).sort().join(',');
-  const nets = [...f.nets].map((n) => n.trim().toUpperCase()).sort().join(',');
+  const nets = legacyFindingRefs(f).map((n) => n.trim().toUpperCase()).sort().join(',');
   return `${f.boardId ? f.boardId + '|' : ''}${f.ruleId}|${f.category}|${ids || des}|${nets}`;
 }
 

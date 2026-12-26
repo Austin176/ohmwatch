@@ -52,8 +52,8 @@ async function runBoard(snapshot: ProjectSnapshot, board: PreflightBoard, deadli
   const entry = import.meta.url.endsWith('.mjs') ? new URL('./simulationWorker.mjs', import.meta.url)
     : existsSync(source) ? source : new URL('../../dist/simulationWorker.mjs', import.meta.url);
   if (!existsSync(entry)) throw Error('缺少预检求解资源 simulationWorker.mjs，请安装完整发行包');
-  const { components, pcbPads } = snapshot;
-  const worker = new Worker(entry, { workerData: { components, pcbPads }, stdout: true, stderr: true });
+  const { components, pcbPads, schDocumentState, uncertainPinKeys, uncertainDesignators } = snapshot;
+  const worker = new Worker(entry, { workerData: { components, pcbPads, schDocumentState, uncertainPinKeys, uncertainDesignators }, stdout: true, stderr: true });
   let active: Job | undefined;
   let jobTimer: NodeJS.Timeout | undefined;
   let totalTimer: NodeJS.Timeout | undefined;

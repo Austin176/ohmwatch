@@ -90,11 +90,53 @@ function isUnannotatedDesignator(des: string): boolean {
   return !t || t.includes('?');
 }
 
-function mergeComponentsByDesignator(components: ProjectComponent[]): Map<string, MergedComponent> {
+// A repeated reference on either revision requires instance identity on both.
+// Side-specific keys leave missing or conflicting identities explicitly unmatched.
+function instanceKeys<T extends ProjectComponent | PcbComponentPlacement>(before: T[], after: T[]) {
+  const repeated = new Set<string>();
+  const ref = (c: T) => c.designator.trim().toUpperCase();
+  const group = (items: T[]) => {
+    const groups = new Map<string, T[]>();
+    const seen = new Set<string>();
+    for (const c of items) {
+      const des = ref(c);
+      if (seen.has(des) || isUnannotatedDesignator(des)) repeated.add(des);
+      seen.add(des);
+      const key = JSON.stringify([des, c.uniqueId?.trim()]);
+      const rows = groups.get(key) ?? [];
+      rows.push(c);
+      groups.set(key, rows);
+    }
+    return groups;
+  };
+  const left = group(before), right = group(after);
+  const index = (groups: Map<string, T[]>, side: string) => {
+    const entries: Array<[string, T]> = [];
+    for (const [key, rows] of groups) {
+      const first = rows[0], des = ref(first);
+      const pins = new Set<string>();
+      const units = rows.length > 1 && 'pins' in first && rows.every(c =>
+        'pins' in c && c.partNumber === first.partNumber && c.value === first.value &&
+        c.footprint === first.footprint && c.pins.length && c.pins.every(p => {
+          const n = p.number.trim();
+          if (!n || pins.has(n)) return false;
+          pins.add(n);
+          return true;
+        }));
+      const reliable = first.uniqueId?.trim() && (rows.length === 1 || units);
+      for (const [i, c] of rows.entries()) {
+        entries.push([!repeated.has(des) ? des : reliable ? key : JSON.stringify([side, key, i]), c]);
+      }
+    }
+    return entries;
+  };
+  return [index(left, 'base'), index(right, 'head')] as const;
+}
+
+function mergeComponentsByDesignator(components: Array<[string, ProjectComponent]>): Map<string, MergedComponent> {
   const map = new Map<string, MergedComponent>();
-  for (const c of components) {
+  for (const [key, c] of components) {
     const rawDes = c.designator.trim();
-    const key = isUnannotatedDesignator(rawDes) ? `UID:${c.uniqueId}` : rawDes.toUpperCase();
     let entry = map.get(key);
     if (!entry) {
       entry = {
@@ -133,6 +175,11 @@ function mergeComponentsByDesignator(components: ProjectComponent[]): Map<string
   return map;
 }
 
+function lookupInstance(parts: Map<string, MergedComponent>, item: { designator: string; uniqueId?: string }) {
+  const ref = item.designator.trim().toUpperCase();
+  return parts.get(ref) ?? parts.get(JSON.stringify([ref, item.uniqueId?.trim()]));
+}
+
 function toComponentSummary(m: MergedComponent): ComponentDiffSummary {
   const c = m.primary;
   return {
@@ -163,8 +210,9 @@ function diffComponentsAndPins(
   baseMerged: Map<string, MergedComponent>;
   headMerged: Map<string, MergedComponent>;
 } {
-  const baseMerged = mergeComponentsByDesignator(baseSnap.components);
-  const headMerged = mergeComponentsByDesignator(headSnap.components);
+  const [baseParts, headParts] = instanceKeys(baseSnap.components, headSnap.components);
+  const baseMerged = mergeComponentsByDesignator(baseParts);
+  const headMerged = mergeComponentsByDesignator(headParts);
   const added: ComponentDiffSummary[] = [];
   const removed: ComponentDiffSummary[] = [];
   const modified: ComponentModification[] = [];
@@ -218,7 +266,7 @@ function diffComponentsAndPins(
       const hp = h.pins.get(pinNum);
       if (!bp && hp) {
         pinChanges.push({
-          designator: h.designator,
+          uniqueId: h.primary.uniqueId, designator: h.designator,
           pinNumber: hp.number,
           pinName: hp.name,
           kind: 'pin_added',
@@ -227,7 +275,7 @@ function diffComponentsAndPins(
         });
       } else if (bp && !hp) {
         pinChanges.push({
-          designator: b.designator,
+          uniqueId: b.primary.uniqueId, designator: b.designator,
           pinNumber: bp.number,
           pinName: bp.name,
           kind: 'pin_removed',
@@ -241,7 +289,7 @@ function diffComponentsAndPins(
             ? 'disconnected'
             : 'reconnected';
         pinChanges.push({
-          designator: h.designator,
+          uniqueId: h.primary.uniqueId, designator: h.designator,
           pinNumber: hp.number,
           pinName: hp.name || bp.name,
           kind,
@@ -350,6 +398,23 @@ function normAngleDeg(deg?: number): number {
   return ((n % 360) + 360) % 360;
 }
 
+// Ignore closing vertex, winding and start point, preserving contour adjacency.
+function canonicalRing(ring: Array<{ xMil: number; yMil: number }>): string {
+  const points = ring.map(p => JSON.stringify([p.xMil, p.yMil]));
+  if (points.length > 1 && points[0] === points.at(-1)) points.pop();
+  if (!points.length) return '';
+  const min = points.reduce((a, b) => a < b ? a : b);
+  let best: string | undefined;
+  for (const order of [points, [...points].reverse()]) {
+    for (const [i, p] of order.entries()) {
+      if (p !== min) continue;
+      const candidate = order.slice(i).concat(order.slice(0, i)).join(',');
+      if (!best || candidate < best) best = candidate;
+    }
+  }
+  return best!;
+}
+
 function diffPcb(baseSnap: ProjectSnapshot, headSnap: ProjectSnapshot): PcbRevisionDiff | undefined {
   const hasBasePcb = snapshotHasPcb(baseSnap);
   const hasHeadPcb = snapshotHasPcb(headSnap);
@@ -380,10 +445,9 @@ function diffPcb(baseSnap: ProjectSnapshot, headSnap: ProjectSnapshot): PcbRevis
   const afterPcbComps = headSnap.pcbComponents?.length ?? 0;
 
   const placementChanges: PcbPlacementChange[] = [];
-  const baseCompMap = new Map<string, PcbComponentPlacement>();
-  for (const c of baseSnap.pcbComponents ?? []) baseCompMap.set(c.designator.trim().toUpperCase(), c);
-  const headCompMap = new Map<string, PcbComponentPlacement>();
-  for (const c of headSnap.pcbComponents ?? []) headCompMap.set(c.designator.trim().toUpperCase(), c);
+  const [basePlacements, headPlacements] = instanceKeys(baseSnap.pcbComponents ?? [], headSnap.pcbComponents ?? []);
+  const baseCompMap = new Map(basePlacements);
+  const headCompMap = new Map(headPlacements);
   const allPcbDes = [...new Set([...baseCompMap.keys(), ...headCompMap.keys()])].sort();
 
   for (const des of allPcbDes) {
@@ -391,13 +455,13 @@ function diffPcb(baseSnap: ProjectSnapshot, headSnap: ProjectSnapshot): PcbRevis
     const h = headCompMap.get(des);
     if (!b && h) {
       placementChanges.push({
-        designator: h.designator,
+        uniqueId: h.uniqueId, designator: h.designator,
         kind: 'added',
         after: { xMil: r1(h.xMil), yMil: r1(h.yMil), layer: h.layer, rotationDeg: h.rotationDeg, footprint: h.footprint },
       });
     } else if (b && !h) {
       placementChanges.push({
-        designator: b.designator,
+        uniqueId: b.uniqueId, designator: b.designator,
         kind: 'removed',
         before: { xMil: r1(b.xMil), yMil: r1(b.yMil), layer: b.layer, rotationDeg: b.rotationDeg, footprint: b.footprint },
       });
@@ -406,13 +470,13 @@ function diffPcb(baseSnap: ProjectSnapshot, headSnap: ProjectSnapshot): PcbRevis
       const afterObj = { xMil: r1(h.xMil), yMil: r1(h.yMil), layer: h.layer, rotationDeg: h.rotationDeg, footprint: h.footprint };
       const dist = Math.hypot(h.xMil - b.xMil, h.yMil - b.yMil);
       if (b.layer !== h.layer) {
-        placementChanges.push({ designator: h.designator, kind: 'layer_changed', before: beforeObj, after: afterObj, deltaMil: r1(dist) });
+        placementChanges.push({ uniqueId: h.uniqueId, designator: h.designator, kind: 'layer_changed', before: beforeObj, after: afterObj, deltaMil: r1(dist) });
       } else if (normStr(b.footprint) && normStr(h.footprint) && normStr(b.footprint) !== normStr(h.footprint)) {
-        placementChanges.push({ designator: h.designator, kind: 'footprint_changed', before: beforeObj, after: afterObj, deltaMil: r1(dist) });
+        placementChanges.push({ uniqueId: h.uniqueId, designator: h.designator, kind: 'footprint_changed', before: beforeObj, after: afterObj, deltaMil: r1(dist) });
       } else if (dist >= 5) {
-        placementChanges.push({ designator: h.designator, kind: 'moved', before: beforeObj, after: afterObj, deltaMil: r1(dist) });
+        placementChanges.push({ uniqueId: h.uniqueId, designator: h.designator, kind: 'moved', before: beforeObj, after: afterObj, deltaMil: r1(dist) });
       } else if (Math.abs(normAngleDeg(b.rotationDeg) - normAngleDeg(h.rotationDeg)) >= 1) {
-        placementChanges.push({ designator: h.designator, kind: 'rotated', before: beforeObj, after: afterObj });
+        placementChanges.push({ uniqueId: h.uniqueId, designator: h.designator, kind: 'rotated', before: beforeObj, after: afterObj });
       }
     }
   }
@@ -460,10 +524,16 @@ function diffPcb(baseSnap: ProjectSnapshot, headSnap: ProjectSnapshot): PcbRevis
 
   const pourKeys = (areas?: PcbCopperAreaSummary[]) => {
     const m = new Map<string, { net: string; layer: number }>();
+    const counts = new Map<string, number>();
     for (const a of areas ?? []) {
       const net = a.net.trim();
-      if (!net) continue;
-      m.set(`${net}@L${a.layer}`, { net, layer: a.layer });
+      const box = a.bboxMil;
+      const geometry = a.contoursMil?.length ? a.contoursMil.map(canonicalRing).sort()
+        : box && [box.minX, box.minY, box.maxX, box.maxY];
+      const signature = JSON.stringify([net, a.layer, a.pourType, !!a.outlineOnly, a.areaMm2, geometry]);
+      const index = counts.get(signature) ?? 0;
+      counts.set(signature, index + 1);
+      m.set(signature + ':' + index, { net, layer: a.layer });
     }
     return m;
   };
@@ -603,7 +673,7 @@ function detectHighRiskChanges(
   }
 
   for (const pc of pinChanges) {
-    const bComp = baseMerged.get(pc.designator.trim().toUpperCase());
+    const bComp = lookupInstance(baseMerged, pc);
     const isPowerPin = CORE_POWER_PIN_RE.test(pc.pinName) || POSITIVE_POWER_PIN_RE.test(pc.pinName);
     const beforeIsPowerRail = isPositivePowerRailNet(pc.beforeNet) || isGroundNet(pc.beforeNet);
     if (bComp && isIcOrActive(bComp.primary) && (isPowerPin || beforeIsPowerRail)) {
@@ -633,7 +703,7 @@ function detectHighRiskChanges(
 
   // Power bridge / regulator / fuse / power inductor removed or set to DNP
   for (const rem of components.removed) {
-    const bm = baseMerged.get(rem.designator.trim().toUpperCase());
+    const bm = lookupInstance(baseMerged, rem);
     if (!bm) continue;
     const partText = `${bm.primary.partNumber} ${bm.primary.displayName} ${bm.primary.description ?? ''}`;
     const touchesPower = [...bm.pins.values()].some((p) => isPositivePowerRailNet(p.net));
@@ -652,7 +722,7 @@ function detectHighRiskChanges(
 
   // 2. Decoupling capacitor removed, DNP, disconnected, or significantly reduced
   for (const rem of components.removed) {
-    const bm = baseMerged.get(rem.designator.trim().toUpperCase());
+    const bm = lookupInstance(baseMerged, rem);
     if (!bm) continue;
     const dec = isDecouplingCap(bm);
     if (dec.isDecoupling) {
@@ -668,8 +738,8 @@ function detectHighRiskChanges(
   }
 
   for (const mod of components.modified) {
-    const bm = baseMerged.get(mod.designator.trim().toUpperCase());
-    const hm = headMerged.get(mod.designator.trim().toUpperCase());
+    const bm = lookupInstance(baseMerged, mod.before);
+    const hm = lookupInstance(headMerged, mod.after);
     if (!bm || !hm) continue;
 
     const bDec = isDecouplingCap(bm);
@@ -746,7 +816,7 @@ function detectHighRiskChanges(
 
   // Decoupling cap disconnected via pin rewiring
   for (const pc of pinChanges) {
-    const bm = baseMerged.get(pc.designator.trim().toUpperCase());
+    const bm = lookupInstance(baseMerged, pc);
     if (!bm) continue;
     const bDec = isDecouplingCap(bm);
     if (bDec.isDecoupling && (pc.kind === 'disconnected' || (pc.beforeNet === bDec.railNet && !isPositivePowerRailNet(pc.afterNet)) || (pc.beforeNet === bDec.gndNet && !isGroundNet(pc.afterNet)))) {
@@ -763,7 +833,7 @@ function detectHighRiskChanges(
 
   // Divider resistor removed
   for (const rem of components.removed) {
-    const bm = baseMerged.get(rem.designator.trim().toUpperCase());
+    const bm = lookupInstance(baseMerged, rem);
     if (!bm) continue;
     const divInfo = isDividerOrFeedbackResistor(bm, baseMerged);
     if (divInfo.isDivider) {
@@ -780,7 +850,7 @@ function detectHighRiskChanges(
 
   // 4. Critical interface or protection device changed
   for (const rem of components.removed) {
-    const bm = baseMerged.get(rem.designator.trim().toUpperCase());
+    const bm = lookupInstance(baseMerged, rem);
     if (!bm) continue;
     const devNets = [...new Set([...bm.pins.values()].map((p) => p.net).filter(Boolean))];
     if (isProtectionDevice(bm.primary)) {
@@ -805,8 +875,8 @@ function detectHighRiskChanges(
   }
 
   for (const mod of components.modified) {
-    const bm = baseMerged.get(mod.designator.trim().toUpperCase());
-    const hm = headMerged.get(mod.designator.trim().toUpperCase());
+    const bm = lookupInstance(baseMerged, mod.before);
+    const hm = lookupInstance(headMerged, mod.after);
     if (!bm || !hm) continue;
     const devNets = [...new Set([...hm.pins.values()].map((p) => p.net).filter(Boolean))];
     if (isProtectionDevice(bm.primary) && (!isPopulated(hm.primary) || mod.changes.some((c) => c.field === 'partNumber'))) {

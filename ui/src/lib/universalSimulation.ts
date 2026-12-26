@@ -277,7 +277,16 @@ export function planSimulation(graph: UniversalGraph, options: Options = {}): Si
   const parts = new Map(graph.parts.map((p, i) => [p.id, { p, model: models[i] }]));
   const nets = new Map(graph.nets.map((n) => [n.id, n]));
   const plan: SimulationPlan = { models, jobs: [], skipped: [] };
+  const blocked = new Set<string>();
+  for (const p of graph.parts) {
+    for (const reason of p.pinReviews ?? []) plan.skipped.push({ moduleId: p.id, reason });
+    for (const reason of p.inputConflicts ?? []) {
+      blocked.add(p.id);
+      plan.skipped.push({ moduleId: p.id, kind: 'rejected', code: 'UNTRUSTED_INPUT', reason });
+    }
+  }
   for (const m of graph.modules) {
+    if (m.refs.some(ref => blocked.has(ref))) continue;
     try {
       if ([options.voltage, options.domainOhms, options.loadOhms, options.currentA].some((x) => x !== undefined && !positive(x)))
         throw Error('输入参数必须为有限正数');
@@ -424,6 +433,8 @@ export function planSimulation(graph: UniversalGraph, options: Options = {}): Si
   }
   appendPeripheralJobs(graph, plan, options);
   plan.jobs.push(...antennaRoutes(graph,new Set(plan.jobs.map(j=>j.moduleId))));
+  // Peripheral builders can add jobs outside the main module loop.
+  plan.jobs = plan.jobs.filter(job => !job.refs.some(ref => blocked.has(ref)));
   for (const job of plan.jobs) {
     for (const ref of job.refs) {
       const p = parts.get(ref)?.p;

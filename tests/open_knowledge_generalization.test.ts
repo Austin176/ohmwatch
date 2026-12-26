@@ -170,7 +170,7 @@ test('[Test 1 - Ablation / mocked_adapter] Removing builtin AMS1117-3V3-LDO reco
   const cacheDir = mkdtempSync(join(tmpdir(), 'ohmwatch-test1-'));
   try {
     const dsText = [
-      'AMS1117-3.3 1A Low Dropout Voltage Regulator - Advanced Monolithic Systems Rev 1.4',
+      'AMS1117-3.3 SOT-223 1A Low Dropout Voltage Regulator - Advanced Monolithic Systems Rev 1.4',
       'Absolute Maximum Ratings',
       'Input Voltage VIN -0.3 to 15V',
       'Recommended Operating Conditions',
@@ -232,7 +232,7 @@ test('[Tests 2, 3, 4 - Holdout / mocked_adapter] Never-included LDO, MOSFET, and
   try {
     // 3 holdout families from 3 distinct manufacturers: MicroOne LDO, Diodes MOSFET, TI Logic
     const me6206Doc = [
-      'ME6206A33M3G Low Dropout Regulator - Nanjing Micro One Rev 2.1',
+      'ME6206A33M3G SOT-23-3 Low Dropout Regulator - Nanjing Micro One Rev 2.1',
       'Absolute Maximum Ratings',
       'Input Voltage VIN -0.3 to 7.0V',
       'Recommended Operating Conditions',
@@ -245,7 +245,7 @@ test('[Tests 2, 3, 4 - Holdout / mocked_adapter] Never-included LDO, MOSFET, and
     ].join('\n');
 
     const mosfetDoc = [
-      '2N7002K N-Channel Enhancement Mode MOSFET - Diodes Incorporated Rev 3.0',
+      '2N7002K SOT-23 N-Channel Enhancement Mode MOSFET - Diodes Incorporated Rev 3.0',
       'Absolute Maximum Ratings',
       'Drain-Source Voltage VDSS 60V',
       'Gate-Source Voltage VGSS ±20V',
@@ -255,7 +255,7 @@ test('[Tests 2, 3, 4 - Holdout / mocked_adapter] Never-included LDO, MOSFET, and
     ].join('\n');
 
     const logicDoc = [
-      'SN74LVC1G08DBVR Single 2-Input Positive-AND Gate - Texas Instruments Rev Y',
+      'SN74LVC1G08DBVR SOT-23-5 Single 2-Input Positive-AND Gate - Texas Instruments Rev Y',
       'Absolute Maximum Ratings',
       'Supply Voltage VCC -0.5 to 6.5V',
       'Recommended Operating Conditions',
@@ -448,7 +448,7 @@ test('[Tests 7, 8 - Niche domestic IC & User local PDF] Offline local datasheet 
     writeFileSync(
       localDocPath,
       [
-        'BL8503-33PRM High Voltage LDO - Shanghai Belling Rev 1.2',
+        'BL8503-33PRM SOT-89 High Voltage LDO - Shanghai Belling Rev 1.2',
         'Absolute Maximum Ratings',
         'Input Voltage VIN -0.3 to 18V',
         'Recommended Operating Conditions',

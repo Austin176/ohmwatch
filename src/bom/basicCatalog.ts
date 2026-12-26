@@ -56,6 +56,13 @@ export const DIELECTRIC_QUALITY_RANK: Readonly<Record<CapacitorDielectric, numbe
 const PSEUDO_LCSC_ID_RE = /^C99/i;
 const SMD_PACKAGE_RE = /(?:^|[\s_\-/(]|[RC])(0201|0402|0603|0805|1206|1210|2010|2512)(?=$|[\s_\-/)]|[A-Z])/i;
 
+// Nominal equality absorbs floating point conversion noise, never tolerance bands.
+export function sameNominalValue(a: number, b: number): boolean {
+  if (a === b) return true;
+  const maxAbs = Math.max(Math.abs(a), Math.abs(b));
+  return maxAbs > 0 && Math.abs(a - b) / maxAbs <= 4 * Number.EPSILON;
+}
+
 export function normalizeLcscId(raw?: string): string | null {
   const trimmed = raw?.trim().toUpperCase();
   if (!trimmed) return null;

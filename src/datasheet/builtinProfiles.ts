@@ -9,7 +9,7 @@ const V5_NET = '^(?:\\+)?(vbus|5v0?|vcc[_+\\-]?5v0?|vdd[_+\\-]?5v0?|usb_5v|12v)$
 
 type PinOpts = Partial<Omit<PinDatasheetRule, 'pinNameRegex' | 'severity' | 'ruleCode' | 'sectionRef' | 'title' | 'requirement' | 'suggestion'>>;
 interface Opts {
-  lcsc?: string[]; verified?: [string, NonNullable<DatasheetConstraintProfile['deviceModel']>];
+  packages?: string[]; lcsc?: string[]; verified?: [string, NonNullable<DatasheetConstraintProfile['deviceModel']>];
   xtalCaps?: boolean; fbVrefV?: number; ep?: string; optPwr?: string; vc?: DatasheetVoltageConstraints;
   ioRails?: number[]; digitalPinSpecs?: DigitalPinSpec[]; mosfet?: MosfetDeviceModel;
   pins?: PinDatasheetRule[]; ldo?: LinearRegulatorThermalRule;
@@ -29,7 +29,7 @@ const mos = (vdsMaxV: number, vgsMaxV: number, vgsTestV: number, rdsOnMaxOhm: nu
 
 function pr(pinNameRegex: string, severity: PinDatasheetRule['severity'], ruleCode: string, sectionRef: string, title: string, requirement: string, suggestion: string, o: PinOpts = {}): PinDatasheetRule {
   const r: Record<string, unknown> = { pinNameRegex };
-  for (const k of ['mustNotFloat', 'mustNotConnectToNetRegex', 'wrongNetRuleCode', 'wrongNetTitle', 'forbidExternalIcSupply', 'externalSupplyRuleCode', 'externalSupplyTitle', 'maxCapacitiveLoadPf', 'maxCapRuleCode', 'requireLowEsrCeramicCap', 'capDielectricRuleCode', 'capDielectricTitle', 'whenSupplyAboveV'] as const) {
+  for (const k of ['pinNumber', 'supplyPinName', 'mustNotFloat', 'mustNotConnectToNetRegex', 'wrongNetRuleCode', 'wrongNetTitle', 'forbidExternalIcSupply', 'externalSupplyRuleCode', 'externalSupplyTitle', 'maxCapacitiveLoadPf', 'maxCapRuleCode', 'requireLowEsrCeramicCap', 'capDielectricRuleCode', 'capDielectricTitle', 'whenSupplyAboveV'] as const) {
     if (o[k] !== undefined) r[k] = o[k];
   }
   return Object.assign(r, { severity, ruleCode, sectionRef, title: `${DS}${title}`, requirement, suggestion }) as unknown as PinDatasheetRule;
@@ -37,6 +37,7 @@ function pr(pinNameRegex: string, severity: PinDatasheetRule['severity'], ruleCo
 
 function mp(profileId: string, partNumberRegex: string, summary: string, o: Opts): DatasheetConstraintProfile {
   const p: Record<string, unknown> = { profileId, partNumberRegex };
+  if (o.packages) p.packageVariants = o.packages;
   if (o.lcsc) p.lcscIds = o.lcsc;
   if (o.verified) Object.assign(p, { manufacturer: o.verified[0], evidenceTier: 'A_DATASHEET_ERRATA', verificationStatus: 'verified', deviceModel: o.verified[1] });
   if (o.xtalCaps) p.hasInternalXtalLoadCaps = true;
@@ -142,13 +143,13 @@ export const BUILTIN_DATASHEET_PROFILES: DatasheetConstraintProfile[] = [
     documentSource: 'https://www.ti.com/lit/ds/symlink/cd4001b.pdf', documentRevision: 'SCHS015C',
     documentSha256: 'e8e0eb77343a8ffe45b292163b277874004eadc322f8f20e928d33591dae5519',
   },
-  mp('TP4056-CHARGER', '^TP4056', '1A 线性锂电充电管理：PROG 须接 1.2kΩ~10kΩ 设定充电电流；不用 NTC 时 TEMP 须接 GND；ESOP-8 底部散热焊盘 EP 按手册须接 GND。', {
-    lcsc: ['C16581', 'C382139'], ep: 'TP4056 Datasheet §Package Thermal Pad (ESOP-8 Exposed Pad -> GND)',
+  mp('TP4056-CHARGER', '^TP4056(?:[-_](?:42|4\\.2|ESOP-?8|SOP-?8))*$', '1A 线性锂电充电管理：PROG 须接 1.2kΩ~10kΩ 设定充电电流；不用 NTC 时 TEMP 须接 GND；ESOP-8 底部散热焊盘 EP 按手册须接 GND。', {
+    packages: ['ESOP8', 'SOP8'], lcsc: ['C16581', 'C382139'], ep: 'TP4056 Datasheet §Package Thermal Pad (ESOP-8 Exposed Pad -> GND)',
     vc: vc(4.0, 8.0, 'TP4056 Datasheet §Electrical Characteristics (VCC 4.0V~8.0V)', 8.5, 'TP4056 Datasheet §Absolute Maximum Ratings (VCC -0.3V~8.5V)'),
     pins: [pr('^PROG$', 'high', 'DS-TP4056-PROG-OPEN', 'TP4056 Datasheet §Pin Description (Pin 2 PROG)', 'TP4056 PROG 充电电流设定脚悬空',
       'PROG 引脚通过 Rprog 对地电阻设定恒流充电电流 I_BAT = 1200V / Rprog，悬空或误接电源将导致无法正常充电或芯片异常。',
       '在 PROG(#2) 与 GND 之间串联 1.2kΩ（1A）~ 10kΩ（130mA）精度 1% 电阻。',
-      { mustNotFloat: true, mustNotConnectToNetRegex: '^(?:\\+)?(vbus|5v0?|3v3|3\\.3v|12v|vcc|vdd)', wrongNetRuleCode: 'DS-TP4056-PROG-WRONG-NET', wrongNetTitle: `${DS}TP4056 PROG 引脚误接电源轨（应经设定电阻接地）` })],
+      { mustNotFloat: true, mustNotConnectToNetRegex: '^(?:\\+)?(vbus|5v0?|3v3|3\\.3v|12v|vcc|vdd)', pinNumber: '2', wrongNetRuleCode: 'DS-TP4056-PROG-WRONG-NET', wrongNetTitle: `${DS}TP4056 PROG 引脚误接电源轨（应经设定电阻接地）` })],
   }),
   mp('NE555-TIMER', '^(NE555|LM555|SA555|SE555)', '双极型 555 定时器 (NE555/LM555/SA555/SE555)：推荐工作电压 VCC 4.5V~16V（绝对最大 18V），RESET#(Pin 4) 低电平有效（<0.7V 强制复位），不用时严禁悬空须接 VCC。', {
     lcsc: ['C46749'], verified: ['Texas Instruments', 'other'],
@@ -178,7 +179,7 @@ export const BUILTIN_DATASHEET_PROFILES: DatasheetConstraintProfile[] = [
     pins: [pr('^V3$', 'high', 'DS-CH340-V3-DECOUPLE', 'WCH CH340 Datasheet §5 Power Supply (V3 Pin)', 'CH340 在 5V 供电下 V3 内部稳压输出脚悬空',
       '当 VCC 接 5V 时，芯片内部 3.3V LDO 通过 V3 引脚供电给 USB 收发器，V3 悬空会导致枚举失败，误接 5V 可能损坏内部稳压器。',
       '在 CH340 的 V3 引脚与 GND 之间就近连接一颗 100nF (0.1uF) 退耦电容。',
-      { mustNotFloat: true, mustNotConnectToNetRegex: V5_NET, wrongNetRuleCode: 'DS-CH340-V3-WRONG-NET', wrongNetTitle: `${DS}CH340 在 5V 供电下 V3 引脚严禁直连 5V 电源轨`, forbidExternalIcSupply: true, externalSupplyRuleCode: 'DS-INTERNAL-LDO-EXTERNAL-LOAD', externalSupplyTitle: `${DS}CH340 内部 3.3V 稳压脚 V3 不得为外部 IC 供电`, whenSupplyAboveV: 4.2 })],
+      { mustNotFloat: true, mustNotConnectToNetRegex: V5_NET, wrongNetRuleCode: 'DS-CH340-V3-WRONG-NET', wrongNetTitle: `${DS}CH340 在 5V 供电下 V3 引脚严禁直连 5V 电源轨`, forbidExternalIcSupply: true, externalSupplyRuleCode: 'DS-INTERNAL-LDO-EXTERNAL-LOAD', externalSupplyTitle: `${DS}CH340 内部 3.3V 稳压脚 V3 不得为外部 IC 供电`, supplyPinName: 'VCC', whenSupplyAboveV: 4.2 })],
   }),
   mp('AMS1117-3V3-LDO', '^AMS1117[-_]3\\.?3', 'AMS1117-3.3 线性稳压器：推荐输入 4.5V~15V（绝对最大 15V），典型压差 1.1V，SOT-223 典型热阻 RθJA≈90°C/W。', {
     lcsc: ['C6186'], vc: vc(4.5, 15.0, 'AMS1117 Datasheet §Electrical Characteristics (VIN 4.5V~15V for 3.3V out)', 15.0, 'AMS1117 Datasheet §Absolute Maximum Ratings (VIN max 15V)', null),

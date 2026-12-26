@@ -104,7 +104,7 @@ function makeMockAdaptersFor2N7002K(): {
   datasheetUrl: DeviceKnowledgeSourceAdapter;
 } {
   const mosfetDoc = [
-    '2N7002K N-Channel Enhancement Mode MOSFET - Diodes Incorporated Rev 3.0',
+    '2N7002K SOT-23 N-Channel Enhancement Mode MOSFET - Diodes Incorporated Rev 3.0',
     'Absolute Maximum Ratings',
     'Drain-Source Voltage VDSS 60V',
     'Gate-Source Voltage VGSS ±20V',
@@ -473,15 +473,16 @@ test('Hypothesis Rejection & Legal Circuit Protection: refutes false flyback cla
 
 test('AI Dynamic Datasheet Deep Understanding: verifies verbatim quotes, quarantines typ-only and hallucinated facts', async () => {
   const rawDoc = [
-    'TPS7A0233PDBVR Nanopower LDO - Texas Instruments Rev B',
+    'TPS7A0233PDBVR SOT-23-5 Nanopower LDO - Texas Instruments Rev B',
     'Recommended Operating Conditions',
     'Input Voltage Range VIN 1.5V to 6.0V (Note 1)',
     'Electrical Characteristics',
     'Dropout Voltage typ 180mV at IOUT = 200mA',
+    '(1) VIN is measured relative to GND.',
   ].join('\n');
   const sha = createHash('sha256').update(rawDoc, 'utf-8').digest('hex');
   const identity = resolveOpenDeviceIdentity({
-    inputs: [{ source: 'manufacturer_mpn', manufacturer: 'Texas Instruments', fullMpn: 'TPS7A0233PDBVR' }],
+    inputs: [{ source: 'manufacturer_mpn', manufacturer: 'Texas Instruments', fullMpn: 'TPS7A0233PDBVR', packageName: 'SOT-23-5' }],
   });
 
   const scripted = makeScriptedProvider(() =>

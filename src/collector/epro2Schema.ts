@@ -519,7 +519,7 @@ export function parseEpro2SchematicRecordStream(text: string, pageOffset = 0, bo
         ...(d.get('Voltage - Supply') ? { supplyVoltage: d.get('Voltage - Supply') } : {}),
         ...schematicValue(designator, pins.length, c.attrs, d, titleCap ? titleCap[1] + titleCap[2] + 'F' : undefined),
         ...(rv ? { ratedVoltage: rv } : {}),
-        ...(d.get('Description') ? { description: d.get('Description') } : {}),
+        ...(description || d.get('Description') ? { description: [...new Set([description, d.get('Description')].filter(Boolean))].join(' ') } : {}),
         addIntoBom: bomTxt !== 'no' && bomTxt !== 'false',
         pins,
       });

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { legacyFindingRefs } from '../analyzer/findingEvidence.ts';
 import type { AuditFinding } from '../analyzer/rules.ts';
 import type { VerifiedAuditFinding } from './schema.ts';
 
@@ -34,8 +35,8 @@ export function isDuplicateOfDeterministic(
   for (const det of deterministicFindings) {
     if (det.ruleId.toLowerCase() === candRuleLower) return true;
     if (!det.designators.some((d) => candDes.has(d.toLowerCase()))) continue;
-    if (candNets.size === 0 || det.nets.length === 0) continue;
-    const shared = det.nets.map(normalizeRefToken).filter((n) => candNets.has(n));
+    if (candNets.size === 0) continue;
+    const shared = legacyFindingRefs(det).map(normalizeRefToken).filter((n) => candNets.has(n));
     if (shared.length === 0) continue;
     const detTopic = inferDefectTopic(`${det.ruleId} ${det.title} ${det.evidence}`);
     if (shared.some((tok) => tok.includes('.')) && (candTopic === detTopic || candTopic === 'other' || detTopic === 'floating_pin')) return true;

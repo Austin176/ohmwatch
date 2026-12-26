@@ -26,14 +26,11 @@ const compLabel = (c: ProjectComponent) => (/\?$/.test(c.designator) ? `${c.desi
 const fmtPf = (pf: number) => (pf >= 1e6 ? `${Number((pf / 1e6).toFixed(2))}µF` : pf >= 1e3 ? `${Number((pf / 1e3).toFixed(2))}nF` : `${Math.round(pf)}pF`);
 const fmtUf = (uf: number) => (uf >= 1 ? `${Number(uf.toFixed(2))}µF` : `${Math.round(uf * 1000)}nF`);
 
-function getComponentSupplyVoltage(comp: ProjectComponent, ctx?: CircuitContext): number | null {
-  let maxV: number | null = null;
-  for (const p of comp.pins) {
-    if (!p.net || !SUPPLY_PIN_RE.test(p.name)) continue;
-    const v = ctx ? ctx.resolveNetVoltage(p.net) : parseVoltageFromNetName(p.net);
-    if (v !== null && (maxV === null || v > maxV)) maxV = v;
-  }
-  return maxV;
+function getComponentSupplyVoltage(comp: ProjectComponent, ctx?: CircuitContext, domain?: string): number | null {
+  const supplies = comp.pins.filter(p => domain ? p.name.trim().toUpperCase() === domain.toUpperCase() : SUPPLY_PIN_RE.test(p.name));
+  const nets = new Set(supplies.map(p => p.net.trim()));
+  const net = supplies[0]?.net.trim();
+  return net && nets.size === 1 ? (ctx ? ctx.resolveNetVoltage(net) : parseVoltageFromNetName(net)) : null;
 }
 
 function findCapsToGnd(peers: ProjectComponent[], net: string, gndRe: RegExp, pred: (c: ProjectComponent) => boolean): ProjectComponent[] {
@@ -55,16 +52,20 @@ function pushFinding(
 }
 
 function checkPinDatasheetRules(
-  snapshot: ProjectSnapshot, comp: ProjectComponent, label: string, compSupplyV: number | null,
+  snapshot: ProjectSnapshot, comp: ProjectComponent, label: string, ctx: CircuitContext | undefined,
   pinRules: PinDatasheetRule[], findings: AuditFinding[], netToComponents?: Map<string, ProjectComponent[]>, evaluated?: Set<string>,
 ): void {
   const seen = new Set<string>();
   const hasNetlist = snapshot.netlistSource !== 'canvas_fallback';
 
   for (const pr of pinRules) {
+    const compSupplyV = getComponentSupplyVoltage(comp, ctx, pr.supplyPinName);
     if (pr.whenSupplyAboveV !== undefined && (compSupplyV === null || compSupplyV <= pr.whenSupplyAboveV)) continue;
     for (const mp of comp.pins.filter((p) => cachedRegex(pr.pinNameRegex).test(p.name))) {
-      const pinTag = `${label}.${mp.name}(#${mp.number})`;
+      if (pr.pinNumber && (mp.number.trim() !== pr.pinNumber ||
+          comp.pins.filter(p => p.number.trim() === pr.pinNumber || cachedRegex(pr.pinNameRegex).test(p.name)).length !== 1)) continue;
+      const pinTarget = { instance: comp.uniqueId || label, number: mp.number, name: mp.name,
+        expected: pr.requirement, observed: mp.net || 'OPEN' };
       if (pr.mustNotFloat && !mp.net) {
         // A conflict on another pin must not suppress a reliable open-pin finding.
         const des = comp.designator.trim().toUpperCase();
@@ -74,13 +75,13 @@ function checkPinDatasheetRules(
             uncertain?.includes(des + '.' + mp.number.trim().toUpperCase()) ||
             (!uncertain?.length && snapshot.uncertainDesignators?.includes(des))) continue;
         pushFinding(findings, comp, label, {
-          ruleId: pr.ruleCode, severity: pr.severity, title: pr.title, nets: [pinTag],
+          ruleId: pr.ruleCode, severity: pr.severity, title: pr.title, nets: [], pinTarget,
           evidence: `[${pr.sectionRef}] ${label}(${comp.partNumber}) 的 ${mp.name}(#${mp.number}) 引脚悬空。${pr.requirement}`, suggestion: pr.suggestion,
         });
       } else if (pr.mustNotConnectToNetRegex && mp.net && cachedRegex(pr.mustNotConnectToNetRegex).test(mp.net.trim())) {
         pushFinding(findings, comp, label, {
           ruleId: pr.wrongNetRuleCode || `${pr.ruleCode}-WRONG-NET`, severity: 'critical',
-          title: pr.wrongNetTitle || `${pr.title}（误接禁止网络 ${mp.net}）`, nets: [mp.net, pinTag],
+          title: pr.wrongNetTitle || `${pr.title}（误接禁止网络 ${mp.net}）`, nets: [mp.net], pinTarget,
           evidence: `[${pr.sectionRef}] ${label}(${comp.partNumber}) 的 ${mp.name}(#${mp.number}) 误接至 ${mp.net}。${pr.requirement}`, suggestion: pr.suggestion,
         });
       }
@@ -234,9 +235,23 @@ function checkMosfetModelRules(
   findings: AuditFinding[], ctx?: CircuitContext, policy?: BoardPolicy, evaluated?: Set<string>,
 ): void {
   if (snapshot.netlistSource === 'canvas_fallback') return;
-  const gPin = comp.pins.find((p) => /^(g|gate)$/i.test(p.name.trim()));
-  const dPin = comp.pins.find((p) => /^(d|drain)$/i.test(p.name.trim()));
-  const sPin = comp.pins.find((p) => /^(s|source)$/i.test(p.name.trim()));
+  const terminal = (role: RegExp) => {
+    const pins = comp.pins.filter(p => role.test(p.name.trim()));
+    const nets = new Set(pins.map(p => p.net.trim()));
+    if (nets.size <= 1) return pins[0];
+    pushFinding(findings, comp, label, {
+      ruleId: 'DS-MOSFET-PIN-CONFLICT', severity: 'medium', conclusion: 'UNKNOWN', reviewStatus: 'REVIEW_REQUIRED',
+      title: 'MOSFET 同一端子存在不同接网，无法确认工作电压',
+      nets: [...nets].filter(Boolean),
+      evidence: pins.map(p => p.name + '(#' + p.number + ')=' + (p.net || 'OPEN')).join(', '),
+      suggestion: '请核对封装脚号与各单元的 G、D、S 对应关系。',
+    });
+    return undefined;
+  };
+  const gPin = terminal(/^(g|gate)$/i);
+  const dPin = terminal(/^(d|drain)$/i);
+  const sPin = terminal(/^(s|source)$/i);
+
   if (!gPin || !dPin || !sPin) return;
 
   const pot = (net?: string) => (net ? (ctx ? ctx.resolveNetPotential(net) : parsePotentialFromNetName(net)) : null);
@@ -369,9 +384,8 @@ export function runCrossDatasheetChecks(
     if (!isPopulated(comp)) continue;
     const profile = matchDatasheetProfile(comp, profiles);
     if (!profile) continue;
-    const compSupplyV = getComponentSupplyVoltage(comp, options?.circuitContext);
     const label = compLabel(comp);
-    if (profile.pinRules?.length) checkPinDatasheetRules(snapshot, comp, label, compSupplyV, profile.pinRules, findings, options?.circuitContext?.netToComponents, options?.evaluated);
+    if (profile.pinRules?.length) checkPinDatasheetRules(snapshot, comp, label, options?.circuitContext, profile.pinRules, findings, options?.circuitContext?.netToComponents, options?.evaluated);
     if (options?.circuitContext && snapshot.netlistSource !== 'canvas_fallback') {
       const expected = fixedFeedback(comp, profile, options.circuitContext);
       const fb = comp.pins.find(p => /^FB$/i.test(p.name.trim()))?.net;
@@ -408,7 +422,7 @@ export function runCrossDatasheetChecks(
       findings.push(...evaluateDeclarativeConstraints({
         snapshot, comp, constraints: profile.declarativeConstraints,
         availableFactKeys: profile.verifiedFactKeys ? new Set(profile.verifiedFactKeys) : undefined,
-        compSupplyV, circuitContext: options?.circuitContext,
+        compSupplyV: getComponentSupplyVoltage(comp, options?.circuitContext), circuitContext: options?.circuitContext,
       }).findings);
     }
   }
