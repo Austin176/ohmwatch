@@ -82,13 +82,27 @@ export function runMutationSelfTest() {
     pcbRisks: all.filter(f => f.stage === 'PCB' && f.conclusion === 'RISK').map(f => f.ruleId),
     simulation,
   };
-  // Removing Rd alone can leave a named single-pin net. Measure this separately from an open pin.
-  const namedCc = structuredClone(board);
-  remove(namedCc, 'R1');
-  reindex(namedCc);
-  const namedCcDetected = runDeterministicAudit(namedCc, { stages: ['SCH'] }).some(f =>
-    f.ruleId === 'PROTO-USBC-CC-PULLDOWN' && f.designators.includes('USB1') &&
-    (f.conclusion === 'FAIL' || f.conclusion === 'RISK'));
+  // Keep the original eight-case denominator. An unrelated hit on USB1
+  // cannot satisfy the separate gates for the named net or the B contacts.
+  const usbChecks = (['namedCc', 'sharedCc', 'wrongRd', 'dp2Ground', 'dataSwap'] as const).map(name => {
+    const copy = structuredClone(board);
+    const pin = (n: string) => part(copy, 'USB1').pins.find(p => p.name === n)!;
+    if (name === 'namedCc' || name === 'sharedCc') remove(copy, 'R1');
+    if (name === 'sharedCc') pin('CC1').net = pin('CC2').net;
+    if (name === 'wrongRd') part(copy, 'R1').value = '100kΩ';
+    if (name === 'dp2Ground') pin('DP2').net = 'GND';
+    if (name === 'dataSwap') [pin('DP2').net, pin('DN2').net] = [pin('DN2').net, pin('DP2').net];
+    reindex(copy);
+    const contacts = name === 'dataSwap' ? ['DP2', 'DN2'] : name === 'dp2Ground' ? ['DP2'] :
+      name === 'sharedCc' ? ['CC1', 'CC2'] : ['CC1'];
+    const rule = contacts[0] === 'CC1' ? 'PROTO-USBC-CC-PULLDOWN' : 'PROTO-USB-DP-DM-ERROR';
+    const hits = runDeterministicAudit(copy, { stages: ['SCH'] }).filter(f =>
+      f.ruleId === rule && f.designators.includes('USB1') && (f.conclusion === 'FAIL' || f.conclusion === 'RISK'));
+    const detected = contacts.every(n => hits.some(f => f.nets.includes(pin(n).net) &&
+      f.evidence.includes(`USB1.${n}(${pin(n).number})`)));
+    return { name, rule, detected, evidence: hits.map(f => ({ conclusion: f.conclusion, nets: f.nets, detail: f.evidence })) };
+  });
+  const namedCcDetected = usbChecks.find(c => c.name === 'namedCc')!.detected;
   const results = mutations.map(([name, rule, target, inject]) => {
     const copy = structuredClone(board);
     inject(copy);
@@ -108,8 +122,9 @@ export function runMutationSelfTest() {
   const unchanged = sha256 === digest();
   const ok = unchanged && sch?.runState === 'COMPLETED' && sch.executedRules > 0 &&
     !schematic.length && !all.some(f => f.conclusion === 'FAIL') &&
-    simulation.hasSchematic && simulation.overallVerdict === 'NOMINAL' && !simulation.unknownRailCount && killed === mutations.length;
-  return { sha256, unchanged, baseline, results, killed, total: mutations.length, namedCcDetected, ok };
+    simulation.hasSchematic && simulation.overallVerdict === 'NOMINAL' && !simulation.unknownRailCount &&
+    killed === mutations.length && namedCcDetected && usbChecks.every(c => c.detected);
+  return { sha256, unchanged, baseline, results, killed, total: mutations.length, namedCcDetected, usbChecks, ok };
 }
 
 export function mutationMarkdown(report: ReturnType<typeof runMutationSelfTest>) {
@@ -118,7 +133,8 @@ export function mutationMarkdown(report: ReturnType<typeof runMutationSelfTest>)
     '# STM32F103 MiniDev Rev2 mutation self-test', '',
     `SHA-256 \`${sha256}\` · unchanged ${unchanged} · gate ${ok ? 'PASS' : 'FAIL'}`,
     `SCH ${baseline.schematicConclusion} · findings ${baseline.schematicFindings} · PCB risks ${baseline.pcbRisks.length} · power-on ${baseline.simulation.overallVerdict}`,
-    `Additional check outside the eight cases: remove R1 but retain USB_CC1 net — ${report.namedCcDetected ? 'detected' : 'missed'}.`,
+    `Required gate in addition to the eight cases — remove R1 but retain USB_CC1 net — ${report.namedCcDetected ? 'detected' : 'missed'}.`,
+    ...report.usbChecks.filter(c => c.name !== 'namedCc').map(c => `- USB1 ${c.name} — ${c.detected ? 'detected' : 'missed'}`),
     `Killed ${killed}/${total} (rule detection, including RISK)`, '',
     '| Mutation | Rule | Target | Conclusion | Power-on | Detection |', '|---|---|---|---|---|---|',
     ...results.map(r => `| ${r.name} | ${r.rule} | ${r.target} | ${r.conclusion} | ${r.simulation} | ${r.reason ?? 'Killed'} |`),
