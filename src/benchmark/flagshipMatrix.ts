@@ -21,7 +21,7 @@ import type { LLMProvider, UntrustedAiOutputRecord } from '../llm/providerRespon
 import type { OpenAiCompatibleProviderDeps } from '../llm/providers/openaiCompatibleProvider.ts';
 import { getVendorPreset } from '../llm/vendorRegistry.ts';
 import { WorkflowStore } from '../security/approval.ts';
-import { capacitorTask, scoreFindings } from './vendorMatrixRunner.ts';
+import { capacitorTask, scoreCapacitorReview } from './vendorMatrixRunner.ts';
 
 // Version 1 described only two capacitors. Its missing source was a legitimate second finding.
 const poweredTask = {
@@ -200,8 +200,7 @@ export async function runConfiguredMatrix(options: MatrixOptions, env: NodeJS.Pr
       ? readFileSync(store.auditLogPath, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line))
         .find(event => event.event === 'LLM_REQUEST_COMPLETED')
       : undefined;
-    const score = scoreFindings(output.payload.content);
-    const passed = score.tp === 1 && score.fp === 0;
+    const { score, strict: passed } = scoreCapacitorReview(output.payload.content, output.payload.summary);
     const benchmark = { status: passed ? 'PASS' : 'FAIL', attemptDetails: completedBenchmark?.attemptDetails, score, ...modelIdentity(preset.id, model, output.echoedModel ?? undefined), durationMs: Date.now() - started,
       inputTokens: output.usage.inputTokens ?? null, outputTokens: output.usage.outputTokens ?? null,
       reasoningTokens: output.usage.reasoningTokens ?? null, attempts: completedBenchmark?.attempts ?? null,

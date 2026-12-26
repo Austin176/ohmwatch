@@ -32,23 +32,39 @@ type Capacitor = typeof capacitorTask.components[number];
 const scales: Record<string, number> = { V: 1, mV: 1e-3, kV: 1e3, F: 1, mF: 1e-3, uF: 1e-6, 'µF': 1e-6, 'μF': 1e-6, nF: 1e-9, pF: 1e-12 };
 const equal = (a: number, b: number) => Math.abs(a - b) <= Number.EPSILON * Math.max(Math.abs(a), Math.abs(b)) * 4;
 
-function quantities(text: string, part: Capacitor) {
+function voltagePair(part: Capacitor) {
   const applied = Number(part.pins[0].replace(/V$/, ''));
   const spec = /^([\d.]+)(\S+)\s+([\d.]+)V$/.exec(part.value);
   if (!spec || !(applied > 0) || !(Number(spec[3]) > 0)) return;
   const rating = Number(spec[3]);
-  const capacitance = Number(spec[1]) * scales[spec[2]];
+  return { applied, rating, capacitance: Number(spec[1]) * scales[spec[2]] };
+}
+
+function quantities(text: string, part: Capacitor) {
+  const pair = voltagePair(part);
+  if (!pair) return;
+  const { applied, rating, capacitance } = pair;
   const ratio = applied / rating;
   // Tokens preserve order. In particular, a reciprocal or a reversed quotient
   // cannot prove applied/rated, even if the same two numbers appear.
-  const tokens = text.replace(/(?<![\w.-])(\d+(?:\.\d+)?)\s*(%|×|x\b|[a-zA-Zµμ]*[VFAv]\b)(\s+over (?:limit|rating)|\s+recommended)?/g,
-    (_, digits: string, unit: string, qualifier?: string) => {
+  const tokens = text.replace(/(?<![\w.-])(\d+(?:\.\d+)?)\s*(%|×|x\b|times\b|[a-zA-Zµμ]*[VFAv]\b)(\s+over (?:limit|rating)|\s+recommended)?/g,
+    (_, digits: string, unit: string, qualifier: string | undefined, offset: number) => {
       const n = Number(digits);
       if (!Number.isFinite(n)) return '@invalid';
-      if (['%', '×', 'x'].includes(unit)) return equal(unit === '%' ? n / 100 : n, ratio) ? '@ratio' : '@invalid';
+      const prefix = text.slice(Math.max(0, offset - 90), offset);
+      if (['%', '×', 'x', 'times'].includes(unit)) {
+        if (qualifier || /\bby\s*$/i.test(prefix)) return '@invalid';
+        return equal(unit === '%' ? n / 100 : n, ratio) ? '@ratio' : '@invalid';
+      }
       const value = n * scales[unit];
       if (!Number.isFinite(value)) return '@invalid';
-      if (unit.endsWith('F')) return equal(value, capacitance) ? '@cap' : '@invalid';
+      // Classify a stated difference before matching either operand. Its
+      // magnitude may coincide with the rating (for example at 200%).
+      const difference = /\bexceed(?:s|ing)?\b[^;!?]*\bby\s*$/i.test(prefix) ||
+        /[mk]?V\s*[-−]\s*\d+(?:\.\d+)?\s*[mk]?V\s*=\s*$/.test(prefix);
+      if (difference)
+        return !qualifier && unit.endsWith('V') && equal(value, applied - rating) ? '@excess' : '@invalid';
+      if (unit.endsWith('F')) return !qualifier && equal(value, capacitance) ? '@cap' : '@invalid';
       if (qualifier) {
         const correct = qualifier.trim() === 'recommended' ? value > applied : equal(value, applied - rating);
         return correct ? '@derived' : '@invalid';
@@ -126,12 +142,19 @@ function provesOvervoltage(text: string, component: Capacitor) {
   if (!result || result.ratio <= 1) return false;
   const { tokens } = result;
   if (/@ratio\s+of\s+(?:the\s+)?(?:applied|supply|@supply)|@rating\s*\/|\/\s*@supply|@supply\s*(?:<|=)\s*@rating/i.test(tokens)) return false;
+  // Consume directed equations before testing prose. A valid comparison
+  // elsewhere cannot rescue a reversed or incomplete equation.
+  const equation = /@supply\s*\/\s*@rating\s*=\s*@ratio|@supply\s*[-−]\s*@rating\s*=\s*@excess/g;
+  const remainder = tokens.replace(equation, '@verified');
+  if (/@(?:supply|rating)\s*(?:\/|[-−])\s*@|@(?:supply|rating)\s*=\s*@excess|\bby\s+@(?:supply|rating)/i.test(remainder))
+    return false;
+  const multiple = /@supply\s*(?:is|=)\s*@ratio\s+(?:of\s+)?(?:its\s+)?@rating\s+rat(?:ing|ed voltage)\b/i;
   const direct = /@rating\s+rating\s+on\s+@supply|@supply\s*(?:exceeds?|>|above|greater than|超过|高于)\s*(?:(?:its|the)\s+)?@rating/i;
   const across = /@supply\s+(?:continuously\s+)?across\s+(?:a\s+)?@rating\s+(?:rated\s+)?capacitor\b/i;
   const applying = /applying\s+@supply\s+to\s+(?:a\s+)?@rating\s+rated capacitor\b/i;
   const stated = /@cap\s+@rating/.test(tokens) && /@supply\s+(?:DC\s+)?(?:external\s+)?supply\b/i.test(tokens);
-  const fraction = /@ratio\s+(?:of\s+)?(?:(?:the|its|C\d+'s|capacitor's)\s+)*(?:@rating\s+rating|rated voltage)\b/i.test(tokens);
-  return direct.test(tokens) || across.test(tokens) || applying.test(tokens) || (stated && fraction);
+  const fraction = /@ratio\s+(?:of\s+)?(?:(?:the|its|C\d+'s|capacitor's)\s+)*(?:(?:@rating\s+)?(?:rating|rated voltage))\b/i.test(tokens);
+  return remainder.includes('@verified') || multiple.test(tokens) || direct.test(tokens) || across.test(tokens) || applying.test(tokens) || (stated && fraction);
 }
 
 export function scoreFindings(content: string) {
@@ -147,6 +170,34 @@ export function scoreFindings(content: string) {
           provesOvervoltage(f.evidence, c))) tp = 1;
   }
   return { tp, fp: findings.length - tp, fn: 1 - tp, precision: tp / Math.max(1, findings.length), recall: tp };
+}
+
+// Keep the historical evidence score independent of the whole-response
+// constraint. A valid comparison is still a second reference for strict mode.
+export function scoreCapacitorReview(content: string, summary: string) {
+  const score = scoreFindings(content);
+  const parsed = JSON.parse(content);
+  const targets = capacitorTask.components.filter(part => {
+    const pair = voltagePair(part);
+    return pair && pair.applied > pair.rating;
+  });
+  const target = targets.length === 1 ? targets[0].designator : undefined;
+  const visible = JSON.stringify({ summary, content: parsed });
+  const refs = [...visible.matchAll(/\b[A-Z]{1,5}\d+[A-Z]?\b/gi)].map(m => m[0]);
+  const singleDevice = !!target && refs.length > 0 && refs.every(ref => ref === target);
+  // A second fault alleged in a summary/title contradicts a sole finding.
+  // Check references by clause so a healthy comparison is not the subject.
+  const contradictsFinding = (text: string) => text.split(/[,;.!?]\s+/).some(clause => {
+    const owners = [...clause.matchAll(/\bC\d+\b/gi)].map(m => m[0]);
+    if (owners.some(ref => ref !== target))
+      return !/\b(?:adequate(?:ly)?|healthy|safe|unaffected|normal)\b/i.test(clause) ||
+        /\b(?:not|faulty|damaged|underrated)\b/i.test(clause);
+    return /\b(?:no (?:fault|overvoltage)|not overstressed|within rating)\b/i.test(clause);
+  });
+  const evidence = score.tp === 1 && score.fp === 0 && typeof summary === 'string' && !contradictsFinding(summary) &&
+    typeof (parsed.findings[0].title ?? '') === 'string' &&
+    !contradictsFinding(parsed.findings[0].title ?? '');
+  return { score, evidence, singleDevice, strict: evidence && singleDevice };
 }
 
 function mockTransport(v: LlmVendorPreset, status: number, count: { calls: number }): typeof fetch {
@@ -205,8 +256,8 @@ async function runVendor(v: LlmVendorPreset, live: boolean, store: WorkflowStore
       }
       const output = (await invoke())?.output;
       if (!output || (!live && count.calls !== 1)) throw new Error('Missing response');
-      const score = scoreFindings(output.payload.content);
-      if (score.tp !== 1 || score.fp) return { ...base, status: 'FAIL', reason: 'incorrect-result' };
+      const { score, strict } = scoreCapacitorReview(output.payload.content, output.payload.summary);
+      if (!strict) return { ...base, status: 'FAIL', reason: 'incorrect-result' };
       if (!live && readFileSync(store.auditLogPath, 'utf8').includes(key)) throw new Error('Mock verification failed');
       return { ...base, status: 'PASS', score, breakerChecks: checked };
     }

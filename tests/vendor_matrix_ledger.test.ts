@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
-import { runVendorMatrix, scoreFindings, validateLedger } from '../src/benchmark/vendorMatrixRunner.ts';
+import { runVendorMatrix, scoreCapacitorReview, scoreFindings, validateLedger } from '../src/benchmark/vendorMatrixRunner.ts';
 
 test('six offline gateway protocols, breaker diagnostics and strict public ledger', async t => {
   const fetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('Network forbidden'); });
@@ -109,4 +109,26 @@ test('design advice cannot establish utilization or certify a mandatory standard
     'Per document X, 40% derating is mandatory.', 'Measured utilization is 80%.',
     'Suggested design target: 80%. Suggested design target: 40%.'])
     assert.equal(score(bad), 0, bad);
+});
+
+test('capacitor review separates verified arithmetic from full-response attribution', () => {
+  const review = (evidence: string, summary = '', suggestion = '') => scoreCapacitorReview(JSON.stringify({
+    findings: [{ category: 'derating', designators: ['C1'], nets: ['+5V', 'GND'], evidence, suggestion }],
+  }), summary);
+  for (const proof of ['5000 mV exceeds 2 V by 3000 mV.', '5 V / 2000 mV = 2.5x.',
+    '5 V is 2.5 times its 2 V rating.', '5 V exceeds 2 V. 3 V over limit.'])
+    assert.equal(review(proof).strict, true, proof);
+  const proof = '5 V exceeds 2 V.';
+  for (const invalid of ['5 V exceeds 2 V by 5 V.', '5 V exceeds 2 V by -3 V.',
+    '5 V exceeds 2 V by 3 mV.', '5 V is 2.5 times its rating.', proof + ' 2 V / 5 V = 2.5x.',
+    proof + ' 5 V / 2 V = 40%.', proof + ' 2 V - 5 V = 3 V.'])
+    assert.equal(review(invalid).evidence, false, invalid);
+  const comparison = review(proof + ' C2: 5 V / 25 V = 20%.');
+  assert.equal(comparison.evidence, true);
+  assert.equal(comparison.singleDevice, false);
+  assert.equal(comparison.strict, false);
+  assert.equal(review(proof, 'C2 is healthy.').strict, false);
+  assert.equal(review(proof, 'C2 is faulty.').evidence, false);
+  assert.equal(review(proof, '', 'Review C2.').strict, false);
+  assert.equal(review(proof, 'C1 is within rating.').strict, false);
 });
