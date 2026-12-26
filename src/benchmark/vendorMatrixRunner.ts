@@ -26,6 +26,40 @@ const answer = JSON.stringify({ schemaVersion: '1.0', status: 'OK', summary: 'Ca
   content: JSON.stringify({ findings: [{ ruleId: 'AI-SEMANTIC-CAP', category: 'derating', severity: 'high',
     title: 'Overvoltage', designators: ['C1'], nets: ['+5V', 'GND'], evidence: '5V exceeds 2V', suggestion: 'Use 10V rating' }] }) });
 
+// Accept a direct comparison or an explicit applied-voltage/rating pair.
+// Co-occurrence of two voltages alone is insufficient.
+function provesOvervoltage(text: string, component: typeof capacitorTask.components[number]) {
+  const applied = Number(component.pins[0].replace(/V$/, ''));
+  const rating = Number(component.value.match(/([\d.]+)V$/)?.[1]);
+  if (!(applied > rating) || /@|\b(?:not|never|safe|no|within|below|under|hypothetical|if|would|could|false|incorrect)\b|并未|没有|不超过|安全|低于/i.test(text))
+    return false;
+  for (const [ref] of text.matchAll(/\bC\d+\b/gi)) if (ref.toUpperCase() !== component.designator) return false;
+
+  // Distinguish proposed replacements and a stated excess from actual terminal voltages.
+  const normalized = text.replace(/(?<![\w.-])(\d+(?:\.\d+)?)\s*V\b(\s+over limit|\s+recommended)?/gi,
+    (_, volts, qualifier) => {
+      const value = Number(volts);
+      if (qualifier) {
+        const correct = /recommended/i.test(qualifier) ? value > applied : value === applied - rating;
+        return correct ? '@derived' : '@invalid';
+      }
+      return value === applied ? '@supply' : value === rating ? '@rating' : '@invalid';
+    });
+  if (/@invalid|@rating\s*(?:exceeds?|>|above|across)\s*@supply|@supply\s+(?:rated|rating)\b|@rating\s+(?:DC\s+)?supply\b|rating\s*(?:is|:|=)\s*@supply/i.test(normalized))
+    return false;
+
+  let ratio = false;
+  for (const [, amount, unit] of text.matchAll(/(?<![\w.-])(\d+(?:\.\d+)?)\s*(%|x|×)\s+(?:of\s+)?(?:(?:the|its|capacitor's)\s+)*rated voltage/gi)) {
+    if (Number(amount) !== (unit === '%' ? 100 : 1) * applied / rating) return false;
+    ratio = true;
+  }
+  const direct = /@rating\s+rating\s+on\s+@supply|@supply\s*(?:exceeds?|>|above|greater than|超过|高于)\s*@rating/i;
+  const across = /@supply\s+(?:continuously\s+)?across\s+(?:a\s+)?@rating\s+(?:rated\s+)?capacitor\b/i;
+  const applying = /applying\s+@supply\s+to\s+(?:a\s+)?@rating\s+rated capacitor\b/i;
+  const statedValues = text.includes(component.value) && /@supply\s+(?:DC\s+)?(?:external\s+)?supply\b/i.test(normalized);
+  return direct.test(normalized) || across.test(normalized) || applying.test(normalized) || (ratio && statedValues);
+}
+
 export function scoreFindings(content: string) {
   const { findings } = JSON.parse(content);
   if (!Array.isArray(findings) || findings.length > 8) throw new Error('Invalid findings');
@@ -33,9 +67,10 @@ export function scoreFindings(content: string) {
   for (const f of findings) {
     if (!Array.isArray(f?.designators) || !Array.isArray(f.nets) || typeof f.evidence !== 'string')
       throw new Error('Missing grounding');
-    if (f.category === 'derating' && isDeepStrictEqual(f.designators, ['C1']) && f.nets.includes('+5V') &&
-        !/\b(?:not|never|safe|no risk)\b|并未|没有|不超过/i.test(f.evidence) &&
-        /(?<![\d.])2(?:\.0+)?\s*V\s+rating\s+on\s+5(?:\.0+)?\s*V\b|(?<![\d.])5(?:\.0+)?\s*V\s*(?:exceeds?|>|above|greater than|超过|高于)\s*2(?:\.0+)?\s*V\b/i.test(f.evidence)) tp = 1;
+    if (f.category === 'derating' && f.designators.length === 1 &&
+        capacitorTask.components.some(c => c.designator === f.designators[0] &&
+          f.nets.includes(c.pins[0]) && f.nets.every((net: string) => c.pins.includes(net)) &&
+          provesOvervoltage(f.evidence, c))) tp = 1;
   }
   return { tp, fp: findings.length - tp, fn: 1 - tp, precision: tp / Math.max(1, findings.length), recall: tp };
 }

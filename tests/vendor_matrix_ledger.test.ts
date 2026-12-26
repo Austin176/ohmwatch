@@ -44,3 +44,29 @@ test('paid mode requires both flags and excludes mock', async () => {
     assert.match(child.stderr, /Live requires|Choose one mode/);
   }
 });
+
+test('derating score requires a consistent applied voltage, rating and connected nets', () => {
+  const score = (evidence: string, nets = ['+5V', 'GND']) => scoreFindings(JSON.stringify({ findings: [
+    { category: 'derating', designators: ['C1'], nets, evidence },
+  ] })).tp;
+  const applied = 'Applying 5 V continuously across a 2 V capacitor (250% of rated voltage).';
+  const ratio = '10uF 2V on a 5 V DC supply gives 2.5x its rated voltage';
+  const excess = 'Applying 5 V to a 2 V rated capacitor (3 V over limit, 10 V recommended)';
+  assert.equal(score(ratio), 1);
+  assert.equal(score(excess), 1);
+  assert.equal(score(ratio.replace('2.5x', '1.5x')), 0);
+  assert.equal(score(ratio.replace('2V', '25V')), 0);
+  assert.equal(score(ratio.replace('10uF 2V', '2 V ripple')), 0);
+  assert.equal(score('5 V exceeds 2 V. Actual rating is 5 V.'), 0);
+  assert.equal(score(excess.replace('3 V', '4 V')), 0);
+  assert.equal(score('5 V exceeds 2 V but 2 V exceeds 5 V'), 0);
+  assert.equal(score(applied), 1);
+  assert.equal(score('5.0 V across a 2.00 V rated capacitor'), 1);
+  assert.equal(score(applied, ['+5V', 'VOUT']), 0);
+  assert.equal(score(applied, ['GND']), 0);
+  for (const evidence of ['', '5 V supply, 2 V capacitor', '2 V across a 5 V capacitor',
+    '5 V across a 25 V capacitor', '5 V across a 2 V resistor', 'Do not apply 5 V across a 2 V capacitor',
+    '5 V exceeds 2 V but is within rating', 'C2 has 5 V across a 2 V capacitor',
+    '5 V across a 2 V capacitor (50% of rated voltage)', '5 V exceeds 2 V. Actual rating is 25 V.'])
+    assert.equal(score(evidence), 0, evidence);
+});

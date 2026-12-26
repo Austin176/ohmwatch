@@ -378,6 +378,8 @@ Ships 5 built-in presets (`mcu-mainboard`, `sensor-breakout`, `power-industrial`
 
 We ran capacitor v2 and the public [MiniDev Rev1 schematic](showcase/stm32f103-minidev/STM32F103_MiniDev_Rev1.epro2) through the same controlled gateway. Direct uses Alibaba Cloud DashScope. Relay uses an operator-approved HTTPS endpoint. IDs identify requests and do not certify upstream identity. Default means no explicit reasoning level.
 
+For a small Gemini streaming probe on a model that supports reasoning levels, set `OHMWATCH_LLM_REASONING_EFFORT=low` explicitly. The gateway counts visible and thought tokens together against the output limit. A normal stream stop can still exceed that limit. The capacitor benchmark checks the cited component and nets against the fixture and accepts equivalent overvoltage comparisons, including a consistent rated-voltage ratio. The table below retains its original scores.
+
 | Route | Requested model | Protocol | Reasoning | Capacitor | Board · valid/requests | Independent matches |
 |---|---|---|---|---|---|---|
 | Relay | `claude-opus-5-5` | Anthropic Messages SSE | budget 2048 | PASS | PASS 3/3 | 4/4 · LED1, U1, U2, U3 |

@@ -276,3 +276,30 @@ test('Responses optional format fallback keeps privacy, effort and checks redire
   assert.equal(preserved.store, false);
   assert.deepEqual(preserved.reasoning, { effort: 'high' });
 });
+
+test('Gemini SSE counts thought tokens against the same hard limit at medium and low effort', async () => {
+  for (const [effort, thoughts] of [['medium', 1477], ['low', 1477], ['low', 1192]] as const) {
+    let requests = 0;
+    let observed;
+    const provider = createLlmProviderFromEnv({
+      OHMWATCH_LLM_PROVIDER: 'gemini', OHMWATCH_LLM_MODEL: 'gemini-4-helium',
+      OHMWATCH_LLM_API_KEY: key, OHMWATCH_LLM_REASONING_EFFORT: effort,
+    }, { dnsLookupFn: publicDns, fetchFn: async (url, init) => {
+      requests++;
+      const config = JSON.parse(String(init?.body)).generationConfig;
+      observed = { stream: String(url).endsWith(':streamGenerateContent?alt=sse'), config };
+      const frame = { ...wire('gemini', sample), modelVersion: 'gemini-4-helium',
+        usageMetadata: { promptTokenCount: 1051, candidatesTokenCount: 344, thoughtsTokenCount: thoughts } };
+      return new Response('data: ' + JSON.stringify(frame) + '\n\n', { headers: { 'content-type': 'text/event-stream' } });
+    } }, { maxOutputTokens: 1536 });
+    const store = new WorkflowStore(mkdtempSync(join(tmpdir(), 'ohm-native-')));
+    const call = new ControlledLLMGateway({ provider, store, enableAiReview: true,
+      budget: { maxRetries: 0, maxOutputTokens: 1536, maxRetryOutputTokens: 1536 } })
+      .invoke({ runId: 'native_limit', untrustedData: 'ping' });
+    if (thoughts === 1477) await assert.rejects(call, { code: 'LLM_OUTPUT_TOO_LARGE', completionTokens: 1821 });
+    else assert.equal((await call).output?.usage.outputTokens, 1536);
+    assert.deepEqual(observed, { stream: true, config: { maxOutputTokens: 1536, responseMimeType: 'application/json',
+      thinkingConfig: { thinkingLevel: effort, includeThoughts: false } } });
+    assert.equal(requests, 1);
+  }
+});
