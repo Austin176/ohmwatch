@@ -1,3 +1,4 @@
+import { preservePreviousReview } from './aiReviewState';
 import { exampleCategory, exampleTitle } from './lib/exampleDisplay.ts';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -730,6 +731,14 @@ export function App() {
       }
       if (reviewEpoch !== aiReviewEpoch.current) return;
       const nextAi: Finding[] = Array.isArray(data.findings) ? data.findings : [];
+      const warnings: string[] = Array.isArray(data.warnings) ? [...data.warnings] : [];
+      if (data.aiComplete === false) warnings.unshift('本次 AI 复核未完成，不能视为检查通过。');
+      if (preservePreviousReview(data.aiComplete, warnings.length, nextAi.length) && aiReviewStats) {
+        warnings.unshift('本次未返回新建议，以下仍显示上次复核结果。');
+        setAiReviewStats({ ...aiReviewStats, warnings });
+        showToast(warnings.join('；'));
+        return;
+      }
       setAiFindings(nextAi);
       setCrossReviewNotes(Array.isArray(data.crossReviewNotes) ? data.crossReviewNotes : []);
       setAiToolCalls(Array.isArray(data.toolCalls) ? data.toolCalls : []);
@@ -739,12 +748,12 @@ export function App() {
           ? {
               ...data.stats,
               crossReviewModel: typeof data.crossReviewModel === 'string' ? data.crossReviewModel : undefined,
-              warnings: Array.isArray(data.warnings) ? data.warnings : [],
+              warnings,
             }
           : null,
       );
-      if (Array.isArray(data.warnings) && data.warnings.length) {
-        showToast(data.warnings.join('；'));
+      if (warnings.length) {
+        showToast(warnings.join('；'));
         return;
       }
       showToast(
@@ -757,7 +766,7 @@ export function App() {
     } finally {
       setAiReviewing(false);
     }
-  }, [hasApiKey, modelConfig, projectPath, showToast]);
+  }, [hasApiKey, modelConfig, projectPath, showToast, aiReviewStats]);
 
   const handleCreatePlan = async () => {
     if (!projectPath.trim()) return;

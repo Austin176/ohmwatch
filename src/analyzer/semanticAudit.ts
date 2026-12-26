@@ -88,6 +88,24 @@ export function extractJsonObject(raw: string): unknown {
   return JSON.parse(candidate.slice(start, end + 1));
 }
 
+/** Strict task JSON. Do not include untrusted text in errors or correction prompts. */
+export function parseReviewContent(raw: string, stage: 'SCH' | 'PCB' | 'GBR' | 'cross') {
+  if (Buffer.byteLength(raw) > MAX_RAW_RESPONSE_BYTES) throw new Error('Review content too large');
+  const data = JSON.parse(raw);
+  const refs = (v: unknown) => Array.isArray(v) && v.every(s => typeof s === 'string' && s.trim());
+  const text = (v: unknown) => typeof v === 'string' && v.trim();
+  const valid = stage === 'cross'
+    ? Array.isArray(data?.reviews) && data.reviews.every((r: Record<string, unknown>) =>
+      text(r?.ruleId) && refs(r.designators) && text(r.rationale) &&
+      ['confirmed', 'possible_false_positive', 'needs_more_evidence', 'shared_root_cause'].includes(String(r.assessment)))
+    : Array.isArray(data?.toolRequests) && Array.isArray(data.findings) &&
+      data.toolRequests.every((t: Record<string, unknown>) => text(t?.tool) && t.args && typeof t.args === 'object' && !Array.isArray(t.args)) &&
+      data.findings.every((f: Record<string, unknown>) => text(f?.title) && text(f.evidence) &&
+        (f.stage === undefined || f.stage === stage) && refs(f.designators) && refs(f.nets) && (f.pins === undefined || refs(f.pins)));
+  if (!valid) throw new Error('Invalid review fields');
+  return data as Record<string, unknown>;
+}
+
 export function verifyAndNormalizeSemanticFindings(
   parsed: unknown,
   snapshot: ProjectSnapshot,

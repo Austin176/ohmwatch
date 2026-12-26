@@ -83,21 +83,76 @@ $env:OHMWATCH_LLM_MODEL = "Pro/deepseek-ai/DeepSeek-V3"
 node src/index.ts llm smoke --enable-ai-review --json
 ```
 
-## 2026-12-26 Streaming Compatibility Retest
+## Native streaming retest
 
-This retest used the capacitor v2 task and the public MiniDev Rev1 schematic on the final streaming adapter after fixing three live transport/parsing issues: ignoring trailing empty `finish_reason: ""` SSE chunks that previously overwrote `"stop"`, widening the bounded SSE wire envelope to `4 MiB` (while keeping final structured payload caps at `256 KiB` / `64 KiB`), and accepting a single exact ```` ```json ```` fence wrapper. The relay API key and HTTPS origin were read in memory only with `/v1` appended in memory (catalog HTTP 200, 437 entries). Because `glm-5.4` timed out on round 1 via Relay, a separate Alibaba Cloud DashScope direct comparison (`Direct (Alibaba Cloud)`, 197 entries) was run and labeled separately. Redacted evidence is archived outside the repository under `D:\Codex\outputs\ai-flagship-retest-1226\v3-final\`.
+### Native streaming review · 26 December 2026
 
-| Route | Requested model | Capacitor v2 | Board JSON | Independent hits (of 4) | Citations | Elapsed time · tokens in / out or observed cause |
+We ran capacitor v2 and the public [MiniDev Rev1 schematic](../showcase/stm32f103-minidev/STM32F103_MiniDev_Rev1.epro2) through the same controlled gateway. Direct uses Alibaba Cloud DashScope. Relay uses an operator-approved HTTPS endpoint. IDs identify requests and do not certify upstream identity. Default means no explicit reasoning level.
+
+| Route | Requested model | Protocol | Reasoning | Capacitor | Board · valid/requests | Independent matches |
 |---|---|---|---|---|---|---|
-| Relay | `claude-opus-5-5` | PASS · 10.06 s | PASS 3/3 | 4/4 · LED1, U1, U2, U3 | 6/6 | 169.93 s · 21,027 / 8,284 (8 provider attempts via bounded retries) |
-| Relay | `claude-fable-5-1` | PASS · 12.19 s | PASS 3/3 | 4/4 · LED1, U1, U2, U3 | 6/6 | 157.88 s · 21,237 / 8,600 (4 provider attempts) |
-| Relay | `gpt-6.2-sol` | PASS · 5.10 s | PASS 3/3 | 1/4 · U1 | 3/3 | 73.58 s · 23,559 / 3,802 |
-| Relay | `deepseek-v4.1-flash-1214` | FAIL (`0 TP / 1 FP`) · 4.31 s | PASS 3/3 | 3/4 · LED1, U1, U2 | 5/6 | 146.35 s · 14,762 / 27,629 (20,626 reasoning) |
-| Relay | `gemini-4-helium` | PASS · 6.77 s | UNKNOWN 2/2 | — | 4/4 | 20.08 s · 8,435 / 2,994 (no tools requested in round 1; 3/4 targets in 1 round) |
-| Relay | `minimax-m4` | PASS · 11.12 s | UNKNOWN 1/2 | — | 0/0 | 159.79 s · 12,851 / 7,808 (4,031 reasoning; round 2 inner JSON incomplete) |
-| Relay | `gemini-4-neon` | PASS · 17.16 s | UNKNOWN 1/2 | — | 0/0 | 135.24 s · 11,043 / 13,039 (9,236 reasoning; round 2 inner JSON incomplete) |
-| Relay | `gemini-4-carbon` | PASS · 43.17 s | UNKNOWN 0/1 | — | 0/0 | 180.09 s · `LLM_TIMEOUT` on round 1 |
-| Relay | `glm-5.4` | PASS · 30.14 s | UNKNOWN 0/1 | — | 0/0 | 180.12 s · `LLM_TIMEOUT` on round 1 |
-| Direct (Alibaba Cloud) | `glm-5.4` | PASS · 32.26 s | UNKNOWN 2/3 | — | 5/5 | 443.91 s · `LLM_TIMEOUT` on round 2 (round 1 hit LED1/U1/U2 + cross-review valid) |
+| Relay | `claude-opus-5-5` | Anthropic Messages SSE | budget 2048 | PASS | PASS 3/3 | 4/4 · LED1, U1, U2, U3 |
+| Relay | `claude-fable-5-1` | Anthropic Messages SSE | budget 2048 | UNKNOWN | UNKNOWN 3/3 | — |
+| Relay | `gemini-4-neon` | Gemini GenerateContent SSE | medium | PASS | PASS 3/3 | 4/4 · LED1, U1, U2, U3 |
+| Relay | `gemini-4-carbon` | Gemini GenerateContent SSE | medium | PASS | UNKNOWN 0/1 | — |
+| Relay | `gemini-4-helium` | Gemini GenerateContent SSE | medium | PASS | PASS 3/3 | 3/4 · LED1, U1, U2 |
+| Relay | `gpt-6.3-astra` | OpenAI Responses SSE | medium | PASS | PASS 3/3 | 2/4 · LED1, U1 |
+| Relay | `gpt-6.2-sol` | OpenAI Responses SSE | medium | PASS | PASS 3/3 | 1/4 · U1 |
+| Relay | `deepseek-v4.1-flash-1214` | OpenAI Chat SSE | default | PASS | PASS 3/3 | 3/4 · LED1, U1, U2 |
+| Relay | `minimax-m4` | OpenAI Chat SSE | default | PASS | PASS 3/3 | 2/4 · U1, U2 |
+| Relay | `glm-5.4` | OpenAI Chat SSE | default | PASS | PASS 3/3 | 3/4 · LED1, U1, U2 |
+| Direct (DashScope) | `glm-5.4` | OpenAI Chat SSE | default | UNKNOWN | UNKNOWN — | — |
+| Relay | `grok-4.6` | OpenAI Chat SSE | default | PASS | PASS 3/3 | 1/4 · LED1 |
+| Relay | `kimi-k3.2-flash` | OpenAI Chat SSE | default | PASS | PASS 2/2 | 2/4 · LED1, U2 |
+| Direct (DashScope) | `qwen4-max` | OpenAI Chat SSE | thinking_budget 2048 | PASS | UNKNOWN 3/3 | — |
 
-All ten runs completed SSE transport with zero framing or finish-reason validation errors (`guaranteesFabricationSuccess: false`). Only complete three-call reviews (`PASS 3/3`) count toward official independent hits. Prior to the final fence/4 MiB patch, `deepseek-v4.1-flash-1214` (cap PASS 4.28 s, board `PASS 3/3` 6/6 grounded), `gemini-4-helium` (`PASS 3/3` 32.20 s), and `minimax-m4` (`PASS 3/3` 229.08 s) also passed all three rounds. The four previously verified baselines (`qwen4-max`, `gpt-6.3-astra`, `grok-4.6`, `kimi-k3.2-flash`) remain separate and unchanged.
+**Identity exception.** The `claude-fable-5-1` request returned `claude-opus-5-5` on the capacitor and all three board calls. Fable has no attributable score. Direct GLM failed schema validation on the capacitor task and never reached the board. Carbon timed out with no HTTP 524 recorded. Qwen returned three structurally valid replies but the review remained incomplete.
+
+Matches count grounded independent findings for LED1, U1, U2 and U3. Cross-review cannot add matches. A complete review may finish in two calls when no tools are requested and the independent round has grounded findings. Only complete, attributable reviews are scored. One board cannot establish general model quality or production readiness. `guaranteesFabricationSuccess: false`.
+
+### Runtime and usage
+
+Board attempts include retries. Token counts are omitted if any board call lacks usage. All 14 routes passed model discovery. The Direct GLM capacitor response ended normally at the transport layer but failed `LLM_SCHEMA_INVALID`. Its board test was not run. The Fable row describes traffic only.
+
+| Route | Requested model | Capacitor s | Board s | Board attempts | Board tokens in / out |
+|---|---|---:|---:|---:|---:|
+| Relay | `claude-opus-5-5` | 10.55 | 101.63 | 3 | 55,780 / 9,316 |
+| Relay | `claude-fable-5-1` | 8.43 | 136.50 | 3 | 67,513 / 9,438 |
+| Relay | `gemini-4-neon` | 21.04 | 276.01 | 3 | 13,982 / 15,164 |
+| Relay | `gemini-4-carbon` | 59.57 | 185.15 | 1 | — |
+| Relay | `gemini-4-helium` | 19.43 | 237.34 | 4 | 14,009 / 14,478 |
+| Relay | `gpt-6.3-astra` | 6.91 | 60.30 | 3 | 14,630 / 2,978 |
+| Relay | `gpt-6.2-sol` | 7.30 | 103.53 | 3 | 13,216 / 4,982 |
+| Relay | `deepseek-v4.1-flash-1214` | 5.04 | 216.18 | 4 | 15,288 / 26,866 |
+| Relay | `minimax-m4` | 8.95 | 209.75 | 3 | 13,797 / 11,862 |
+| Relay | `glm-5.4` | 38.00 | 529.93 | 3 | 12,656 / 28,200 |
+| Direct (DashScope) | `glm-5.4` | 25.37 | — | — | — |
+| Relay | `grok-4.6` | 22.63 | 210.39 | 3 | 13,350 / 20,550 |
+| Relay | `kimi-k3.2-flash` | 5.18 | 26.41 | 2 | 7,935 / 2,536 |
+| Direct (DashScope) | `qwen4-max` | 13.49 | 128.79 | 3 | 13,739 / 12,268 |
+
+### Desktop verification
+
+A fresh offline scan fed `POST /api/ai-review`. All four Relay requests returned HTTP 200 and `aiComplete=true`. The eleven outbound calls used SSE and returned HTTP 200. The first parallel CLI batch exited before creating review state. Its cause remains `UNKNOWN`. A single no-credential diagnostic exited normally with the expected authentication failure recorded in the audit log.
+
+| Model | Protocol | SSE calls | Seconds | Cross-review notes |
+|---|---|---:|---:|---:|
+| `gemini-4-helium` | Gemini GenerateContent SSE | 3 | 167.82 | 12 |
+| `claude-opus-5-5` | Anthropic Messages SSE | 2 | 85.14 | 12 |
+| `gpt-6.2-sol` | OpenAI Responses SSE | 3 | 136.83 | 12 |
+| `deepseek-v4.1-flash-1214` | OpenAI Chat SSE | 3 | 101.87 | 12 |
+
+### Reproduction
+
+Use `OHMWATCH_LLM_MODEL` and `OHMWATCH_LLM_PROVIDER`. Choose `custom` for relay Chat or `qwen` with `DASHSCOPE_API_KEY` for Direct. Native providers are `gemini`, `anthropic` and `openai-responses`. Relay requests require `OHMWATCH_LLM_API_KEY`, `OHMWATCH_LLM_ENDPOINT` and an exact `OHMWATCH_LLM_TRUSTED_HOSTS` entry. Use an HTTPS origin or `/v1` for native requests and `/v1` for relay Chat. Keep credentials out of command arguments.
+
+- `OHMWATCH_LLM_REASONING_EFFORT` maps to Gemini `thinkingLevel`, Responses `reasoning.effort` or supported Chat `reasoning_effort`. Gemini 4 accepts low, medium and high. Neon and Helium also accept xhigh. `OHMWATCH_LLM_INCLUDE_THOUGHTS` is optional and defaults to false. Thought text never enters the result.
+- `OHMWATCH_LLM_THINKING_BUDGET` sets Anthropic thinking tokens, from 1024 through 64000 and strictly below the effective output cap. This run used 2048. The review budget started at 12288 output tokens and allowed one length expansion to 16384. Chat used the existing model policy, including DashScope Qwen's 2048 thinking budget.
+- CLI scan also accepts `--protocol`, `--reasoning-effort`, `--thinking-budget` and `--include-thoughts`. Desktop review accepts `modelConfig.protocol`, `reasoningEffort`, `thinkingBudget` and `includeThoughts`. Unsupported combinations fail before transmission.
+
+The configured command below incurs charges and sends projected facts from the public fixture. It permits bounded gateway retries and disables web search.
+
+```bash
+node scripts/run-vendor-matrix.mts --mock --json
+node scripts/run-vendor-matrix.mts --configured --live --allow-paid --minidev --allow-external-upload --json
+```

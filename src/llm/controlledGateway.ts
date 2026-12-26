@@ -100,6 +100,8 @@ export interface ControlledGatewayOptions {
 }
 
 export interface ControlledGatewayRequest {
+  /** Validate the task payload before persisting a successful envelope. */
+  readonly validateContent?: (content: string) => void;
   readonly runId: string;
   readonly requestId?: string;
   readonly untrustedData: string | Record<string, unknown>;
@@ -270,14 +272,17 @@ export class ControlledLLMGateway {
       let maxOutputTokens = requestedMaxOutputTokens;
       const maxRetryOutputTokens = this.budget.maxRetryOutputTokens ?? this.budget.maxOutputTokens;
       let lengthRetryUsed = false;
+      let correction = '';
+      let validated: ReturnType<typeof validateLlmStructuredPayload> | undefined;
       for (let attempt = 0; attempt <= this.budget.maxRetries; attempt++) {
         if (req.abortSignal?.aborted) fail('LLM_ABORTED', 'Request cancelled via AbortSignal.', provider.providerId);
         const remainingMs = this.budget.totalReviewMs - (Date.now() - this.createdAtMs);
         if (remainingMs <= 0) fail('LLM_BUDGET_EXCEEDED', `Total LLM review time budget (${this.budget.totalReviewMs}ms) exhausted.`, provider.providerId);
         try {
           rawResponse = await provider.generate({
-            omitResponseFormat, requestId, systemPrompt: projected.systemPrompt, userPrompt: projected.userPrompt,
-            timeoutMs: Math.min(this.budget.timeoutMs, remainingMs), maxOutputTokens,
+            omitResponseFormat, requestId, systemPrompt: projected.systemPrompt + correction, userPrompt: projected.userPrompt,
+            timeoutMs: Math.min(this.budget.timeoutMs, remainingMs), remainingReviewMs: remainingMs, maxOutputTokens,
+            ...(lengthRetryUsed && { retryOutputLimit: maxRetryOutputTokens }),
             maxOutputBytes: this.budget.maxOutputBytes, abortSignal: req.abortSignal, responseSchema: LLM_RESPONSE_JSON_SCHEMA,
           });
           attemptedCalls += rawResponse.attempts ?? 1;
@@ -289,9 +294,31 @@ export class ControlledLLMGateway {
             rawResponse = undefined;
             continue;
           }
+          if (req.validateContent && rawResponse.finishReason === 'stop' && !rawResponse.toolCallsPresent &&
+              !rawResponse.functionCallPresent && (rawResponse.usage.outputTokens ?? 0) <= maxOutputTokens) {
+            let reason = 'outer JSON or envelope fields';
+            try {
+              validated = validateLlmStructuredPayload(rawResponse.content, { maxOutputBytes: this.budget.maxOutputBytes, providerId: provider.providerId, requestId });
+              reason = 'inner JSON or required task fields';
+              req.validateContent(validated.content);
+            } catch (error) {
+              validated = undefined;
+              const hint = '\nCorrection: invalid ' + reason + '. Return strict JSON matching the required schema, with valid JSON in content.';
+              const bytes = projected.inputBytes + Buffer.byteLength(hint);
+              if (error instanceof LlmGatewayError && error.code === 'LLM_OUTPUT_TOO_LARGE') throw error;
+              if (!correction && attempt < this.budget.maxRetries && bytes <= this.budget.maxInputBytes &&
+                  Math.ceil(bytes / 2) <= this.budget.maxInputTokens) {
+                correction = hint;
+                rawResponse = undefined;
+                continue;
+              }
+              throw new LlmGatewayError('LLM_SCHEMA_INVALID', 'Invalid ' + reason + '.', { providerId: provider.providerId, requestId, attempts });
+            }
+          }
           break;
         } catch (err) {
-          attemptedCalls += err instanceof LlmGatewayError ? err.attempts ?? 1 : 1;
+          // Validation failures have already been counted at the transport boundary.
+          if (!rawResponse) attemptedCalls += err instanceof LlmGatewayError ? err.attempts ?? 1 : 1;
           attempts = attemptedCalls;
           lastErr = err;
           if (req.abortSignal?.aborted) fail('LLM_ABORTED', 'Request cancelled via AbortSignal.', provider.providerId);
@@ -333,7 +360,7 @@ export class ControlledLLMGateway {
 
       let payload;
       try {
-        payload = validateLlmStructuredPayload(rawResponse.content, { maxOutputBytes: this.budget.maxOutputBytes, providerId: provider.providerId, requestId });
+        payload = validated ?? validateLlmStructuredPayload(rawResponse.content, { maxOutputBytes: this.budget.maxOutputBytes, providerId: provider.providerId, requestId });
       } catch (err) {
         if (err instanceof LlmGatewayError) throw new LlmGatewayError(err.code, err.message, {
           retryable: err.retryable, statusCode: err.statusCode, providerId: provider.providerId, requestId,

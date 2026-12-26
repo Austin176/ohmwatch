@@ -125,7 +125,7 @@ export function resolveReviewProviderMeta(
 
 /** Review and connection checks use identical validation, credentials and wire protocol. */
 export function createReviewProvider(
-  cfg: { provider: string; protocol?: string; apiKey?: string; enableWebSearch?: boolean },
+  cfg: { provider: string; protocol?: string; apiKey?: string; reasoningEffort?: string; thinkingBudget?: number; includeThoughts?: boolean; enableWebSearch?: boolean },
   meta: ReturnType<typeof resolveReviewProviderMeta>,
   budget: { timeoutMs: number; maxOutputTokens: number },
   env: NodeJS.ProcessEnv = process.env,
@@ -135,6 +135,9 @@ export function createReviewProvider(
   const config = resolveLlmConfigFromEnv({
     ...env,
     OHMWATCH_LLM_PROVIDER: provider,
+    OHMWATCH_LLM_REASONING_EFFORT: cfg.reasoningEffort ?? env.OHMWATCH_LLM_REASONING_EFFORT,
+    OHMWATCH_LLM_THINKING_BUDGET: cfg.thinkingBudget === undefined ? env.OHMWATCH_LLM_THINKING_BUDGET : String(cfg.thinkingBudget),
+    OHMWATCH_LLM_INCLUDE_THOUGHTS: cfg.includeThoughts === undefined ? env.OHMWATCH_LLM_INCLUDE_THOUGHTS : String(cfg.includeThoughts),
     OHMWATCH_LLM_API_KEY: cfg.apiKey?.trim() || undefined,
     OHMWATCH_LLM_MODEL: meta.modelId,
     OHMWATCH_LLM_ENDPOINT: meta.endpoint,
@@ -177,6 +180,7 @@ export function mapDualEngineFindingsForUi(
 
   return {
     findings,
+    aiComplete: review.telemetry.aiComplete === true,
     warnings: review.warnings,
     durationMs: review.telemetry.durationMs,
     model: meta.model,

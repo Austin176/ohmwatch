@@ -735,6 +735,9 @@ export class WorkflowStore {
   appendAudit(event: Record<string, unknown>): void {
     this.ensureAuditChainState();
     const base = redactAuditValue({ ts: new Date().toISOString(), ...event }) as Record<string, unknown>;
+    if (typeof base.providerId === 'string' && base.providerId.startsWith('openai-compatible:custom:')) {
+      base.providerId = 'openai-compatible:custom';
+    }
     const auditSeq = this.lastAuditSeq + 1;
     const payload = { ...base, auditSeq, prevAuditHash: this.lastAuditHash };
     const auditHash = createHash('sha256').update(canonicalJson(payload), 'utf-8').digest('hex');

@@ -43,7 +43,7 @@ function mockTransport(v: LlmVendorPreset, status: number, count: { calls: numbe
   return async (url, init) => {
     count.calls++;
     const google = v.protocol === 'gemini', claude = v.protocol === 'anthropic';
-    const path = google ? '/models/' + v.defaultModel + ':generateContent' : claude ? '/messages' : '/chat/completions';
+    const path = google ? '/models/' + v.defaultModel + ':streamGenerateContent?alt=sse' : claude ? '/messages' : '/chat/completions';
     const headers = new Headers(init?.headers);
     const auth = headers.get(google ? 'x-goog-api-key' : claude ? 'x-api-key' : 'authorization');
     const body = JSON.parse(String(init?.body));

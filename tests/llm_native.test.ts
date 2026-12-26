@@ -33,7 +33,7 @@ function invoke(protocol: NativeProtocol, fetchFn: typeof fetch, budget: Partial
 
 for (const [protocol, url, header] of [
   ['anthropic', 'https://api.anthropic.com/v1/messages', 'x-api-key'],
-  ['gemini', 'https://generativelanguage.googleapis.com/v1beta/models/model-1:generateContent', 'x-goog-api-key'],
+  ['gemini', 'https://generativelanguage.googleapis.com/v1beta/models/model-1:streamGenerateContent?alt=sse', 'x-goog-api-key'],
   ['azure', 'https://example.openai.azure.com/openai/deployments/model-1/chat/completions?api-version=2024-10-21', 'api-key'],
 ] as const) {
   test(protocol + ' exact native request, reasoning removal and token mapping', async () => {
@@ -111,4 +111,122 @@ test('byte ceiling and native tool calls are enforced', async () => {
     { code: 'LLM_OUTPUT_TOO_LARGE' });
   await assert.rejects(invoke('gemini', async () => Response.json({ candidates: [{ finishReason: 'STOP',
     content: { parts: [{ text: sample }, { functionCall: {} }] } }] })), { code: 'LLM_RESPONSE_INVALID' });
+});
+
+const relay = 'native.example.org';
+const envFor = (provider: string, model: string) => ({
+  OHMWATCH_LLM_PROVIDER: provider, OHMWATCH_LLM_MODEL: model, OHMWATCH_LLM_API_KEY: key,
+  OHMWATCH_LLM_TRUSTED_HOSTS: relay, OHMWATCH_LLM_ENDPOINT: 'https://' + relay + '/v1',
+});
+const req = { requestId: 'offline', systemPrompt: 'JSON', userPrompt: 'test', maxOutputBytes: 4096,
+  responseSchema: {}, maxOutputTokens: 4096, timeoutMs: 2000 };
+const sse = (...events: object[]) => new Response(events.map(e => 'data: ' + JSON.stringify(e) + '\r\n\r\n').join(''),
+  { headers: { 'content-type': 'text/event-stream' } });
+for (const [protocol, model, path] of [
+  ['gemini', 'gemini-4-neon', '/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse'],
+  ['anthropic', 'claude-opus-5-5', '/v1/messages'],
+  ['openai-responses', 'gpt-6.3-astra', '/v1/responses'],
+] as const) {
+  test(protocol + ' trusted relay SSE wire, private reasoning, terminal usage and identity', async () => {
+    const env = { ...envFor(protocol, model), ...(protocol === 'anthropic' ?
+      { OHMWATCH_LLM_THINKING_BUDGET: '1024' } : { OHMWATCH_LLM_REASONING_EFFORT: 'medium' }) };
+    const provider = createLlmProviderFromEnv(env, { dnsLookupFn: publicDns, fetchFn: async (url, init) => {
+      assert.equal(String(url), 'https://' + relay + path);
+      assert.equal(init?.redirect, 'manual');
+      const h = new Headers(init?.headers);
+      const body = JSON.parse(String(init?.body));
+      if (protocol === 'gemini') {
+        assert.equal(h.get('x-goog-api-key'), key);
+        assert.deepEqual(body.generationConfig, { responseMimeType: 'application/json', maxOutputTokens: 4096,
+          thinkingConfig: { thinkingLevel: 'medium', includeThoughts: false } });
+        return sse({ candidates: [{ content: { parts: [{ thought: true, text: 'hidden' }] } }] },
+          { candidates: [{ finishReason: 'STOP', content: { parts: [{ text: sample }] } }],
+            usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 7, thoughtsTokenCount: 2 } });
+      }
+      assert.equal(body.stream, true);
+      if (protocol === 'anthropic') {
+        assert.equal(h.get('x-api-key'), key);
+        assert.equal(h.get('anthropic-version'), '2023-06-01');
+        assert.equal(body.max_tokens, 4096);
+        assert.deepEqual(body.thinking, { type: 'enabled', budget_tokens: 1024 });
+        return sse({ type: 'message_start', message: { usage: { input_tokens: 10 } } },
+          { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'hidden' } },
+          { type: 'content_block_delta', delta: { type: 'text_delta', text: sample } },
+          { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 9 } }, { type: 'message_stop' });
+      }
+      assert.equal(h.get('authorization'), ['Bearer', key].join(' '));
+      assert.deepEqual(body, { model, instructions: 'JSON', input: 'test', max_output_tokens: 4096, store: false,
+        stream: true, reasoning: { effort: 'medium' }, text: { format: { type: 'json_object' } } });
+      return sse({ type: 'response.reasoning_summary_text.delta', delta: 'hidden' },
+        { type: 'response.output_text.delta', delta: sample },
+        { type: 'response.completed', response: { usage: { input_tokens: 10, output_tokens: 9, output_tokens_details: { reasoning_tokens: 2 } } } });
+    } }, { maxOutputTokens: 4096 });
+    const result = await provider.generate(req);
+    assert.equal(result.streamed, true);
+    assert.equal(result.content, sample);
+    assert.equal(result.finishReason, 'stop');
+    assert.equal(result.usage.inputTokens, 10);
+    assert.equal(result.usage.outputTokens, 9);
+    assert.equal(result.usage.reasoningTokens, protocol === 'anthropic' ? undefined : 2);
+    assert.ok(!JSON.stringify([result, provider.getCapabilities()]).includes(relay));
+  });
+  test(protocol + ' rejects untrusted hosts, DNS rebinding, redirects, incomplete and failed events', async () => {
+    const env = envFor(protocol, model);
+    assert.throws(() => createLlmProviderFromEnv({ ...env, OHMWATCH_LLM_TRUSTED_HOSTS: '' }), { code: 'LLM_CONFIG_INVALID' });
+    let sent = 0;
+    const blocked = createLlmProviderFromEnv(env, { dnsLookupFn: async () => [...await publicDns(), { address: '127.0.0.1' }],
+      fetchFn: async () => { sent++; return sse({}); } });
+    await assert.rejects(blocked.generate(req), (err: Error) => !err.message.includes(relay));
+    assert.equal(sent, 0);
+    for (const response of [Response.redirect('https://example.org'), sse({ type: 'error' }), sse({ type: 'response.failed' }), sse({})]) {
+      await assert.rejects(createLlmProviderFromEnv(env, { dnsLookupFn: publicDns, fetchFn: async () => response }).generate(req),
+        { code: response.status === 302 ? 'LLM_CONFIG_INVALID' : 'LLM_RESPONSE_INVALID' });
+    }
+  });
+}
+
+test('reasoning limits fail closed and Grok never receives incompatible fields', async () => {
+  for (const [provider, model, effort] of [['gemini','gemini-4-carbon','xhigh'], ['gemini','gemini-4-neon','minimal'], ['custom','grok-4.6','low'],
+    ['openai-responses','gpt-6.2-sol','max'], ['custom','unknown','medium']]) {
+    assert.throws(() => createLlmProviderFromEnv({ ...envFor(provider, model), OHMWATCH_LLM_REASONING_EFFORT: effort }), { code: 'LLM_CONFIG_INVALID' });
+  }
+  for (const n of ['1023','64001','1.5','4096']) {
+    await assert.rejects(async () => createLlmProviderFromEnv({ ...envFor('anthropic','claude-opus-5-5'),
+      OHMWATCH_LLM_THINKING_BUDGET: n }, { dnsLookupFn: publicDns, fetchFn: async () => assert.fail() },
+      { maxOutputTokens: 4096 }).generate(req), { code: 'LLM_CONFIG_INVALID' });
+  }
+  await createLlmProviderFromEnv(envFor('custom','grok-4.6'), { dnsLookupFn: publicDns, fetchFn: async (_, init) => {
+    const body = JSON.parse(String(init?.body));
+    for (const field of ['reasoning_effort','frequency_penalty','presence_penalty','stop']) assert.ok(!(field in body));
+    return sse({ choices: [{ delta: { content: sample }, finish_reason: 'stop' }] });
+  } }).generate(req);
+});
+
+test('native length expands once and auth failures never retry', async () => {
+  const caps: number[] = [];
+  const result = await invoke('openai-responses', async (_, init) => {
+    caps.push(JSON.parse(String(init?.body)).max_output_tokens);
+    return caps.length === 1 ? sse({ type: 'response.incomplete', response: { incomplete_details: { reason: 'max_output_tokens' } } })
+      : sse({ type: 'response.output_text.delta', delta: sample }, { type: 'response.completed', response: { status: 'completed' } });
+  }, { maxOutputTokens: 256, maxRetryOutputTokens: 512, maxRetries: 1 });
+  assert.deepEqual(caps, [256, 512]);
+  assert.equal(result.output?.payload.content, 'checked');
+  for (const status of [401,402,403]) {
+    let calls = 0;
+    await assert.rejects(invoke('anthropic', async () => {
+      calls++;
+      return new Response('', { status });
+    }, { maxRetries: 2 }));
+    assert.equal(calls, 1);
+  }
+});
+
+test('native relay cache key separates reasoning and origins without exposing them', () => {
+  const config = envFor('gemini', 'gemini-4-helium');
+  const caps = (effort: string, host = relay) => createLlmProviderFromEnv({ ...config,
+    OHMWATCH_LLM_ENDPOINT: 'https://' + host, OHMWATCH_LLM_TRUSTED_HOSTS: host,
+    OHMWATCH_LLM_REASONING_EFFORT: effort }).getCapabilities();
+  assert.notEqual(caps('medium').cacheKey, caps('xhigh').cacheKey);
+  assert.notEqual(caps('medium').cacheKey, caps('medium','other.example.org').cacheKey);
+  assert.ok(!JSON.stringify(caps('medium')).includes(relay));
 });

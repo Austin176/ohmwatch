@@ -214,7 +214,7 @@ test('configured matrix runs the public board, scores independent evidence and n
   assert.ok(!JSON.stringify(result).includes(qwen.DASHSCOPE_API_KEY));
 });
 
-async function boardSequence(rounds: Array<object | null>) {
+async function boardSequence(rounds: Array<object | string | null>) {
   let posts = 0;
   const responses = [
     { findings: [{ category: 'derating', designators: ['C1'], nets: ['+5V'], evidence: '5V exceeds 2V' }] },
@@ -234,6 +234,8 @@ async function boardSequence(rounds: Array<object | null>) {
         } }] });
       }
       const data = responses[posts - 1];
+      if (typeof data === 'string') return Response.json({ choices: [{ finish_reason: 'stop',
+        message: { content: data === 'outer' ? '{' : JSON.stringify({ ...JSON.parse(envelope), content: data }) } }] });
       if (!data) return new Response(null, { status: 502 });
       return Response.json({ choices: [{ finish_reason: 'stop', message: {
         content: JSON.stringify({ ...JSON.parse(envelope), content: JSON.stringify(data) }),
@@ -263,7 +265,7 @@ test('a failed tool follow-up cannot displace a valid cross-review or promote pa
   assert.equal(board.inputTokens, null);
 });
 
-test('one independent answer and a cross-review do not complete the three-call board benchmark', async () => {
+test('an empty independent answer provides no grounded evidence for a two-call pass', async () => {
   const board = await boardSequence([{ toolRequests: [], findings: [] }]);
   assert.equal(board.valid, 2);
   assert.equal(board.attempts, 2);
@@ -294,6 +296,7 @@ test('reflected credentials and truncated completions never qualify for a verifi
       dnsLookupFn, fetchFn: async (_, init) => {
         requests++;
         if (init?.method === 'GET') return Response.json({ data: [{ id: 'qwen4-max' }] });
+        if (finish === 'length') assert.equal(JSON.parse(String(init?.body)).max_tokens, requests === 2 ? 12288 : 16384);
         return Response.json({ choices: [{ finish_reason: finish, message: {
           content: finish === 'stop' ? envelope.replace('"ok"', JSON.stringify(qwen.DASHSCOPE_API_KEY)) : envelope,
         } }] });
@@ -321,4 +324,109 @@ test('Azure deployment IDs that identify GPT reasoning use the combined token fi
   await provider.generate(request);
   assert.equal(captured.max_completion_tokens, 1024);
   assert.ok(!('max_tokens' in captured));
+});
+
+const groundedAnswer = { toolRequests: [], findings: [
+  { stage: 'SCH', title: 'BOOT0 floats', evidence: 'BOOT0 (#44) open', designators: ['U1'], pins: ['U1.44'], nets: [] },
+] };
+
+test('grounded no-tool answer plus cross-review completes in two logical requests', async () => {
+  const board = await boardSequence([groundedAnswer]);
+  assert.equal(board.status, 'PASS');
+  assert.equal(board.attempts, 2);
+  assert.deepEqual(board.matchedTargets, ['U1']);
+});
+
+test('one correction covers bad envelope, malformed inner JSON and missing fields', async () => {
+  for (const malformed of ['outer', '{"findings":[]]}', '{"findings":[]}']) {
+    const board = await boardSequence([malformed, groundedAnswer]);
+    assert.equal(board.status, 'PASS');
+    assert.equal(board.providerAttempts, 3);
+    assert.equal(board.valid, 2);
+  }
+});
+
+test('failed initial schema correction still permits independent deterministic cross-review', async () => {
+  const board = await boardSequence(['outer', 'outer']);
+  assert.equal(board.status, 'UNKNOWN');
+  assert.equal(board.providerAttempts, 3);
+  assert.equal(board.crossReviews, 1);
+  assert.equal(board.valid, 1);
+});
+
+test('a second malformed follow-up preserves prior grounding and cross-review without passing', async () => {
+  const board = await boardSequence([{ ...groundedAnswer, toolRequests: [
+    { tool: 'query_component', args: { designator: 'U1' } },
+  ] }, '{"findings":[]]}', '{"findings":[]]}']);
+  assert.equal(board.status, 'UNKNOWN');
+  assert.equal(board.providerAttempts, 4);
+  assert.equal(board.crossReviews, 1);
+  assert.equal(board.grounded, 1);
+  assert.equal(board.error, 'LLM_SCHEMA_INVALID');
+});
+
+test('empty incomplete desktop refresh preserves the previous view', async () => {
+  const { preservePreviousReview } = await import('../ui/src/aiReviewState.ts');
+  assert.equal(preservePreviousReview(false, 0, 0), true);
+  assert.equal(preservePreviousReview(undefined, 1, 0), true);
+  assert.equal(preservePreviousReview(true, 0, 0), false);
+  assert.equal(preservePreviousReview(false, 1, 2), false);
+});
+
+test('custom origin is absent from provider identity, audit and persisted output', async () => {
+  const { mkdtempSync, readFileSync, readdirSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const { WorkflowStore } = await import('../src/security/approval.ts');
+  const { ControlledLLMGateway } = await import('../src/llm/controlledGateway.ts');
+  const host = 'private-relay.example.com';
+  const provider = createLlmProviderFromEnv({ OHMWATCH_LLM_PROVIDER: 'custom', OHMWATCH_LLM_MODEL: 'demo',
+    OHMWATCH_LLM_API_KEY: randomUUID(), OHMWATCH_LLM_TRUSTED_HOSTS: host, OHMWATCH_LLM_ENDPOINT: 'https://' + host + '/v1' },
+  { dnsLookupFn, fetchFn: async () => Response.json({ choices: [{ finish_reason: 'stop', message: { content: envelope } }] }) });
+  const store = new WorkflowStore(mkdtempSync(join(tmpdir(), 'audit-origin-')));
+  const result = await new ControlledLLMGateway({ enableAiReview: true, provider, store }).invoke({
+    runId: 'host_test', taskLabel: 'CONNECTIVITY_CHECK', untrustedData: 'ping',
+  });
+  assert.equal(provider.providerId, 'openai-compatible:custom');
+  assert.ok(result.output);
+  assert.ok(!JSON.stringify(result).includes(host));
+  assert.ok(!readFileSync(store.auditLogPath, 'utf8').includes(host));
+  const dir = join(store.stateDir, 'llm-outputs');
+  for (const file of readdirSync(dir)) assert.ok(!readFileSync(join(dir, file), 'utf8').includes(host));
+});
+
+test('SSE reasoning renews idle only, keepalives do not, total remains bounded', async () => {
+  async function run(active: boolean, total: number) {
+    const provider = createLlmProviderFromEnv(qwen, { dnsLookupFn, fetchFn: async (_, init) => {
+      const stream = new ReadableStream<Uint8Array>({ start(controller) {
+        let ticks = 0;
+        const timer = setInterval(() => {
+          const done = ++ticks === 6;
+          const choice = done ? { finish_reason: 'stop', delta: { content: envelope } }
+            : { delta: active ? { reasoning_content: 'thinking' } : {} };
+          controller.enqueue(new TextEncoder().encode('data: ' + JSON.stringify({ choices: [choice] }) + '\n\n'));
+          if (done) { clearInterval(timer); controller.close(); }
+        }, 55);
+        init?.signal?.addEventListener('abort', () => { clearInterval(timer); controller.error(init.signal?.reason); });
+      } });
+      return new Response(stream, { headers: { 'content-type': 'text/event-stream' } });
+    } });
+    return provider.generate({ ...request, timeoutMs: 200, remainingReviewMs: total });
+  }
+  assert.equal((await run(true, 1500)).content, envelope);
+  await assert.rejects(run(false, 1500), /LLM_TIMEOUT_IDLE/);
+  await assert.rejects(run(true, 260), /LLM_TIMEOUT_TOTAL/);
+});
+
+test('matrix with a different echoed model never attributes a score to the requested identity', async () => {
+  const result = await runConfiguredMatrix(configured, qwen, { dnsLookupFn, fetchFn: async (_, init) =>
+    init?.method === 'GET' ? Response.json({ data: [{ id: 'qwen4-max' }] })
+      : Response.json({ model: 'another-model', choices: [{ finish_reason: 'stop', message: {
+        content: JSON.stringify({ ...JSON.parse(envelope), content: JSON.stringify({ findings: [
+          { category: 'derating', designators: ['C1'], nets: ['+5V'], evidence: '5.0V exceeds 2.0V' },
+        ] }) }),
+      } }] }) });
+  assert.equal(result.liveVerified, false);
+  assert.equal(result.status, 'UNKNOWN');
+  assert.ok('reason' in result && result.reason === 'model-echo-mismatch');
 });

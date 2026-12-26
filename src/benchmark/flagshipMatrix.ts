@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseReviewContent } from '../analyzer/semanticAudit.ts';
 import { runDualEngineHardwareReview } from '../ai/dualEngineReview.ts';
 import { verifyAiCandidateFinding } from '../ai/findingVerifier.ts';
 import { collectOfflineSnapshotFromProject } from '../collector/offlineEdaParser.ts';
@@ -37,16 +38,9 @@ const targets = [
 
 function validRound(record: UntrustedAiOutputRecord, cross: boolean): boolean {
   try {
-    const data = JSON.parse(record.payload.content);
-    const refs = (items: unknown) => Array.isArray(items) && items.every(x => typeof x === 'string' && x.trim());
-    return cross
-      ? Array.isArray(data?.reviews) && data.reviews.every((r: Record<string, unknown>) =>
-        typeof r?.ruleId === 'string' && refs(r.designators) && typeof r.rationale === 'string' &&
-        ['confirmed', 'possible_false_positive', 'needs_more_evidence', 'shared_root_cause'].includes(String(r.assessment)))
-      : Array.isArray(data?.toolRequests) && Array.isArray(data.findings) &&
-        data.toolRequests.every((t: Record<string, unknown>) => typeof t?.tool === 'string' && t.args && typeof t.args === 'object' && !Array.isArray(t.args)) &&
-        data.findings.every((f: Record<string, unknown>) => f?.stage === 'SCH' && typeof f.title === 'string' &&
-          typeof f.evidence === 'string' && refs(f.designators) && refs(f.nets) && (f.pins === undefined || refs(f.pins)));
+    const data = parseReviewContent(record.payload.content, cross ? 'cross' : 'SCH');
+    // Benchmark evidence must explicitly name its stage, even for legacy providers.
+    return cross || (Array.isArray(data.findings) && data.findings.every(f => f.stage === 'SCH'));
   } catch { return false; }
 }
 
@@ -88,11 +82,13 @@ async function reviewMiniDev(provider: LLMProvider, budget: ReturnType<typeof re
   const safeText = (value: string) => redactLlmSecrets(value, knownSecrets).slice(0, 1200);
   const failures = result.deterministicFindings.filter(f => f.conclusion === 'FAIL');
   const baseline = failures.length === targets.length && targets.every(([id]) => failures.some(f => f.designators.includes(id)));
-  const complete = baseline && result.telemetry.aiExecuted && result.telemetry.aiComplete &&
+  const modelEchoMatches = records.every(record => record.model === provider.model);
+  const complete = modelEchoMatches && baseline && result.telemetry.aiExecuted && result.telemetry.aiComplete &&
     !result.telemetry.aiCacheHit && result.telemetry.externalQueryCount === 0 &&
-    attempts === 3 && valid === attempts && result.crossReviewNotes.length > 0;
+    !failedRequest && (attempts === 3 || (attempts === 2 && result.telemetry.toolCallCount === 0 && grounded.length > 0)) &&
+    valid === attempts && result.crossReviewNotes.length > 0;
   return {
-    fixture: 'MiniDev-Rev1-SCH', boardHash, status: complete ? 'PASS' : 'UNKNOWN',
+    fixture: 'MiniDev-Rev1-SCH', boardHash, modelEchoMatches: records.length ? modelEchoMatches : null, status: complete ? 'PASS' : 'UNKNOWN',
     components: snapshot.components.length, nets: snapshot.nets.length,
     deterministicFailures: failures.length, risks: result.deterministicFindings.filter(f => f.conclusion === 'RISK').length,
     attempts, valid, toolCalls: result.telemetry.toolCallCount, error: failedRequest?.errorCode, httpStatus: failedRequest?.httpStatus,
@@ -122,7 +118,7 @@ export async function runConfiguredMatrix(options: MatrixOptions, env: NodeJS.Pr
   }
   const config = resolveLlmConfigFromEnv(env);
   const { model, apiKey } = config;
-  if (preset.baseUrl && new URL(preset.baseUrl).origin !== new URL(config.endpoint).origin) {
+  if (!(config.native && config.allowCustomEndpoint) && preset.baseUrl && new URL(preset.baseUrl).origin !== new URL(config.endpoint).origin) {
     throw new Error('Use the custom preset for a relay.');
   }
   if (redactLlmSecrets(model, [apiKey]) !== model) throw new Error('Unsafe model ID.');
@@ -133,7 +129,8 @@ export async function runConfiguredMatrix(options: MatrixOptions, env: NodeJS.Pr
     maxResponseBytes: 1048576, timeoutMs: 30000, ...offline });
   const listed = discovery.models.includes(model);
   const base = {
-    schemaVersion: 2, mode: offline ? 'mock' : 'live', vendor: preset.id, model, task: 'capacitor-derating-v2', taskHash,
+    schemaVersion: 2, mode: offline ? 'mock' : 'live', vendor: preset.id, model, protocol: preset.protocol,
+    route: config.allowCustomEndpoint ? 'Relay' : 'Direct', reasoning: config.reasoningEffort ?? config.thinkingBudget ?? 'default', task: 'capacitor-derating-v2', taskHash,
     discovery: { http: discovery.statusCode, count: discovery.models.length, listed,
       durationMs: discovery.latencyMs, error: discovery.errorCode },
   };
@@ -159,6 +156,9 @@ export async function runConfiguredMatrix(options: MatrixOptions, env: NodeJS.Pr
       streamed: completedBenchmark?.streamed ?? null };
     const boardReview = options.minidev === true ? await reviewMiniDev(provider, budget, [apiKey])
       .catch(() => ({ status: 'UNKNOWN', error: 'board-review-incomplete' } as const)) : undefined;
+    const mismatch = !benchmark.modelEchoMatches || (boardReview && 'modelEchoMatches' in boardReview && boardReview.modelEchoMatches === false);
+    if (mismatch) return { ...base, liveVerified: false, status: 'UNKNOWN', reason: 'model-echo-mismatch', benchmark,
+      boardReview: boardReview && { ...boardReview, status: 'UNKNOWN', matchedTargets: null } };
     return { ...base, liveVerified: !offline && passed, status: passed ? 'PASS' : 'FAIL', benchmark, boardReview };
   } catch (err) {
     let failedEvent: Record<string, unknown> | undefined;

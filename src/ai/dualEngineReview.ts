@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { buildCircuitContext } from '../analyzer/circuitContext.ts';
-import { extractJsonObject } from '../analyzer/semanticAudit.ts';
+import { parseReviewContent } from '../analyzer/semanticAudit.ts';
 import type { AuditCoverage, AuditFinding } from '../analyzer/types.ts';
 import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import { BUILTIN_DATASHEET_PROFILES } from '../datasheet/builtinProfiles.ts';
@@ -12,6 +12,7 @@ import { runAdaptiveAudit, type DynamicDeviceResolutionRecord, type DynamicScanO
 import { getVerifiedDynamicProfiles } from '../datasheet/dynamicCache.ts';
 import { CONTROLLED_LLM_PROMPT_VERSION, ControlledLLMGateway, type AllowedGatewayTaskLabel } from '../llm/controlledGateway.ts';
 import { estimateLlmCostUsd, type LlmRequestBudget } from '../llm/providerConfig.ts';
+import { LlmGatewayError, redactLlmSecrets } from '../llm/providerErrors.ts';
 import type { LLMProvider } from '../llm/providerResponse.ts';
 import { WorkflowStore } from '../security/approval.ts';
 import { buildDeterministicBoardUnderstanding, type BoardFunctionalUnderstanding, type UserIntentOverride } from './boardIntent.ts';
@@ -398,8 +399,8 @@ export async function runDualEngineHardwareReview(
     resolvedModelName = provider?.model ?? options!.modelIdForCache ?? '';
     resolvedCrossModelName = crossProviderObj?.model ?? options!.crossReviewModelIdForCache ?? resolvedModelName;
     const modelId = JSON.stringify([
-      options!.modelIdForCache, provider?.providerId, provider?.model, provider?.getCapabilities().endpoint,
-      options!.crossReviewModelIdForCache, crossProviderObj?.providerId, crossProviderObj?.model,
+      options!.modelIdForCache, provider?.providerId, provider?.model, provider?.getCapabilities().cacheKey ?? provider?.getCapabilities().endpoint,
+      options!.crossReviewModelIdForCache, crossProviderObj?.providerId, crossProviderObj?.model, crossProviderObj?.getCapabilities().cacheKey ?? crossProviderObj?.getCapabilities().endpoint,
       webSearchEnabled,
     ]);
     const cacheAllowed = Boolean(provider || options!.modelIdForCache);
@@ -422,7 +423,7 @@ export async function runDualEngineHardwareReview(
       const effectiveMaxOutputTokens = options?.aiBudget?.maxOutputTokens ?? 4096;
       const gateway = new ControlledLLMGateway({
         enableAiReview: true, provider: options!.provider, store: auditStore,
-        budget: { maxRequestsPerRun: Math.min(3, Math.max(3, requestedAiStages.length)), maxOutputTokens: effectiveMaxOutputTokens, ...options!.aiBudget },
+        budget: { maxInputBytes: 65536, maxInputTokens: 32768, maxRequestsPerRun: Math.min(3, Math.max(3, requestedAiStages.length)), maxOutputTokens: effectiveMaxOutputTokens, ...options!.aiBudget },
       });
       const runId = `dual_${cacheKey.slice(0, 10)}`;
 
@@ -499,12 +500,16 @@ export async function runDualEngineHardwareReview(
               warnings.push(`AI schematic context compacted to fit the configured byte/token budget: ${cov.includedComponents}/${cov.totalComponents} components represented, ${cov.omittedToolResults} tool results omitted; full coverage not established.`);
             }
             let inv: Awaited<ReturnType<typeof gateway.invoke>>;
+            let parsed: Record<string, unknown> | undefined;
             try {
-              inv = await gateway.invoke({ runId, taskLabel, untrustedData: projected.data, maxOutputTokens: effectiveMaxOutputTokens, abortSignal: options?.signal });
+              inv = await gateway.invoke({ runId, taskLabel,
+                validateContent: content => { parsed = parseReviewContent(content, activeStage); },
+                untrustedData: projected.data, maxOutputTokens: effectiveMaxOutputTokens, abortSignal: options?.signal });
             } catch (roundErr) {
-              if (round === 0 && stageCandidates.length === 0) throw roundErr;
+              const invalidTask = roundErr instanceof LlmGatewayError && roundErr.code === 'LLM_SCHEMA_INVALID';
+              if (round === 0 && !invalidTask) throw roundErr;
               stageComplete = false;
-              warnings.push(`AI 审查第 ${round + 1} 轮异常已保留前置轮候选：${roundErr instanceof Error ? roundErr.message : String(roundErr)}`);
+              warnings.push(`AI 审查第 ${round + 1} 轮异常，保留已有候选：${redactLlmSecrets(roundErr instanceof Error ? roundErr.message : String(roundErr))}`);
               break;
             }
             if (!inv.executed || !inv.output) break;
@@ -514,7 +519,6 @@ export async function runDualEngineHardwareReview(
             totalInputTokens += inv.output.usage?.inputTokens ?? 0;
             totalOutputTokens += inv.output.usage?.outputTokens ?? 0;
 
-            const parsed = extractJsonObject(inv.output.payload.content) as Record<string, unknown> | null;
             if (!parsed || !Array.isArray(parsed.toolRequests) || !Array.isArray(parsed.findings)) break;
             const requestedTools = parsed.toolRequests;
             if (requestedTools.length === 0) stageComplete = true;
@@ -558,7 +562,7 @@ export async function runDualEngineHardwareReview(
           const crossGateway = options?.crossReviewProvider
             ? new ControlledLLMGateway({
                 enableAiReview: true, provider: options.crossReviewProvider, store: auditStore,
-                budget: { maxRequestsPerRun: 1, maxOutputTokens: effectiveMaxOutputTokens, ...options.aiBudget },
+                budget: { maxInputBytes: 65536, maxInputTokens: 32768, maxRequestsPerRun: 1, maxOutputTokens: effectiveMaxOutputTokens, ...options.aiBudget },
               })
             : gateway;
           if (!crossGateway.fitsInputBudget(crossData, 'AI_CROSS_REVIEW_AUDIT')) {
@@ -567,7 +571,9 @@ export async function runDualEngineHardwareReview(
               ? { ...crossBase, citedComponents: trimmed }
               : crossBase;
           }
+          let parsedCross: Record<string, unknown> | undefined;
           const crossInv = await crossGateway.invoke({
+            validateContent: content => { parsedCross = parseReviewContent(content, 'cross'); },
             runId, taskLabel: 'AI_CROSS_REVIEW_AUDIT', maxOutputTokens: effectiveMaxOutputTokens, abortSignal: options?.signal,
             untrustedData: crossData,
           });
@@ -575,7 +581,6 @@ export async function runDualEngineHardwareReview(
             if (!resolvedCrossModelName) resolvedCrossModelName = crossInv.output.model;
             totalInputTokens += crossInv.output.usage?.inputTokens ?? 0;
             totalOutputTokens += crossInv.output.usage?.outputTokens ?? 0;
-            const parsedCross = extractJsonObject(crossInv.output.payload.content) as Record<string, unknown> | null;
             if (parsedCross && Array.isArray(parsedCross.reviews)) {
               crossComplete = true;
               const validAssessments = new Set(['confirmed', 'possible_false_positive', 'needs_more_evidence', 'shared_root_cause']);
@@ -601,7 +606,7 @@ export async function runDualEngineHardwareReview(
         if (!complete) warnings.push('AI review incomplete or limited; deterministic results preserved. Partial AI output not cached.');
         if (complete && cacheAllowed) saveAiCache(options?.aiCacheDir, { cacheKey, savedAt: new Date().toISOString(), aiFindings, crossReviewNotes, boardIntent });
       } catch (err) {
-        warnings.push(`AI 审查通道异常已安全降级，确定性检查结果完整保留：${err instanceof Error ? err.message : String(err)}`);
+        warnings.push(`AI 审查通道异常已安全降级，确定性检查结果完整保留：${redactLlmSecrets(err instanceof Error ? err.message : String(err))}`);
       }
     }
   }

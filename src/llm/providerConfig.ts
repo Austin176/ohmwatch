@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { lookup as dnsLookup } from 'node:dns/promises';
+import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
 import { LlmGatewayError } from './providerErrors.ts';
 import {
@@ -121,7 +122,7 @@ export function parseTrustedCustomHosts(raw?: string): string[] {
     const h = part.trim().toLowerCase();
     if (!h) continue;
     if (/[*/:@\s]/.test(h) || isIP(h) !== 0 || looksLikeObfuscatedIp(h) || isBlockedHostname(h) || !SAFE_TRUSTED_HOST_RE.test(h)) {
-      cfgErr(`Security error [INVALID_TRUSTED_HOST]: "${part.trim()}" is not a valid exact public FQDN for OHMWATCH_LLM_TRUSTED_HOSTS.`);
+      cfgErr(`Security error [INVALID_TRUSTED_HOST]: OHMWATCH_LLM_TRUSTED_HOSTS requires exact public FQDNs.`);
     }
     if (!seen.has(h)) { seen.add(h); hosts.push(h); }
   }
@@ -131,11 +132,11 @@ export function parseTrustedCustomHosts(raw?: string): string[] {
 export async function assertResolvedEndpointNotPrivate(parsedUrl: URL, lookupFn?: DnsLookupFn, signal?: AbortSignal): Promise<void> {
   const bareHost = parsedUrl.hostname.replace(/^\[|\]$/g, '').toLowerCase();
   if (!bareHost || isBlockedHostname(bareHost) || looksLikeObfuscatedIp(bareHost)) {
-    cfgErr(`Security error [SSRF_HOST_BLOCKED]: endpoint host "${bareHost}" is prohibited.`);
+    cfgErr(`Security error [SSRF_HOST_BLOCKED]: endpoint host is prohibited.`);
   }
   const literalVer = isIP(bareHost);
-  if (literalVer === 4 && isBlockedIpv4(bareHost)) cfgErr(`Security error [SSRF_PRIVATE_IP_BLOCKED]: private/loopback/metadata IPv4 "${bareHost}" is prohibited.`);
-  if (literalVer === 6 && isBlockedIpv6(bareHost)) cfgErr(`Security error [SSRF_PRIVATE_IP_BLOCKED]: private/loopback/link-local IPv6 "${bareHost}" is prohibited.`);
+  if (literalVer === 4 && isBlockedIpv4(bareHost)) cfgErr(`Security error [SSRF_PRIVATE_IP_BLOCKED]: private/loopback/metadata IPv4 is prohibited.`);
+  if (literalVer === 6 && isBlockedIpv6(bareHost)) cfgErr(`Security error [SSRF_PRIVATE_IP_BLOCKED]: private/loopback/link-local IPv6 is prohibited.`);
   if (literalVer !== 0) return;
 
   let records: ReadonlyArray<{ readonly address: string; readonly family?: number }>;
@@ -152,19 +153,19 @@ export async function assertResolvedEndpointNotPrivate(parsedUrl: URL, lookupFn?
     signal?.throwIfAborted();
   } catch (err) {
     signal?.throwIfAborted();
-    throw new LlmGatewayError('LLM_PROVIDER_UNAVAILABLE', `DNS lookup failed for provider host "${bareHost}": ${err instanceof Error ? err.message : String(err)}`, { retryable: true });
+    throw new LlmGatewayError('LLM_PROVIDER_UNAVAILABLE', `DNS lookup failed for provider host`, { retryable: true });
   } finally {
     if (interrupt) signal?.removeEventListener('abort', interrupt);
   }
   if (!Array.isArray(records) || records.length === 0) {
-    throw new LlmGatewayError('LLM_PROVIDER_UNAVAILABLE', `DNS lookup returned zero addresses for provider host "${bareHost}".`, { retryable: true });
+    throw new LlmGatewayError('LLM_PROVIDER_UNAVAILABLE', `DNS lookup returned zero addresses for provider host.`, { retryable: true });
   }
   for (const rec of records) {
     const addr = String(rec?.address ?? '').trim().toLowerCase();
     const ver = isIP(addr);
-    if (ver === 4 && isBlockedIpv4(addr)) cfgErr(`Security error [SSRF_DNS_PRIVATE_IP_BLOCKED]: host "${bareHost}" resolved to prohibited IPv4 address "${addr}".`);
-    if (ver === 6 && isBlockedIpv6(addr)) cfgErr(`Security error [SSRF_DNS_PRIVATE_IP_BLOCKED]: host "${bareHost}" resolved to prohibited IPv6 address "${addr}".`);
-    if (ver === 0) cfgErr(`Security error [SSRF_DNS_PRIVATE_IP_BLOCKED]: host "${bareHost}" resolved to invalid IP address "${addr}".`);
+    if (ver === 4 && isBlockedIpv4(addr)) cfgErr(`Security error [SSRF_DNS_PRIVATE_IP_BLOCKED]: host resolved to prohibited IPv4 address "${addr}".`);
+    if (ver === 6 && isBlockedIpv6(addr)) cfgErr(`Security error [SSRF_DNS_PRIVATE_IP_BLOCKED]: host resolved to prohibited IPv6 address "${addr}".`);
+    if (ver === 0) cfgErr(`Security error [SSRF_DNS_PRIVATE_IP_BLOCKED]: host resolved to invalid IP address "${addr}".`);
   }
 }
 
@@ -176,7 +177,7 @@ export function validateStrictLlmEndpoint(endpointUrl: string, options?: LlmEndp
     cfgErr('Provider endpoint URL must be a non-empty string.');
   }
   let parsed: URL;
-  try { parsed = new URL(endpointUrl.trim()); } catch { cfgErr(`Malformed provider endpoint URL: ${endpointUrl}`); }
+  try { parsed = new URL(endpointUrl.trim()); } catch { cfgErr(`Malformed provider endpoint URL`); }
   if (/[?#]/.test(endpointUrl)) {
     cfgErr('LLM endpoint must be a base URL without a query or fragment.');
   }
@@ -188,18 +189,18 @@ export function validateStrictLlmEndpoint(endpointUrl: string, options?: LlmEndp
   }
   const bareHost = parsed!.hostname.replace(/^\[|\]$/g, '').toLowerCase();
   if (!bareHost) cfgErr('Provider endpoint hostname is empty.');
-  if (isBlockedHostname(bareHost)) cfgErr(`Security error [SSRF_HOST_BLOCKED]: endpoint host "${bareHost}" is prohibited.`);
-  if (looksLikeObfuscatedIp(bareHost)) cfgErr(`Security error [SSRF_IP_OBFUSCATION_BLOCKED]: obfuscated IP host "${bareHost}" is prohibited.`);
+  if (isBlockedHostname(bareHost)) cfgErr(`Security error [SSRF_HOST_BLOCKED]: endpoint host is prohibited.`);
+  if (looksLikeObfuscatedIp(bareHost)) cfgErr(`Security error [SSRF_IP_OBFUSCATION_BLOCKED]: obfuscated IP host is prohibited.`);
   const ipVer = isIP(bareHost);
-  if (ipVer === 4 && isBlockedIpv4(bareHost)) cfgErr(`Security error [SSRF_PRIVATE_IP_BLOCKED]: private/loopback/metadata IPv4 "${bareHost}" is prohibited.`);
-  if (ipVer === 6 && isBlockedIpv6(bareHost)) cfgErr(`Security error [SSRF_PRIVATE_IP_BLOCKED]: private/loopback/link-local IPv6 "${bareHost}" is prohibited.`);
+  if (ipVer === 4 && isBlockedIpv4(bareHost)) cfgErr(`Security error [SSRF_PRIVATE_IP_BLOCKED]: private/loopback/metadata IPv4 is prohibited.`);
+  if (ipVer === 6 && isBlockedIpv6(bareHost)) cfgErr(`Security error [SSRF_PRIVATE_IP_BLOCKED]: private/loopback/link-local IPv6 is prohibited.`);
 
   if (!TRUSTED_BUILTIN_OPENAI_COMPAT_HOSTS.has(bareHost)) {
     const trusted = options?.allowCustomEndpoint === true && Array.isArray(options.trustedCustomHosts) && ipVer === 0 && SAFE_TRUSTED_HOST_RE.test(bareHost)
       ? new Set(options.trustedCustomHosts.map((h) => (typeof h === 'string' ? h.trim().toLowerCase() : '')).filter((h) => Boolean(h) && !h.includes('*') && SAFE_TRUSTED_HOST_RE.test(h) && !isBlockedHostname(h)))
       : null;
     if (!trusted?.has(bareHost)) {
-      cfgErr(`Security error [CUSTOM_ENDPOINT_DISABLED]: custom LLM endpoint host "${bareHost}" is not in built-in official HTTPS hosts or explicit operator OHMWATCH_LLM_TRUSTED_HOSTS allowlist.`);
+      cfgErr(`Security error [CUSTOM_ENDPOINT_DISABLED]: custom LLM endpoint host is not in built-in official HTTPS hosts or explicit operator OHMWATCH_LLM_TRUSTED_HOSTS allowlist.`);
     }
   }
   return parsed!;
@@ -238,10 +239,11 @@ export function normalizeLlmBudget(partial?: Partial<LlmRequestBudget>): LlmRequ
   return Object.freeze(b);
 }
 
-export type NativeProtocol = 'anthropic' | 'gemini' | 'azure';
+export type NativeProtocol = 'anthropic' | 'gemini' | 'azure' | 'openai-responses';
 
 export function nativeProtocol(id?: string): NativeProtocol | undefined {
   switch (id?.trim().toLowerCase()) {
+    case 'openai-responses': return 'openai-responses';
     case 'anthropic': case 'claude': return 'anthropic';
     case 'google': case 'gemini': return 'gemini';
     case 'azure': case 'azure-openai': case 'azure_openai': return 'azure';
@@ -249,22 +251,33 @@ export function nativeProtocol(id?: string): NativeProtocol | undefined {
 }
 
 export const nativeDefaults = {
+  'openai-responses': { endpoint: 'https://api.openai.com/v1', model: 'gpt-5', key: 'OPENAI_API_KEY' },
   anthropic: { endpoint: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-20250514', key: 'ANTHROPIC_API_KEY' },
   gemini: { endpoint: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.5-flash', key: 'GEMINI_API_KEY' },
   azure: { endpoint: '', model: '', key: 'AZURE_OPENAI_API_KEY' },
 } as const;
 
-export function nativeBase(protocol: NativeProtocol, endpoint: string): string {
+export function nativeBase(protocol: NativeProtocol, endpoint: string, options?: LlmEndpointValidationOptions): string {
   const base = endpoint.trim().replace(/\/$/, '');
-  const valid = protocol === 'azure'
-    ? /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:openai|cognitiveservices)\.azure\.com$/i.test(base)
-    : base === nativeDefaults[protocol].endpoint || base === new URL(nativeDefaults[protocol].endpoint).origin;
-  if (!valid || process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0') cfgErr('Native LLM requires its official HTTPS endpoint and TLS verification.');
-  return protocol === 'azure' ? base : nativeDefaults[protocol].endpoint;
+  if (protocol !== 'azure' && process.env.NODE_TLS_REJECT_UNAUTHORIZED !== '0') {
+    const root = base.replace(protocol === 'gemini' ? /\/(?:v1beta|v1)$/ : /\/v1$/, '');
+    if (root === new URL(nativeDefaults[protocol].endpoint).origin) return nativeDefaults[protocol].endpoint;
+    if (options?.allowCustomEndpoint && options.trustedCustomHosts?.length) {
+      const url = validateStrictLlmEndpoint(base, options);
+      if (options.trustedCustomHosts.includes(url.hostname) && !url.port && root === url.origin)
+        return root + (protocol === 'gemini' ? '/v1beta' : '/v1');
+    }
+  }
+  if (protocol === 'azure' && process.env.NODE_TLS_REJECT_UNAUTHORIZED !== '0' &&
+      /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:openai|cognitiveservices)\.azure\.com$/i.test(base)) return base;
+  cfgErr('Native LLM requires a trusted HTTPS endpoint and TLS verification.');
 }
 
 export interface OpenAiCompatibleProviderConfig {
   readonly native?: NativeProtocol;
+  readonly reasoningEffort?: string;
+  readonly thinkingBudget?: number;
+  readonly includeThoughts?: boolean;
   readonly apiVersion?: string;
   readonly providerId: string;
   readonly endpoint: string;
@@ -277,6 +290,12 @@ export interface OpenAiCompatibleProviderConfig {
   readonly enableWebSearch?: boolean;
   readonly allowCustomEndpoint?: boolean;
   readonly trustedCustomHosts?: ReadonlyArray<string>;
+}
+
+// Keep routes and reasoning settings distinct without putting relay addresses into cache metadata.
+export function providerCacheKey(config: OpenAiCompatibleProviderConfig) {
+  return createHash('sha256').update(JSON.stringify([config.endpoint, config.native, config.reasoningEffort,
+    config.thinkingBudget, config.includeThoughts])).digest('hex');
 }
 
 const localPorts = LOCAL_VENDOR_PORTS;
@@ -293,6 +312,13 @@ export function localModelEndpoint(provider: string, endpoint?: string): string 
 }
 
 export function resolveLlmConfigFromEnv(env: NodeJS.ProcessEnv = process.env): OpenAiCompatibleProviderConfig {
+  const include = env.OHMWATCH_LLM_INCLUDE_THOUGHTS;
+  if (include !== undefined && !['true', 'false'].includes(include)) cfgErr('Invalid includeThoughts.');
+  const reasoning = {
+    reasoningEffort: env.OHMWATCH_LLM_REASONING_EFFORT,
+    thinkingBudget: env.OHMWATCH_LLM_THINKING_BUDGET === undefined ? undefined : Number(env.OHMWATCH_LLM_THINKING_BUDGET),
+    includeThoughts: include === undefined ? undefined : include === 'true',
+  };
   let presetKey = (env.OHMWATCH_LLM_PROVIDER ?? '').trim().toLowerCase();
   if (!presetKey) {
     presetKey = Object.entries(OPENAI_COMPATIBLE_VENDOR_PRESETS).find(([, p]) => env[p.apiKeyEnv]?.trim())?.[0] ?? 'openai-compatible';
@@ -302,7 +328,7 @@ export function resolveLlmConfigFromEnv(env: NodeJS.ProcessEnv = process.env): O
   }
   const local = localModelEndpoint(presetKey, env.OHMWATCH_LLM_ENDPOINT || undefined);
   if (local) {
-    return { providerId: `openai-compatible:${presetKey}`, endpoint: local,
+    return { ...reasoning, providerId: `openai-compatible:${presetKey}`, endpoint: local,
       model: validateModelId(env.OHMWATCH_LLM_MODEL ?? ''), apiKey: '' };
   }
   const preset = OPENAI_COMPATIBLE_VENDOR_PRESETS[presetKey];
@@ -310,12 +336,17 @@ export function resolveLlmConfigFromEnv(env: NodeJS.ProcessEnv = process.env): O
   if (native) {
     const defaults = nativeDefaults[native];
     const azure = native === 'azure';
-    const endpoint = nativeBase(native, env.OHMWATCH_LLM_ENDPOINT?.trim() || (azure && env.AZURE_OPENAI_ENDPOINT) || defaults.endpoint);
+    const trustedCustomHosts = parseTrustedCustomHosts(env.OHMWATCH_LLM_TRUSTED_HOSTS);
+    const endpoint = nativeBase(native, env.OHMWATCH_LLM_ENDPOINT?.trim() || (azure && env.AZURE_OPENAI_ENDPOINT) || defaults.endpoint,
+      { allowCustomEndpoint: true, trustedCustomHosts });
+    const custom = !azure && endpoint !== defaults.endpoint;
+    if (custom && !env.OHMWATCH_LLM_API_KEY?.trim()) throw new LlmGatewayError('LLM_AUTH_FAILED', 'Explicit custom API key required.');
     const model = env.OHMWATCH_LLM_MODEL?.trim() || (azure && env.AZURE_OPENAI_DEPLOYMENT) || defaults.model;
     const apiKeySourceEnv = ['OHMWATCH_LLM_API_KEY', defaults.key, ...(native === 'gemini' ? ['GOOGLE_GENERATIVE_AI_API_KEY'] : [])]
       .find(key => env[key]?.trim());
     if (!apiKeySourceEnv) throw new LlmGatewayError('LLM_AUTH_FAILED', 'Missing native LLM API key.');
-    return { native, providerId: native, endpoint, model, apiKeySourceEnv, apiKey: env[apiKeySourceEnv]!.trim(),
+    return { ...reasoning, native, ...(custom && { allowCustomEndpoint: true, trustedCustomHosts }),
+      providerId: custom ? native + ':custom' : native, endpoint, model, apiKeySourceEnv, apiKey: env[apiKeySourceEnv]!.trim(),
       ...(azure && { apiVersion: env.AZURE_OPENAI_API_VERSION || env.OPENAI_API_VERSION || '2024-10-21' }) };
   }
 
@@ -363,7 +394,8 @@ export function resolveLlmConfigFromEnv(env: NodeJS.ProcessEnv = process.env): O
   validateStrictLlmEndpoint(endpoint, { allowCustomEndpoint, trustedCustomHosts });
   const enableWebSearch = env.OHMWATCH_LLM_ENABLE_WEB_SEARCH === 'true' || env.OHMWATCH_LLM_ENABLE_WEB_SEARCH === '1';
   return {
-    providerId: allowCustomEndpoint ? `openai-compatible:custom:${new URL(endpoint).hostname.toLowerCase()}` : preset ? `openai-compatible:${presetKey}` : 'openai-compatible:custom',
+    ...reasoning,
+    providerId: allowCustomEndpoint ? 'openai-compatible:custom' : preset ? `openai-compatible:${presetKey}` : 'openai-compatible:custom',
     endpoint, model, apiKey, apiKeySourceEnv,
     ...(enableWebSearch ? { enableWebSearch: true } : {}),
     ...(allowCustomEndpoint ? { allowCustomEndpoint: true, trustedCustomHosts } : {}),

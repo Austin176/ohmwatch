@@ -14,6 +14,8 @@ export interface LlmGenerateRequest {
   readonly systemPrompt: string;
   readonly userPrompt: string;
   readonly timeoutMs: number;
+  readonly remainingReviewMs?: number;
+  readonly retryOutputLimit?: number;
   readonly maxOutputTokens: number;
   readonly maxOutputBytes: number;
   readonly abortSignal?: AbortSignal;
@@ -39,6 +41,7 @@ export interface LlmGenerateResponse {
 export interface LlmProviderCapabilities {
   readonly providerType: 'openai-compatible' | NativeProtocol | 'mock';
   readonly endpoint: string;
+  readonly cacheKey?: string;
   readonly model: string;
   readonly apiProtocolVersion: string;
   readonly structuredOutputMode: 'json_object' | 'json_schema';

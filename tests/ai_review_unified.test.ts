@@ -136,6 +136,7 @@ test('non-DeepSeek providers run through ControlledLLMGateway + EvidenceVerifier
     assert.ok(review.aiRejectedFindings.some((f) => f.id === 'AI-SCH-HALLUCINATED-2'));
 
     const uiResult = mapDualEngineFindingsForUi(review, { provider: 'gemini', model: 'gemini-2.5-flash' });
+    assert.equal(uiResult.aiComplete, review.telemetry.aiComplete === true);
     assert.equal(uiResult.provider, 'gemini');
     assert.equal(uiResult.model, 'gemini-2.5-flash');
     assert.ok(uiResult.stats.droppedHallucinations >= 1);

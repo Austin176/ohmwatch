@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { HARD_MAX_LLM_TIMEOUT_MS } from './providerConfig.ts';
+import { LlmGatewayError } from './providerErrors.ts';
+import { HARD_MAX_LLM_TIMEOUT_MS, type OpenAiCompatibleProviderConfig } from './providerConfig.ts';
 
 const openAiReasoning = /^(?:openai\/)?(?:gpt-[5-9](?:[.-]|$)|o[134](?:-|$))/i;
 const otherReasoning = /reasoner|thinking|\br1\b|qwen(?:3|4)|qwq|deepseek-(?:v4|flash)|glm-[45]|gemini-(?:2\.5|[34])|claude-(?:sonnet|opus|fable)-[45]|kimi-k[23]|grok-[45]|doubao-seed|minimax-m|xing4/i;
@@ -40,4 +41,20 @@ export function chatModelOptions(host: string, model: string, limit: number, sea
     ...(budgeted && { thinking_budget: Math.min(2048, limit) }),
     ...(dashscope && search && { enable_search: true }),
   };
+}
+
+export function validateReasoning(config: OpenAiCompatibleProviderConfig) {
+  const { native, model, reasoningEffort: effort, thinkingBudget: budget, includeThoughts } = config;
+  const invalid = () => { throw new LlmGatewayError('LLM_CONFIG_INVALID', 'Unsupported reasoning configuration for protocol or model.'); };
+  if (budget !== undefined && (native !== 'anthropic' || !Number.isSafeInteger(budget) || budget < 1024 || budget > 64000)) invalid();
+  if (includeThoughts !== undefined && (native !== 'gemini' || !effort || typeof includeThoughts !== 'boolean')) invalid();
+  if (effort === undefined) return;
+  if (!['minimal', 'low', 'medium', 'high', 'xhigh'].includes(effort)) invalid();
+  if (native === 'gemini') {
+    if (effort === 'minimal' || !/^gemini-4-(carbon|helium|neon)$/.test(model) || (model.endsWith('carbon') && effort === 'xhigh')) invalid();
+  } else if (native === 'openai-responses' || !native) {
+    const relayChat = !native && config.allowCustomEndpoint &&
+      /^(?:deepseek-v4\.1-flash-1214|minimax-m4|glm-5\.4|kimi-k3\.2-flash|qwen4-max|claude-(?:opus-5-[56]|fable-5-1)|gemini-4-(?:neon|carbon|helium))$/i.test(model);
+    if (!openAiReasoning.test(model) && !(relayChat && effort !== 'xhigh')) invalid();
+  } else invalid();
 }

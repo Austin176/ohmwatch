@@ -60,6 +60,9 @@ export function auditLlmRequestCompleted(
     inputTokenCount: event.inputTokenCount ?? null, outputTokenCount: event.outputTokenCount ?? null,
     requestHash: event.requestHash, responseHash: event.responseHash ?? null, resultStatus: event.resultStatus,
     ...(event.errorCode ? { errorCode: event.errorCode } : {}),
+    ...(event.errorCode === 'LLM_TIMEOUT' && {
+      timeoutStage: event.errorSummary?.match(/LLM_TIMEOUT_(HEADERS|IDLE|TOTAL)/)?.[1] ?? 'UNKNOWN',
+    }),
     ...(event.errorSummary ? { errorSummary: redactLlmSecrets(event.errorSummary, knownSecrets).slice(0, 240) } : {}),
     httpStatus: event.httpStatus ?? null,
     finishReason: event.finishReason ?? null,

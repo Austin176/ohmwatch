@@ -154,7 +154,7 @@ cd ohmwatch
 npm ci
 npm ci --prefix ui
 
-# Run diagnostics, build the web UI and run 1,143 offline tests (no EasyEDA required)
+# Run diagnostics, build the web UI and run the offline suite (no EasyEDA required)
 npm run doctor
 npm run build --prefix ui
 npm test
@@ -367,63 +367,39 @@ Ships 5 built-in presets (`mcu-mainboard`, `sensor-breakout`, `power-industrial`
 
 | Validation Dimension | Scope & Measured Result | Details |
 |---|---|---|
-| **Offline Automated Suite (current tree)** | **1,143 passed**, 0 failed, 0 skipped (covers 4 offline archive rejection classes, native Claude/Gemini/Azure &amp; loopback local LLM checks, and PR gate tests; core + UI typechecks and UI build green). Excludes real EDA integration tests (`npm run test:integration`). | `npm test` (`node --test tests/*.test.ts`) |
+| **Offline Automated Suite (current tree)** | **1,444 passed**, 0 failed, 3 optional PDN tests skipped (covers 4 offline archive rejection classes, native Claude/Gemini/Azure &amp; loopback local LLM checks, and PR gate tests; core + UI typechecks and UI build green). Excludes real EDA integration tests (`npm run test:integration`). | `npm test` (`node --test tests/*.test.ts`) |
 | **Real Headless EDA Integration** | `npm run test:integration` PASS (`case1`, `case2`, `case3` scans + `case2` controlled fix idempotent loop, source SHA-256 unchanged) | [`evidence/stage-f/manifest.json`](evidence/stage-f/manifest.json) |
 | **Batch 2 Blind Benchmark &amp; 5-Model Dual-Engine Eval (`v1.1.0`)** | **6 unseen GitHub boards** (`ext-07..09` Dev `10 TP / 0 FP = 100.0%`; `ext-10..12` one-shot Holdout `24 TP / 8 FP = 75.0%`); `deepseek-v4.1-flash` reached **`88.9%` (`8/9`) precision** with **5 real blindspot catches**; `qwen3.8-flash` **`3/3` complete**; `qwen3.8-max` caught **`7/8` `ext-10` FPs** in cross-review | [`benchmarks/external/BATCH2_EXTERNAL_BENCHMARK_SUMMARY.md`](benchmarks/external/BATCH2_EXTERNAL_BENCHMARK_SUMMARY.md) |
 | **Independent Real Open-Source Evaluation** | **18 independent open-source boards** (6 `dev_validation` + 12 unseen `blind_test`, incl. 4 real Gerber ZIPs) + **5 complete (+1 partial) GitHub issue/errata fix pairs**; **32 independently confirmed real defects** (`29 TP / 3 FN / 0 FP`, 90.6% recall; unconfirmed blind alerts isolated strictly as `unconfirmed alerts`, never counted as TP/FP) | [`docs/BENCHMARK.md`](docs/BENCHMARK.md) · [`docs/BLIND_BENCHMARK_PROTOCOL.md`](docs/BLIND_BENCHMARK_PROTOCOL.md) |
 | **Bounded Dual-Engine AI Stress Test** | `ext-02-usbhub` (clean baseline: 4 AI hypotheses 100% rejected by deterministic verifier, `0` FP leaks), `ext-01-mppt-charger` (`U6 ILIM OPEN` surfaced as `SUPPORTED_RISK`), `esp32-h2-zigbee.epro2` (61 components, `18,669` tokens, `$0.011418`, `35.0s`) | [`docs/RELEASE_ACCEPTANCE.md`](docs/RELEASE_ACCEPTANCE.md) |
 | **Historical 6-Board P2-3 Archive (`v0.7.0`)** | `100.0%` actionable precision (`19 TP / 0 FP`), `100.0%` errata recall (`8 / 8`), `27.73s` avg scan latency, `$0.00` API cost (archived separately as historical sample-specific evidence) | [`benchmarks/external/P2_EXTERNAL_BENCHMARK_SUMMARY.md`](benchmarks/external/P2_EXTERNAL_BENCHMARK_SUMMARY.md) |
 
-### Live AI review on a public board (2026-12-26)
+### Native streaming review · 26 December 2026
 
-Only Qwen used Alibaba Cloud DashScope directly (**阿里云百炼官方直连**, 197 listed IDs). All seven other models used the same custom HTTPS Chat Completions relay (**经同一自定义 HTTPS 兼容中转路由**, 437 listed IDs). We tested one requested ID per brand, including the specified Flash variants. The IDs are request labels. The relay does not establish official model identity or tier, and we did not verify its upstream routes against each vendor directly. In particular, the catalog listed several Gemini 4 aliases without a Pro designation.
+We ran capacitor v2 and the public [MiniDev Rev1 schematic](showcase/stm32f103-minidev/STM32F103_MiniDev_Rev1.epro2) through the same controlled gateway. Direct uses Alibaba Cloud DashScope. Relay uses an operator-approved HTTPS endpoint. IDs identify requests and do not certify upstream identity. Default means no explicit reasoning level.
 
-All runs used capacitor v2 and the same [MiniDev Rev1 schematic](showcase/stm32f103-minidev/STM32F103_MiniDev_Rev1.epro2) with 27 components and 23 nets. Only the four deterministic failures [addressed in Rev2](showcase/stm32f103-minidev/DESIGN_AND_AUDIT_WALKTHROUGH.md) count toward matches (LED1, U1, U2, U3). Four additional risks are excluded.
-
-| Route | Brand and requested ID | Capacitor v2 | Board JSON by run | Independent matches | Grounded | Board time · tokens in / out or limitation |
+| Route | Requested model | Protocol | Reasoning | Capacitor | Board · valid/requests | Independent matches |
 |---|---|---|---|---|---|---|
-| Direct | Alibaba Cloud · `qwen4-max` | 1/1 · 10.51 s | PASS 3/3 | 3/4 · LED1, U1, U2 | 5/6 | 122.15 s · 14,606 / 11,322 |
-| Relay | OpenAI · `gpt-6.3-astra` | 1/1 · 46.72 s | PASS 3/3 | 2/4 · U2, U3 | 2/2 | 51.65 s · 24,096 / 2,493 |
-| Relay | xAI · `grok-4.6` | 1/1 · 92.74 s | PASS 3/3 | 4/4 · LED1, U1, U2, U3 | 6/6 | 242.35 s · 15,826 / 19,379 |
-| Relay | Anthropic · `claude-opus-5-5` | 1/3 | UNKNOWN 2/3 | — | — | HTTP 502 on round 2, then two capacitor 502s |
-| Relay | Google · `gemini-4-neon` | 2/2 | UNKNOWN 0/1 → UNKNOWN 0/1 | — | — | Output limit |
-| Relay | DeepSeek · `deepseek-v4.1-flash` | 1/1 · 13.30 s | UNKNOWN 1/3 | — | — | Output limit |
-| Relay | Moonshot · `kimi-k3.2-flash` | 2/2 | UNKNOWN 2/2 → PASS 3/3 | 3/4 · LED1, U1, U2 | 5/5 | 60.70 s · 12,764 / 6,191 |
-| Relay | MiniMax · `minimax-m4` | 2/2 | UNKNOWN 2/3 → UNKNOWN 0/1 | — | — | Interrupted first run, then HTTP 524 |
+| Relay | `claude-opus-5-5` | Anthropic Messages SSE | budget 2048 | PASS | PASS 3/3 | 4/4 · LED1, U1, U2, U3 |
+| Relay | `claude-fable-5-1` | Anthropic Messages SSE | budget 2048 | UNKNOWN | UNKNOWN 3/3 | — |
+| Relay | `gemini-4-neon` | Gemini GenerateContent SSE | medium | PASS | PASS 3/3 | 4/4 · LED1, U1, U2, U3 |
+| Relay | `gemini-4-carbon` | Gemini GenerateContent SSE | medium | PASS | UNKNOWN 0/1 | — |
+| Relay | `gemini-4-helium` | Gemini GenerateContent SSE | medium | PASS | PASS 3/3 | 3/4 · LED1, U1, U2 |
+| Relay | `gpt-6.3-astra` | OpenAI Responses SSE | medium | PASS | PASS 3/3 | 2/4 · LED1, U1 |
+| Relay | `gpt-6.2-sol` | OpenAI Responses SSE | medium | PASS | PASS 3/3 | 1/4 · U1 |
+| Relay | `deepseek-v4.1-flash-1214` | OpenAI Chat SSE | default | PASS | PASS 3/3 | 3/4 · LED1, U1, U2 |
+| Relay | `minimax-m4` | OpenAI Chat SSE | default | PASS | PASS 3/3 | 2/4 · U1, U2 |
+| Relay | `glm-5.4` | OpenAI Chat SSE | default | PASS | PASS 3/3 | 3/4 · LED1, U1, U2 |
+| Direct (DashScope) | `glm-5.4` | OpenAI Chat SSE | default | UNKNOWN | UNKNOWN — | — |
+| Relay | `grok-4.6` | OpenAI Chat SSE | default | PASS | PASS 3/3 | 1/4 · LED1 |
+| Relay | `kimi-k3.2-flash` | OpenAI Chat SSE | default | PASS | PASS 2/2 | 2/4 · LED1, U2 |
+| Direct (DashScope) | `qwen4-max` | OpenAI Chat SSE | thinking_budget 2048 | PASS | UNKNOWN 3/3 | — |
 
-### Retest with streaming compatibility changes (2026-12-26)
+**Identity exception.** The `claude-fable-5-1` request returned `claude-opus-5-5` on the capacitor and all three board calls. Fable has no attributable score. Direct GLM failed schema validation on the capacitor task and never reached the board. Carbon timed out with no HTTP 524 recorded. Qwen returned three structurally valid replies but the review remained incomplete.
 
-After fixing SSE empty trailing `finish_reason` overwrites, widening the SSE wire envelope cap to `4 MiB` (while keeping final structured payload caps at `256 KiB` / `64 KiB`), and allowing a single exact ```` ```json ```` fence unwrap, all nine requested models were retested end to end on the final adapter using capacitor v2 and the MiniDev Rev1 fixture. The relay catalog returned HTTP 200 (437 entries); `glm-5.4` also received an Alibaba Cloud DashScope direct comparison (`Direct (Alibaba Cloud)`, 197 entries) because Relay timed out on round 1. Redacted JSON evidence is archived outside the repository in `D:\Codex\outputs\ai-flagship-retest-1226\v3-final\`.
+Matches count grounded independent findings for LED1, U1, U2 and U3. Cross-review cannot add matches. A complete review may finish in two calls when no tools are requested and the independent round has grounded findings. Only complete, attributable reviews are scored. One board cannot establish general model quality or production readiness. `guaranteesFabricationSuccess: false`.
 
-| Route | Requested model | Capacitor v2 | Board JSON | Independent matches | Grounded | Board time · tokens in / out or observed cause |
-|---|---|---|---|---|---|---|
-| Relay | `claude-opus-5-5` | PASS · 10.06 s | PASS 3/3 | 4/4 · LED1, U1, U2, U3 | 6/6 | 169.93 s · 21,027 / 8,284 (8 provider attempts via bounded retries) |
-| Relay | `claude-fable-5-1` | PASS · 12.19 s | PASS 3/3 | 4/4 · LED1, U1, U2, U3 | 6/6 | 157.88 s · 21,237 / 8,600 (4 provider attempts) |
-| Relay | `gpt-6.2-sol` | PASS · 5.10 s | PASS 3/3 | 1/4 · U1 | 3/3 | 73.58 s · 23,559 / 3,802 |
-| Relay | `deepseek-v4.1-flash-1214` | FAIL (`0 TP / 1 FP`) · 4.31 s | PASS 3/3 | 3/4 · LED1, U1, U2 | 5/6 | 146.35 s · 14,762 / 27,629 (20,626 reasoning) |
-| Relay | `gemini-4-helium` | PASS · 6.77 s | UNKNOWN 2/2 | — | 4/4 | 20.08 s · 8,435 / 2,994 (no tools requested in round 1; 3/4 targets in 1 round) |
-| Relay | `minimax-m4` | PASS · 11.12 s | UNKNOWN 1/2 | — | 0/0 | 159.79 s · 12,851 / 7,808 (4,031 reasoning; round 2 inner JSON incomplete) |
-| Relay | `gemini-4-neon` | PASS · 17.16 s | UNKNOWN 1/2 | — | 0/0 | 135.24 s · 11,043 / 13,039 (9,236 reasoning; round 2 inner JSON incomplete) |
-| Relay | `gemini-4-carbon` | PASS · 43.17 s | UNKNOWN 0/1 | — | 0/0 | 180.09 s · `LLM_TIMEOUT` on round 1 (cap 4,078 out / 3,808 reasoning) |
-| Relay | `glm-5.4` | PASS · 30.14 s | UNKNOWN 0/1 | — | 0/0 | 180.12 s · `LLM_TIMEOUT` on round 1 (cap 1,672 out / 1,134 reasoning) |
-| Direct (Alibaba Cloud) | `glm-5.4` | PASS · 32.26 s | UNKNOWN 2/3 | — | 5/5 | 443.91 s · `LLM_TIMEOUT` on round 2 (round 1 hit LED1/U1/U2 + cross-review valid) |
-
-All nine Relay models plus the Alibaba Cloud direct comparison completed SSE streaming cleanly (`0` SSE framing or finish-reason errors). Only complete three-call board reviews (`PASS 3/3`) qualify for official independent matches (`guaranteesFabricationSuccess: false`); in an earlier pre-fence/1 MiB pass, `deepseek-v4.1-flash-1214` (cap PASS 4.28 s, board `PASS 3/3` 6/6 grounded), `gemini-4-helium` (`PASS 3/3` 32.20 s, 4/4 grounded), and `minimax-m4` (`PASS 3/3` 229.08 s, 3/3 grounded) also completed `PASS 3/3`, reflecting normal run-to-run variance. The four previously verified baselines (`qwen4-max`, `gpt-6.3-astra`, `grok-4.6`, `kimi-k3.2-flash`) remain unchanged above.
-
-Capacitor fractions show `liveVerified=true` (1 TP, 0 FP, 0 FN) over completed benchmark attempts, including failed requests in the denominator. Each board fraction counts schema-valid replies over requests sent in one run. A dash means no board request or no complete result to score. We capped each model at three runs. The first MiniMax run has no final record, so it is excluded from both fractions. The first Claude run had a failed second call. Rechecking the saved replies by request ID confirmed two valid replies including the cross-review.
-
-Only complete reviews with two independent rounds and one cross-review qualify. Each complete run produced eight cross-review notes, excluded from independent matches. Grounded counts check component, pin and net references. GPT omitted C7 from its U3 evidence, and one Qwen crystal finding referenced U1 pins without listing U1. Results describe one self-designed board and route availability at test time. They cannot establish a platform ranking or guarantee circuit safety.
-
-We retained the original GPT and Qwen v2 runs. Their request formats are unchanged. In v1 both flagged the unspecified supply (1 TP, 1 FP) and requested tools in the last independent round, leaving board reviews `UNKNOWN`. Version 2 specifies an external regulated supply and load and closes tools in the final round. Kimi K3.2 Flash requested no tools on its first run, so only one independent round ran. Both replies were valid, but the board result remained `UNKNOWN` for that run.
-
-To reproduce, set `OHMWATCH_LLM_PROVIDER` and `OHMWATCH_LLM_MODEL` in a separate process for each route. Use `qwen` with `DASHSCOPE_API_KEY`, or `custom` with `OHMWATCH_LLM_API_KEY`, an HTTPS `OHMWATCH_LLM_ENDPOINT` including its version path, and the exact `OHMWATCH_LLM_TRUSTED_HOSTS` entry. Keep credentials outside the repository. The second command authorizes paid requests and transmission of the public fixture's projected facts. Each run checks the model list first and makes at most four generation requests, with no retries or web search.
-
-```bash
-node scripts/run-vendor-matrix.mts --mock --json
-node scripts/run-vendor-matrix.mts --configured --live --allow-paid --minidev --allow-external-upload --json
-```
-
----
+All four [desktop entry checks and protocol settings](docs/MODEL_COMPATIBILITY.md#native-streaming-retest) are documented separately.
 
 ## Controlled Safe Repair Loop
 
@@ -454,7 +430,7 @@ node src/index.ts verify --run <RUN_ID>
 ## Security, Privacy & Limitations
 
 - **Default Local &amp; Offline**: Standard scans never upload project files or datasheets, and controlled web search stays **off by default** unless explicitly enabled via `--enable-web-search` or the UI toggle. Public datasheet downloads enforce public IPv4 validation, pinned DNS, redirect limits, timeouts, and size caps ([`docs/RELIABILITY_REVIEW.md`](docs/RELIABILITY_REVIEW.md)).
-- **Offline Archive Rejection &amp; Controlled AI Transports**: Offline `.epro2` collection explicitly rejects damaged (`EPRO2_ZIP_DIRECTORY_MISSING`), empty (`OFFLINE_NO_EVIDENCE`), over-limit (`ARCHIVE_TOO_LARGE`), and path-traversal (`EPRO2_UNSAFE_PATH`: `../`, `/`, `C:\`) archives without extraction. Native Claude/Gemini/Azure transports enforce official HTTPS endpoints and TLS verification, while keyless local model endpoints (`ollama`/`lmstudio`/`vllm`) are locked to fixed `127.0.0.1` loopback ports (`11434`/`1234`/`8000`) (live external API/local-model runs pending external verification).
+- **Offline Archive Rejection &amp; Controlled AI Transports**: Offline `.epro2` collection explicitly rejects damaged (`EPRO2_ZIP_DIRECTORY_MISSING`), empty (`OFFLINE_NO_EVIDENCE`), over-limit (`ARCHIVE_TOO_LARGE`), and path-traversal (`EPRO2_UNSAFE_PATH`: `../`, `/`, `C:\`) archives without extraction. Claude, Gemini and OpenAI Responses require official or explicitly trusted HTTPS hosts with TLS verification. Azure requires an official endpoint. Keyless local model endpoints (`ollama`/`lmstudio`/`vllm`) are locked to fixed `127.0.0.1` loopback ports (`11434`/`1234`/`8000`).
 - **Session-Token Auth (`X-OhmWatch-Token`) &amp; ACL Hardening**: Local server and Tauri desktop runs generate a random per-launch Session Token guarding all `/api/*` routes except `/api/health` and `OPTIONS` (media/PDF endpoints accept `?token=`), tighten Tauri CSP, and strip lingering `BUILTIN\Administrators` ACEs on state directories.
 - **Strict `UNKNOWN` Alignment &amp; Session-Only Keys**: `assessReviewStatus` emits `ISSUES_FOUND` only for explicit `conclusion === 'FAIL'`, routing missing or `UNKNOWN` conclusions to `evidenceGaps` (`UNKNOWN_FINDING_CONCLUSION`) under `INCOMPLETE`. Keys entered in the UI stay in memory for the current session only; use environment variables (`DEEPSEEK_API_KEY`, etc.) for repeat CLI/desktop usage.
 - **EDA & Scope Limits**: Targets EasyEDA Pro (`lceda-pro` V4.1.70+) for `.eprj3`/`.epro`/`.epro2` (`<= 32 MiB`) and standard RS-274X/Excellon Gerber ZIPs. KiCad/Altium adapters are not yet implemented. Static review cannot replace SPICE simulation, thermal chamber measurement, bench bring-up, or SI/PI/EMC compliance testing.

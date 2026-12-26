@@ -368,7 +368,10 @@ function cachePdfBuffer(sha256: string, buf: Buffer, fileName: string) {
 
 export interface ModelConfigInput {
   provider: string;
-  protocol?: 'openai-compatible' | 'gemini' | 'anthropic';
+  protocol?: 'openai-compatible' | 'gemini' | 'anthropic' | 'openai-responses';
+  reasoningEffort?: string;
+  thinkingBudget?: number;
+  includeThoughts?: boolean;
   model: string;
   apiKey?: string;
   baseUrl?: string;
@@ -601,7 +604,7 @@ function nativeModelConfig(cfg: ModelConfigInput) {
     OHMWATCH_LLM_PROVIDER: native,
     OHMWATCH_LLM_MODEL: meta.modelId,
     OHMWATCH_LLM_ENDPOINT: meta.endpoint,
-    OHMWATCH_LLM_API_KEY: cfg.apiKey?.trim() || (cfg.envKey ? process.env[cfg.envKey.trim()] : undefined),
+    OHMWATCH_LLM_API_KEY: cfg.apiKey?.trim() || undefined,
   });
 }
 
@@ -626,6 +629,7 @@ function buildLanguageModel(cfg: ModelConfigInput) {
   // Non-review SDK features use the same fixed destination and credential headers.
   const config = nativeModelConfig(cfg);
   if (config?.native) {
+    if (config.native === 'openai-responses') throw new Error('Responses is available for AI review only.');
     const send = nativeTransport(config, config.native);
     const options = {
       apiKey: config.apiKey,
@@ -1784,6 +1788,7 @@ const server = createServer(async (req, res) => {
 
       const cfg: ModelConfigInput = body.modelConfig ?? { provider: 'deepseek', model: 'deepseek-flash' };
       const protocol = cfg.protocol ?? inferProtocol(cfg.provider);
+      if (protocol === 'openai-responses') throw new Error('Responses is available for AI review only.');
       const model = buildLanguageModel(cfg);
 
       const compiled = await compileDatasheetWithAi({
@@ -2635,6 +2640,9 @@ const server = createServer(async (req, res) => {
         crossMeta = resolveReviewProviderMeta(crossCfg, FALLBACK_CATALOG);
         const crossBudget = resolveAdaptiveAiReviewBudget({ providerId: crossMeta.providerId, modelId: crossMeta.modelId });
         effectiveBudget = {
+          ...primaryBudget,
+          maxRetryOutputTokens: Math.max('maxRetryOutputTokens' in primaryBudget ? primaryBudget.maxRetryOutputTokens : primaryBudget.maxOutputTokens,
+            'maxRetryOutputTokens' in crossBudget ? crossBudget.maxRetryOutputTokens : crossBudget.maxOutputTokens),
           timeoutMs: Math.max(primaryBudget.timeoutMs, crossBudget.timeoutMs),
           totalReviewMs: Math.max(primaryBudget.totalReviewMs, crossBudget.totalReviewMs),
           maxOutputTokens: Math.max(primaryBudget.maxOutputTokens, crossBudget.maxOutputTokens),

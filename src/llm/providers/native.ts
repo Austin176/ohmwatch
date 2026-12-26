@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createHash } from 'node:crypto';
-import { chatTokenLimit } from '../modelPolicy.ts';
-import { assertResolvedEndpointNotPrivate, nativeBase, DEFAULT_LLM_REQUEST_BUDGET,
+import { readEvents, streamDeadline } from './stream.ts';
+import { chatTokenLimit, validateReasoning } from '../modelPolicy.ts';
+import { assertResolvedEndpointNotPrivate, nativeBase, providerCacheKey, DEFAULT_LLM_REQUEST_BUDGET,
   type NativeProtocol, type OpenAiCompatibleProviderConfig } from '../providerConfig.ts';
 import { LlmGatewayError, createHttpStatusLlmError, parseRetryAfterSeconds } from '../providerErrors.ts';
 import { readBoundedResponseText, ProviderError } from '../provider.ts';
@@ -75,40 +76,49 @@ function decode(protocol: NativeProtocol, text: string) {
   } };
 }
 
-function payload(protocol: NativeProtocol, model: string, request: LlmGenerateRequest, limit: number) {
+function payload(config: OpenAiCompatibleProviderConfig, request: LlmGenerateRequest, limit: number) {
+  const { native: protocol, model, reasoningEffort: effort, thinkingBudget, includeThoughts } = config;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 65536 || (thinkingBudget !== undefined && thinkingBudget >= limit))
+    throw new LlmGatewayError('LLM_CONFIG_INVALID', 'Invalid native output or thinking budget.');
+  if (protocol === 'openai-responses') return { model, instructions: request.systemPrompt, input: request.userPrompt,
+    max_output_tokens: limit, store: false, stream: true, ...(effort && { reasoning: { effort } }),
+    text: { format: { type: 'json_object' } } };
   const { systemPrompt, userPrompt } = request;
-  if (protocol === 'anthropic') return { model, system: systemPrompt, max_tokens: limit,
+  if (protocol === 'anthropic') return { model, system: systemPrompt, max_tokens: limit, stream: true,
+    ...(thinkingBudget && { thinking: { type: 'enabled', budget_tokens: thinkingBudget } }),
     messages: [{ role: 'user', content: userPrompt }] };
   if (protocol === 'gemini') return { systemInstruction: { parts: [{ text: systemPrompt }] },
     contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-    generationConfig: { maxOutputTokens: limit, responseMimeType: 'application/json' } };
+    generationConfig: { maxOutputTokens: limit, responseMimeType: 'application/json',
+      ...(effort && { thinkingConfig: { thinkingLevel: effort, includeThoughts: includeThoughts ?? false } }) } };
   return { ...chatTokenLimit(model, limit), response_format: { type: 'json_object' },
     messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: userPrompt }] };
 }
 
 export function nativeTransport(config: OpenAiCompatibleProviderConfig, protocol: NativeProtocol, deps?: OpenAiCompatibleProviderDeps) {
   const { model, apiVersion, apiKey } = config;
-  const base = nativeBase(protocol, config.endpoint);
+  const base = nativeBase(protocol, config.endpoint, config);
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(model) ||
       (protocol === 'azure' && !/^\d{4}-\d{2}-\d{2}(-preview)?$/.test(apiVersion ?? ''))) {
     throw new LlmGatewayError('LLM_CONFIG_INVALID', 'Invalid native model, deployment or API version.');
   }
   if (!apiKey.trim()) throw new LlmGatewayError('LLM_AUTH_FAILED', 'Missing API key.');
   const url = protocol === 'azure' ? base + '/openai/deployments/' + model + '/chat/completions?api-version=' + apiVersion
-    : protocol === 'gemini' ? base + '/models/' + model + ':generateContent' : base + '/messages';
+    : protocol === 'gemini' ? base + '/models/' + model + ':generateContent' : base + (protocol === 'openai-responses' ? '/responses' : '/messages');
   if (/[\r\n\0]/.test(apiKey)) throw new LlmGatewayError('LLM_AUTH_FAILED', 'Invalid native API key.');
   const headers = new Headers({ 'content-type': 'application/json' });
-  headers.set(protocol === 'azure' ? 'api-key' : protocol === 'gemini' ? 'x-goog-api-key' : 'x-api-key', apiKey);
+  if (protocol === 'openai-responses') headers.set('Authorization', 'Bearer ' + apiKey);
+  else headers.set(protocol === 'azure' ? 'api-key' : protocol === 'gemini' ? 'x-goog-api-key' : 'x-api-key', apiKey);
   if (protocol === 'anthropic') headers.set('anthropic-version', '2023-06-01');
 
   return async (body: BodyInit, signal?: AbortSignal | null, stream = false) => {
     const target = stream && protocol === 'gemini' ? url.replace(':generateContent', ':streamGenerateContent?alt=sse') : url;
-    nativeBase(protocol, base);
-    await assertResolvedEndpointNotPrivate(new URL(target), deps?.dnsLookupFn);
+    nativeBase(protocol, base, config);
+    await assertResolvedEndpointNotPrivate(new URL(target), deps?.dnsLookupFn, signal ?? undefined);
     signal?.throwIfAborted();
     const fetchFn = deps?.fetchFn ?? globalThis.fetch;
     const response = await fetchFn(target, {
-      method: 'POST', headers, body, signal, redirect: 'manual', credentials: 'omit',
+      method: 'POST', headers: stream ? new Headers([...headers, ['Accept', 'text/event-stream']]) : headers, body, signal, redirect: 'manual', credentials: 'omit',
     });
     if (response.ok && !response.redirected) return response;
     void response.body?.cancel().catch(() => {});
@@ -129,29 +139,128 @@ export function nativeTransport(config: OpenAiCompatibleProviderConfig, protocol
   };
 }
 
+async function decodeStream(protocol: NativeProtocol, response: Response, limit: number, progress: () => void) {
+  let content = '';
+  let reason: unknown;
+  let terminal = false;
+  let usage: Record<string, unknown> = {};
+  let model: unknown;
+  function piece(value: unknown, thought = false) {
+    if (typeof value !== 'string') invalid();
+    if (value.trim()) progress();
+    if (!thought) content += value;
+    if (content.length > limit) throw new LlmGatewayError('LLM_OUTPUT_TOO_LARGE', 'Native stream exceeds budget.');
+  }
+  await readEvents(response, 4 * 1024 * 1024, { providerId: protocol, requestId: '', knownSecrets: [] }, data => {
+    if (data === '[DONE]') return true;
+    let event;
+    try { event = object(JSON.parse(data)); } catch { invalid(); }
+    const type = event.type;
+    if (event.error || type === 'error' || type === 'response.failed') invalid();
+    if (protocol === 'gemini') {
+      if (event.usageMetadata) usage = { ...usage, ...object(event.usageMetadata) };
+      model = event.modelVersion ?? model;
+      if (event.candidates) {
+        if (!Array.isArray(event.candidates) || event.candidates.length > 1) invalid();
+        if (!event.candidates.length) return false;
+        const candidate = object(event.candidates[0]);
+        const parts = object(candidate.content ?? {}).parts ?? [];
+        if (!Array.isArray(parts)) invalid();
+        for (const raw of parts) {
+          const part = object(raw);
+          if (part.functionCall || part.functionResponse || part.executableCode || part.inlineData) invalid();
+          if (part.text !== undefined) piece(part.text, part.thought === true);
+          else if (!part.thoughtSignature) invalid();
+        }
+        if (candidate.finishReason) {
+          reason = candidate.finishReason;
+          terminal = true;
+        }
+      }
+    } else if (protocol === 'anthropic') {
+      if (type === 'message_start') {
+        const message = object(event.message);
+        usage = object(message.usage ?? {});
+        model = message.model;
+      } else if (type === 'content_block_start') {
+        const block = object(event.content_block);
+        if (block.type === 'text') piece(block.text ?? '');
+        else if (block.type !== 'thinking' && block.type !== 'redacted_thinking') invalid();
+      } else if (type === 'content_block_delta') {
+        const delta = object(event.delta);
+        if (delta.type === 'text_delta') piece(delta.text);
+        else if (delta.type === 'thinking_delta') piece(delta.thinking, true);
+        else if (delta.type !== 'signature_delta') invalid();
+      } else if (type === 'message_delta') {
+        reason = object(event.delta).stop_reason ?? reason;
+        usage = { ...usage, ...object(event.usage ?? {}) };
+      } else if (type === 'message_stop') terminal = true;
+    } else {
+      if (type === 'response.output_text.delta') piece(event.delta);
+      if (typeof type === 'string' && /^response\.reasoning.*\.delta$/.test(type)) piece(event.delta, true);
+      if (type === 'response.refusal.delta' || type === 'response.function_call_arguments.delta') invalid();
+      if (type === 'response.output_item.added' || type === 'response.output_item.done') {
+        const item = object(event.item);
+        if (item.type !== 'message' && item.type !== 'reasoning') invalid();
+      }
+      if (type === 'response.completed' || type === 'response.incomplete') {
+        const result = object(event.response);
+        if (result.error || result.status === 'failed') invalid();
+        if (Array.isArray(result.output) && result.output.some(item => !['message','reasoning'].includes(String(object(item).type)))) invalid();
+        model = result.model;
+        usage = object(result.usage ?? {});
+        reason = result.incomplete_details ? object(result.incomplete_details).reason :
+          type === 'response.completed' && (!result.status || result.status === 'completed') ? 'completed' : undefined;
+        terminal = true;
+      }
+    }
+    return terminal && protocol !== 'gemini';
+  }, () => content.length);
+  if (!terminal) invalid();
+  const gemini = protocol === 'gemini';
+  const reasoningTokens = tokens(gemini ? usage.thoughtsTokenCount : object(usage.output_tokens_details ?? {}).reasoning_tokens);
+  const visible = tokens(gemini ? usage.candidatesTokenCount : usage.output_tokens);
+  const finishReason: LlmGenerateResponse['finishReason'] =
+    reason === 'STOP' || reason === 'completed' || reason === 'end_turn' ? 'stop'
+      : reason === 'MAX_TOKENS' || reason === 'max_output_tokens' || reason === 'max_tokens' ? 'length' : 'unknown';
+  if (finishReason === 'unknown' || (!content.trim() && finishReason !== 'length')) invalid();
+  return { content, finishReason, model: typeof model === 'string' ? model : undefined, usage: {
+    inputTokens: tokens(gemini ? usage.promptTokenCount : usage.input_tokens),
+    outputTokens: gemini && visible !== undefined ? visible + (reasoningTokens ?? 0) : visible,
+    ...(reasoningTokens !== undefined && { reasoningTokens }),
+  } };
+}
+
 export function createNativeProvider(config: OpenAiCompatibleProviderConfig, protocol: NativeProtocol, deps?: OpenAiCompatibleProviderDeps): LLMProvider {
   const { providerId, model, endpoint } = config;
+  if (config.native !== protocol) throw new LlmGatewayError('LLM_CONFIG_INVALID', 'Native protocol mismatch.');
+  validateReasoning(config);
+  const hostname = new URL(nativeBase(protocol, endpoint, config)).hostname;
   const send = nativeTransport(config, protocol, deps);
   const { timeoutMs, maxOutputTokens, maxOutputBytes } = { ...DEFAULT_LLM_REQUEST_BUDGET, ...config };
   return {
     providerId, model,
     validateConfig: () => ({ valid: true, errors: [] }),
-    getCapabilities: () => ({ providerType: protocol, endpoint, model, apiProtocolVersion: config.apiVersion ?? (protocol === 'gemini' ? 'v1beta' : '2023-06-01'),
+    getCapabilities: () => ({ providerType: protocol, cacheKey: providerCacheKey(config), endpoint: config.allowCustomEndpoint ? '[custom]' : endpoint, model, apiProtocolVersion: config.apiVersion ?? (protocol === 'gemini' ? 'v1beta' : protocol === 'openai-responses' ? 'v1' : '2023-06-01'),
       structuredOutputMode: 'json_object', supportsTools: false, timeoutMs, maxOutputTokens }),
     async generate(request) {
       const start = Date.now();
-      const deadline = new AbortController();
-      const timer = deadline.signal;
-      const timeout = setTimeout(() => deadline.abort(), Math.min(timeoutMs, request.timeoutMs));
-      const signal = request.abortSignal ? AbortSignal.any([timer, request.abortSignal]) : timer;
+      const deadline = streamDeadline(Math.min(timeoutMs, request.timeoutMs), request.remainingReviewMs, request.abortSignal);
+      const signal = deadline.controller.signal;
+      let streamed = false;
       const perform = async () => {
-        const response = await send(JSON.stringify(payload(protocol, model, request, Math.min(request.maxOutputTokens, maxOutputTokens))), signal);
+        const cap = Math.min(request.maxOutputTokens, request.retryOutputLimit ?? maxOutputTokens);
+        const response = await send(JSON.stringify(payload(config, request, cap)), signal, protocol !== 'azure');
         const limit = Math.min(maxOutputBytes, request.maxOutputBytes);
-        const raw = await readBoundedResponseText(response, Math.min(limit + 16384, 262144));
-        const result = decode(protocol, raw);
-        if (config.apiKey.length >= 4 && result.content.includes(config.apiKey)) invalid();
+        streamed = /text\/event-stream/i.test(response.headers.get('content-type') ?? '');
+        if (streamed) deadline.progress();
+        if (!streamed && protocol === 'openai-responses') invalid();
+        const result = streamed ? await decodeStream(protocol, response, limit, deadline.progress)
+          : { ...decode(protocol, await readBoundedResponseText(response, Math.min(limit + 16384, 262144))), model };
+        const echo = result.model ?? model;
+        if ([result.content, echo].some(v => v.includes(hostname) || (config.apiKey.length >= 4 && v.includes(config.apiKey)))) invalid();
         if (Buffer.byteLength(result.content) > limit) throw new LlmGatewayError('LLM_OUTPUT_TOO_LARGE', 'Native output exceeds byte budget.');
-        return { ...result, providerId, model, requestId: request.requestId, latencyMs: Date.now() - start,
+        return { ...result, providerId, model: echo, streamed, attempts: 1, requestId: request.requestId, latencyMs: Date.now() - start,
           responseHash: createHash('sha256').update(result.content).digest('hex') };
       };
       try {
@@ -160,7 +269,8 @@ export function createNativeProvider(config: OpenAiCompatibleProviderConfig, pro
           signal.addEventListener('abort', () => reject(signal.reason), { once: true });
         })]);
       } catch (err) {
-        if (signal.aborted) throw new LlmGatewayError(timer.aborted ? 'LLM_TIMEOUT' : 'LLM_ABORTED', 'Native request interrupted.');
+        if (signal.aborted) throw new LlmGatewayError(deadline.timedOut ? 'LLM_TIMEOUT' : 'LLM_ABORTED',
+          deadline.timedOut ? 'LLM_TIMEOUT_' + deadline.phase : 'Native request interrupted.', { streamed, attempts: 1 });
         if (err instanceof ProviderError) throw new LlmGatewayError('LLM_OUTPUT_TOO_LARGE', 'Native envelope exceeds byte budget.');
         if (err instanceof LlmGatewayError) throw new LlmGatewayError(err.code, err.message, {
           retryable: err.retryable,
@@ -169,17 +279,19 @@ export function createNativeProvider(config: OpenAiCompatibleProviderConfig, pro
           circuitBreakerTripped: err.circuitBreakerTripped,
           retryAfterSec: err.retryAfterSec,
           guidance: err.guidance,
-          knownSecrets: [config.apiKey],
+          knownSecrets: [config.apiKey, hostname], streamed, attempts: 1,
         });
         throw new LlmGatewayError('LLM_PROVIDER_UNAVAILABLE', 'Native network request failed.');
       } finally {
-        clearTimeout(timeout);
+        deadline.close();
       }
     },
   };
 }
 
 export interface NativeModelsFetchParams {
+  readonly allowCustomEndpoint?: boolean;
+  readonly trustedCustomHosts?: readonly string[];
   readonly protocol: Exclude<NativeProtocol, 'azure'>;
   readonly providerId: string;
   readonly baseUrl: string;
@@ -199,8 +311,9 @@ export interface NativeModelsFetchParams {
 export async function fetchNativeModelsBody(
   params: NativeModelsFetchParams,
 ): Promise<{ readonly status: number; readonly rawText: string }> {
-  const errBase = { providerId: params.providerId, knownSecrets: [params.apiKey] };
-  nativeBase(params.protocol, params.baseUrl);
+  const errBase = { providerId: params.providerId, knownSecrets: [params.apiKey, params.url.hostname] };
+  const base = nativeBase(params.protocol, params.baseUrl, params);
+  if (params.url.href !== base + '/models') invalid();
   const usesDefaultFetch = params.fetchFn === undefined;
   const fetchFn = params.fetchFn ?? globalThis.fetch;
   if (params.abortSignal?.aborted) {
@@ -208,7 +321,8 @@ export async function fetchNativeModelsBody(
   }
 
   const headers = new Headers({ Accept: 'application/json' });
-  if (params.protocol === 'anthropic') {
+  if (params.protocol === 'openai-responses') headers.set('Authorization', 'Bearer ' + params.apiKey);
+  else if (params.protocol === 'anthropic') {
     headers.set('x-api-key', params.apiKey);
     headers.set('anthropic-version', '2023-06-01');
   } else {

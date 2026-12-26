@@ -151,7 +151,7 @@ async function cmdScan(args: string[]): Promise<void> {
   if (args.includes('--help') || args.includes('-h')) { printUsage(); return; }
   assertKnownFlags(
     args,
-    ['--project', '--gerber', '--fab', '--out', '--out-md', '--out-html', '--dump-snapshot', '--policy', '--preset', '--mode', '--external-budget-ms', '--external-request-timeout-ms', '--external-max-concurrency', '--stage', '--local-pdf', '--provider', '--vendor', '--protocol', '--base-url', '--model', '--api-key-env', '--cross-review-model'],
+    ['--project', '--gerber', '--fab', '--out', '--out-md', '--out-html', '--dump-snapshot', '--policy', '--preset', '--mode', '--external-budget-ms', '--external-request-timeout-ms', '--external-max-concurrency', '--stage', '--local-pdf', '--provider', '--vendor', '--protocol', '--base-url', '--model', '--api-key-env', '--reasoning-effort', '--thinking-budget', '--include-thoughts', '--cross-review-model'],
     ['--json', '--ai', '--ai-brief', '--enable-web-search', '--verbose', '--allow-external-upload', '--force-rescan', '--offline', '--sim-preflight'],
   );
 
@@ -252,7 +252,24 @@ async function cmdScan(args: string[]): Promise<void> {
     maxConcurrentExternalRequests, localDatasheets, ...(stages ? { stages } : {}), ...(fabProfileId ? { fabProfileId } : {}),
   };
   const allowExternalUpload = args.includes('--allow-external-upload') || process.env.OHMWATCH_ALLOW_EXTERNAL_UPLOAD === '1' || process.env.OHMWATCH_ALLOW_EXTERNAL_UPLOAD === 'true';
-  const cliAiBudget = reasoningBudgetFor(process.env.OHMWATCH_LLM_MODEL) ?? reasoningBudgetFor(crossReviewModel)
+  const aiEnv = { ...process.env };
+  const protocol = getArgValue(args, '--protocol');
+  if (protocol && !['openai-compatible', 'anthropic', 'gemini', 'openai-responses', 'azure'].includes(protocol))
+    throw new Error('Unsupported review protocol.');
+  const providerId = getArgValue(args, '--provider') ?? getArgValue(args, '--vendor');
+  if (protocol || providerId) aiEnv.OHMWATCH_LLM_PROVIDER = protocol && protocol !== 'openai-compatible'
+    ? protocol : providerId ?? 'custom';
+  for (const [flag, name] of [['--base-url', 'ENDPOINT'], ['--model', 'MODEL'], ['--reasoning-effort', 'REASONING_EFFORT'],
+    ['--thinking-budget', 'THINKING_BUDGET'], ['--include-thoughts', 'INCLUDE_THOUGHTS']]) {
+    const value = getArgValue(args, flag);
+    if (value !== undefined) aiEnv['OHMWATCH_LLM_' + name] = value;
+  }
+  const keyEnv = getArgValue(args, '--api-key-env');
+  if (keyEnv) {
+    if (!/^[A-Z][A-Z0-9_]*_API_KEY$/.test(keyEnv) || !process.env[keyEnv]) throw new Error('Invalid or missing API key variable.');
+    aiEnv.OHMWATCH_LLM_API_KEY = process.env[keyEnv];
+  }
+  const cliAiBudget = reasoningBudgetFor(aiEnv.OHMWATCH_LLM_MODEL) ?? reasoningBudgetFor(crossReviewModel)
     ?? { timeoutMs: 120_000, totalReviewMs: 360_000, maxOutputTokens: 8192 };
   const multiBoard = Boolean(snapshot.boards?.length);
   const aiScopeWarning = multiBoard && (enableAi || includeAiBrief) ? 'AI 拓扑复核和线索包需要单板网表。本次仅执行分板规则审查。' : null;
@@ -260,10 +277,10 @@ async function cmdScan(args: string[]): Promise<void> {
   const deepReview = enableAi && !multiBoard ? await runDualEngineHardwareReview(snapshot, {
     ...scanOptions, mode: modeRaw === 'debug' ? 'debug' : 'deep', enableAiReview: true, allowExternalTransmission: allowExternalUpload,
     enableWebSearch, aiBudget: cliAiBudget,
-    provider: () => createLlmProviderFromEnv(process.env, undefined, { timeoutMs: cliAiBudget.timeoutMs, maxOutputTokens: cliAiBudget.maxOutputTokens, enableWebSearch }),
+    provider: () => createLlmProviderFromEnv(aiEnv, undefined, { timeoutMs: cliAiBudget.timeoutMs, maxOutputTokens: cliAiBudget.maxOutputTokens, enableWebSearch }),
     ...(crossReviewModel ? {
       crossReviewModelIdForCache: crossReviewModel,
-      crossReviewProvider: () => createLlmProviderFromEnv(process.env, undefined, { model: crossReviewModel, timeoutMs: cliAiBudget.timeoutMs, maxOutputTokens: cliAiBudget.maxOutputTokens, enableWebSearch }),
+      crossReviewProvider: () => createLlmProviderFromEnv(aiEnv, undefined, { model: crossReviewModel, timeoutMs: cliAiBudget.timeoutMs, maxOutputTokens: cliAiBudget.maxOutputTokens, enableWebSearch }),
     } : {}),
   }) : undefined;
   const adaptiveRes = deepReview || quickScanRecord ? undefined : await runAdaptiveAudit(snapshot, scanOptions);
