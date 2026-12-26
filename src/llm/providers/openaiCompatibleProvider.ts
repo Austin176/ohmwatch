@@ -1,3 +1,4 @@
+import { modelIdentity } from '../providerResponse.ts';
 import { checkedFetch } from './transport.ts';
 // SPDX-License-Identifier: AGPL-3.0-only
 import { readEvents, streamDeadline } from './stream.ts';
@@ -143,7 +144,7 @@ async function readSseResponse(
     });
   };
   const consumeData = (data: string): boolean => {
-    if (data === '[DONE]') return true;
+    if (data.trim() === '[DONE]') return true;
     let event: Record<string, unknown>;
     try { event = JSON.parse(data) as Record<string, unknown>; }
     catch { throw new LlmGatewayError('LLM_RESPONSE_INVALID', 'Provider returned malformed SSE JSON.', { statusCode: response.status, ...errOpts, streamed: true }); }
@@ -372,6 +373,7 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
       return {
         requestId: request.requestId,
         providerId: this.providerId,
+        ...modelIdentity(this.providerId, this.model, typeof wireObj!.model === 'string' ? wireObj!.model : undefined),
         modelEchoed: typeof wireObj!.model === 'string' && Boolean(wireObj!.model.trim()),
         model: typeof wireObj!.model === 'string' && wireObj!.model.trim() ? wireObj!.model.trim() : this.model,
         content, reasoningChars,

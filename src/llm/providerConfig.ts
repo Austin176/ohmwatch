@@ -297,7 +297,8 @@ export interface OpenAiCompatibleProviderConfig {
 // Keep routes and reasoning settings distinct without putting relay addresses into cache metadata.
 export function providerCacheKey(config: OpenAiCompatibleProviderConfig) {
   return createHash('sha256').update(JSON.stringify([config.endpoint, config.deploymentModel, config.native, config.reasoningEffort,
-    config.thinkingBudget, config.includeThoughts])).digest('hex');
+    config.thinkingBudget, config.includeThoughts, config.apiVersion, LLM_API_PROTOCOL_VERSION,
+    config.providerId, config.model, config.timeoutMs, config.maxOutputTokens, config.maxOutputBytes, config.enableWebSearch])).digest('hex');
 }
 
 const localPorts = LOCAL_VENDOR_PORTS;

@@ -42,13 +42,9 @@ export interface ValidateLlmPayloadOptions {
   readonly requestId?: string;
 }
 
-export function validateLlmStructuredPayload(rawText: string, options?: ValidateLlmPayloadOptions): LlmStructuredPayload {
-  const maxBytes = options?.maxOutputBytes ?? MAX_LLM_OUTPUT_BYTES;
-  const errOpts = { retryable: false, providerId: options?.providerId, requestId: options?.requestId };
-  function fail(code: 'LLM_RESPONSE_INVALID' | 'LLM_OUTPUT_TOO_LARGE' | 'LLM_SCHEMA_INVALID', msg: string): never {
-    throw new LlmGatewayError(code, msg, errOpts);
-  }
-
+export function parseSingleObject(rawText: string, maxBytes: number,
+  fail: (code: 'LLM_RESPONSE_INVALID' | 'LLM_OUTPUT_TOO_LARGE' | 'LLM_SCHEMA_INVALID', msg: string) => never =
+    (_, message) => { throw new Error(message); }) {
   if (typeof rawText !== 'string' || !rawText.trim()) fail('LLM_RESPONSE_INVALID', 'LLM returned an empty response.');
   if (rawText.includes('\0') || rawText.includes('\uFFFD')) fail('LLM_RESPONSE_INVALID', 'LLM response contains invalid UTF-8 replacement characters or null bytes.');
   const byteLen = Buffer.byteLength(rawText, 'utf-8');
@@ -60,17 +56,27 @@ export function validateLlmStructuredPayload(rawText: string, options?: Validate
     if (end < 0 || trimmed.slice(7, end).includes('<think>')) fail('LLM_RESPONSE_INVALID', 'Malformed leading reasoning block.');
     trimmed = trimmed.slice(end + 8).trimStart();
   }
-  const fenceMatch = /^```json[ \t]*\r?\n([\s\S]*?)\r?\n```$/.exec(trimmed);
+  const fenceMatch = /^```json[ \t]*(?:\r\n?|\n)([\s\S]*?)(?:\r\n?|\n)```$/i.exec(trimmed);
   if (fenceMatch && !fenceMatch[1].includes('```')) trimmed = fenceMatch[1].trim();
   // Parse the entire remainder so additional objects or trailing instructions fail.
   let parsed: unknown;
-  try { parsed = JSON.parse(trimmed); } catch (err) {
-    fail('LLM_RESPONSE_INVALID', `LLM output is not valid JSON: ${err instanceof Error ? err.message : 'JSON.parse failed'}`);
+  try { parsed = JSON.parse(trimmed); } catch {
+    fail('LLM_RESPONSE_INVALID', 'LLM output is not valid JSON.');
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) fail('LLM_SCHEMA_INVALID', 'LLM JSON output must be a plain JSON object.');
   if (/"__proto__"\s*:|"constructor"\s*:|"prototype"\s*:/.test(trimmed)) fail('LLM_SCHEMA_INVALID', 'LLM JSON output contains forbidden prototype-pollution keys.');
 
-  const r = parsed as Record<string, unknown>;
+  return parsed as Record<string, unknown>;
+}
+
+export function validateLlmStructuredPayload(rawText: string, options?: ValidateLlmPayloadOptions): LlmStructuredPayload {
+  const maxBytes = options?.maxOutputBytes ?? MAX_LLM_OUTPUT_BYTES;
+  const errOpts = { retryable: false, providerId: options?.providerId, requestId: options?.requestId };
+  function fail(code: 'LLM_RESPONSE_INVALID' | 'LLM_OUTPUT_TOO_LARGE' | 'LLM_SCHEMA_INVALID', msg: string): never {
+    throw new LlmGatewayError(code, msg, errOpts);
+  }
+
+  const r = parseSingleObject(rawText, maxBytes, fail);
   for (const key of Object.keys(r)) {
     if (DANGEROUS_KEYS.has(key)) fail('LLM_SCHEMA_INVALID', `LLM JSON output contains forbidden dangerous field "${key}".`);
     if (!ALLOWED_KEYS.has(key)) fail('LLM_SCHEMA_INVALID', `LLM JSON output contains unexpected additional field "${key}".`);

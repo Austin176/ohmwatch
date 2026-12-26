@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { externalTable, externalTables } from '../collector/externalTables.ts';
 import { zipName } from '../security/zipName.ts';
 import { createHash } from 'node:crypto';
 import { lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -41,6 +42,7 @@ export interface GerberSecurityIssue {
 }
 
 export interface GerberPackageSummary {
+  externalTables?: import('../collector/externalTables.ts').ExternalTables;
   sourcePath: string; sourceKind: 'zip' | 'directory'; sourceSha256: string; parsed: boolean;
   securityIssues: GerberSecurityIssue[]; files: ClassifiedGerberFile[]; jobFile?: ParsedGerberJobFile;
   copperLayerCount: number; specCoverage: { supported: string[]; limitations: string[] };
@@ -320,6 +322,10 @@ export function importGerberPackage(inputPath: string, limits = DEFAULT_GERBER_S
   const jobFile = jobs.size === 1 ? jobs.values().next().value : undefined;
 
   const files: ClassifiedGerberFile[] = rawEntries.map((ent) => {
+    if (externalTable.test(ent.relativePath)) return {
+      relativePath: ent.relativePath, sha256: sha256Hex(ent.content), byteLength: ent.content.length,
+      format: 'unknown', role: 'other', roleSource: 'unknown',
+    };
     const text = ent.content.toString('utf-8');
     const detected = detectFileFormat(ent.relativePath, text);
     const base = { relativePath: ent.relativePath, sha256: sha256Hex(ent.content), byteLength: ent.content.length };
@@ -391,7 +397,7 @@ export function importGerberPackage(inputPath: string, limits = DEFAULT_GERBER_S
   return {
     sourcePath: absPath, sourceKind: isZip ? 'zip' : 'directory', sourceSha256,
     parsed: securityIssues.length === 0 && files.some(f => f.gerber ? geometryCount(f.gerber) : f.excellon && geometryCount(f.excellon)),
-    securityIssues, files, jobFile,
+    securityIssues, files, jobFile, externalTables: externalTables(files.map(f => f.relativePath)),
     copperLayerCount: files.filter((f) => f.role === 'copper_top' || f.role === 'copper_bottom' || f.role === 'copper_inner').length,
     specCoverage: {
       supported: [
@@ -444,7 +450,7 @@ export function toGerberDataSummary(pkg: GerberPackageSummary, fabProfileId?: st
     format: f.format === 'rs274x' ? 'rs274x' : f.format === 'excellon' ? 'excellon' : 'unknown',
   }));
   return {
-    sourceDir: pkg.sourcePath, files, parsed: pkg.parsed,
+    externalTables: pkg.externalTables, sourceDir: pkg.sourcePath, files, parsed: pkg.parsed,
     ...(pkg.securityIssues.length ? { unsupportedReason: `Gerber archive security violation: ${pkg.securityIssues.map((s) => s.code).join(', ')}` } : {}),
     packageData: pkg, fabProfileId,
   };
@@ -457,7 +463,7 @@ export function createStandaloneGerberSnapshot(
   return {
     gerberPackage: pkg,
     snapshot: {
-      projectName: basename(pkg.sourcePath), capturedAt: new Date().toISOString(), netlistSource: 'canvas_fallback',
+      externalTables: pkg.externalTables, projectName: basename(pkg.sourcePath), capturedAt: new Date().toISOString(), netlistSource: 'canvas_fallback',
       sourceProvenance: { format: 'gerber', sourcePath: pkg.sourcePath, sourceHash: pkg.sourceSha256, trusted: pkg.securityIssues.length === 0 },
       nativeDrcExecuted: false, schDocumentState: 'not_available',
       components: [], nets: [], schDrcPassed: false, schDrcStrictPassed: false, schDrcDegraded: false,

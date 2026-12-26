@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { modelIdentity } from './providerResponse.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { containsPromptInjection } from '../evidence/validator.ts';
 import type { WorkflowStore } from '../security/approval.ts';
@@ -432,6 +433,7 @@ export class ControlledLLMGateway {
 
       const untrustedRecord = createUntrustedAiOutputRecord({
         runId: req.runId, requestId, providerId: rawResponse.providerId || provider.providerId,
+        ...modelIdentity(provider.providerId, provider.model, rawResponse.modelEchoed ? rawResponse.model : undefined),
         model: rawResponse.model || provider.model, modelEchoed: rawResponse.modelEchoed === true,
         promptVersion: CONTROLLED_LLM_PROMPT_VERSION,
         payload, usage: rawResponse.usage ?? {}, latencyMs, requestHash: projected.requestHash,

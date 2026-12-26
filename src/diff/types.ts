@@ -15,6 +15,7 @@ export interface RevisionSideSummary {
   capturedAt?: string;
   offline: boolean;
   snapshotAvailable: boolean;
+  externalTables?: import('../collector/externalTables.ts').ExternalTables;
   hasPcb: boolean;
   componentCount: number;
   netCount: number;

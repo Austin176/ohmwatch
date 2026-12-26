@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { parseSingleObject } from '../llm/schemas/llmResponseSchema.ts';
 import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import type { AuditFinding } from './rules.ts';
 import { matchDatasheetProfile } from '../datasheet/specs.ts';
@@ -74,18 +75,7 @@ export function buildSemanticPrompt(snapshot: ProjectSnapshot, deterministicFind
 }
 
 export function extractJsonObject(raw: string): unknown {
-  if (Buffer.byteLength(raw, 'utf-8') > MAX_RAW_RESPONSE_BYTES) {
-    throw new Error(`Model response exceeds maximum allowed size (${MAX_RAW_RESPONSE_BYTES} bytes).`);
-  }
-  const trimmed = raw.trim();
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = fenced ? fenced[1].trim() : trimmed;
-  const start = candidate.indexOf('{');
-  const end = candidate.lastIndexOf('}');
-  if (start === -1 || end === -1 || end <= start) {
-    throw new Error(`Model response did not contain a JSON object: ${raw.slice(0, 200)}`);
-  }
-  return JSON.parse(candidate.slice(start, end + 1));
+  return parseSingleObject(raw, MAX_RAW_RESPONSE_BYTES);
 }
 
 /** Strict task JSON. Do not include untrusted text in errors or correction prompts. */
@@ -110,8 +100,7 @@ export function checkCrossCoverage(targets: CrossTarget[], raw: unknown[]) {
 }
 
 export function parseReviewContent(raw: string, stage: 'SCH' | 'PCB' | 'GBR' | 'cross') {
-  if (Buffer.byteLength(raw) > MAX_RAW_RESPONSE_BYTES) throw new Error('Review content too large');
-  const data = JSON.parse(raw);
+  const data = parseSingleObject(raw, MAX_RAW_RESPONSE_BYTES);
   const refs = (v: unknown) => Array.isArray(v) && v.every(s => typeof s === 'string' && s.trim());
   const text = (v: unknown) => typeof v === 'string' && v.trim();
   const valid = stage === 'cross'

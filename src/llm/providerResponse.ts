@@ -26,7 +26,21 @@ export interface LlmGenerateRequest {
   readonly responseSchema: Readonly<Record<string, unknown>>;
 }
 
-export interface LlmGenerateResponse {
+// Only vendor-confirmed, directional mappings may go here. No inferred
+// snapshots from dates, namespaces, case changes or deployment names.
+const confirmedSnapshots = new Map<string, readonly string[]>();
+export function modelIdentity(providerId: string, requestedModel: string, echo?: string) {
+  const echoedModel = echo?.trim() || null;
+  const confirmed = echoedModel && confirmedSnapshots.get(JSON.stringify([providerId, requestedModel]))?.includes(echoedModel);
+  return {
+    requestedModel, echoedModel, actualSnapshot: confirmed ? echoedModel : null,
+    modelEchoMatches: Boolean(echoedModel && (requestedModel === echoedModel || confirmed)),
+  };
+}
+
+type ModelIdentity = Partial<ReturnType<typeof modelIdentity>>;
+
+export interface LlmGenerateResponse extends ModelIdentity {
   readonly reasoningChars?: number;
   readonly modelEchoed?: boolean;
   readonly requestId: string;
@@ -68,7 +82,7 @@ export interface LLMProvider {
   getCapabilities(): LlmProviderCapabilities;
 }
 
-export interface UntrustedAiOutputRecord {
+export interface UntrustedAiOutputRecord extends ModelIdentity {
   readonly modelEchoed?: boolean;
   readonly runId: string;
   readonly requestId: string;
@@ -89,7 +103,7 @@ export interface UntrustedAiOutputRecord {
   readonly createdAt: string;
 }
 
-export function createUntrustedAiOutputRecord(params: {
+export function createUntrustedAiOutputRecord(params: ModelIdentity & {
   runId: string; requestId: string; providerId: string; model: string; modelEchoed?: boolean; promptVersion: string;
   payload: LlmStructuredPayload; usage: LlmTokenUsage; latencyMs: number;
   requestHash: string; responseHash: string; untrustedInputInjectionDetected: boolean; createdAt?: string;

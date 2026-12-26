@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { WorkflowStore } from '../security/approval.ts';
-import { redactLlmSecrets, type LlmGatewayErrorCode } from './providerErrors.ts';
+import { type LlmGatewayErrorCode } from './providerErrors.ts';
 import type { UntrustedAiOutputRecord } from './providerResponse.ts';
 
 export interface LlmAuditStartEvent {
@@ -56,7 +56,7 @@ export function auditLlmRequestStarted(store: WorkflowStore, event: LlmAuditStar
 export function auditLlmRequestCompleted(
   store: WorkflowStore,
   event: LlmAuditCompleteEvent,
-  knownSecrets?: ReadonlyArray<string | undefined>,
+  _knownSecrets?: ReadonlyArray<string | undefined>,
 ): void {
   store.appendAudit({
     event: event.resultStatus === 'OK' ? 'LLM_REQUEST_COMPLETED' : 'LLM_REQUEST_FAILED',
@@ -69,7 +69,7 @@ export function auditLlmRequestCompleted(
     ...(event.errorCode === 'LLM_TIMEOUT' && {
       timeoutStage: event.errorSummary?.match(/LLM_TIMEOUT_(HEADERS|IDLE|TOTAL)/)?.[1] ?? 'UNKNOWN',
     }),
-    ...(event.errorSummary ? { errorSummary: redactLlmSecrets(event.errorSummary, knownSecrets).slice(0, 240) } : {}),
+    ...(event.errorSummary ? { errorSummary: event.errorCode ?? 'LLM_REQUEST_FAILED' } : {}),
     ...([504, 524].includes(event.httpStatus ?? 0) && { timeoutStage: 'UPSTREAM' }),
     httpStatus: event.httpStatus ?? null,
     finishReason: event.finishReason ?? null,

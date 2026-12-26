@@ -284,3 +284,19 @@ test('deployment capabilities and a final length recovery survive earlier compat
   assert.equal(audit.attemptDetails.length, 4);
   assert.equal(audit.firstAttemptReason, 'UNSUPPORTED_OPTION');
 });
+
+test('CR-only adjacent SSE events, split CRLF, padded DONE and explicit terminal evidence', async () => {
+  const frame = (finish?: string) => 'data:' + JSON.stringify({choices:[{delta:{content:envelope},finish_reason:finish}]});
+  const run = (...lines: string[]) => createLlmProviderFromEnv(env, {
+    ...deps, fetchFn: async () => sseResponse(lines),
+  }).generate(request);
+  const response = await run(frame('stop'), '\r', 'data:  [DONE] \t\r\r');
+  assert.equal(response.content, envelope);
+  assert.equal(response.requestedModel, env.OHMWATCH_LLM_MODEL);
+  assert.equal(response.echoedModel, null);
+  assert.equal(response.actualSnapshot, null);
+  assert.equal(response.modelEchoMatches, false);
+  assert.equal((await run(frame('stop'), '\r', '\n\r\n')).finishReason, 'stop');
+  await assert.rejects(run(frame(), '\r\rdata: [DONE]\r\r'), {code:'LLM_RESPONSE_INVALID'});
+  await assert.rejects(run(frame()), {code:'LLM_RESPONSE_INVALID'});
+});

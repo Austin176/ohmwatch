@@ -297,6 +297,7 @@ export function recordToolAudit(
     rejected: boolean;
     durationMs: number;
     errorCode?: ToolErrorCode;
+    correlationId?: string;
     scanId?: string;
     planId?: string;
     summary?: Record<string, unknown>;
@@ -308,6 +309,7 @@ export function recordToolAudit(
     toolName: entry.toolName,
     status: entry.ok ? 'OK' : entry.rejected ? 'REJECTED' : 'ERROR',
     durationMs: entry.durationMs,
+    ...(entry.correlationId && { correlationId: entry.correlationId }),
     ...(entry.errorCode ? { errorCode: entry.errorCode } : {}),
     ...(entry.scanId ? { scanId: entry.scanId } : {}),
     ...(entry.planId ? { planId: entry.planId } : {}),

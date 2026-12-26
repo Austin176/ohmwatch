@@ -69,9 +69,16 @@ export function parsePassiveValue(kind: PassiveKind, raw?: string) {
       chinesePrefix[scale] + (unit === '法' ? 'F' : 'H'));
   // Strip only complete, delimited ratings. Keep ranges and ambiguous lists unresolved.
   const tolerance = /(?:\s*±\s*|\s+\+\/-\s*|\s+)\d+(?:\.\d+)?\s*%$/;
-  const rating = /(?:\s*\/\s*|\s+)\d+(?:\.\d+)?\s*(?:[vV](?:DC)?|m?W)$/;
-  token = token.replace(tolerance, '').trim().replace(rating, '').trim().replace(tolerance, '').trim();
-  if (kind === 'C' && /^\d{3}$/.test(token)) {
+  const rating = /(?:\s*\/\s*|\s+)\d+(?:\.\d+)?\s*(?:[vV](?:DC)?|伏特?|m?W)$/;
+  const packageSuffix = /\s+(01005|0201|0402|0603|0805|1206|1210|1812|2010|2512)$/;
+  let footprint: string | undefined;
+  // A package is a whitespace-delimited suffix, never an alternative after /.
+  for (const suffix of [tolerance, rating, packageSuffix, tolerance, rating, tolerance]) {
+    if (suffix === packageSuffix) footprint = suffix.exec(token)?.[1];
+    token = token.replace(suffix, '').trim();
+  }
+  const eia = kind === 'C' && /^\d{3}$/.test(token);
+  if (eia) {
     const code = /^([1-9]\d)([0-6])$/.exec(token);
     if (!code) return;
     token = String(Number(code[1]) * 10 ** Number(code[2])) + 'p';
@@ -92,7 +99,7 @@ export function parsePassiveValue(kind: PassiveKind, raw?: string) {
   const scale = prefix === 'M' || prefix.length === 3 ? 'Meg' : prefix;
   const si = Number(match[1]) * passiveScale[scale];
   if (!Number.isFinite(si) || (si === 0 && kind !== 'R')) return;
-  return { si, spice: match[1] + scale };
+  return { si, spice: match[1] + scale, source: eia ? 'EIA' : 'nominal', footprint };
 }
 
 // The descriptive fallback must not select one side of a range, an alternative

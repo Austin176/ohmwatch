@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { combinedTables } from '../collector/externalTables.ts';
 import {
   formatCompLabel,
   isCapacitor,
@@ -141,6 +142,7 @@ export interface SmtCostAuditSummary {
 
 export interface SmtCostAuditResult {
   readonly projectName: string;
+  externalTables?: import('../collector/externalTables.ts').ExternalTables;
   readonly catalogSourceSummary: {
     readonly builtinEntries: number;
     readonly externalEntriesAccepted: number;
@@ -838,6 +840,7 @@ export function auditBomSmtCostdown(
 
   return {
     projectName: snapshot.projectName,
+    externalTables: combinedTables(snapshot),
     catalogSourceSummary: {
       builtinEntries,
       externalEntriesAccepted,

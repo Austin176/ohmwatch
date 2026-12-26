@@ -92,18 +92,13 @@ export function diagnoseHttpCircuitBreakerStatus(
     readonly knownSecrets?: ReadonlyArray<string | undefined>;
   },
 ): HttpCircuitBreakerDiagnosis | null {
-  const cleanSnippet = opts?.bodySnippet
-    ? redactLlmSecrets(opts.bodySnippet, opts.knownSecrets).trim().slice(0, 200)
-    : '';
-  const suffix = cleanSnippet ? `（服务端返回：${cleanSnippet}）` : '';
-
   if (statusCode === 401) {
     return Object.freeze({
       code: 'LLM_AUTH_FAILED',
       statusCode: 401,
       retryable: false,
       circuitBreakerTripped: true,
-      messageZh: `鉴权失败（HTTP 401）：API Key 无效或已过期，已自动熔断暂停 AI 请求（零重试）。请更换有效 Key 后重试。${suffix}`,
+      messageZh: `鉴权失败（HTTP 401）：API Key 无效或已过期，已自动熔断暂停 AI 请求（零重试）。请更换有效 Key 后重试。`,
       guidanceZh: '请检查环境变量或配置中的 API Key 是否有效、未过期，更换后重试。',
     });
   }
@@ -113,7 +108,7 @@ export function diagnoseHttpCircuitBreakerStatus(
       statusCode: 402,
       retryable: false,
       circuitBreakerTripped: true,
-      messageZh: `账户余额不足（HTTP 402）：服务商返回欠费或额度耗尽，已自动熔断暂停 AI 请求（零重试）。请充值或切换其他供应商。${suffix}`,
+      messageZh: `账户余额不足（HTTP 402）：服务商返回欠费或额度耗尽，已自动熔断暂停 AI 请求（零重试）。请充值或切换其他供应商。`,
       guidanceZh: '402 余额不足禁止自动重试；请先充值或切换至其他可用供应商/本地模型。',
     });
   }
@@ -123,7 +118,7 @@ export function diagnoseHttpCircuitBreakerStatus(
       statusCode: 403,
       retryable: false,
       circuitBreakerTripped: true,
-      messageZh: `无访问权限（HTTP 403）：当前 Key 无权访问该模型或被策略拦截，已自动熔断暂停 AI 请求（零重试）。请检查权限或更换模型。${suffix}`,
+      messageZh: `无访问权限（HTTP 403）：当前 Key 无权访问该模型或被策略拦截，已自动熔断暂停 AI 请求（零重试）。请检查权限或更换模型。`,
       guidanceZh: '请核对账户权限、地域策略或所选模型是否对当前 Key 开放。',
     });
   }
@@ -135,7 +130,7 @@ export function diagnoseHttpCircuitBreakerStatus(
       retryable: true,
       circuitBreakerTripped: true,
       retryAfterSec: waitSec,
-      messageZh: `触发限流或配额上限（HTTP 429）：请求过于频繁，已触发限流熔断保护（建议冷却 ${waitSec} 秒）。请稍后重试或切换其他模型端点。${suffix}`,
+      messageZh: `触发限流或配额上限（HTTP 429）：请求过于频繁，已触发限流熔断保护（建议冷却 ${waitSec} 秒）。请稍后重试或切换其他模型端点。`,
       guidanceZh: `请等待约 ${waitSec} 秒后重试，或切换其他供应商/模型端点。`,
     });
   }
@@ -227,18 +222,17 @@ export function createHttpStatusLlmError(
       guidance: diag.guidanceZh,
     });
   }
-  const snippet = opts?.bodySnippet ? redactLlmSecrets(opts.bodySnippet, opts.knownSecrets).slice(0, 240) : '';
   const prefix = opts?.contextLabel ? `${opts.contextLabel} ` : 'Provider ';
   if (statusCode >= 500) {
     return new LlmGatewayError(
       'LLM_PROVIDER_UNAVAILABLE',
-      `${prefix}unavailable (HTTP ${statusCode})${snippet ? `: ${snippet}` : '.'}`,
+      `${prefix}unavailable (HTTP ${statusCode}).`,
       { retryable: true, statusCode, providerId: opts?.providerId, requestId: opts?.requestId, knownSecrets: opts?.knownSecrets, attempts: opts?.attempts },
     );
   }
   return new LlmGatewayError(
     'LLM_RESPONSE_INVALID',
-    `${prefix}rejected request (HTTP ${statusCode})${snippet ? `: ${snippet}` : '.'}`,
+    `${prefix}rejected request (HTTP ${statusCode}).`,
     { retryable: false, statusCode, providerId: opts?.providerId, requestId: opts?.requestId, knownSecrets: opts?.knownSecrets, attempts: opts?.attempts },
   );
 }

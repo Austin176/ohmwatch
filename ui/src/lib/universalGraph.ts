@@ -58,6 +58,7 @@ export type GraphPart = GraphSource & {
   id: string;
   kind: string;
   si?: number;
+  valueSource?: string;
   nodes: string[];
   fitted: boolean;
   units: GraphSource[];
@@ -137,8 +138,10 @@ function identify(p: GraphSource) {
           : /电阻|resistor|\bRES\b/i.test(text) || /(?:Ω|Ω|欧姆?|ohms?|\d[Rr]\d*|^\d+(\.\d+)?[kK]\d*)(?=$|[\s/±])/i.test(v)
             ? 'R'
             : p.footprint?.match(/^([RCL])[_-]?\d/i)?.[1]?.toUpperCase());
-    if (kind === 'R' || kind === 'C' || kind === 'L')
-      return { kind, si: parsePassiveValue(kind, v)?.si };
+    if (kind === 'R' || kind === 'C' || kind === 'L') {
+      const parsed = parsePassiveValue(kind, p.value?.trim() || label);
+      return { kind, si: parsed?.si, valueSource: parsed && (p.value?.trim() ? 'value' : 'displayName') + ':' + parsed.source };
+    }
   }
   return { kind: 'Unknown' };
 }

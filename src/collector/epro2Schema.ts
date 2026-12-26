@@ -150,7 +150,7 @@ export function readZipEntry(buffer: Buffer, entry: ZipEntry): Buffer {
 }
 
 // Root is depth zero. Charge both the inner archive and its extracted documents.
-export function archivePackages(buffer: Buffer, accepts: RegExp) {
+export function archivePackages(buffer: Buffer, accepts: RegExp, onEntry?: (name: string) => void) {
   const packages: { path: string[]; files: {name: string; text: string}[] }[] = [];
   let entriesLeft = MAX_ENTRIES, bytesLeft = MAX_EPRO2_ARCHIVE_BYTES;
   function visit(buf: Buffer, path: string[]) {
@@ -159,6 +159,7 @@ export function archivePackages(buffer: Buffer, accepts: RegExp) {
     const files: {name: string; text: string}[] = [];
     packages.push({ path, files });
     for (const entry of entries) {
+      onEntry?.([...path, entry.name].join("/"));
       const nested = /\.(epro2?|zip)$/i.test(entry.name);
       if (!nested && !accepts.test(entry.name)) continue;
       if (nested && path.length >= 3) throw new Error('EPRO2_DEPTH_LIMIT');

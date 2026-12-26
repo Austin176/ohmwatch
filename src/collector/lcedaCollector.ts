@@ -125,12 +125,14 @@ export interface PcbSilkscreenPath {
 }
 export interface GerberFileEntry { path: string; layerRole: string; sha256: string; format: 'rs274x' | 'excellon' | 'unknown' }
 export interface GerberDataSummary {
+  externalTables?: import('../collector/externalTables.ts').ExternalTables;
   sourceDir?: string; files: GerberFileEntry[]; parsed: boolean; unsupportedReason?: string; packageData?: unknown; fabProfileId?: string;
 }
 export interface SnapshotSourceProvenance {
   format: 'eprj3' | 'epro' | 'epro2' | 'live' | 'gerber'; sourcePath?: string; sourceHash?: string; trusted: boolean;
 }
 export interface ProjectSnapshot {
+  externalTables?: import('../collector/externalTables.ts').ExternalTables;
   boardId?: string;
   pcbUuid?: string;
   schematicPageIds?: string[];

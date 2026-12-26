@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { externalTable, externalTables } from './externalTables.ts';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { basename, extname, resolve } from 'node:path';
+import { basename, extname, relative, resolve } from 'node:path';
 import { parseRecordLine, parseEpro2SchematicRecordStream, archivePackages, MAX_EPRO2_ARCHIVE_BYTES, type Epro2SchematicParseResult } from './epro2Schema.ts';
 import { BoardNets } from './schematicNetSolver.ts';
 import { combineBoardSnapshots, placementLayer, summarizeViaIssues } from './lcedaCollector.ts';
@@ -662,21 +663,32 @@ export function collectOfflineSnapshotFromProject(inputPath: string): ProjectSna
   const projectName = basename(abs);
   let sourceFormat: 'epro2' | 'eprj3' = 'eprj3';
   const sources: BoardSource[] = [];
-  const loadFile = (name: string) => sources.push({name, text: readFileSync(name, 'utf8')});
+  const attachments: string[] = [];
+  let remainingBytes = MAX_EPRO2_ARCHIVE_BYTES;
+  const loadFile = (name: string) => {
+    if (statSync(name).size > remainingBytes) throw new Error('OFFLINE_SOURCE_BYTE_LIMIT');
+    const data = readFileSync(name);
+    remainingBytes -= data.length;
+    if (remainingBytes < 0) throw new Error('OFFLINE_SOURCE_BYTE_LIMIT');
+    sources.push({name, text: data.toString('utf8')});
+  };
   let packages = [{path: [] as string[], files: sources}];
 
   const discoveryWarnings: string[] = [];
   if (st.isDirectory() || extname(abs).toLowerCase() === '.eprj3') {
     const {rootDir, eprj3File} = selectManifest(abs, discoveryWarnings);
     if (eprj3File) loadFile(eprj3File);
-    for (const f of collectFilesByExt(rootDir, ['.esch2', '.epcb2'], discoveryWarnings)) loadFile(f);
+    for (const f of collectFilesByExt(rootDir, ['.esch2', '.epcb2', '.csv', '.xlsx', '.xls', '.pos'], discoveryWarnings)) {
+      if (externalTable.test(f)) attachments.push(relative(rootDir, f));
+      else loadFile(f);
+    }
   } else {
     const ext = extname(abs).toLowerCase();
     if (ext === '.esch2' || ext === '.epcb2') loadFile(abs);
     else if (ext === '.epro2' || ext === '.epro' || ext === '.zip') {
       sourceFormat = 'epro2';
       if (st.size > MAX_EPRO2_ARCHIVE_BYTES) throw new Error('EPRO2_ARCHIVE_SIZE_INVALID');
-      packages = archivePackages(readFileSync(abs), /(?:\.(?:eprj3|epru|esch2?|epcb2?|esym|efoo)|(?:^|\/)project2?\.json)$/i);
+      packages = archivePackages(readFileSync(abs), /(?:\.(?:eprj3|epru|esch2?|epcb2?|esym|efoo)|(?:^|\/)project2?\.json)$/i, name => { if (externalTable.test(name)) attachments.push(name); });
       // A wrapper manifest alone is not a board and cannot name an inner project.
       const documents = packages.filter(pkg => pkg.files.some(f => /\.(epru|esch2?|epcb2?)$/i.test(f.name)));
       if (documents.length) packages = documents;
@@ -831,10 +843,12 @@ export function collectOfflineSnapshotFromProject(inputPath: string): ProjectSna
       (snapshot.offlineCoverageWarnings ??= []).push('BOARD_SCOPE_UNKNOWN: ' + group.name);
       snapshot.schDocumentState = 'unknown';
     }
+    if (attachments.length) snapshot.externalTables = externalTables(attachments);
     return snapshot;
   });
   if (snapshots.length === 1) return snapshots[0]!;
   const combined = combineBoardSnapshots(snapshots);
+  if (attachments.length) combined.externalTables = externalTables(attachments);
   // A corrupt source may affect every board in a package. Count each original line once.
   combined.malformedRecordCount = [...malformedLocations.values()].reduce((sum, locations) => sum + locations.size, 0);
   return combined;

@@ -225,26 +225,50 @@ export function parseGerberFile(filePath: string, content: string): ParsedGerber
   };
   if (!content.trim()) { result.format = 'unknown'; result.errors.push('Gerber file is empty.'); return result; }
 
-  const tokens: Array<{ offset: number; kind: 'ext' | 'cmd'; text: string }> = [];
-  for (let idx = 0; idx < content.length;) {
-    const ch = content[idx];
-    if (ch === '\r' || ch === '\n' || ch === ' ' || ch === '\t') { idx++; continue; }
-    if (ch === '%') {
-      const end = content.indexOf('%', idx + 1);
-      if (end === -1) { result.errors.push('Unterminated extended command (%) in Gerber file.'); break; }
-      tokens.push({ offset: idx, kind: 'ext', text: content.slice(idx + 1, end).trim() });
+  let line = 1;
+  function diagnostic(message: string) {
+    const text = 'Line ' + line + ': ' + message;
+    return text.length <= 240 ? text : text.slice(0, 225) + '… [truncated]';
+  }
+  function report(list: string[], message: string) {
+    if (list.length < 100) list.push(diagnostic(message));
+    else if (list.length === 100) {
+      result.untrustedCoordinates = true;
+      list.push(diagnostic('Diagnostic limit exceeded [truncated]'));
+    }
+  }
+  function* commands() {
+    let remainingCommands = 500_000;
+    for (let idx = 0; idx < content.length;) {
+      const ch = content[idx];
+      if (ch === '\r' || ch === '\n') {
+        if (ch === '\r' || content[idx-1] !== '\r') line++;
+        idx++;
+        continue;
+      }
+      if (ch === ' ' || ch === '\t') { idx++; continue; }
+      const ext = ch === '%';
+      const start = ext ? idx + 1 : idx;
+      const end = content.indexOf(ext ? '%' : '*', start);
+      const size = (end < 0 ? content.length : end) - start;
+      if (size > 65536 || end < 0) {
+        result.untrustedCoordinates = true;
+        report(result.errors, (size > 65536 ? 'Gerber block limit exceeded [truncated]' :
+          ext ? 'Unterminated extended command (%)' : 'Unterminated Gerber command block') + ': ' + content.slice(start, start+80));
+        return;
+      }
+      const raw = content.slice(start, end);
+      remainingCommands -= ext ? Math.max(1, (raw.match(/\*/g) ?? []).length) : 1;
+      if (remainingCommands < 0) {
+        result.untrustedCoordinates = true;
+        report(result.errors, 'Gerber command limit exceeded [truncated]');
+        return;
+      }
+      const text = ext ? raw.trim() : raw.replace(/[\r\n]/g, '').trim();
+      if (text) yield {offset: idx, kind: ext ? 'ext' : 'cmd', text};
+      line += (raw.match(/\r\n?|\n/g) ?? []).length;
       idx = end + 1;
-      continue;
     }
-    const star = content.indexOf('*', idx);
-    if (star === -1) {
-      const tail = content.slice(idx).trim();
-      if (tail) result.errors.push(`Unterminated Gerber command block without '*': "${tail.slice(0, 40)}"`);
-      break;
-    }
-    const block = content.slice(idx, star).replace(/[\r\n]/g, '').trim();
-    if (block) tokens.push({ offset: idx, kind: 'cmd', text: block });
-    idx = star + 1;
   }
 
   const macros = new Map<string, MacroDefinition>();
@@ -256,7 +280,7 @@ export function parseGerberFile(filePath: string, content: string): ParsedGerber
   const unsupported = unsupportedRecorder(result);
   const recordUnsupported = (message: string) => {
     result.untrustedCoordinates = true;
-    unsupported(message);
+    unsupported(diagnostic(message));
   };
   const declareUnit = (source: NonNullable<ParsedGerberLayer['unitSource']>) => {
     const unit = source === 'MOMM' || source === 'G71' ? 'mm' : 'inch';
@@ -270,7 +294,7 @@ export function parseGerberFile(filePath: string, content: string): ParsedGerber
   };
 
   let remaining = 500_000;
-  for (const tok of tokens) {
+  for (const tok of commands()) {
     if (result.hasEofM02) {
       if (tok.kind !== 'cmd' || !tok.text.startsWith('G04')) recordUnsupported('Command after M02 at offset ' + tok.offset);
       continue;
@@ -279,11 +303,11 @@ export function parseGerberFile(filePath: string, content: string): ParsedGerber
       const rawExt = tok.text;
       if (rawExt.startsWith('AM')) {
         const firstStar = rawExt.indexOf('*');
-        if (firstStar === -1) { result.errors.push(`Malformed aperture macro definition: %${rawExt.slice(0, 40)}%`); continue; }
+        if (firstStar === -1) { report(result.errors, `Malformed aperture macro definition: %${rawExt.slice(0, 40)}%`); continue; }
         const macroName = rawExt.slice(2, firstStar).trim(), macroBody = rawExt.slice(firstStar + 1);
         const hasComplex = /\$[0-9]+\s*=/.test(macroBody);
+        if (!macros.has(macroName)) result.macroNames.push(macroName);
         macros.set(macroName, { name: macroName, body: macroBody, hasUnsupportedSyntax: hasComplex, unsupportedReason: hasComplex ? `Aperture macro ${macroName} contains arithmetic variable definitions` : undefined });
-        if (!result.macroNames.includes(macroName)) result.macroNames.push(macroName);
         continue;
       }
       for (const stmt of rawExt.split('*').map((s) => s.trim()).filter(Boolean)) {
@@ -322,10 +346,10 @@ export function parseGerberFile(filePath: string, content: string): ParsedGerber
         else if (stmt.startsWith('ADD')) {
           if (!result.unit) recordUnsupported('Gerber aperture defined before units.');
           const m = /^ADD(\d+)([A-Za-z_.$][A-Za-z0-9_.$]*)(?:,(.+))?$/.exec(stmt);
-          if (!m) { result.errors.push(`Malformed aperture definition: %${stmt}*%`); continue; }
+          if (!m) { report(result.errors, `Malformed aperture definition: %${stmt}*%`); continue; }
           const code = Number.parseInt(m[1], 10), typeName = m[2];
           const params = m[3] ? m[3].split('X').map(v => /^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(v) ? Number(v) : NaN) : [];
-          if (params.some((v) => !Number.isFinite(v))) { result.errors.push(`Invalid numeric aperture parameter in %${stmt}*%`); continue; }
+          if (params.some((v) => !Number.isFinite(v))) { report(result.errors, `Invalid numeric aperture parameter in %${stmt}*%`); continue; }
           const sc = (i: number) => params[i] !== undefined ? params[i]! * unitScaleMm : undefined;
           if (typeName === 'C' && params.length >= 1) {
             const d = sc(0)!; result.apertures[code] = { code, shape: 'circle', widthMm: d, heightMm: d, holeDiameterMm: sc(1), aperFunction: currentAperFunction };
@@ -333,7 +357,7 @@ export function parseGerberFile(filePath: string, content: string): ParsedGerber
             result.apertures[code] = { code, shape: typeName === 'R' ? 'rect' : 'obround', widthMm: sc(0)!, heightMm: sc(1)!, holeDiameterMm: sc(2), aperFunction: currentAperFunction };
           } else if (typeName === 'P' && params.length >= 2) {
             const d = sc(0)!, count = params[1];
-            if (!Number.isInteger(count) || count < 3 || count > 12) { result.errors.push('Invalid polygon vertex count D' + code); continue; }
+            if (!Number.isInteger(count) || count < 3 || count > 12) { report(result.errors, 'Invalid polygon vertex count D' + code); continue; }
             result.apertures[code] = { code, shape: 'polygon', widthMm: d, heightMm: d,
               outlineMm: regularPolygon(d, count, params[2] ?? 0), holeDiameterMm: sc(3), aperFunction: currentAperFunction };
           } else {
@@ -383,7 +407,7 @@ export function parseGerberFile(filePath: string, content: string): ParsedGerber
     const apSel = /^D(\d+)$/.exec(rest);
     if (apSel && Number.parseInt(apSel[1], 10) >= 10) {
       currentAperture = Number.parseInt(apSel[1], 10);
-      if (!result.apertures[currentAperture]) result.warnings.push(`Aperture D${currentAperture} selected before definition.`);
+      if (!result.apertures[currentAperture]) report(result.warnings, `Aperture D${currentAperture} selected before definition.`);
       continue;
     }
 
@@ -457,10 +481,10 @@ export function parseGerberFile(filePath: string, content: string): ParsedGerber
     }
   }
 
-  if (inRegion) result.errors.push('Unclosed G36 region at end of Gerber file (missing G37*).');
+  if (inRegion) report(result.errors, 'Unclosed G36 region at end of Gerber file (missing G37*).');
   if (!result.coordinateFormat) recordUnsupported('Missing %FS...*% format specification (legacy RS-274D or corrupt Gerber).');
   if (!result.unit) recordUnsupported('Missing Gerber unit specification (%MOMM*% / %MOIN*% / G70 / G71).');
-  if (!result.hasEofM02) result.errors.push('Missing M02* end-of-file marker (Gerber file may be truncated).');
+  if (!result.hasEofM02) report(result.errors, 'Missing M02* end-of-file marker (Gerber file may be truncated).');
   return result;
 }
 

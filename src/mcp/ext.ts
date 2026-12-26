@@ -1,3 +1,4 @@
+import { toolFailure } from '../mcp/toolFailure.ts';
 import { validFields } from './frames.ts';
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { ReviewStage } from '../analyzer/ruleContract.ts';
@@ -223,9 +224,11 @@ export async function dispatchBatch2McpTool(
     rejected: boolean,
   ): ToolDispatchOutcome => {
     const durationMs = Date.now() - t0;
+    const error = toolFailure(code, undefined, message);
+    const toolName = def ? rawToolName : 'unknown';
     recordToolAudit(ctx.store, {
       channel: 'mcp',
-      toolName: rawToolName,
+      toolName, correlationId: error.correlationId,
       ok: false,
       rejected,
       durationMs,
@@ -234,8 +237,8 @@ export async function dispatchBatch2McpTool(
     return {
       ok: false,
       rejected,
-      error: { code, message, toolName: rawToolName },
-      output: { error: message, errorCode: code },
+      error: { ...error, toolName },
+      output: { error: error.message, errorCode: code, correlationId: error.correlationId },
       durationMs,
     };
   };

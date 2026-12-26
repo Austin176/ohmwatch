@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -331,6 +331,28 @@ test('A/B/C Value Comparison: AI independently discovers & grounds rule-outside 
     assert.equal(resC2.telemetry.aiCacheHit, true);
     assert.equal(scripted.callCount(), callsBefore);
     assert.equal(resC2.aiSupportedRisks.length, 1);
+
+    const file = join(aiCacheDir, readdirSync(aiCacheDir).find(name => name.endsWith('.json'))!);
+    const original = JSON.parse(readFileSync(file, 'utf8'));
+    for (const change of [{validatorVersion: 'obsolete'}, {savedAt: new Date(0).toISOString()},
+      {reviewCoverage: {...original.reviewCoverage, stages: {}}}, {aiFindings: [{}]}, {crossReviewNotes: []}]) {
+      const {digest, ...record} = {...original, ...change};
+      writeFileSync(file, JSON.stringify({...record, digest:createHash('sha256').update(JSON.stringify(record)).digest('hex')}));
+      const before = scripted.callCount();
+      const fresh = await runDualEngineHardwareReview(faultyRelaySnap, {
+        mode: 'deep', enableAiReview: true, provider: scripted.provider, modelIdForCache: 'test-model-v1',
+        dynamicCacheDir: join(tmpDir, 'dyn-c'), aiCacheDir, adapters,
+      });
+      assert.equal(fresh.telemetry.aiCacheHit, false);
+      assert.ok(scripted.callCount() > before);
+    }
+    const factoryCache = join(tmpDir, 'factory-cache');
+    const factory = await runDualEngineHardwareReview(faultyRelaySnap, {
+      mode: 'deep', enableAiReview: true, provider: () => scripted.provider, modelIdForCache: 'test-model-v1',
+      dynamicCacheDir: join(tmpDir, 'dyn-c'), aiCacheDir: factoryCache, adapters,
+    });
+    assert.equal(factory.telemetry.aiComplete, true);
+    assert.equal(readdirSync(factoryCache).some(name => name.endsWith('.json')), false);
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }

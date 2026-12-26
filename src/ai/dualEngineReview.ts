@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { atomicWriteJson } from '../security/stateFiles.ts';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { buildCircuitContext } from '../analyzer/circuitContext.ts';
@@ -84,11 +84,15 @@ export interface DualEngineReviewResult {
   warnings: string[];
 }
 
+const validatorVersion = 'target-coverage-v5';
+const cacheLifetimeMs = 24 * 60 * 60 * 1000;
+
 interface CachedAiReviewRecord {
+  validatorVersion: string;
   reviewCoverage: ReviewCoverage;
   priorReviews: PriorReview[];
   cacheKey: string; savedAt: string; aiFindings: VerifiedAiFinding[];
-  crossReviewNotes: DeterministicCrossReviewNote[]; boardIntent?: BoardFunctionalUnderstanding;
+  crossReviewNotes: DeterministicCrossReviewNote[];
 }
 
 const getAiCacheFile = (cacheDir: string | undefined, key: string) =>
@@ -97,18 +101,41 @@ const getAiCacheFile = (cacheDir: string | undefined, key: string) =>
 function computeAiCacheKey(params: { snapshot: ProjectSnapshot; policy?: unknown; evidenceFingerprint: string; modelId: string; mode: string }): string {
   const { capturedAt: _, ...stableSnapshot } = params.snapshot;
   return createHash('sha256').update(JSON.stringify({
-    reviewVersion: 'target-coverage-v4', promptVersion: CONTROLLED_LLM_PROMPT_VERSION,
+    validatorVersion, cacheLifetimeMs, promptVersion: CONTROLLED_LLM_PROMPT_VERSION,
     snapshot: stableSnapshot, policy: params.policy ?? null,
     evidenceFingerprint: params.evidenceFingerprint, modelId: params.modelId, mode: params.mode,
   }), 'utf-8').digest('hex').slice(0, 24);
 }
 
-function loadAiCache(cacheDir: string | undefined, key: string): CachedAiReviewRecord | null {
+function loadAiCache(cacheDir: string | undefined, key: string, stages: AiReviewStage[],
+  targets: Parameters<typeof checkCrossCoverage>[0], verify: (finding: VerifiedAiFinding) => boolean): CachedAiReviewRecord | null {
   const path = getAiCacheFile(cacheDir, key);
   if (!existsSync(path)) return null;
   try {
-    const parsed = JSON.parse(readFileSync(path, 'utf-8')) as CachedAiReviewRecord;
-    return parsed?.cacheKey === key && Array.isArray(parsed.aiFindings) && parsed.reviewCoverage && Array.isArray(parsed.priorReviews) ? parsed : null;
+    if (statSync(path).size > 8 * 1024 * 1024) return null;
+    const { digest, ...parsed } = JSON.parse(readFileSync(path, 'utf-8')) as CachedAiReviewRecord & {digest: string};
+    if (digest !== createHash('sha256').update(JSON.stringify(parsed)).digest('hex')) return null;
+    const age = Date.now() - Date.parse(parsed.savedAt);
+    if (parsed.cacheKey !== key || parsed.validatorVersion !== validatorVersion ||
+        !Number.isFinite(age) || age < 0 || age > cacheLifetimeMs) return null;
+    const { stages: coverage, cross } = parsed.reviewCoverage;
+    if (Object.keys(coverage).length !== stages.length || stages.some(stage => {
+      const state = coverage[stage];
+      return !state || state.independent !== 'PASS' || state.limited !== false || !['PASS','N/A'].includes(state.followUp);
+    })) return null;
+    if (cross.total !== targets.length || cross.invalid !== 0 || !Array.isArray(cross.missing) || cross.missing.length ||
+        cross.status !== (targets.length ? 'PASS' : 'N/A') || !Array.isArray(parsed.crossReviewNotes) ||
+        !checkCrossCoverage(targets, parsed.crossReviewNotes).complete ||
+        parsed.crossReviewNotes.some(note => !note.preservesDeterministicFinding || !note.ref)) return null;
+    parseReviewContent(JSON.stringify({ reviews: parsed.crossReviewNotes }), 'cross');
+    if (!Array.isArray(parsed.priorReviews) || parsed.priorReviews.some(r =>
+      !stages.includes(r.stage) || !r.ref || !['REVISED','REFUTED'].includes(r.status) ||
+      !parseAiCandidateFindings([r.candidate]).length)) return null;
+    if (!Array.isArray(parsed.aiFindings) || parsed.aiFindings.some(f =>
+      !stages.includes(f.stage) || f.sourceEngine !== 'ai_independent_review' || f.autoFixable !== false ||
+      !Array.isArray(f.toolEvidenceUsed) || !Array.isArray(f.verificationBasis) ||
+      !parseAiCandidateFindings([f]).length || !verify(f))) return null;
+    return parsed;
   } catch { return null; }
 }
 
@@ -116,7 +143,8 @@ function saveAiCache(cacheDir: string | undefined, rec: CachedAiReviewRecord): v
   try {
     const path = getAiCacheFile(cacheDir, rec.cacheKey);
     mkdirSync(join(path, '..'), { recursive: true });
-    atomicWriteJson(path, rec);
+    const digest = createHash('sha256').update(JSON.stringify(rec)).digest('hex');
+    atomicWriteJson(path, { ...rec, digest });
   } catch { /* non-fatal */ }
 }
 
@@ -401,7 +429,7 @@ export async function runDualEngineHardwareReview(
 
   const trustedProfiles = [...BUILTIN_DATASHEET_PROFILES, ...(options?.extraTrustedProfiles ?? []), ...getVerifiedDynamicProfiles({ cacheDir: options?.dynamicCacheDir })];
   const circuitContext = buildCircuitContext(snapshot, trustedProfiles, options?.policy);
-  let boardIntent = buildDeterministicBoardUnderstanding(snapshot, circuitContext, options?.userIntentOverride);
+  const boardIntent = buildDeterministicBoardUnderstanding(snapshot, circuitContext, options?.userIntentOverride);
   const investigationPacket = buildInvestigationPacket({
     snapshot,
     circuitContext,
@@ -463,12 +491,16 @@ export async function runDualEngineHardwareReview(
     const crossProviderObj = typeof options!.crossReviewProvider === 'object' ? options!.crossReviewProvider : undefined;
     resolvedModelName = provider?.model ?? options!.modelIdForCache ?? '';
     resolvedCrossModelName = crossProviderObj?.model ?? options!.crossReviewModelIdForCache ?? resolvedModelName;
-    const modelId = JSON.stringify([
-      options!.modelIdForCache, provider?.providerId, provider?.model, provider?.getCapabilities().cacheKey ?? provider?.getCapabilities().endpoint,
-      options!.crossReviewModelIdForCache, crossProviderObj?.providerId, crossProviderObj?.model, crossProviderObj?.getCapabilities().cacheKey ?? crossProviderObj?.getCapabilities().endpoint,
-      webSearchEnabled,
-    ]);
-    const cacheAllowed = Boolean(provider || options!.modelIdForCache);
+    const identity = (p?: LLMProvider) => {
+      const capabilities = p?.getCapabilities();
+      if (!p?.providerId.trim() || !p.model.trim() || !capabilities?.apiProtocolVersion?.trim() || capabilities.model !== p.model ||
+          !(capabilities.cacheKey?.trim() || (capabilities.endpoint?.trim() && capabilities.endpoint !== '[custom]'))) return;
+      return { providerId: p.providerId, capabilities };
+    };
+    const primary = identity(provider);
+    const secondary = options!.crossReviewProvider ? identity(crossProviderObj) : primary;
+    const modelId = JSON.stringify([primary, secondary, options!.modelIdForCache, options!.crossReviewModelIdForCache, webSearchEnabled]);
+    let cacheAllowed = Boolean(primary && secondary);
     const evidenceFingerprint = createHash('sha256').update(JSON.stringify({
       reviewVersion: 2, trustedProfiles, findings: adaptive.findings, coverage: adaptive.coverage, intent: options!.userIntentOverride,
       budget: options!.aiBudget, maxRounds: options!.maxAiRounds, maxTools: options!.maxToolCalls,
@@ -476,7 +508,11 @@ export async function runDualEngineHardwareReview(
     })).digest('hex');
     const cacheKey = computeAiCacheKey({ snapshot, policy: options?.policy, evidenceFingerprint, modelId, mode });
 
-    const cached = cacheAllowed ? loadAiCache(options?.aiCacheDir, cacheKey) : null;
+    const cached = cacheAllowed ? loadAiCache(options?.aiCacheDir, cacheKey, requestedAiStages, targets, candidate => {
+      const checked = verifyAiCandidateFinding({ candidate, snapshot, circuitContext, trustedProfiles, stage: candidate.stage,
+        toolEvidenceUsed: candidate.toolEvidenceUsed, existingDeterministicFindings: adaptive.findings });
+      return checked.verificationStatus === candidate.verificationStatus;
+    }) : null;
     if (cached) {
       Object.assign(reviewCoverage, cached.reviewCoverage);
       priorReviews.push(...cached.priorReviews);
@@ -484,7 +520,6 @@ export async function runDualEngineHardwareReview(
       aiComplete = true;
       aiFindings = cached.aiFindings;
       crossReviewNotes = cached.crossReviewNotes;
-      if (cached.boardIntent) boardIntent = cached.boardIntent;
     } else {
       const auditStore = options!.store ?? new WorkflowStore(options!.aiCacheDir ? join(options!.aiCacheDir, 'audit-store') : undefined);
       const effectiveMaxOutputTokens = options?.aiBudget?.maxOutputTokens ?? 4096;
@@ -619,6 +654,7 @@ export async function runDualEngineHardwareReview(
             if (!inv.executed || !inv.output) break;
             aiExecuted = true;
             if (!stageReviewsExecuted.includes(activeStage)) stageReviewsExecuted.push(activeStage);
+            if (primary?.capabilities.providerType !== 'mock' && !inv.output.modelEchoMatches) cacheAllowed = false;
             if (!resolvedModelName) resolvedModelName = inv.output.model;
             totalInputTokens += inv.output.usage?.inputTokens ?? 0;
             totalOutputTokens += inv.output.usage?.outputTokens ?? 0;
@@ -729,6 +765,7 @@ export async function runDualEngineHardwareReview(
               untrustedData: crossData,
             });
             if (crossInv.executed && crossInv.output) {
+              if (secondary?.capabilities.providerType !== 'mock' && !crossInv.output.modelEchoMatches) cacheAllowed = false;
               if (!resolvedCrossModelName) resolvedCrossModelName = crossInv.output.model;
               totalInputTokens += crossInv.output.usage?.inputTokens ?? 0;
               totalOutputTokens += crossInv.output.usage?.outputTokens ?? 0;
@@ -761,7 +798,7 @@ export async function runDualEngineHardwareReview(
         const complete = independentComplete && crossComplete && !inputLimited && !priorReviews.some(r => r.status === 'PENDING') && toolset.getCallRecords().every((r) => r.ok);
         aiComplete = complete;
         if (!complete) warnings.push('AI review incomplete or limited; deterministic results preserved. Partial AI output not cached.');
-        if (complete && cacheAllowed && !warnings.some(w => w.startsWith('PENDING_PRIOR_REVIEW '))) saveAiCache(options?.aiCacheDir, { cacheKey, savedAt: new Date().toISOString(), aiFindings, crossReviewNotes, boardIntent, reviewCoverage, priorReviews });
+        if (complete && cacheAllowed && !warnings.some(w => w.startsWith('PENDING_PRIOR_REVIEW '))) saveAiCache(options?.aiCacheDir, { validatorVersion, cacheKey, savedAt: new Date().toISOString(), aiFindings, crossReviewNotes, reviewCoverage, priorReviews });
       } catch (err) {
         if (reviewCoverage.cross.status === 'UNKNOWN') reviewCoverage.cross.reason ??= err instanceof LlmGatewayError ? err.code : 'REVIEW_INTERRUPTED';
         if (options?.propagateGatewayErrors) options.signal?.throwIfAborted();

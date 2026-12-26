@@ -87,6 +87,7 @@ export type ToolErrorCode =
   | 'CANCELLED';
 
 export interface ToolError {
+  correlationId?: string;
   code: ToolErrorCode;
   message: string;
   toolName?: string;

@@ -39,15 +39,25 @@ export async function readEvents(response: Response, maxBytes: number,
   let bytes = 0;
   let buffer = '';
   let eventData: string[] = [];
+  let previousCR = false;
+  const dispatch = () => {
+    const data = eventData.join('\n').trim();
+    eventData = [];
+    return consumeData(data);
+  };
   const consumeLine = (line: string): boolean => {
     if (line === '') {
       if (!eventData.length) return false;
-      const done = consumeData(eventData.join('\n'));
-      eventData = [];
-      return done;
+      return dispatch();
     }
     if (/^event:\s*error\s*$/i.test(line)) throw new LlmGatewayError('LLM_RESPONSE_INVALID', 'Provider SSE error event.', errOpts);
-    if (line.startsWith('data:')) eventData.push(line.slice(5).replace(/^ /, ''));
+    if (line.startsWith('data:')) {
+      const next = line.slice(5).replace(/^ /, '');
+      // Some relays omit the blank separator between complete JSON events.
+      if (eventData.length === 1 && /^\s*(?:\{|\[DONE\])/.test(next) &&
+          /(?:\}|\[DONE\])\s*$/.test(eventData[0]) && dispatch()) return true;
+      eventData.push(next);
+    }
     return false;
   };
   let tailTimer: ReturnType<typeof setTimeout> | undefined;
@@ -68,21 +78,26 @@ export async function readEvents(response: Response, maxBytes: number,
       if (bytes > maxBytes) throw new LlmGatewayError('LLM_OUTPUT_TOO_LARGE', 'Provider SSE body exceeded the configured byte budget.', {
         providerId: errOpts.providerId, requestId: errOpts.requestId, knownSecrets: errOpts.knownSecrets, streamed: true, outputChars: chars(),
       });
-      buffer += decoder.decode(value, { stream: true });
-      let newline: number;
-      while ((newline = buffer.indexOf('\n')) >= 0) {
-        let line = buffer.slice(0, newline);
-        buffer = buffer.slice(newline + 1);
-        if (line.endsWith('\r')) line = line.slice(0, -1);
-        if (consumeLine(line)) {
+      const chunk = decoder.decode(value, { stream: true });
+      let start = 0;
+      for (let i = 0; i < chunk.length; i++) {
+        const ch = chunk[i];
+        const skip = previousCR && ch === '\n';
+        previousCR = ch === '\r';
+        if (ch !== '\n' && !previousCR) continue;
+        const line = buffer + chunk.slice(start, i);
+        start = i + 1;
+        buffer = '';
+        if (!skip && consumeLine(line)) {
           void reader.cancel('SSE_DONE').catch(() => {});
           return;
         }
       }
+      buffer += chunk.slice(start);
     }
     buffer += decoder.decode();
-    if (buffer) consumeLine(buffer.replace(/\r$/, ''));
-    if (eventData.length) consumeData(eventData.join('\n'));
+    if (buffer && consumeLine(buffer)) return;
+    if (eventData.length) dispatch();
   } catch (err) {
     void reader.cancel().catch(() => {});
     if (err instanceof TypeError && 'code' in err && err.code === 'ERR_ENCODING_INVALID_ENCODED_DATA')

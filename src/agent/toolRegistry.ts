@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { toolFailure } from '../mcp/toolFailure.ts';
 import { trustedPath, trustedProject, trustedScan } from '../mcp/access.ts';
 import { existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
@@ -1570,8 +1571,10 @@ export class UnifiedToolRegistry {
     });
     const failOutcome = (errObj: { code: NonNullable<ToolDispatchOutcome['error']>['code']; message: string; toolName: string }, rejected: boolean): ToolDispatchOutcome => {
       const durationMs = Date.now() - t0;
-      recordToolAudit(ctx.store, { channel, toolName: rawToolName, ok: false, rejected, durationMs, errorCode: errObj.code });
-      return { ok: false, rejected, error: errObj, output: { error: errObj.message, errorCode: errObj.code }, durationMs };
+      const toolName = channel === 'mcp' && !descriptor ? 'unknown' : rawToolName;
+      const error: NonNullable<ToolDispatchOutcome['error']> = channel === 'mcp' ? { ...toolFailure(errObj.code, undefined, errObj.message), toolName } : errObj;
+      recordToolAudit(ctx.store, { channel, toolName, correlationId: error.correlationId, ok: false, rejected, durationMs, errorCode: errObj.code });
+      return { ok: false, rejected, error, output: { error: error.message, errorCode: error.code }, durationMs };
     };
     if (!decision.allowed) {
       return failOutcome({ code: decision.code ?? 'POLICY_VIOLATION', message: decision.reason ?? 'Tool call rejected by policy.', toolName: rawToolName }, true);

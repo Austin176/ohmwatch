@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { combinedTables } from '../collector/externalTables.ts';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { basename, extname, resolve } from 'node:path';
 import {
@@ -1516,6 +1517,7 @@ function summarizeSide(artifact: RevisionArtifact): RevisionSideSummary {
     ...(artifact.sourcePath ? { sourcePath: artifact.sourcePath } : {}),
     sourceKind: artifact.sourceKind,
     projectName: artifact.projectName,
+    externalTables: combinedTables(snap),
     ...(artifact.sourceHash ? { sourceHash: artifact.sourceHash } : {}),
     ...(artifact.capturedAt ? { capturedAt: artifact.capturedAt } : {}),
     offline: artifact.offline,

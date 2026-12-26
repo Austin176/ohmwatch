@@ -1,3 +1,4 @@
+import { modelIdentity } from '../providerResponse.ts';
 import { checkedFetch } from './transport.ts';
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createHash } from 'node:crypto';
@@ -313,7 +314,7 @@ export function createNativeProvider(config: OpenAiCompatibleProviderConfig, pro
         const echo = result.model?.trim() || model;
         if ([result.content, echo].some(v => v.includes(hostname) || (config.apiKey.length >= 4 && v.includes(config.apiKey)))) invalid();
         if (Buffer.byteLength(result.content) > limit) throw new LlmGatewayError('LLM_OUTPUT_TOO_LARGE', 'Native output exceeds byte budget.');
-        return { ...result, providerId, model: echo, modelEchoed: Boolean(result.model?.trim()), streamed, attempts, requestId: request.requestId, latencyMs: Date.now() - start,
+        return { ...result, ...modelIdentity(providerId, model, result.model), providerId, model: echo, modelEchoed: Boolean(result.model?.trim()), streamed, attempts, requestId: request.requestId, latencyMs: Date.now() - start,
           responseHash: createHash('sha256').update(result.content).digest('hex') };
       };
       try {

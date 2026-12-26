@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { toolFailure } from '../mcp/toolFailure.ts';
 import { getTrustedProjectRoots } from '../security/pathGuard.ts';
 import { createHash } from 'node:crypto';
 import { lstat, open, realpath } from 'node:fs/promises';
@@ -59,7 +60,7 @@ export const MCP_PROMPT_DEFINITIONS: readonly McpPromptDefinition[] = Object.fre
 
 function renderMcpPrompt(name: string, rawArgs: Record<string, unknown>): { description: string; text: string } | { error: string } {
   const def = MCP_PROMPT_DEFINITIONS.find((p) => p.name === name);
-  if (!def) return { error: `Unknown prompt: ${name}` };
+  if (!def) return { error: 'Unknown prompt' };
 
   const args: Record<string, string> = {};
   for (const spec of def.arguments) {
@@ -112,7 +113,7 @@ function renderMcpPrompt(name: string, rawArgs: Record<string, unknown>): { desc
       };
     }
     default:
-      return { error: `Unknown prompt: ${name}` };
+      return { error: 'Unknown prompt' };
   }
 }
 
@@ -124,8 +125,9 @@ export type McpContextOverrides = Partial<Omit<ToolExecutionContext, 'channel' |
 };
 
 const ok = (id: JsonRpcRequest['id'], result: unknown) => ({ jsonrpc: '2.0', id, result });
-const toolErr = (id: JsonRpcRequest['id'], text: string) =>
-  ok(id, { isError: true, content: [{ type: 'text', text }] });
+const toolErr = (id: JsonRpcRequest['id'], error = toolFailure()) =>
+  ok(id, { isError: true, structuredContent: { error },
+    content: [{ type: 'text', text: error.code + ' ' + error.message + ' [' + error.correlationId + ']' }] });
 
 export async function handleMcpRequest(
   req: JsonRpcRequest,
@@ -168,7 +170,7 @@ export async function handleMcpRequest(
             batch2Adapters: ctxOverrides?.batch2Adapters,
           })
         : await dispatchMcpTool(name, req.params?.arguments, { store: wfStore, ...ctxOverrides, allowedRoots });
-      if (!outcome.ok) return toolErr(req.id, outcome.error?.message || `Tool call failed: ${name}`);
+      if (!outcome.ok) return toolErr(req.id, toolFailure(outcome.error?.code, outcome.error?.correlationId, outcome.error?.message));
       return ok(req.id, { content: [{ type: 'text', text: pages.start(name, outcome.output) }] });
     }
     if (req.method === 'prompts/list') return ok(req.id, { prompts: MCP_PROMPT_DEFINITIONS });
@@ -187,9 +189,9 @@ export async function handleMcpRequest(
         messages: [{ role: 'user', content: { type: 'text', text: rendered.text } }],
       });
     }
-    return { jsonrpc: '2.0', id: req.id, error: { code: -32601, message: `Method not found: ${req.method}` } };
-  } catch (err) {
-    return toolErr(req.id, err instanceof Error ? err.message : String(err));
+    return { jsonrpc: '2.0', id: req.id, error: { code: -32601, message: 'Method not found' } };
+  } catch {
+    return toolErr(req.id);
   }
 }
 

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { modelIdentity } from '../llm/providerResponse.ts';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -108,7 +109,7 @@ async function reviewMiniDev(provider: LLMProvider, budget: ReturnType<typeof re
   const safeText = (value: string) => redactLlmSecrets(value, knownSecrets).slice(0, 1200);
   const failures = result.deterministicFindings.filter(f => f.conclusion === 'FAIL');
   const baseline = failures.length === targets.length && targets.every(([id]) => failures.some(f => f.designators.includes(id)));
-  const modelEchoMatches = records.every(record => record.model === provider.model);
+  const modelEchoMatches = records.every(record => record.modelEchoMatches === true);
   const processComplete = modelEchoMatches && baseline && result.telemetry.aiExecuted && result.telemetry.aiComplete &&
     !result.telemetry.aiCacheHit && result.telemetry.externalQueryCount === 0 &&
     !failedRequest && attempts > 0 &&
@@ -160,6 +161,7 @@ export async function runConfiguredMatrix(options: MatrixOptions, env: NodeJS.Pr
   const budget = resolveAdaptiveAiReviewBudget({ providerId: preset.id, modelId: model });
   const upstream = createOpenAiCompatibleProvider({ ...config, ...budget, enableWebSearch: false }, offline);
   // Latch before schema/length retries. Even a later cross-review cannot issue another POST.
+  let attribution = modelIdentity(preset.id, model);
   let echoFailure: 'model-echo-missing' | 'model-echo-mismatch' | undefined;
   const provider: LLMProvider = {
     providerId: upstream.providerId, model,
@@ -167,8 +169,9 @@ export async function runConfiguredMatrix(options: MatrixOptions, env: NodeJS.Pr
     async generate(request) {
       if (!echoFailure) {
         const response = await upstream.generate(request);
+        attribution = modelIdentity(preset.id, model, response.echoedModel ?? undefined);
         if (!response.modelEchoed) echoFailure = 'model-echo-missing';
-        else if (response.model !== model) echoFailure = 'model-echo-mismatch';
+        else if (!attribution.modelEchoMatches) echoFailure = 'model-echo-mismatch';
         else return response;
       }
       throw new LlmGatewayError('LLM_RESPONSE_INVALID', echoFailure, { retryable: false });
@@ -177,14 +180,14 @@ export async function runConfiguredMatrix(options: MatrixOptions, env: NodeJS.Pr
   const discovery = await listModels({ providerId: preset.id, endpoint: config.endpoint, apiKey,
     allowCustomEndpoint: config.allowCustomEndpoint, trustedCustomHosts: config.trustedCustomHosts,
     maxResponseBytes: 1048576, timeoutMs: 30000, ...offline });
-  const listed = discovery.models.includes(model);
+  const listed = discovery.models.some(id => modelIdentity(preset.id, model, id).modelEchoMatches);
   const base = {
     schemaVersion: 2, capacitorStatus: 'UNKNOWN', boardLiveVerified: false, mode: offline ? 'mock' : 'live', vendor: preset.id, model, protocol: preset.protocol,
     route: config.allowCustomEndpoint ? 'Relay' : 'Direct', reasoning: config.reasoningEffort ?? config.thinkingBudget ?? 'default', task: 'capacitor-derating-v2', taskHash,
     discovery: { http: discovery.statusCode, count: discovery.models.length, listed,
       durationMs: discovery.latencyMs, error: discovery.errorCode },
   };
-  if (!listed) return { ...base, liveVerified: false, status: 'UNKNOWN', reason: 'model-not-confirmed' };
+  if (!listed) return { ...base, ...attribution, liveVerified: false, status: 'UNKNOWN', reason: 'model-not-confirmed' };
   const store = new WorkflowStore(mkdtempSync(join(tmpdir(), 'ohm-cap-')));
   const gateway = new ControlledLLMGateway({ enableAiReview: true, provider, store,
     knownSecrets: [apiKey], budget: { ...budget, maxRetries: options.singleProbe ? 0 : 2 } });
@@ -199,7 +202,7 @@ export async function runConfiguredMatrix(options: MatrixOptions, env: NodeJS.Pr
       : undefined;
     const score = scoreFindings(output.payload.content);
     const passed = score.tp === 1 && score.fp === 0;
-    const benchmark = { status: passed ? 'PASS' : 'FAIL', attemptDetails: completedBenchmark?.attemptDetails, score, modelEchoMatches: output.model === model, durationMs: Date.now() - started,
+    const benchmark = { status: passed ? 'PASS' : 'FAIL', attemptDetails: completedBenchmark?.attemptDetails, score, ...modelIdentity(preset.id, model, output.echoedModel ?? undefined), durationMs: Date.now() - started,
       inputTokens: output.usage.inputTokens ?? null, outputTokens: output.usage.outputTokens ?? null,
       reasoningTokens: output.usage.reasoningTokens ?? null, attempts: completedBenchmark?.attempts ?? null,
       finishReason: completedBenchmark?.finishReason ?? null, outputChars: completedBenchmark?.outputChars ?? null,
@@ -207,20 +210,20 @@ export async function runConfiguredMatrix(options: MatrixOptions, env: NodeJS.Pr
     const boardReview = options.minidev === true ? await reviewMiniDev(provider, budget, [apiKey])
       .catch(() => ({ status: 'UNKNOWN', error: 'board-review-incomplete' } as const)) : undefined;
     const mismatch = !benchmark.modelEchoMatches || (boardReview && 'modelEchoMatches' in boardReview && boardReview.modelEchoMatches === false);
-    if (echoFailure || mismatch) return { ...base, liveVerified: false, status: 'UNKNOWN', reason: echoFailure ?? 'model-echo-mismatch', benchmark,
+    if (echoFailure || mismatch) return { ...base, ...attribution, liveVerified: false, status: 'UNKNOWN', reason: echoFailure ?? 'model-echo-mismatch', benchmark,
       boardReview: boardReview && { ...boardReview, status: 'UNKNOWN', matchedTargets: null } };
-    return { ...base, liveVerified: !offline && passed && (!boardReview || boardReview.status === 'PASS'),
+    return { ...base, ...attribution, liveVerified: !offline && passed && (!boardReview || boardReview.status === 'PASS'),
       capacitorStatus: benchmark.status, boardLiveVerified: !offline && boardReview?.status === 'PASS',
       status: !passed ? 'FAIL' : boardReview?.status ?? 'PASS', benchmark, boardReview };
   } catch (err) {
-    if (echoFailure) return { ...base, liveVerified: false, status: 'UNKNOWN', reason: echoFailure };
+    if (echoFailure) return { ...base, ...attribution, liveVerified: false, status: 'UNKNOWN', reason: echoFailure };
     let failedEvent: Record<string, unknown> | undefined;
     try {
       const eventLines = readFileSync(store.auditLogPath, 'utf8').trim().split(/\r?\n/).filter(Boolean);
       failedEvent = eventLines.map(line => JSON.parse(line) as Record<string, unknown>)
         .find(event => event.event === 'LLM_REQUEST_FAILED');
     } catch { /* audit metadata is optional when initialization failed */ }
-    return { ...base, liveVerified: false, status: 'FAIL',
+    return { ...base, ...attribution, liveVerified: false, status: 'FAIL',
       reason: err instanceof LlmGatewayError ? err.code : 'validation-or-review',
       http: err instanceof LlmGatewayError ? err.statusCode : undefined,
       attemptDetails: failedEvent?.attemptDetails, firstAttemptReason: failedEvent?.firstAttemptReason,
