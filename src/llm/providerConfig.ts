@@ -40,7 +40,7 @@ export const OPENAI_COMPATIBLE_VENDOR_PRESETS: Readonly<
 > = OPENAI_COMPATIBLE_VENDOR_PRESET_MAP;
 
 export const MAX_LLM_INPUT_BYTES = 32 * 1024;
-export const MAX_LLM_OUTPUT_BYTES = 64 * 1024;
+export const MAX_LLM_OUTPUT_BYTES = 128 * 1024;
 export const MAX_LLM_INPUT_TOKENS = 8192;
 export const MAX_LLM_OUTPUT_TOKENS = 1024;
 export const HARD_MAX_LLM_OUTPUT_TOKENS = 16384;
@@ -49,7 +49,7 @@ export const HARD_MAX_LLM_REQUESTS_PER_RUN = 3;
 export const MAX_LLM_TIMEOUT_MS = 30_000;
 export const HARD_MAX_LLM_TIMEOUT_MS = 180_000;
 export const MAX_LLM_TOTAL_REVIEW_MS = 60_000;
-export const MAX_LLM_RETRIES = 1;
+export const MAX_LLM_RETRIES = 2;
 export const HARD_MAX_LLM_RETRIES = 2;
 export const LLM_API_PROTOCOL_VERSION = 'openai-chat-completions-v1' as const;
 
@@ -67,6 +67,7 @@ export interface LlmRequestBudget {
   readonly maxOutputBytes: number;
   readonly maxInputTokens: number;
   readonly maxOutputTokens: number;
+  readonly maxRetryOutputTokens?: number;
   readonly maxRequestsPerRun: number;
   readonly timeoutMs: number;
   readonly totalReviewMs: number;
@@ -225,9 +226,14 @@ const BUDGET_BOUNDS: ReadonlyArray<readonly [keyof LlmRequestBudget, number, num
 export function normalizeLlmBudget(partial?: Partial<LlmRequestBudget>): LlmRequestBudget {
   const b: LlmRequestBudget = { ...DEFAULT_LLM_REQUEST_BUDGET, ...partial };
   for (const [k, min, max] of BUDGET_BOUNDS) {
-    if (!Number.isInteger(b[k]) || b[k] < min || b[k] > max) {
+    const value = b[k];
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
       throw new LlmGatewayError('LLM_CONFIG_INVALID', `Invalid ${k} (${b[k]}).`);
     }
+  }
+  if (b.maxRetryOutputTokens !== undefined && (!Number.isInteger(b.maxRetryOutputTokens) ||
+      b.maxRetryOutputTokens < b.maxOutputTokens || b.maxRetryOutputTokens > HARD_MAX_LLM_OUTPUT_TOKENS)) {
+    throw new LlmGatewayError('LLM_CONFIG_INVALID', `Invalid maxRetryOutputTokens (${b.maxRetryOutputTokens}).`);
   }
   return Object.freeze(b);
 }

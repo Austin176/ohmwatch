@@ -50,7 +50,7 @@ function validRound(record: UntrustedAiOutputRecord, cross: boolean): boolean {
   } catch { return false; }
 }
 
-async function reviewMiniDev(provider: LLMProvider, budget: ReturnType<typeof resolveAdaptiveAiReviewBudget>) {
+async function reviewMiniDev(provider: LLMProvider, budget: ReturnType<typeof resolveAdaptiveAiReviewBudget>, knownSecrets: ReadonlyArray<string>) {
   const started = Date.now();
   if (digest() !== boardHash) throw new Error('Unexpected benchmark fixture.');
   const snapshot = collectOfflineSnapshotFromProject(board);
@@ -60,7 +60,7 @@ async function reviewMiniDev(provider: LLMProvider, budget: ReturnType<typeof re
     sourceOptions: { offlineOnly: true }, enableWebSearch: false, dynamicCacheDir: join(store.stateDir, 'dynamic'),
     // A factory without a cache identity forces an independent review for every run.
     provider: () => provider, maxAiRounds: 2,
-    aiBudget: { ...budget, maxInputBytes: 65536, maxInputTokens: 32768, maxRetries: 0 },
+    aiBudget: { ...budget, maxInputBytes: 65536, maxInputTokens: 32768, maxRetries: 2 },
   });
   const durationMs = Date.now() - started;
   if (digest() !== boardHash) throw new Error('Benchmark fixture changed.');
@@ -68,6 +68,9 @@ async function reviewMiniDev(provider: LLMProvider, budget: ReturnType<typeof re
     ? readFileSync(store.auditLogPath, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line)) : [];
   const requests = events.filter(e => e.event === 'LLM_REQUEST_STARTED');
   const attempts = requests.length;
+  const failedRequest = events.find(e => e.event === 'LLM_REQUEST_FAILED');
+  const providerAttempts = events.filter(e => e.event === 'LLM_REQUEST_COMPLETED' || e.event === 'LLM_REQUEST_FAILED')
+    .reduce((sum, e) => sum + (typeof e.attempts === 'number' ? e.attempts : 0), 0);
   const records = events.filter(e => e.event === 'LLM_REQUEST_COMPLETED')
     .map(e => store.getUntrustedLlmOutput<UntrustedAiOutputRecord>(e.requestId)!);
   // A failed independent round has a request but no record. Match the final cross-review by ID.
@@ -82,6 +85,7 @@ async function reviewMiniDev(provider: LLMProvider, budget: ReturnType<typeof re
     verifyAiCandidateFinding({ candidate, snapshot, stage: 'SCH' }).verificationStatus !== 'REJECTED');
   const hits = targets.filter(([designator, match]) => grounded.some(f =>
     f.designators.includes(designator) && match.test([f.title, f.evidence].join(' ')))).map(([id]) => id);
+  const safeText = (value: string) => redactLlmSecrets(value, knownSecrets).slice(0, 1200);
   const failures = result.deterministicFindings.filter(f => f.conclusion === 'FAIL');
   const baseline = failures.length === targets.length && targets.every(([id]) => failures.some(f => f.designators.includes(id)));
   const complete = baseline && result.telemetry.aiExecuted && result.telemetry.aiComplete &&
@@ -91,9 +95,13 @@ async function reviewMiniDev(provider: LLMProvider, budget: ReturnType<typeof re
     fixture: 'MiniDev-Rev1-SCH', boardHash, status: complete ? 'PASS' : 'UNKNOWN',
     components: snapshot.components.length, nets: snapshot.nets.length,
     deterministicFailures: failures.length, risks: result.deterministicFindings.filter(f => f.conclusion === 'RISK').length,
-    attempts, valid, toolCalls: result.telemetry.toolCallCount, error: events.find(e => e.event === 'LLM_REQUEST_FAILED')?.errorCode,
+    attempts, valid, toolCalls: result.telemetry.toolCallCount, error: failedRequest?.errorCode, httpStatus: failedRequest?.httpStatus,
+    providerAttempts,
     candidates: result.aiFindings.length, grounded: grounded.length,
     matchedTargets: complete ? hits : null,
+    independentHitTargets: hits,
+    citations: grounded.slice(0, 8).map(f => ({ title: safeText(f.title), designators: f.designators.map(safeText),
+      nets: f.nets.map(safeText), pins: (f.pins ?? []).map(safeText), evidence: safeText(f.evidence) })),
     crossReviews: result.crossReviewNotes.length, durationMs, inputTokens: sum('inputTokens'),
     outputTokens: sum('outputTokens'), reasoningTokens: sum('reasoningTokens'),
     cacheHit: result.telemetry.aiCacheHit, externalLookups: result.telemetry.externalQueryCount,
@@ -132,23 +140,36 @@ export async function runConfiguredMatrix(options: MatrixOptions, env: NodeJS.Pr
   if (!listed) return { ...base, liveVerified: false, status: 'UNKNOWN', reason: 'model-not-confirmed' };
   const store = new WorkflowStore(mkdtempSync(join(tmpdir(), 'ohm-cap-')));
   const gateway = new ControlledLLMGateway({ enableAiReview: true, provider, store,
-    knownSecrets: [apiKey], budget: { ...budget, maxRetries: 0 } });
+    knownSecrets: [apiKey], budget: { ...budget, maxRetries: 2 } });
   const started = Date.now();
   try {
     const { output } = await gateway.invoke({ taskLabel: 'CIRCUIT_SEMANTIC_REVIEW',
       runId: 'flagship_' + preset.id, untrustedData: poweredTask });
     if (!output) throw new Error('Missing response.');
+    const completedBenchmark = existsSync(store.auditLogPath)
+      ? readFileSync(store.auditLogPath, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line))
+        .find(event => event.event === 'LLM_REQUEST_COMPLETED')
+      : undefined;
     const score = scoreFindings(output.payload.content);
     const passed = score.tp === 1 && score.fp === 0;
     const benchmark = { score, modelEchoMatches: output.model === model, durationMs: Date.now() - started,
       inputTokens: output.usage.inputTokens ?? null, outputTokens: output.usage.outputTokens ?? null,
-      reasoningTokens: output.usage.reasoningTokens ?? null };
-    const boardReview = options.minidev === true ? await reviewMiniDev(provider, budget)
+      reasoningTokens: output.usage.reasoningTokens ?? null, attempts: completedBenchmark?.attempts ?? null,
+      finishReason: completedBenchmark?.finishReason ?? null, outputChars: completedBenchmark?.outputChars ?? null,
+      streamed: completedBenchmark?.streamed ?? null };
+    const boardReview = options.minidev === true ? await reviewMiniDev(provider, budget, [apiKey])
       .catch(() => ({ status: 'UNKNOWN', error: 'board-review-incomplete' } as const)) : undefined;
     return { ...base, liveVerified: !offline && passed, status: passed ? 'PASS' : 'FAIL', benchmark, boardReview };
   } catch (err) {
+    let failedEvent: Record<string, unknown> | undefined;
+    try {
+      const eventLines = readFileSync(store.auditLogPath, 'utf8').trim().split(/\r?\n/).filter(Boolean);
+      failedEvent = eventLines.map(line => JSON.parse(line) as Record<string, unknown>)
+        .find(event => event.event === 'LLM_REQUEST_FAILED');
+    } catch { /* audit metadata is optional when initialization failed */ }
     return { ...base, liveVerified: false, status: 'FAIL',
       reason: err instanceof LlmGatewayError ? err.code : 'validation-or-review',
-      http: err instanceof LlmGatewayError ? err.statusCode : undefined };
+      http: err instanceof LlmGatewayError ? err.statusCode : undefined,
+      durationMs: Date.now() - started, attempts: typeof failedEvent?.attempts === 'number' ? failedEvent.attempts : null };
   }
 }

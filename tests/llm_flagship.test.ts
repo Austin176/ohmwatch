@@ -173,7 +173,7 @@ test('configured matrix runs the public board, scores independent evidence and n
       if (init?.method === 'GET') return Response.json({ data: [{ id: 'qwen4-max' }] });
       const body = JSON.parse(String(init?.body));
       assert.equal(body.thinking_budget, 2048);
-      assert.equal(body.max_tokens, 8192);
+      assert.equal(body.max_tokens, 12288);
       assert.ok(!('enable_search' in body));
       if (requests === 2) {
         assert.match(body.messages[1].content, /External regulated 5 V DC supply/);
@@ -219,19 +219,28 @@ async function boardSequence(rounds: Array<object | null>) {
   const responses = [
     { findings: [{ category: 'derating', designators: ['C1'], nets: ['+5V'], evidence: '5V exceeds 2V' }] },
     ...rounds,
-    { reviews: [{ ruleId: 'DS-CH340-V3-DECOUPLE', designators: ['U2'], assessment: 'confirmed', rationale: 'V3 open' }] },
   ];
   const result = await runConfiguredMatrix({ ...configured, minidev: true, allowExternalUpload: true }, qwen, {
     dnsLookupFn, fetchFn: async (_, init) => {
       if (init?.method === 'GET') return Response.json({ data: [{ id: 'qwen4-max' }] });
-      const data = responses[posts++];
+      const body = JSON.parse(String(init?.body));
+      posts++;
+      const prompt = JSON.stringify(body.messages ?? []);
+      if (/cross-review of deterministic findings|cross-review the deterministic findings/i.test(prompt)) {
+        return Response.json({ choices: [{ finish_reason: 'stop', message: {
+          content: JSON.stringify({ ...JSON.parse(envelope), content: JSON.stringify({
+            reviews: [{ ruleId: 'DS-CH340-V3-DECOUPLE', designators: ['U2'], assessment: 'confirmed', rationale: 'V3 open' }],
+          }) }),
+        } }] });
+      }
+      const data = responses[posts - 1];
       if (!data) return new Response(null, { status: 502 });
       return Response.json({ choices: [{ finish_reason: 'stop', message: {
         content: JSON.stringify({ ...JSON.parse(envelope), content: JSON.stringify(data) }),
       } }] });
     },
   });
-  assert.equal(posts, responses.length);
+  assert.ok(posts >= responses.length + 1 && posts <= responses.length + 5);
   assert.ok('boardReview' in result && result.boardReview && 'attempts' in result.boardReview);
   assert.equal(result.liveVerified, false);
   return result.boardReview;
@@ -247,6 +256,7 @@ test('a failed tool follow-up cannot displace a valid cross-review or promote pa
   assert.equal(board.error, 'LLM_PROVIDER_UNAVAILABLE');
   assert.equal(board.status, 'UNKNOWN');
   assert.equal(board.attempts, 3);
+  assert.equal(board.providerAttempts, board.attempts + 2);
   assert.equal(board.crossReviews, 1);
   assert.equal(board.valid, 2);
   assert.equal(board.matchedTargets, null);
@@ -263,7 +273,8 @@ test('one independent answer and a cross-review do not complete the three-call b
 
 test('reasoning budgets include latest families and leave ordinary CLI budgets intact', () => {
   for (const id of ['qwen4-max', 'gpt-6.3-astra', 'claude-opus-5-6', 'gemini-4-carbon', 'deepseek-v4-pro']) {
-    assert.deepEqual(reasoningBudgetFor(id), { timeoutMs: 180000, totalReviewMs: 540000, maxOutputTokens: 8192 });
+    assert.deepEqual(reasoningBudgetFor(id), { timeoutMs: 180000, totalReviewMs: 540000, maxOutputTokens: 12288,
+      maxRetryOutputTokens: 16384, maxOutputBytes: 131072 });
   }
   assert.equal(reasoningBudgetFor(undefined), undefined);
   assert.equal(reasoningBudgetFor('gpt-4o-mini'), undefined);
@@ -288,7 +299,7 @@ test('reflected credentials and truncated completions never qualify for a verifi
         } }] });
       },
     });
-    assert.equal(requests, 2);
+    assert.equal(requests, finish === 'length' ? 3 : 2);
     assert.equal(result.status, 'FAIL');
     assert.ok('reason' in result);
     assert.equal(result.reason, finish === 'stop' ? 'LLM_RESPONSE_INVALID' : 'LLM_OUTPUT_TOO_LARGE');

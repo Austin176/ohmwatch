@@ -82,3 +82,21 @@ $env:OHMWATCH_LLM_API_KEY = "YOUR_KEY"
 $env:OHMWATCH_LLM_MODEL = "Pro/deepseek-ai/DeepSeek-V3"
 node src/index.ts llm smoke --enable-ai-review --json
 ```
+
+## 2026-12-26 Streaming Compatibility Retest
+
+This retest used the capacitor v2 task and the public MiniDev Rev1 schematic. The relay API key and HTTPS origin were read in memory from the user's local credential file. The runner appended the required `/v1` path in memory. Model discovery returned HTTP 200 with 438 catalog entries. None of the nine requested models completed capacitor v2, so board JSON, independent hits, and citations are `NOT_RUN`. These are transport and response-validation observations, not model-capability scores. A redacted report is stored outside the repository under `D:\Codex\outputs\ai-flagship-retest-1226\`.
+
+| Route | Requested model | Capacitor v2 | Board JSON | Independent hits | Citations | Elapsed time or observed cause |
+|---|---|---|---|---|---|---|
+| Relay | `claude-opus-5-5` | FAIL | NOT_RUN | — | — | HTTP 502; stopped after 3 bounded attempts |
+| Relay | `claude-fable-5-1` | FAIL | NOT_RUN | — | — | `LLM_RESPONSE_INVALID`; streamed finish reason was unrecognized |
+| Relay | `gemini-4-neon` | FAIL | NOT_RUN | — | — | 18.92 s; response validation failed |
+| Relay | `gemini-4-carbon` | FAIL | NOT_RUN | — | — | 48.13 s; response validation failed |
+| Relay | `gemini-4-helium` | FAIL | NOT_RUN | — | — | 6.89 s; response validation failed |
+| Relay | `deepseek-v4.1-flash-1214` | FAIL | NOT_RUN | — | — | 4.19 s; response validation failed |
+| Relay | `minimax-m4` | FAIL | NOT_RUN | — | — | 13.18 s; response validation failed |
+| Relay | `gpt-6.2-sol` | FAIL | NOT_RUN | — | — | 21.12 s; response validation failed |
+| Relay | `glm-5.4` | FAIL | NOT_RUN | — | — | `LLM_OUTPUT_TOO_LARGE`; SSE body exceeded the configured byte budget |
+
+This first retest pass exposed streamed finish-reason aliases and long reasoning streams. The adapter now maps common completed-turn aliases to `stop` and truncation aliases to `length`, covered by offline tests. The rows above predate that alias change and do not verify the final adapter end to end. No Alibaba Cloud direct comparison was made because no recorded DeepSeek, GLM, or MiniMax result met the HTTP 502/524 comparison condition. Existing benchmark baselines remain separate and unchanged.

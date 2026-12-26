@@ -32,6 +32,8 @@ export interface LlmGenerateResponse {
   readonly responseHash: string;
   readonly toolCallsPresent?: boolean;
   readonly functionCallPresent?: boolean;
+  readonly streamed?: boolean;
+  readonly attempts?: number;
 }
 
 export interface LlmProviderCapabilities {

@@ -221,6 +221,8 @@ export class ControlledLLMGateway {
     if (projected.inputBytes > this.budget.maxInputBytes) fail('LLM_BUDGET_EXCEEDED', `Projected LLM prompt (${projected.inputBytes} UTF-8 bytes) exceeds MAX_LLM_INPUT_BYTES (${this.budget.maxInputBytes}).`);
     if (projected.estimatedInputTokens > this.budget.maxInputTokens) fail('LLM_BUDGET_EXCEEDED', `Estimated input tokens (${projected.estimatedInputTokens}) exceeds MAX_LLM_INPUT_TOKENS (${this.budget.maxInputTokens}).`);
 
+    let attemptedCalls = 0;
+    let lastResponse: LlmGenerateResponse | undefined;
     const auditFailure = (providerId: string, model: string, gwErr: LlmGatewayError): void => {
       const endTimeMs = Date.now();
       auditLlmRequestCompleted(store, {
@@ -228,6 +230,12 @@ export class ControlledLLMGateway {
         promptVersion: CONTROLLED_LLM_PROMPT_VERSION, schemaVersion: LLM_RESPONSE_SCHEMA_VERSION,
         startTime: startTimeIso, endTime: new Date(endTimeMs).toISOString(), latencyMs: endTimeMs - startTimeMs,
         requestHash: projected.requestHash, resultStatus: 'ERROR', errorCode: gwErr.code, errorSummary: gwErr.message,
+        httpStatus: gwErr.statusCode, finishReason: gwErr.finishReason ?? lastResponse?.finishReason,
+        outputChars: gwErr.outputChars ?? lastResponse?.content.length,
+        completionTokens: gwErr.completionTokens ?? lastResponse?.usage.outputTokens,
+        reasoningTokens: gwErr.reasoningTokens ?? lastResponse?.usage.reasoningTokens,
+        streamed: gwErr.streamed ?? lastResponse?.streamed,
+        attempts: attemptedCalls > 0 ? attemptedCalls : (gwErr.attempts ?? 0),
       }, this.knownSecrets);
     };
 
@@ -258,6 +266,10 @@ export class ControlledLLMGateway {
       let rawResponse: LlmGenerateResponse | undefined;
       let lastErr: unknown;
       let omitResponseFormat = false;
+      let attempts = 0;
+      let maxOutputTokens = requestedMaxOutputTokens;
+      const maxRetryOutputTokens = this.budget.maxRetryOutputTokens ?? this.budget.maxOutputTokens;
+      let lengthRetryUsed = false;
       for (let attempt = 0; attempt <= this.budget.maxRetries; attempt++) {
         if (req.abortSignal?.aborted) fail('LLM_ABORTED', 'Request cancelled via AbortSignal.', provider.providerId);
         const remainingMs = this.budget.totalReviewMs - (Date.now() - this.createdAtMs);
@@ -265,11 +277,22 @@ export class ControlledLLMGateway {
         try {
           rawResponse = await provider.generate({
             omitResponseFormat, requestId, systemPrompt: projected.systemPrompt, userPrompt: projected.userPrompt,
-            timeoutMs: Math.min(this.budget.timeoutMs, remainingMs), maxOutputTokens: requestedMaxOutputTokens,
+            timeoutMs: Math.min(this.budget.timeoutMs, remainingMs), maxOutputTokens,
             maxOutputBytes: this.budget.maxOutputBytes, abortSignal: req.abortSignal, responseSchema: LLM_RESPONSE_JSON_SCHEMA,
           });
+          attemptedCalls += rawResponse.attempts ?? 1;
+          attempts = attemptedCalls;
+          lastResponse = rawResponse;
+          if (rawResponse.finishReason === 'length' && !lengthRetryUsed && maxOutputTokens < maxRetryOutputTokens && attempt < this.budget.maxRetries) {
+            lengthRetryUsed = true;
+            maxOutputTokens = Math.min(maxRetryOutputTokens, Math.max(maxOutputTokens + 1, maxOutputTokens * 2));
+            rawResponse = undefined;
+            continue;
+          }
           break;
         } catch (err) {
+          attemptedCalls += err instanceof LlmGatewayError ? err.attempts ?? 1 : 1;
+          attempts = attemptedCalls;
           lastErr = err;
           if (req.abortSignal?.aborted) fail('LLM_ABORTED', 'Request cancelled via AbortSignal.', provider.providerId);
           // The compatibility retry consumes the same attempt budget as HTTP 429/5xx.
@@ -279,7 +302,8 @@ export class ControlledLLMGateway {
           }
           const retryable = err instanceof LlmGatewayError && err.retryable && (err.code === 'LLM_RATE_LIMITED' || err.code === 'LLM_PROVIDER_UNAVAILABLE');
           if (!retryable || attempt >= this.budget.maxRetries) throw err;
-          try { await sleepWithSignal(Math.min(250 * 2 ** attempt, remainingMs), req.abortSignal); } catch {
+          const backoffMs = attempt === 0 ? 1500 : 4000;
+          try { await sleepWithSignal(Math.min(backoffMs, remainingMs), req.abortSignal); } catch {
             fail('LLM_ABORTED', 'Request cancelled during retry backoff.', provider.providerId);
           }
         }
@@ -289,13 +313,36 @@ export class ControlledLLMGateway {
       if (req.abortSignal?.aborted) fail('LLM_ABORTED', 'Request cancelled before response validation.', provider.providerId);
       if (rawResponse.toolCallsPresent || rawResponse.finishReason === 'tool_calls') fail('LLM_RESPONSE_INVALID', 'Security error [TOOL_CALLS_FORBIDDEN]: LLM attempted tool_calls in read-only gateway.', provider.providerId);
       if (rawResponse.functionCallPresent || rawResponse.finishReason === 'function_call') fail('LLM_RESPONSE_INVALID', 'Security error [FUNCTION_CALL_FORBIDDEN]: LLM attempted function_call in read-only gateway.', provider.providerId);
-      if (rawResponse.finishReason === 'length') fail('LLM_OUTPUT_TOO_LARGE', 'LLM response truncated due to finishReason="length" (output token ceiling exceeded).', provider.providerId);
-      if (rawResponse.finishReason !== 'stop') fail('LLM_RESPONSE_INVALID', `LLM returned unsupported finishReason "${rawResponse.finishReason}" (only "stop" is accepted).`, provider.providerId);
-      if (typeof rawResponse.usage?.outputTokens === 'number' && rawResponse.usage.outputTokens > requestedMaxOutputTokens) {
-        fail('LLM_OUTPUT_TOO_LARGE', `LLM output token count (${rawResponse.usage.outputTokens}) exceeded maxOutputTokens (${requestedMaxOutputTokens}).`, provider.providerId);
+      if (rawResponse.finishReason === 'length') throw new LlmGatewayError('LLM_OUTPUT_TOO_LARGE', 'LLM response truncated after the bounded output expansion retry.', {
+        providerId: provider.providerId, requestId, knownSecrets: this.knownSecrets, finishReason: rawResponse.finishReason,
+        outputChars: rawResponse.content.length, completionTokens: rawResponse.usage.outputTokens,
+        reasoningTokens: rawResponse.usage.reasoningTokens, streamed: rawResponse.streamed, attempts,
+      });
+      if (rawResponse.finishReason !== 'stop') throw new LlmGatewayError('LLM_RESPONSE_INVALID', `LLM returned unsupported finishReason "${rawResponse.finishReason}" (only "stop" is accepted).`, {
+        providerId: provider.providerId, requestId, knownSecrets: this.knownSecrets, finishReason: rawResponse.finishReason,
+        outputChars: rawResponse.content.length, completionTokens: rawResponse.usage.outputTokens,
+        reasoningTokens: rawResponse.usage.reasoningTokens, streamed: rawResponse.streamed, attempts,
+      });
+      if (typeof rawResponse.usage?.outputTokens === 'number' && rawResponse.usage.outputTokens > maxOutputTokens) {
+        throw new LlmGatewayError('LLM_OUTPUT_TOO_LARGE', `LLM output token count (${rawResponse.usage.outputTokens}) exceeded maxOutputTokens (${maxOutputTokens}).`, {
+          providerId: provider.providerId, requestId, knownSecrets: this.knownSecrets, finishReason: rawResponse.finishReason,
+          outputChars: rawResponse.content.length, completionTokens: rawResponse.usage.outputTokens,
+          reasoningTokens: rawResponse.usage.reasoningTokens, streamed: rawResponse.streamed, attempts,
+        });
       }
 
-      const payload = validateLlmStructuredPayload(rawResponse.content, { maxOutputBytes: this.budget.maxOutputBytes, providerId: provider.providerId, requestId });
+      let payload;
+      try {
+        payload = validateLlmStructuredPayload(rawResponse.content, { maxOutputBytes: this.budget.maxOutputBytes, providerId: provider.providerId, requestId });
+      } catch (err) {
+        if (err instanceof LlmGatewayError) throw new LlmGatewayError(err.code, err.message, {
+          retryable: err.retryable, statusCode: err.statusCode, providerId: provider.providerId, requestId,
+          knownSecrets: this.knownSecrets, finishReason: rawResponse.finishReason, outputChars: rawResponse.content.length,
+          completionTokens: rawResponse.usage.outputTokens, reasoningTokens: rawResponse.usage.reasoningTokens,
+          streamed: rawResponse.streamed, attempts,
+        });
+        throw err;
+      }
       const serialized = JSON.stringify([payload, rawResponse.model]);
       if (redactLlmSecrets(serialized, knownSecrets) !== serialized) {
         fail('LLM_RESPONSE_INVALID', 'Sensitive provider output rejected before persistence.', provider.providerId);
@@ -320,6 +367,9 @@ export class ControlledLLMGateway {
         startTime: startTimeIso, endTime: endTimeIso, latencyMs,
         inputTokenCount: untrustedRecord.usage.inputTokens, outputTokenCount: untrustedRecord.usage.outputTokens,
         requestHash: projected.requestHash, responseHash: computedResponseHash, resultStatus: 'OK',
+        finishReason: rawResponse.finishReason, outputChars: rawResponse.content.length,
+        completionTokens: rawResponse.usage.outputTokens, reasoningTokens: rawResponse.usage.reasoningTokens,
+        streamed: rawResponse.streamed, attempts,
       }, this.knownSecrets);
 
       return { executed: true, output: untrustedRecord };

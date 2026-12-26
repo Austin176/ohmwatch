@@ -7,7 +7,8 @@ const otherReasoning = /reasoner|thinking|\br1\b|qwen(?:3|4)|qwq|deepseek-(?:v4|
 export function reasoningBudgetFor(modelId: string | undefined) {
   const model = modelId?.trim() ?? '';
   if (openAiReasoning.test(model) || otherReasoning.test(model)) {
-    return { timeoutMs: HARD_MAX_LLM_TIMEOUT_MS, totalReviewMs: 540_000, maxOutputTokens: 8192 };
+    return { timeoutMs: HARD_MAX_LLM_TIMEOUT_MS, totalReviewMs: 540_000, maxOutputTokens: 12288,
+      maxRetryOutputTokens: 16384, maxOutputBytes: 128 * 1024 };
   }
 }
 

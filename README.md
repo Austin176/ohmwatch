@@ -391,6 +391,24 @@ All runs used capacitor v2 and the same [MiniDev Rev1 schematic](showcase/stm32f
 | Relay | Moonshot · `kimi-k3.2-flash` | 2/2 | UNKNOWN 2/2 → PASS 3/3 | 3/4 · LED1, U1, U2 | 5/5 | 60.70 s · 12,764 / 6,191 |
 | Relay | MiniMax · `minimax-m4` | 2/2 | UNKNOWN 2/3 → UNKNOWN 0/1 | — | — | Interrupted first run, then HTTP 524 |
 
+### Retest with streaming compatibility changes (2026-12-26)
+
+The 9-model retest below used the same capacitor v2 task and MiniDev Rev1 fixture. `api.txt` supplied a relay key and HTTPS origin, so the runner added the required `/v1` API path in memory. The relay catalog returned HTTP 200 and 438 entries. None of these runs produced a completed capacitor v2 result, so the board JSON and independent-match columns are `NOT_RUN`, and these rows are not model-capability scores. Results are kept outside the repository in `D:\Codex\outputs\ai-flagship-retest-1226\` with no key or relay host.
+
+| Route | Requested model | Capacitor v2 | Board JSON | Independent matches | Citations | Elapsed time or observed cause |
+|---|---|---|---|---|---|---|
+| Relay | `claude-opus-5-5` | FAIL | NOT_RUN | — | — | HTTP 502; 3 bounded attempts |
+| Relay | `claude-fable-5-1` | FAIL | NOT_RUN | — | — | `LLM_RESPONSE_INVALID`; streamed finish reason was unrecognized |
+| Relay | `gemini-4-neon` | FAIL | NOT_RUN | — | — | 18.92 s; response validation failed |
+| Relay | `gemini-4-carbon` | FAIL | NOT_RUN | — | — | 48.13 s; response validation failed |
+| Relay | `gemini-4-helium` | FAIL | NOT_RUN | — | — | 6.89 s; response validation failed |
+| Relay | `deepseek-v4.1-flash-1214` | FAIL | NOT_RUN | — | — | 4.19 s; response validation failed |
+| Relay | `minimax-m4` | FAIL | NOT_RUN | — | — | 13.18 s; response validation failed |
+| Relay | `gpt-6.2-sol` | FAIL | NOT_RUN | — | — | 21.12 s; response validation failed |
+| Relay | `glm-5.4` | FAIL | NOT_RUN | — | — | `LLM_OUTPUT_TOO_LARGE`; streamed response exceeded the configured byte budget |
+
+The first retest pass exposed compatibility issues in streamed finish-reason aliases and oversized reasoning streams. The adapter now maps common completed-turn aliases to `stop` and truncation aliases to `length`. Offline tests cover that mapping. These retest rows predate the alias normalization change and do not verify the final adapter end to end. The relay returned HTTP 502 for Opus after three attempts, so that model was stopped. No Alibaba Cloud direct comparison was run because the retry condition required a 502 or 524 from DeepSeek, GLM, or MiniMax, which was not observed in their captured rows.
+
 Capacitor fractions show `liveVerified=true` (1 TP, 0 FP, 0 FN) over completed benchmark attempts, including failed requests in the denominator. Each board fraction counts schema-valid replies over requests sent in one run. A dash means no board request or no complete result to score. We capped each model at three runs. The first MiniMax run has no final record, so it is excluded from both fractions. The first Claude run had a failed second call. Rechecking the saved replies by request ID confirmed two valid replies including the cross-review.
 
 Only complete reviews with two independent rounds and one cross-review qualify. Each complete run produced eight cross-review notes, excluded from independent matches. Grounded counts check component, pin and net references. GPT omitted C7 from its U3 evidence, and one Qwen crystal finding referenced U1 pins without listing U1. Results describe one self-designed board and route availability at test time. They cannot establish a platform ranking or guarantee circuit safety.

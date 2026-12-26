@@ -4,7 +4,7 @@ import { LlmGatewayError } from '../providerErrors.ts';
 
 export const LLM_RESPONSE_SCHEMA_VERSION = '1.0' as const;
 export const MAX_SUMMARY_CHARS = 512;
-export const MAX_CONTENT_CHARS = 16 * 1024;
+export const MAX_CONTENT_CHARS = 64 * 1024;
 
 export interface LlmStructuredPayload {
   readonly schemaVersion: '1.0';

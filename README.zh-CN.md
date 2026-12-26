@@ -376,6 +376,24 @@ node src/index.ts datasheet gaps --project ./my_board.epro2
 
 ---
 
+### 2026-12-26 流式兼容修复后的九模型复测
+
+复测沿用电容 v2 题目和 MiniDev Rev1 真板。`api.txt` 提供中转密钥与 HTTPS 根地址，脚本仅在内存中补上 API 所需的 `/v1` 路径。模型目录返回 HTTP 200、共 438 项。九款均未完成电容 v2，因此真板 JSON、独立命中和引用均为 `NOT_RUN`，这些结果不构成模型能力评分。脱敏明细保存在仓库外 `D:\Codex\outputs\ai-flagship-retest-1226\`。
+
+| 路由 | 请求模型 | 电容 v2 | 真板 JSON | 独立命中 | 引用 | 耗时或观察到的原因 |
+|---|---|---|---|---|---|---|
+| Relay | `claude-opus-5-5` | FAIL | NOT_RUN | — | — | HTTP 502，最多 3 次尝试后停止 |
+| Relay | `claude-fable-5-1` | FAIL | NOT_RUN | — | — | `LLM_RESPONSE_INVALID`，流式结束原因未识别 |
+| Relay | `gemini-4-neon` | FAIL | NOT_RUN | — | — | 18.92 秒，响应校验失败 |
+| Relay | `gemini-4-carbon` | FAIL | NOT_RUN | — | — | 48.13 秒，响应校验失败 |
+| Relay | `gemini-4-helium` | FAIL | NOT_RUN | — | — | 6.89 秒，响应校验失败 |
+| Relay | `deepseek-v4.1-flash-1214` | FAIL | NOT_RUN | — | — | 4.19 秒，响应校验失败 |
+| Relay | `minimax-m4` | FAIL | NOT_RUN | — | — | 13.18 秒，响应校验失败 |
+| Relay | `gpt-6.2-sol` | FAIL | NOT_RUN | — | — | 21.12 秒，响应校验失败 |
+| Relay | `glm-5.4` | FAIL | NOT_RUN | — | — | `LLM_OUTPUT_TOO_LARGE`，流式响应超过字节预算 |
+
+首轮复测暴露了流式结束原因别名与长思考流处理问题。兼容层已将常见正常结束别名映射为 `stop`，将截断别名映射为 `length`，离线单测覆盖该行为。表中结果早于此别名修复，尚未对最终适配器完成端到端复测。Opus 连续遇到 502 达到三次尝试后停止。DeepSeek、GLM 与 MiniMax 的已记录结果没有满足 502/524 条件，因此未执行百炼直连对照。
+
 ## 受控安全修复闭环
 
 OhmWatch 强制执行**不破线的一档原理图受控修复闭环**（基于嘉立创官方 `SCH_Source*` CLI 通道与 `waitForPersistReady` 落盘屏障）。旧版无审批 `ohmwatch fix` 与 MCP `ohmwatch_fix` 已永久禁用（`MIGRATION_REQUIRED`）。

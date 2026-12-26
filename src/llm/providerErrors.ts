@@ -13,6 +13,7 @@ const GENERIC_SECRET_PATTERNS: ReadonlyArray<RegExp> = [
   /\bsk-[A-Za-z0-9_-]{8,}\b/g,
   /\bAIza[A-Za-z0-9_-]{16,}\b/g,
   /(?:api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|token)\s*[:=]\s*['"]?[A-Za-z0-9._~+/-]{6,}['"]?/gi,
+  /https?:\/\/[^\s'"<>]+/gi,
 ];
 
 const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -152,6 +153,12 @@ export interface LlmGatewayErrorOptions {
   readonly circuitBreakerTripped?: boolean;
   readonly retryAfterSec?: number;
   readonly guidance?: string;
+  readonly finishReason?: string;
+  readonly outputChars?: number;
+  readonly completionTokens?: number;
+  readonly reasoningTokens?: number;
+  readonly streamed?: boolean;
+  readonly attempts?: number;
 }
 
 export class LlmGatewayError extends Error {
@@ -163,6 +170,12 @@ export class LlmGatewayError extends Error {
   readonly circuitBreakerTripped?: boolean;
   readonly retryAfterSec?: number;
   readonly guidance?: string;
+  readonly finishReason?: string;
+  readonly outputChars?: number;
+  readonly completionTokens?: number;
+  readonly reasoningTokens?: number;
+  readonly streamed?: boolean;
+  readonly attempts?: number;
 
   constructor(code: LlmGatewayErrorCode, message: string, options?: LlmGatewayErrorOptions) {
     super(redactLlmSecrets(message, options?.knownSecrets));
@@ -175,6 +188,12 @@ export class LlmGatewayError extends Error {
     this.circuitBreakerTripped = options?.circuitBreakerTripped;
     this.retryAfterSec = options?.retryAfterSec;
     this.guidance = options?.guidance ? redactLlmSecrets(options.guidance, options?.knownSecrets) : undefined;
+    this.finishReason = options?.finishReason;
+    this.outputChars = options?.outputChars;
+    this.completionTokens = options?.completionTokens;
+    this.reasoningTokens = options?.reasoningTokens;
+    this.streamed = options?.streamed;
+    this.attempts = options?.attempts;
   }
 }
 
@@ -187,6 +206,7 @@ export function createHttpStatusLlmError(
     readonly requestId?: string;
     readonly knownSecrets?: ReadonlyArray<string | undefined>;
     readonly contextLabel?: string;
+    readonly attempts?: number;
   },
 ): LlmGatewayError {
   const diag = diagnoseHttpCircuitBreakerStatus(statusCode, {
@@ -212,13 +232,13 @@ export function createHttpStatusLlmError(
     return new LlmGatewayError(
       'LLM_PROVIDER_UNAVAILABLE',
       `${prefix}unavailable (HTTP ${statusCode})${snippet ? `: ${snippet}` : '.'}`,
-      { retryable: true, statusCode, providerId: opts?.providerId, requestId: opts?.requestId, knownSecrets: opts?.knownSecrets },
+      { retryable: true, statusCode, providerId: opts?.providerId, requestId: opts?.requestId, knownSecrets: opts?.knownSecrets, attempts: opts?.attempts },
     );
   }
   return new LlmGatewayError(
     'LLM_RESPONSE_INVALID',
     `${prefix}rejected request (HTTP ${statusCode})${snippet ? `: ${snippet}` : '.'}`,
-    { retryable: false, statusCode, providerId: opts?.providerId, requestId: opts?.requestId, knownSecrets: opts?.knownSecrets },
+    { retryable: false, statusCode, providerId: opts?.providerId, requestId: opts?.requestId, knownSecrets: opts?.knownSecrets, attempts: opts?.attempts },
   );
 }
 

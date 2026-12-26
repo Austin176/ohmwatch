@@ -34,6 +34,13 @@ export interface LlmAuditCompleteEvent {
   readonly resultStatus: 'OK' | 'ERROR';
   readonly errorCode?: LlmGatewayErrorCode;
   readonly errorSummary?: string;
+  readonly httpStatus?: number;
+  readonly finishReason?: string;
+  readonly outputChars?: number;
+  readonly completionTokens?: number;
+  readonly reasoningTokens?: number;
+  readonly streamed?: boolean;
+  readonly attempts?: number;
 }
 
 export function auditLlmRequestStarted(store: WorkflowStore, event: LlmAuditStartEvent): void {
@@ -54,6 +61,13 @@ export function auditLlmRequestCompleted(
     requestHash: event.requestHash, responseHash: event.responseHash ?? null, resultStatus: event.resultStatus,
     ...(event.errorCode ? { errorCode: event.errorCode } : {}),
     ...(event.errorSummary ? { errorSummary: redactLlmSecrets(event.errorSummary, knownSecrets).slice(0, 240) } : {}),
+    httpStatus: event.httpStatus ?? null,
+    finishReason: event.finishReason ?? null,
+    outputChars: event.outputChars ?? null,
+    completionTokens: event.completionTokens ?? null,
+    reasoningTokens: event.reasoningTokens ?? null,
+    streamed: event.streamed ?? null,
+    attempts: event.attempts ?? null,
   });
 }
 
