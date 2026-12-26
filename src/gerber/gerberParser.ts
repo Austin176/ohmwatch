@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-export const GERBER_PARSER_VERSION = 'gerber-parser-1.4.0';
+export const GERBER_PARSER_VERSION = 'gerber-parser-1.5.0';
 export type GerberUnit = 'mm' | 'inch';
 export type GerberPolarity = 'dark' | 'clear';
 export interface GerberBBoxMm { minX: number; minY: number; maxX: number; maxY: number }
@@ -56,10 +56,14 @@ export interface ParsedGerberJobFile {
 
 const INCH_TO_MM = 25.4;
 
-// Also protect consumers of snapshots produced before missing units were
-// promoted from a warning to an explicit unsupported feature.
+export function geometryCount(file: ParsedGerberLayer | ParsedExcellonFile): number {
+  // Older snapshots can carry the format only on the enclosing file.
+  return 'hits' in file ? (file.hits?.length ?? 0) + (file.slots?.length ?? 0)
+    : (file.segments?.length ?? 0) + (file.flashes?.length ?? 0) + (file.regions?.length ?? 0);
+}
+
 export function hasGeometryGaps(file: ParsedGerberLayer | ParsedExcellonFile): boolean {
-  return !file.unit || !!file.errors?.length || !!file.unsupportedFeatures?.length;
+  return !geometryCount(file) || !file.unit || !!file.errors?.length || !!file.unsupportedFeatures?.length;
 }
 
 function unsupportedRecorder(file: ParsedGerberLayer | ParsedExcellonFile) {
@@ -185,24 +189,28 @@ function evaluateMacroDimensions(macro: MacroDefinition, params: number[], unitS
   return { widthMm, heightMm, outlineMm };
 }
 
-function discretizeArc(x1: number, y1: number, x2: number, y2: number, iOff: number, jOff: number, cw: boolean, multiQuadrant: boolean): Array<{ x: number; y: number }> {
-  let cx = x1 + iOff, cy = y1 + jOff;
-  if (!multiQuadrant) {
-    const absI = Math.abs(iOff), absJ = Math.abs(jOff);
-    let bestErr = Infinity;
-    for (const [sx, sy] of [[1, 1], [-1, 1], [1, -1], [-1, -1]] as const) {
-      const ccx = x1 + sx * absI, ccy = y1 + sy * absJ;
-      const err = Math.abs(Math.hypot(x1 - ccx, y1 - ccy) - Math.hypot(x2 - ccx, y2 - ccy));
-      if (err < bestErr) { bestErr = err; cx = ccx; cy = ccy; }
+function discretizeArc(x1: number, y1: number, x2: number, y2: number, iOff: number, jOff: number, cw: boolean, multiQuadrant: boolean, tolerance: number, remaining: number): Array<{ x: number; y: number }> {
+  const r = Math.hypot(iOff, jOff);
+  if (!(r > 0)) return [];
+  const candidates = new Map<string, { cx: number; cy: number; a1: number; sweep: number }>();
+  for (const dx of multiQuadrant ? [iOff] : [iOff, -iOff]) {
+    for (const dy of multiQuadrant ? [jOff] : [jOff, -jOff]) {
+      const cx = x1 + dx, cy = y1 + dy;
+      if (Math.abs(Math.hypot(x2 - cx, y2 - cy) - r) > tolerance) continue;
+      const a1 = Math.atan2(y1 - cy, x1 - cx);
+      let sweep = Math.atan2(y2 - cy, x2 - cx) - a1;
+      if (cw && sweep >= 0) sweep -= 2 * Math.PI;
+      if (!cw && sweep <= 0) sweep += 2 * Math.PI;
+      if (!multiQuadrant && Math.abs(sweep) > Math.PI / 2 + 1e-9) continue;
+      candidates.set(cx + ',' + cy, { cx, cy, a1, sweep });
     }
   }
-  const r = Math.hypot(x1 - cx, y1 - cy);
-  if (r < 1e-6) return [{ x: x2, y: y2 }];
-  const a1 = Math.atan2(y1 - cy, x1 - cx), a2 = Math.atan2(y2 - cy, x2 - cx);
-  let sweep = a2 - a1;
-  if (cw) { if (sweep >= 0) sweep -= 2 * Math.PI; if (Math.hypot(x2 - x1, y2 - y1) < 1e-6) sweep = -2 * Math.PI; }
-  else { if (sweep <= 0) sweep += 2 * Math.PI; if (Math.hypot(x2 - x1, y2 - y1) < 1e-6) sweep = 2 * Math.PI; }
-  const steps = Math.max(8, Math.min(64, Math.ceil((Math.abs(sweep) / (Math.PI / 2)) * 12)));
+  if (candidates.size !== 1) return [];
+  const { cx, cy, a1, sweep } = [...candidates.values()][0];
+  // Bound chord error to 1 µm, including large-radius profiles.
+  const step = 2 * Math.acos(1 - Math.min(1, 0.001 / r));
+  const steps = Math.max(8, Math.ceil(Math.abs(sweep) / step));
+  if (!Number.isSafeInteger(steps) || steps > Math.min(16384, remaining)) return [];
   return Array.from({ length: steps }, (_, i) => {
     const s = i + 1, a = a1 + (sweep * s) / steps;
     return s === steps ? { x: x2, y: y2 } : { x: cx + r * Math.cos(a), y: cy + r * Math.sin(a) };
@@ -217,14 +225,14 @@ export function parseGerberFile(filePath: string, content: string): ParsedGerber
   };
   if (!content.trim()) { result.format = 'unknown'; result.errors.push('Gerber file is empty.'); return result; }
 
-  const tokens: Array<{ kind: 'ext' | 'cmd'; text: string }> = [];
+  const tokens: Array<{ offset: number; kind: 'ext' | 'cmd'; text: string }> = [];
   for (let idx = 0; idx < content.length;) {
     const ch = content[idx];
     if (ch === '\r' || ch === '\n' || ch === ' ' || ch === '\t') { idx++; continue; }
     if (ch === '%') {
       const end = content.indexOf('%', idx + 1);
       if (end === -1) { result.errors.push('Unterminated extended command (%) in Gerber file.'); break; }
-      tokens.push({ kind: 'ext', text: content.slice(idx + 1, end).trim() });
+      tokens.push({ offset: idx, kind: 'ext', text: content.slice(idx + 1, end).trim() });
       idx = end + 1;
       continue;
     }
@@ -235,7 +243,7 @@ export function parseGerberFile(filePath: string, content: string): ParsedGerber
       break;
     }
     const block = content.slice(idx, star).replace(/[\r\n]/g, '').trim();
-    if (block) tokens.push({ kind: 'cmd', text: block });
+    if (block) tokens.push({ offset: idx, kind: 'cmd', text: block });
     idx = star + 1;
   }
 
@@ -261,7 +269,12 @@ export function parseGerberFile(filePath: string, content: string): ParsedGerber
     unitScaleMm = unit === 'mm' ? 1 : INCH_TO_MM;
   };
 
+  let remaining = 500_000;
   for (const tok of tokens) {
+    if (result.hasEofM02) {
+      if (tok.kind !== 'cmd' || !tok.text.startsWith('G04')) recordUnsupported('Command after M02 at offset ' + tok.offset);
+      continue;
+    }
     if (tok.kind === 'ext') {
       const rawExt = tok.text;
       if (rawExt.startsWith('AM')) {
@@ -296,7 +309,10 @@ export function parseGerberFile(filePath: string, content: string): ParsedGerber
           if (result.x2FileFunction && result.x2FileFunction !== fn) recordUnsupported(`Conflicting TF.FileFunction: ${fn}.`);
           else result.x2FileFunction = fn;
         } else if (stmt.startsWith('TF.FilePolarity,')) {
-          result.x2FilePolarity = stmt.slice(16).trim();
+          const declared = stmt.slice(16).trim();
+          if (!/^(positive|negative)$/i.test(declared) || (result.x2FilePolarity && result.x2FilePolarity.toLowerCase() !== declared.toLowerCase()))
+            recordUnsupported('Invalid or conflicting TF.FilePolarity.');
+          result.x2FilePolarity = declared;
           if (result.x2FilePolarity.toLowerCase() === 'negative') result.hasNegativePolarity = true;
         } else if (stmt.startsWith('TF.GenerationSoftware,')) result.x2GenerationSoftware = stmt.slice(22).trim();
         else if (stmt.startsWith('TA.AperFunction,')) currentAperFunction = stmt.slice(16).trim();
@@ -335,12 +351,16 @@ export function parseGerberFile(filePath: string, content: string): ParsedGerber
 
     const cmd = tok.text;
     if (cmd.startsWith('G04')) continue;
-    if (cmd === 'M02' || cmd === 'M00') { result.hasEofM02 = true; break; }
+    if (cmd === 'M02') { result.hasEofM02 = true; continue; }
+    if (cmd === 'M00') { recordUnsupported('Program stop M00 at offset ' + tok.offset); continue; }
     if (cmd === 'G70' || cmd === 'G71') { declareUnit(cmd); continue; }
     if (cmd === 'G90') continue;
-    if (cmd === 'G36') { inRegion = true; regionPoints = []; continue; }
+    if (cmd === 'G36') { if (inRegion) recordUnsupported('Nested G36.'); inRegion = true; regionPoints = []; continue; }
     if (cmd === 'G37') {
+      if (!inRegion || regionPoints.length < 3) recordUnsupported('Invalid G36/G37 contour.');
       if (inRegion && regionPoints.length >= 3) {
+        const first = regionPoints[0], last = regionPoints.at(-1)!;
+        if (first.xMm !== last.xMm || first.yMm !== last.yMm) recordUnsupported('Open G36/G37 contour.');
         let rBox: GerberBBoxMm | null = null;
         for (const p of regionPoints) { rBox = updateBBox(rBox, p.xMm, p.yMm); result.bbox = updateBBox(result.bbox, p.xMm, p.yMm); }
         if (rBox) { result.regions.push({ points: regionPoints, polarity, bbox: rBox, netName: currentNetName }); if (polarity === 'clear') result.clearObjectCount++; }
@@ -382,7 +402,7 @@ export function parseGerberFile(filePath: string, content: string): ParsedGerber
     const nextY = y ? parseCoord(y, fmt.yInt, fmt.yDec, tz, unitScaleMm) : curY;
     const iOff = i ? parseCoord(i, fmt.xInt, fmt.xDec, tz, unitScaleMm) : 0;
     const jOff = j ? parseCoord(j, fmt.yInt, fmt.yDec, tz, unitScaleMm) : 0;
-    if (![nextX, nextY, iOff, jOff].every(Number.isFinite)) { recordUnsupported(`Invalid coordinate in block "${cmd}".`); continue; }
+    if (![nextX, nextY, iOff, jOff].every(v => Number.isSafeInteger(Math.floor(v * 1e6)))) { recordUnsupported(`Invalid coordinate in block "${cmd}".`); continue; }
 
     const op: 'D01' | 'D02' | 'D03' = d ? (`D0${d}` as 'D01' | 'D02' | 'D03') : lastOp;
     lastOp = op;
@@ -399,13 +419,22 @@ export function parseGerberFile(filePath: string, content: string): ParsedGerber
         regionPoints.push({ xMm: curX, yMm: curY });
       }
     } else if (op === 'D01') {
+      if (!inRegion && (ap?.shape !== 'circle' || ap.holeDiameterMm !== undefined)) {
+        recordUnsupported('Unsupported sweep without a solid circular aperture D' + currentAperture);
+        curX = nextX; curY = nextY; continue;
+      }
+      const tolerance = Math.min(0.001, 2 * unitScaleMm * 10 ** -Math.min(fmt.xDec, fmt.yDec));
+      const pts = interpMode === 'linear' ? [{ x: nextX, y: nextY }]
+        : (result.arcCount++, discretizeArc(curX, curY, nextX, nextY, iOff, jOff, interpMode === 'cw', multiQuadrant, tolerance, remaining));
+      if (!pts.length || (remaining -= pts.length) < 0) {
+        recordUnsupported('Invalid arc or geometry budget exceeded at offset ' + tok.offset);
+        break;
+      }
       if (inRegion) {
         if (!regionPoints.length) regionPoints.push({ xMm: curX, yMm: curY });
-        if (interpMode === 'linear') regionPoints.push({ xMm: nextX, yMm: nextY });
-        else { result.arcCount++; for (const pt of discretizeArc(curX, curY, nextX, nextY, iOff, jOff, interpMode === 'cw', multiQuadrant)) regionPoints.push({ xMm: pt.x, yMm: pt.y }); }
+        for (const pt of pts) regionPoints.push({ xMm: pt.x, yMm: pt.y });
       } else {
-        const widthMm = ap ? Math.min(ap.widthMm, ap.heightMm) : 0, apCode = currentAperture ?? -1, half = widthMm / 2;
-        const pts = interpMode === 'linear' ? [{ x: nextX, y: nextY }] : (result.arcCount++, discretizeArc(curX, curY, nextX, nextY, iOff, jOff, interpMode === 'cw', multiQuadrant));
+        const widthMm = ap!.widthMm, apCode = currentAperture ?? -1, half = widthMm / 2;
         let px = curX, py = curY;
         for (const pt of pts) {
           result.segments.push({ x1Mm: px, y1Mm: py, x2Mm: pt.x, y2Mm: pt.y, widthMm, apertureCode: apCode, polarity, isArc: interpMode !== 'linear', netName: currentNetName });
@@ -419,6 +448,8 @@ export function parseGerberFile(filePath: string, content: string): ParsedGerber
       if (ap?.holeDiameterMm != null && (!(ap.holeDiameterMm > 0) || ap.holeDiameterMm >= Math.min(ap.widthMm, ap.heightMm)))
         recordUnsupported('Invalid flash aperture hole.');
       const w = ap?.widthMm ?? 0, h = ap?.heightMm ?? 0;
+      if (!(w > 0 && h > 0 && Number.isFinite(w + h))) recordUnsupported('Invalid flash dimensions.');
+      if (--remaining < 0) { recordUnsupported('Geometry budget exceeded at offset ' + tok.offset); break; }
       result.flashes.push({ xMm: nextX, yMm: nextY, widthMm: w, heightMm: h, shape: ap?.shape ?? 'circle', cornerRadiusMm: ap?.cornerRadiusMm, outlineMm: ap?.outlineMm, clearOutlinesMm: ap?.clearOutlinesMm, holeDiameterMm: ap?.holeDiameterMm, apertureCode: currentAperture ?? -1, polarity, aperFunction: ap?.aperFunction, netName: currentNetName });
       result.bbox = updateBBox(result.bbox, nextX, nextY, w / 2, h / 2);
       if (polarity === 'clear') result.clearObjectCount++;
@@ -466,7 +497,12 @@ function readDrillProgram(result: ParsedExcellonFile, content: string, jobPlated
     else { result.zeroSuppression = mode; result.zeroSuppressionSource = source; }
   };
   let commentUnit: GerberUnit | undefined;
-  for (const raw of content.split(/\r\n?|\n/)) {
+  for (const match of content.matchAll(/[^\r\n]+/g)) {
+    const raw = match[0];
+    if (result.hasEofM30) {
+      if (raw.split(';', 1)[0].trim()) unsupported('Command after M30 at offset ' + match.index);
+      continue;
+    }
     const line = raw.trim().toUpperCase();
     if (!line) continue;
     if (line.startsWith(';')) {
@@ -488,7 +524,8 @@ function readDrillProgram(result: ParsedExcellonFile, content: string, jobPlated
       continue;
     }
     const cmd = line.split(';', 1)[0].replace(/\s/g, '');
-    if (cmd === 'M30' || cmd === 'M00') { result.hasEofM30 = true; break; }
+    if (cmd === 'M30') { result.hasEofM30 = true; continue; }
+    if (cmd === 'M00') { unsupported('Program stop M00 at offset ' + match.index); continue; }
     if (['M48', 'M95', '%', 'FMAT,2', 'G90', 'ICI,OFF'].includes(cmd)) continue;
     const [source, ...options] = cmd.split(',');
     if (source === 'METRIC' || source === 'INCH' || source === 'M71' || source === 'M72') {
@@ -545,7 +582,7 @@ export function parseExcellonFile(filePath: string, content: string, jobPlated?:
     const m = /^(?:X([+-]?[\d.]+))?(?:Y([+-]?[\d.]+))?$/.exec(text);
     if (m && text) {
       const x = m[1] ? coordinate(m[1]) : start.x, y = m[2] ? coordinate(m[2]) : start.y;
-      if (Number.isFinite(x) && Number.isFinite(y)) return { x, y };
+      if ([x, y].every(v => Number.isSafeInteger(Math.floor(v * 1e6)))) return { x, y };
     }
     unsupported(`Invalid Excellon coordinate "${text}".`);
     return undefined;

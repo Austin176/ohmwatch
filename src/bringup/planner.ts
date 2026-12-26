@@ -70,7 +70,6 @@ function parseBringupRailVoltage(netName: string): number | null {
 function isBringupPowerRailNet(netName: string): boolean {
   return isPositivePowerRailNet(netName) || parseBringupRailVoltage(netName) !== null;
 }
-const ISO_NET_RE = /(?:^|[_-])(?:iso|sec|secondary)(?:$|[_-])/i;
 
 const RESET_PIN_OR_NET_RE = /^(?:n?rst|n?reset|rst[_-]?n|reset[_-]?n|mclr|sys[_-]?rst|mcu[_-]?rst|por[_-]?n)$/i;
 const BOOT_DEBUG_NET_RE = /^(?:boot\d*|swdio|swclk|swd[_-]?(?:io|clk)|jtag[_-]?(?:tck|tms|tdi|tdo)|tck|tms|tdi|tdo)$/i;
@@ -163,32 +162,37 @@ function isSourceConnector(c: BringupSnapshotComponent): boolean {
   return SOURCE_CONN_RE.test(text) || (c.pins ?? []).some((p) => /^(?:vbus|vin|vbat|pwr|dc\+)$/i.test(p.name.trim()));
 }
 
-function resolveGroundNets(snapshot: BringupSnapshotLike): { primaryGnd: string; isoGnd: string | null } {
-  const grounds: string[] = [];
-  const seen = new Set<string>();
-  const consider = (net: string) => {
-    const t = net.trim();
-    if (!t || seen.has(t) || !isGroundNet(t)) return;
-    seen.add(t);
-    grounds.push(t);
-  };
-  for (const n of snapshot.nets ?? []) consider(n.name);
-  for (const c of snapshot.components ?? []) {
-    for (const p of c.pins ?? []) consider(p.net);
-  }
-  grounds.sort((a, b) => a.localeCompare(b));
-  const primaryGnd =
-    grounds.find((g) => /^gnd$/i.test(g)) ??
-    grounds.find((g) => /^(?:dgnd|gndd|vss|0v)$/i.test(g)) ??
-    grounds[0] ??
-    'GND';
-  const isoGnd = grounds.find((g) => ISO_NET_RE.test(g)) ?? null;
-  return { primaryGnd, isoGnd };
+function isReturnNet(net: string) {
+  return isGroundNet(net) || /^(?:(?:iso|sec|secondary)[_-]?\d*[_-]?gnd\d*|gnd[_-]?(?:iso|sec|secondary)[_-]?\d+)$/i.test(net.trim());
 }
 
-function pickReturnGround(railNet: string, grounds: { primaryGnd: string; isoGnd: string | null }): string {
-  if (grounds.isoGnd && ISO_NET_RE.test(railNet)) return grounds.isoGnd;
-  return grounds.primaryGnd;
+function resolveGroundNets(snapshot: BringupSnapshotLike) {
+  const named = new Set<string>();
+  const duplicate = new Set<string>();
+  for (const n of snapshot.nets ?? []) {
+    const key = n.name.trim();
+    if (named.has(key)) duplicate.add(key);
+    named.add(key);
+  }
+  const pads = snapshot.pcbPads ?? [];
+  const grounds = new Set([...named, ...(snapshot.components ?? []).flatMap(c => (c.pins ?? []).map(p => p.net.trim())),
+    ...pads.map(p => p.net.trim())].filter(isReturnNet));
+  const located = (net: string) => !duplicate.has(net) && pads.some(p => p.net.trim() === net && p.designator && p.pinNumber &&
+    Number.isFinite(p.xMil) && Number.isFinite(p.yMil) && !p.isMountingHole);
+  const primaryGnd = snapshot.netlistSource !== 'canvas_fallback' && grounds.size === 1 && located([...grounds][0]) ? [...grounds][0] : undefined;
+  const pick = (rail: string, peers: BringupSnapshotComponent[]) => {
+    if (duplicate.has(rail) || snapshot.netlistSource === 'canvas_fallback') return '';
+    const returns = new Set<string>();
+    for (const c of peers) {
+      const cls = toClassifierComp(c);
+      if (!isPopulated(cls) || !isCapacitor(cls) || c.pins?.length !== 2 || !c.pins.some(p => p.net.trim() === rail)) continue;
+      for (const p of c.pins) if (grounds.has(p.net.trim())) returns.add(p.net.trim());
+    }
+    if (returns.size !== 1) return '';
+    const [net] = returns;
+    return located(net) ? net : '';
+  };
+  return { primaryGnd, pick };
 }
 
 function extractFrequencyMhz(c: BringupSnapshotComponent): { nominalMhz: number | null; rawLabel: string | null } {
@@ -432,7 +436,7 @@ function buildBoardPlan(
     }
   }
   for (const n of boardNetNames) {
-    if (isGroundNet(n)) continue;
+    if (isReturnNet(n)) continue;
     if (isBringupPowerRailNet(n)) railNetSet.add(n);
   }
   // Also catch unnamed/custom rails connected to IC positive power pins (e.g. VCC_AUX, PWR_A)
@@ -464,8 +468,19 @@ function buildBoardPlan(
 
   // 2. Reconstruct power-tree directed edges (upstream rail -> downstream rail)
   const edges: BringupPowerTopologyEdge[] = [];
+  const undirected = new Set<string>();
+  for (const c of components) {
+    if (!isTwoPinDiode(toClassifierComp(c))) continue;
+    const pins = c.pins ?? [];
+    if (!pins.some(p => /^(?:a|anode|\+)$/i.test(p.name.trim())) || !pins.some(p => /^(?:k|c|cathode|-)$/i.test(p.name.trim()))) {
+      undirected.add(c.designator.toUpperCase());
+      const nets = pins.map(p => p.net.trim()).filter(n => railNetSet.has(n));
+      if (nets.length === 2) topologyWarnings.push(c.designator + ' 连接 ' + nets.join(' ↔ ') + '，极性待确认。');
+    }
+  }
   const edgeKeys = new Set<string>();
   const addEdge = (fromRail: string, toRail: string, viaDesignator: string, viaKind: 'regulator' | 'bridge') => {
+    if (undirected.has(viaDesignator.toUpperCase())) return;
     if (!fromRail || !toRail || fromRail === toRail) return;
     if (!railNetSet.has(fromRail) || !railNetSet.has(toRail)) return;
     const key = `${fromRail}->${toRail}@${viaDesignator.toUpperCase()}`;
@@ -601,8 +616,8 @@ function buildBoardPlan(
         const [a, b] = touched;
         // For diodes, respect anode -> cathode pin naming when present
         if (isTwoPinDiode(toClassifierComp(c))) {
-          const anodePin = (c.pins ?? []).find((p) => /^(?:a|anode|\+|1)$/i.test(p.name.trim()));
-          const cathodePin = (c.pins ?? []).find((p) => /^(?:k|c|cathode|-|2)$/i.test(p.name.trim()));
+          const anodePin = (c.pins ?? []).find((p) => /^(?:a|anode|\+)$/i.test(p.name.trim()));
+          const cathodePin = (c.pins ?? []).find((p) => /^(?:k|c|cathode|-)$/i.test(p.name.trim()));
           const aNet = anodePin?.net?.trim();
           const kNet = cathodePin?.net?.trim();
           if (aNet && kNet && aNet !== kNet && railNetSet.has(aNet) && railNetSet.has(kNet)) {
@@ -610,6 +625,7 @@ function buildBoardPlan(
             continue;
           }
         }
+        if (undirected.has(c.designator.toUpperCase())) continue;
         const aIsSrc = sourceRailSet.has(a);
         const bIsSrc = sourceRailSet.has(b);
         const va = railResolved.get(a)?.nominalV ?? null;
@@ -723,13 +739,14 @@ function buildBoardPlan(
   // 4. Build BringupRailSummary list
   const rails: BringupRailSummary[] = orderedRails.map((net, idx) => {
     const resolved = railResolved.get(net)!;
-    const returnGroundNet = pickReturnGround(net, grounds);
     const compsOnNet = netToComps.get(net) ?? [];
+    const returnGroundNet = grounds.pick(net, compsOnNet);
+    if (!returnGroundNet) coverageWarnings.push(net + ' 缺少唯一同域去耦回路或可定位参考地焊盘，待确认。');
     const connectedDesignators = compsOnNet.map((c) => c.designator).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
     const decouplingCapCount = compsOnNet.filter((c) => {
       const cls = toClassifierComp(c);
       if (!isCapacitor(cls) || !isPopulated(cls)) return false;
-      return (c.pins ?? []).some((p) => p.net && isGroundNet(p.net));
+      return (c.pins ?? []).some((p) => p.net && isReturnNet(p.net));
     }).length;
 
     const incomingEdges = edges.filter((e) => e.toRail === net);
@@ -844,7 +861,7 @@ function buildBoardPlan(
         ? `低阻核轨 (${rail.nominalV !== null ? `${rail.nominalV}V` : '<=1.2V'}) · 建议电阻档精确读数`
         : `常规电源轨 (${rail.nominalV !== null ? `${rail.nominalV}V` : '电压未知'}) · 蜂鸣档/电阻档核对无短路`,
       net: rail.net,
-      referenceNet: rail.returnGroundNet,
+      referenceNet: rail.returnGroundNet || undefined,
       designators: rail.connectedDesignators.slice(0, 12),
       targetStatus: 'SPECIFIED',
       targetSummary: rail.isLowResistanceCoreRail
@@ -910,7 +927,7 @@ function buildBoardPlan(
           ? `上游 ${rail.upstreamRails.join(' + ')} → ${[...rail.upstreamComponents, ...rail.bridgeComponents].join(', ') || '转换'} → ${rail.net}（参考地 ${rail.returnGroundNet}）`
           : `电源输入级轨（参考地 ${rail.returnGroundNet}）`,
       net: rail.net,
-      referenceNet: rail.returnGroundNet,
+      referenceNet: rail.returnGroundNet || undefined,
       designators: Array.from(new Set([...rail.upstreamComponents, ...rail.bridgeComponents, ...rail.connectedDesignators])).slice(0, 12),
       targetStatus: rail.targetStatus,
       targetSummary,
@@ -1281,6 +1298,16 @@ function buildBoardPlan(
       relatedFindingKeys: rel.keys,
       relatedRuleIds: rel.rules,
     });
+  }
+
+  // Preserve measurement IDs and thresholds for saved work orders, while
+  // withholding actionable instructions until a return path is established.
+  for (const item of items) {
+    if (item.referenceNet || (item.stage === 0 && !item.net)) continue;
+    item.title = (item.stage === 2 ? item.title : item.net || item.title) + ' · 参考地待确认';
+    item.subtitle = '请核实同域回流路径和地焊盘，确认前禁止接线或上电。';
+    delete item.currentLimitAdvice;
+    item.cautionNotes = [item.subtitle, ...item.cautionNotes.filter(note => /USB-C/.test(note))];
   }
 
   const boardStatus: BoardBringupPlan['status'] =

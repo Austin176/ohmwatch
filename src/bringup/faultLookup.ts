@@ -147,7 +147,7 @@ function buildSteps(
   relatedFindings: BringupFaultFindingRef[],
 ): { headline: string; steps: BringupFaultStep[] } {
   const net = item.net ?? '';
-  const refGnd = item.referenceNet ?? railInfo?.returnGroundNet ?? 'GND';
+  const refGnd = item.referenceNet ?? railInfo?.returnGroundNet;
   const steps: BringupFaultStep[] = [];
   let seq = 1;
 
@@ -161,6 +161,11 @@ function buildSteps(
     });
   };
 
+  if (!refGnd) {
+    pushStep('核实电源域', '保持断电，确认电源与回流端属于同一隔离域。');
+    pushStep('核实地焊盘', '对照原理图和 PCB 确认唯一参考焊盘，再更新工单。');
+    return { headline: '参考地待确认', steps };
+  }
   if (relatedFindings.length > 0) {
     const top = relatedFindings.slice(0, 3);
     pushStep(

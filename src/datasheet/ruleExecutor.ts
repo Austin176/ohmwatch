@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollector.ts';
-import { formatCompLabel, isPopulatedResistor, isCapacitor, isIcOrActive, isTantalumOrElectrolyticCapacitor } from '../analyzer/componentClassifiers.ts';
+import { formatCompLabel, isPopulated, isPopulatedResistor, isCapacitor, isIcOrActive, isTantalumOrElectrolyticCapacitor } from '../analyzer/componentClassifiers.ts';
 import type { CircuitContext } from '../analyzer/circuitContext.ts';
 import { GROUND_NET_RE, parseResistanceOhms, POSITIVE_POWER_PIN_RE, parseCapacitanceUf, parsePotentialFromNetName, parseVoltageFromNetName } from '../analyzer/netParsers.ts';
 import type { AuditFinding } from '../analyzer/types.ts';
@@ -38,7 +38,7 @@ function getComponentSupplyVoltage(comp: ProjectComponent, ctx?: CircuitContext)
 
 function findCapsToGnd(peers: ProjectComponent[], net: string, gndRe: RegExp, pred: (c: ProjectComponent) => boolean): ProjectComponent[] {
   return peers.filter((c) => {
-    if (!pred(c) || c.addIntoBom === false || c.pins.length !== 2) return false;
+    if (!pred(c) || !isPopulated(c) || c.pins.length !== 2) return false;
     const [n0, n1] = [c.pins[0].net?.trim(), c.pins[1].net?.trim()];
     return Boolean(n0 && n1 && ((n0 === net && gndRe.test(n1)) || (n1 === net && gndRe.test(n0))));
   });
@@ -156,7 +156,7 @@ function checkPinDatasheetRules(
 
 function checkLinearRegulatorRules(
   snapshot: ProjectSnapshot, comp: ProjectComponent, label: string, lr: LinearRegulatorThermalRule,
-  findings: AuditFinding[], ctx?: CircuitContext, policy?: BoardPolicy, hasAnyCapacitor?: boolean, evaluated?: Set<string>,
+  findings: AuditFinding[], ctx?: CircuitContext, policy?: BoardPolicy, onInputCap?: (status: 'PASS' | 'UNKNOWN') => void, evaluated?: Set<string>,
 ): void {
   const vinPin = comp.pins.find((p) => cachedRegex(lr.vinPinRegex).test(p.name) && p.net);
   const vinV = vinPin ? (ctx ? ctx.resolveNetVoltage(vinPin.net) : parseVoltageFromNetName(vinPin.net)) : null;
@@ -199,8 +199,12 @@ function checkLinearRegulatorRules(
     }
   }
 
-  if (snapshot.netlistSource !== 'canvas_fallback' && lr.minInputCapUf && lr.minInputCapUf > 0 && vinPin?.net && (hasAnyCapacitor ?? snapshot.components.some(isCapacitor))) {
-    const railCaps = findCapsToGnd(ctx?.netToComponents.get(vinPin.net.trim()) ?? snapshot.components, vinPin.net, LDO_GND_RE, isCapacitor);
+  if (lr.minInputCapUf && lr.minInputCapUf > 0) {
+    if (!vinPin?.net.trim() || snapshot.netlistSource === 'canvas_fallback' || snapshot.schDocumentState === 'unknown') {
+      onInputCap?.('UNKNOWN');
+      return;
+    }
+    const railCaps = findCapsToGnd(ctx?.netToComponents.get(vinPin.net.trim()) ?? snapshot.components, vinPin.net.trim(), LDO_GND_RE, isCapacitor);
     let unknown = false, totalUf = 0;
     const details: string[] = [];
     for (const cap of railCaps) {
@@ -209,7 +213,8 @@ function checkLinearRegulatorRules(
       totalUf += uf;
       details.push(`${compLabel(cap)}(${fmtUf(uf)})`);
     }
-    if (!unknown) evaluated?.add('DS-LDO-INPUT-CAP-INSUFFICIENT');
+    if (unknown) onInputCap?.('UNKNOWN');
+    else if (totalUf >= lr.minInputCapUf * 0.95) onInputCap?.('PASS');
     if (!unknown && totalUf < lr.minInputCapUf * 0.95) {
       const disp = fmtUf(totalUf);
       pushFinding(findings, comp, label, {
@@ -357,12 +362,11 @@ function fixedFeedback(comp: ProjectComponent, profile: DatasheetConstraintProfi
 export function runCrossDatasheetChecks(
   snapshot: ProjectSnapshot,
   profiles: DatasheetConstraintProfile[] = BUILTIN_DATASHEET_PROFILES,
-  options?: { circuitContext?: CircuitContext; policy?: BoardPolicy; evaluated?: Set<string> },
+  options?: { circuitContext?: CircuitContext; policy?: BoardPolicy; evaluated?: Set<string>; onInputCap?: (status: 'PASS' | 'UNKNOWN') => void },
 ): AuditFinding[] {
   const findings: AuditFinding[] = [];
-  const hasAnyCapacitor = snapshot.components.some(isCapacitor);
   for (const comp of snapshot.components) {
-    if (comp.addIntoBom === false) continue;
+    if (!isPopulated(comp)) continue;
     const profile = matchDatasheetProfile(comp, profiles);
     if (!profile) continue;
     const compSupplyV = getComponentSupplyVoltage(comp, options?.circuitContext);
@@ -398,7 +402,7 @@ export function runCrossDatasheetChecks(
         });
       }
     }
-    if (profile.linearRegulator) checkLinearRegulatorRules(snapshot, comp, label, profile.linearRegulator, findings, options?.circuitContext, options?.policy, hasAnyCapacitor, options?.evaluated);
+    if (profile.linearRegulator) checkLinearRegulatorRules(snapshot, comp, label, profile.linearRegulator, findings, options?.circuitContext, options?.policy, options?.onInputCap, options?.evaluated);
     if (profile.mosfetModel) checkMosfetModelRules(snapshot, comp, label, profile.mosfetModel, findings, options?.circuitContext, options?.policy, options?.evaluated);
     if (profile.declarativeConstraints?.length) {
       findings.push(...evaluateDeclarativeConstraints({

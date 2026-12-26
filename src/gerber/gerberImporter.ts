@@ -5,7 +5,7 @@ import { basename, extname, join, posix, relative, resolve } from 'node:path';
 import { inflateRawSync } from 'node:zlib';
 import type { GerberDataSummary, GerberFileEntry, ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import {
-  hasGeometryGaps, parseExcellonFile, parseGerberFile, parseGerberJobFile,
+  geometryCount, hasGeometryGaps, parseExcellonFile, parseGerberFile, parseGerberJobFile,
   type ParsedExcellonFile, type ParsedGerberJobFile, type ParsedGerberLayer,
 } from './gerberParser.ts';
 
@@ -222,27 +222,28 @@ function classifyFromFilename(filePath: string, format: ClassifiedGerberFile['fo
   const lower = basename(filePath).toLowerCase(), ext = extname(lower);
   if (format === 'gbrjob' || ext === '.gbrjob') return { role: 'job_file' };
   if (format === 'excellon' || ext === '.drl' || ext === '.xln' || ext === '.ncd') return { role: /npth|non[-_]?plated/.test(lower) ? 'drill_npth' : 'drill_pth' };
-  if (ext === '.gtl' || /(^|[-_.])(f_cu|top_?copper|toplayer|gtl)([-_.]|$)/.test(lower)) return { role: 'copper_top' };
-  if (ext === '.gbl' || /(^|[-_.])(b_cu|bottom_?copper|bottomlayer|gbl)([-_.]|$)/.test(lower)) return { role: 'copper_bottom' };
+  if (ext === '.gtl' || ext === '.cmp' || /(^|[-_.])(f[._-]cu|top_?copper|toplayer|gtl)([-_.]|$)/.test(lower)) return { role: 'copper_top' };
+  if (ext === '.gbl' || ext === '.sol' || /(^|[-_.])(b[._-]cu|bottom_?copper|bottomlayer|gbl)([-_.]|$)/.test(lower)) return { role: 'copper_bottom' };
   const innerExt = /^\.g(\d+)$/.exec(ext);
   if (innerExt) return { role: 'copper_inner', innerLayerIndex: Number.parseInt(innerExt[1], 10) };
   const innerName = /in(\d+)[-_]?cu|inner[-_]?(\d+)|l(\d+)[-_]?cu/.exec(lower);
   if (innerName) return { role: 'copper_inner', innerLayerIndex: Number.parseInt(innerName[1] ?? innerName[2] ?? innerName[3] ?? '2', 10) };
-  if (ext === '.gts' || /(f_mask|top_?solder|topsolder|gts)/.test(lower)) return { role: 'soldermask_top' };
-  if (ext === '.gbs' || /(b_mask|bottom_?solder|bottomsolder|gbs)/.test(lower)) return { role: 'soldermask_bottom' };
-  if (ext === '.gto' || /(f_silk|top_?silk|topsilk|gto)/.test(lower)) return { role: 'silkscreen_top' };
-  if (ext === '.gbo' || /(b_silk|bottom_?silk|bottomsilk|gbo)/.test(lower)) return { role: 'silkscreen_bottom' };
-  if (ext === '.gtp' || /(f_paste|top_?paste|gtp)/.test(lower)) return { role: 'paste_top' };
-  if (ext === '.gbp' || /(b_paste|bottom_?paste|gbp)/.test(lower)) return { role: 'paste_bottom' };
-  if (ext === '.gko' || ext === '.gm1' || /(edge[-_]?cuts|outline|boardoutline|profile|keepout|gko|gm1)/.test(lower)) return { role: 'profile' };
+  if (ext === '.gts' || /(f[._-]mask|top_?solder|topsolder|gts)/.test(lower)) return { role: 'soldermask_top' };
+  if (ext === '.gbs' || /(b[._-]mask|bottom_?solder|bottomsolder|gbs)/.test(lower)) return { role: 'soldermask_bottom' };
+  if (ext === '.gto' || /(f[._-]silk|top_?silk|topsilk|gto)/.test(lower)) return { role: 'silkscreen_top' };
+  if (ext === '.gbo' || /(b[._-]silk|bottom_?silk|bottomsilk|gbo)/.test(lower)) return { role: 'silkscreen_bottom' };
+  if (ext === '.gtp' || /(f[._-]paste|top_?paste|gtp)/.test(lower)) return { role: 'paste_top' };
+  if (ext === '.gbp' || /(b[._-]paste|bottom_?paste|gbp)/.test(lower)) return { role: 'paste_bottom' };
+  if (ext === '.gko' || /(edge[._-]?cuts|outline|boardoutline|profile|keepout|gko)/.test(lower)) return { role: 'profile' };
   return { role: 'other' };
 }
 
-const GERBER_EXTS = new Set(['.gbr', '.gtl', '.gbl', '.gts', '.gbs', '.gto', '.gbo', '.gtp', '.gbp', '.gko', '.gm1', '.ger', '.art']);
+const GERBER_EXTS = new Set(['.cmp', '.sol', '.gbr', '.gtl', '.gbl', '.gts', '.gbs', '.gto', '.gbo', '.gtp', '.gbp', '.gko', '.gm1', '.ger', '.art']);
 function detectFileFormat(filePath: string, text: string): ClassifiedGerberFile['format'] {
   const ext = extname(filePath.toLowerCase());
   if (ext === '.gbrjob') return 'gbrjob';
-  if (ext === '.drl' || ext === '.xln' || ext === '.ncd' || (/^\s*M48\b/im.test(text) && /^\s*T\d+/im.test(text))) return 'excellon';
+  if (ext === '.drl' || ext === '.xln' || ext === '.ncd' || ext === '.exc' ||
+      (/^\s*T\d+C[\d.]+/im.test(text) && /^\s*(?:METRIC|INCH|M7[12]|M30)\b/im.test(text)) || (/^\s*M48\b/im.test(text) && /^\s*T\d+/im.test(text))) return 'excellon';
   if (GERBER_EXTS.has(ext) || /^\.g\d+$/.test(ext) || /%FS[LT][AI]|%MO(?:MM|IN)\*%|%ADD\d+/.test(text)) return 'rs274x';
   return 'unknown';
 }
@@ -263,11 +264,11 @@ function indexJobRoles(entries: RawExtractedEntry[]) {
       byName.set(name, paths);
     }
   }
-  const roles = new Map<string, string>();
+  const roles = new Map<string, ParsedGerberJobFile['filesAttributes'][number]>();
   const ambiguous = new Set<string>();
   for (const [path, job] of jobs) {
     for (const attr of job.filesAttributes) {
-      if (!attr.fileFunction) continue;
+      if (!attr.fileFunction && !attr.filePolarity) continue;
       const ref = attr.path.replace(/\\/g, '/').toLowerCase();
       const local = posix.join(posix.dirname(path), ref);
       const candidates = byName.get(posix.basename(ref)) ?? [];
@@ -275,7 +276,7 @@ function indexJobRoles(entries: RawExtractedEntry[]) {
       const matches = exact.length ? exact : candidates;
       for (const key of matches) {
         if (matches.length !== 1 || roles.has(key)) ambiguous.add(key);
-        else roles.set(key, attr.fileFunction);
+        else roles.set(key, attr);
       }
     }
   }
@@ -309,13 +310,15 @@ export function importGerberPackage(inputPath: string, limits = DEFAULT_GERBER_S
   const jobFile = jobs.size === 1 ? jobs.values().next().value : undefined;
 
   const files: ClassifiedGerberFile[] = rawEntries.map((ent) => {
-    const text = ent.content.toString('utf-8'), format = detectFileFormat(ent.relativePath, text);
+    const text = ent.content.toString('utf-8');
+    const detected = detectFileFormat(ent.relativePath, text);
     const base = { relativePath: ent.relativePath, sha256: sha256Hex(ent.content), byteLength: ent.content.length };
     const key = ent.relativePath.toLowerCase();
+    const jobCls = ambiguous.has(key) ? null : classifyFromX2Function(roles.get(key)?.fileFunction ?? '');
+    const format = detected === 'unknown' && jobCls ? (jobCls.role.startsWith('drill_') ? 'excellon' : 'rs274x') : detected;
     if (format === 'gbrjob') {
       return { ...base, format, role: 'job_file', roleSource: 'gbrjob', jobFile: jobs.get(key) };
     }
-    const jobCls = ambiguous.has(key) ? null : classifyFromX2Function(roles.get(key) ?? '');
     if (format === 'excellon') {
       const jobPlated = jobCls?.role === 'drill_pth' ? true : jobCls?.role === 'drill_npth' ? false : undefined;
       const exc = parseExcellonFile(ent.relativePath, text, jobPlated);
@@ -329,8 +332,15 @@ export function importGerberPackage(inputPath: string, limits = DEFAULT_GERBER_S
     }
     if (format === 'rs274x') {
       const gbr = parseGerberFile(ent.relativePath, text);
+      const polarity = roles.get(key)?.filePolarity?.trim();
+      if (polarity) {
+        if (!/^(positive|negative)$/i.test(polarity) || (gbr.x2FilePolarity && gbr.x2FilePolarity.toLowerCase() !== polarity.toLowerCase()))
+          gbr.unsupportedFeatures.push('Conflicting or invalid .gbrjob / X2 FilePolarity.');
+        gbr.x2FilePolarity ??= polarity;
+        if (/^negative$/i.test(polarity)) gbr.hasNegativePolarity = true;
+      }
       const x2Cls = gbr.x2FileFunction ? classifyFromX2Function(gbr.x2FileFunction) : null;
-      const ambiguousRole = ambiguous.has(key) || !!(x2Cls && jobCls &&
+      const ambiguousRole = ambiguous.has(key) || !!jobCls?.role.startsWith('drill_') || !!(x2Cls && jobCls &&
         (x2Cls.role !== jobCls.role || x2Cls.innerLayerIndex !== jobCls.innerLayerIndex));
       if (ambiguousRole) gbr.unsupportedFeatures.push(`Ambiguous .gbrjob / X2 layer assignment for ${ent.relativePath}.`);
       const cls = x2Cls ?? jobCls ?? classifyFromFilename(ent.relativePath, format);
@@ -344,9 +354,33 @@ export function importGerberPackage(inputPath: string, limits = DEFAULT_GERBER_S
     return { ...base, format: 'unknown', role: 'other', roleSource: 'unknown' };
   });
 
+  // Never combine different exports into a synthetic board. A unique job
+  // may explicitly bind files from several subdirectories.
+  const projects = new Set<string>();
+  const copperDirs = new Set<string>();
+  for (const f of files) {
+    if (!f.gerber && !f.excellon) continue;
+    const key = f.relativePath.toLowerCase();
+    if (jobs.size === 1 && roles.has(key)) continue;
+    if (f.role.startsWith('copper_')) copperDirs.add(posix.dirname(key));
+    const name = posix.basename(key);
+    const stem = name.replace(/\.(?:gtl|gbl|gko|cmp|sol|gts|gbs|gto|gbo|gtp|gbp|g\d+)$/, '')
+      .replace(/(?:^|[-_.])(?:[fb][._-](?:cu|mask|silks?|paste)|edge[._-]?cuts|in\d+[._-]cu)\.gbr$/, '')
+      .replace(/(?:^|[-_.])(?:l\d+|(?:top|bot(?:tom)?)(?:[_-]?(?:copper|mask|silk|silkscreen|soldermask|pastemask))?(?:layer)?|(?:board)?outline(?:layer)?|profile|edge|cu|inner\d*|mask|silk)$/, '');
+    if (stem && stem !== name) projects.add(posix.join(posix.dirname(key), stem));
+  }
+  if (jobs.size > 1 || projects.size > 1 || copperDirs.size > 1) {
+    for (const f of files) {
+      const parsed = f.gerber ?? f.excellon;
+      if (!parsed) continue;
+      f.ambiguousRole = true;
+      parsed.unsupportedFeatures.push('Multiple manufacturing projects or jobs. Import one export at a time.');
+    }
+  }
+
   return {
     sourcePath: absPath, sourceKind: isZip ? 'zip' : 'directory', sourceSha256,
-    parsed: securityIssues.length === 0 && files.some((f) => f.format === 'rs274x' || f.format === 'excellon'),
+    parsed: securityIssues.length === 0 && files.some(f => f.gerber ? geometryCount(f.gerber) : f.excellon && geometryCount(f.excellon)),
     securityIssues, files, jobFile,
     copperLayerCount: files.filter((f) => f.role === 'copper_top' || f.role === 'copper_bottom' || f.role === 'copper_inner').length,
     specCoverage: {

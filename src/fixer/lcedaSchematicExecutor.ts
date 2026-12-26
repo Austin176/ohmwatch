@@ -49,6 +49,156 @@ const assertSourceOk = (res, label) => {
 };
 `;
 
+export const LCEDA_PREFLIGHT_SOURCE = `
+const pageData = new Map(), compIds = new Map(), designators = new Map(), netToPage = new Map();
+const index = (map, key, value) => {
+  if (!key) return;
+  if (!map.has(key)) map.set(key, new Set());
+  map.get(key).add(value);
+};
+const unique = (values, key) => {
+  if (values?.size !== 1) throw new Error('Missing or ambiguous target: ' + key);
+  return values.values().next().value;
+};
+const pageKeys = new Set();
+
+for (const pg of pages) {
+  const pageKey = JSON.stringify([pg.projectId, pg.schematicName, pg.pageName]);
+  if (pageKeys.has(pageKey) || pageData.has(pg.pageUuid)) throw new Error('Ambiguous source page: ' + pg.pageName);
+  pageKeys.add(pageKey);
+  const tabId = await eda.dmt_EditorControl.openDocument(pg.pageUuid);
+  if (!tabId) throw new Error('editor.openDocument returned no tab id for page ' + pg.pageName);
+  if (typeof eda.dmt_EditorControl.waitForDocumentReady !== 'function') throw new Error('editor.waitForDocumentReady is unavailable; refusing to read an unconfirmed page');
+  assertBarrierOk(await eda.dmt_EditorControl.waitForDocumentReady(tabId, 30000), 'editor.waitForDocumentReady(' + pg.pageName + ')');
+  await sleep(300);
+  const comps = assertArrayResult(await eda.sch_PrimitiveComponent.getAll(), 'schematic.getAll components');
+  const wires = assertArrayResult(await eda.sch_PrimitiveWire.getAll(), 'schematic.getAll wires');
+  const rects = typeof eda.sch_PrimitiveRectangle?.getAll === 'function'
+    ? assertArrayResult(await eda.sch_PrimitiveRectangle.getAll(), 'schematic.getAll rectangles') : [];
+  const obstacles = [];
+  let frameMaxX = -Infinity;
+  for (const r of rects) {
+    const rx = Number(r.getState_TopLeftX?.() ?? r.getState_X?.() ?? NaN), rw = Number(r.getState_Width?.() ?? NaN);
+    if (Number.isFinite(rx) && Number.isFinite(rw)) frameMaxX = Math.max(frameMaxX, rx + Math.abs(rw));
+  }
+  for (const c of comps) {
+    const cType = String(c.getState_ComponentType?.() || '');
+    if (cType === 'sheet') continue;
+    const pid = String(c.getState_PrimitiveId?.() || '').trim(), uid = String(c.getState_UniqueId?.() || '').trim();
+    const des = String(c.getState_Designator?.() || '').trim();
+    const cx = Number(c.getState_X?.() ?? 0), cy = Number(c.getState_Y?.() ?? 0);
+    const entry = { page: pg, pid, uid, des, x: cx, y: cy, cType };
+    index(compIds, pid, entry);
+    index(compIds, uid, entry);
+    if (!des.includes('?')) index(designators, des.toUpperCase(), entry);
+    const pins = pid ? assertArrayResult(await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(pid), 'component.getAllPinsByPrimitiveId(' + pid + ')') : [];
+    if (pins.length) {
+      let minX = cx - 20, maxX = cx + 20, minY = cy - 20, maxY = cy + 20;
+      for (const p of pins) {
+        const px = Number(p.x ?? cx), py = Number(p.y ?? cy);
+        if (px < minX) minX = px; if (px > maxX) maxX = px;
+        if (py < minY) minY = py; if (py > maxY) maxY = py;
+      }
+      obstacles.push({ minX: minX - 10, maxX: maxX + 10, minY: minY - 10, maxY: maxY + 10 });
+    } else obstacles.push({ minX: cx - 25, maxX: cx + 25, minY: cy - 25, maxY: cy + 25 });
+  }
+  for (const w of wires) {
+    const net = String(w.getState_Net?.() || '').trim();
+    index(netToPage, net, pg);
+    const line = w.getState_Line?.();
+    if (Array.isArray(line) && line.length >= 4) {
+      const flat = Array.isArray(line[0]) ? line.flat() : line;
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (let i = 0; i + 1 < flat.length; i += 2) {
+        const x = Number(flat[i]), y = Number(flat[i + 1]);
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+      }
+      if (Number.isFinite(minX)) obstacles.push({ minX: minX - 4, maxX: maxX + 4, minY: minY - 4, maxY: maxY + 4 });
+    }
+  }
+  let netlist;
+  if (operations.some(op => op.kind === 'ground_exposed_pad' || op.kind === 'attach_pin_passive')) {
+    netlist = JSON.parse(await eda.sch_Netlist.getNetlist(ESYS_NetlistType.JLCEDA_PRO)).components;
+  }
+  pageData.set(pg.pageUuid, { identity: pg, obstacles, frameMaxX, safeCursor: null, netlist });
+}
+
+const getSafeAnchor = (pd) => {
+  if (!pd.safeCursor) {
+    let maxX = pd.obstacles.length ? Math.max(...pd.obstacles.map((o) => o.maxX)) : 800;
+    const maxY = pd.obstacles.length ? Math.max(...pd.obstacles.map((o) => o.maxY)) : 600;
+    if (Number.isFinite(pd.frameMaxX) && pd.frameMaxX > maxX) maxX = pd.frameMaxX;
+    const snap10 = (v) => Math.ceil(v / 10) * 10;
+    pd.safeCursor = { originX: snap10(maxX + 120), originY: snap10(maxY - 80), idx: 0 };
+  }
+  const idx = pd.safeCursor.idx++;
+  return { x: pd.safeCursor.originX + (idx % 4) * 150, y: pd.safeCursor.originY - Math.floor(idx / 4) * 160 };
+};
+const pageRef = (id3) => ({ projectId: id3.projectId, schematicName: id3.schematicName, pageName: id3.pageName });
+const addWire = async (id3, line, net) => assertSourceOk(await eda.sch_SourcePrimitiveWire.add({ ...pageRef(id3), line, ...(net ? { net } : {}) }), 'wire.add');
+const addFlag = async (id3, type, net, x, y, rotation = 0) => assertSourceOk(await eda.sch_SourcePrimitiveComponent.addNetFlag({ ...pageRef(id3), type, net, x, y, rotation }), 'addNetFlag(' + net + ')');
+const addLabel = async (id3, net, x, y, rotation = 0) => assertSourceOk(await eda.sch_SourcePrimitiveAttribute.addNetLabel({ ...pageRef(id3), net, x, y, rotation }), 'addNetLabel(' + net + ')');
+const getPinGeomList = async (id3, primitiveId, label) => {
+  const g = assertSourceOk(await eda.sch_SourcePin.getGeometry({ ...pageRef(id3), primitiveId }), 'pin.getGeometry(' + label + ')');
+  return Array.isArray(g) ? g : g?.pins || [];
+};
+const placeTwoPinPassive = async (id3, dev, anchor, designator, labelKind) => {
+  const added = assertSourceOk(await eda.sch_SourcePrimitiveComponent.add({ ...pageRef(id3), libraryUuid: dev.libraryUuid, name: dev.name, x: anchor.x, y: anchor.y, designator, rotation: 90 }), 'component.add(' + designator + ')');
+  const pPins = (await getPinGeomList(id3, added.primitiveId || added.id, designator)).slice().sort((a, b) => b.y - a.y);
+  if (pPins.length < 2) throw new Error('Added ' + labelKind + ' has <2 pins: ' + designator);
+  return [pPins[0], pPins[1]];
+};
+
+const targets = new Map(), claimed = new Set(), claimedPins = new Set();
+for (const op of operations) {
+  const next = op.newDesignator || op.after;
+  if (next) {
+    const key = next.trim().toUpperCase();
+    if (claimed.has(key) || designators.has(key)) throw new Error('Duplicate designator: ' + next);
+    claimed.add(key);
+  }
+  if (op.kind === 'add_i2c_pullup') {
+    targets.set(op, { page: unique(netToPage.get(op.targetNet), op.targetNet) });
+    continue;
+  }
+  const loc = unique(compIds.get(op.componentId), op.componentId);
+  if (!loc.pid || unique(compIds.get(loc.pid), loc.pid) !== loc ||
+      (loc.uid && unique(compIds.get(loc.uid), loc.uid) !== loc) ||
+      (op.pageUuid && op.pageUuid !== loc.page.pageUuid) || (op.boardId && op.boardId !== loc.page.boardId))
+    throw new Error('Component identity mismatch');
+  if (op.kind === 'assign_designator') {
+    if ((loc.des || '?') !== op.expectedBefore || claimed.has(loc)) throw new Error('Precondition mismatch for ' + op.componentId);
+    claimed.add(loc);
+    targets.set(op, loc);
+    continue;
+  }
+  if (!['ground_exposed_pad', 'attach_pin_passive'].includes(op.kind) ||
+      unique(designators.get(op.designator.trim().toUpperCase()), op.designator) !== loc)
+    throw new Error('Designator mismatch');
+  const resolvePin = (pins) => {
+    const byNumber = new Map(), byName = new Map();
+    for (const p of pins) {
+      index(byNumber, String(p.pinNumber ?? p.number ?? '').trim(), p);
+      index(byName, String(p.pinName ?? p.name ?? '').trim().toUpperCase(), p);
+    }
+    const pin = unique(byNumber.get(String(op.pinNumber)), op.pinNumber);
+    if (unique(byName.get(op.pinName.trim().toUpperCase()), op.pinName) !== pin) throw new Error('Pin identity mismatch');
+    return pin;
+  };
+  const pin = resolvePin(await getPinGeomList(loc.page, loc.pid, op.designator));
+  const logical = resolvePin(Object.values(pageData.get(loc.page.pageUuid).netlist?.[loc.uid]?.pinInfoMap || {}));
+  if (op.kind === 'ground_exposed_pad' && op.targetNet !== 'GND') throw new Error('EP target mismatch');
+  const physicalKey = JSON.stringify([loc.page.pageUuid, loc.pid, op.pinNumber]);
+  if (!loc.uid || claimedPins.has(physicalKey) || !Number.isFinite(pin.x) || !Number.isFinite(pin.y) ||
+      typeof logical.net !== 'string' || logical.net.trim() !== (op.existingNet || '') ||
+      (pin.net != null && pin.net !== logical.net)) throw new Error('Pin precondition mismatch');
+  claimedPins.add(physicalKey);
+  targets.set(op, { ...loc, pin });
+}
+
+`;
+
 export async function executeLcedaSchematicOperations(params: SchematicExecutorParams): Promise<SchematicExecutorResult> {
   const { eprj3File, operations, exportEpro2 = false, exportPng = false, exportOutputDir } = params;
   if (!operations.length) return { appliedIds: [] };
@@ -87,7 +237,7 @@ const pages = [];
 for (const sch of schematics) {
   for (const pg of sch?.page || []) {
     if (pg?.uuid && pg?.name && sch?.name) {
-      pages.push({ projectId: proj.uuid, schematicUuid: sch.uuid, schematicName: sch.name, pageUuid: pg.uuid, pageName: pg.name });
+      pages.push({ boardId: sch.boardUuid || sch.boardId, projectId: proj.uuid, schematicUuid: sch.uuid, schematicName: sch.name, pageUuid: pg.uuid, pageName: pg.name });
     }
   }
 }
@@ -103,111 +253,16 @@ for (const op of operations) {
   }
 }
 
-const pageData = new Map(), compIndexByPid = new Map(), compIndexByUid = new Map(), compIndexByDes = new Map(), netToPage = new Map();
-for (const pg of pages) {
-  const tabId = await eda.dmt_EditorControl.openDocument(pg.pageUuid);
-  if (!tabId) throw new Error('editor.openDocument returned no tab id for page ' + pg.pageName);
-  if (typeof eda.dmt_EditorControl.waitForDocumentReady !== 'function') throw new Error('editor.waitForDocumentReady is unavailable; refusing to read an unconfirmed page');
-  assertBarrierOk(await eda.dmt_EditorControl.waitForDocumentReady(tabId, 30000), 'editor.waitForDocumentReady(' + pg.pageName + ')');
-  await sleep(300);
-  const comps = assertArrayResult(await eda.sch_PrimitiveComponent.getAll(), 'schematic.getAll components');
-  const wires = assertArrayResult(await eda.sch_PrimitiveWire.getAll(), 'schematic.getAll wires');
-  const rects = typeof eda.sch_PrimitiveRectangle?.getAll === 'function'
-    ? assertArrayResult(await eda.sch_PrimitiveRectangle.getAll(), 'schematic.getAll rectangles') : [];
-  const obstacles = [];
-  let frameMaxX = -Infinity;
-  for (const r of rects) {
-    const rx = Number(r.getState_TopLeftX?.() ?? r.getState_X?.() ?? NaN), rw = Number(r.getState_Width?.() ?? NaN);
-    if (Number.isFinite(rx) && Number.isFinite(rw)) frameMaxX = Math.max(frameMaxX, rx + Math.abs(rw));
-  }
-  for (const c of comps) {
-    const cType = String(c.getState_ComponentType?.() || '');
-    if (cType === 'sheet') continue;
-    const pid = String(c.getState_PrimitiveId?.() || '').trim(), uid = String(c.getState_UniqueId?.() || '').trim();
-    const des = String(c.getState_Designator?.() || '').trim();
-    const cx = Number(c.getState_X?.() ?? 0), cy = Number(c.getState_Y?.() ?? 0);
-    const entry = { page: pg, pid, uid, des, x: cx, y: cy, cType };
-    if (pid) compIndexByPid.set(pid, entry);
-    if (uid) compIndexByUid.set(uid, entry);
-    if (des && !des.includes('?') && !compIndexByDes.has(des.toUpperCase())) compIndexByDes.set(des.toUpperCase(), entry);
-    const pins = pid ? assertArrayResult(await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(pid), 'component.getAllPinsByPrimitiveId(' + pid + ')') : [];
-    if (pins.length) {
-      let minX = cx - 20, maxX = cx + 20, minY = cy - 20, maxY = cy + 20;
-      for (const p of pins) {
-        const px = Number(p.x ?? cx), py = Number(p.y ?? cy);
-        if (px < minX) minX = px; if (px > maxX) maxX = px;
-        if (py < minY) minY = py; if (py > maxY) maxY = py;
-      }
-      obstacles.push({ minX: minX - 10, maxX: maxX + 10, minY: minY - 10, maxY: maxY + 10 });
-    } else obstacles.push({ minX: cx - 25, maxX: cx + 25, minY: cy - 25, maxY: cy + 25 });
-  }
-  for (const w of wires) {
-    const net = String(w.getState_Net?.() || '').trim();
-    if (net && !netToPage.has(net)) netToPage.set(net, pg);
-    const line = w.getState_Line?.();
-    if (Array.isArray(line) && line.length >= 4) {
-      const flat = Array.isArray(line[0]) ? line.flat() : line;
-      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-      for (let i = 0; i + 1 < flat.length; i += 2) {
-        const x = Number(flat[i]), y = Number(flat[i + 1]);
-        if (x < minX) minX = x; if (x > maxX) maxX = x;
-        if (y < minY) minY = y; if (y > maxY) maxY = y;
-      }
-      if (Number.isFinite(minX)) obstacles.push({ minX: minX - 4, maxX: maxX + 4, minY: minY - 4, maxY: maxY + 4 });
-    }
-  }
-  pageData.set(pg.pageUuid, { identity: pg, obstacles, frameMaxX, safeCursor: null });
-}
-
-const locateComp = (id, des) => compIndexByPid.get(id) || compIndexByUid.get(id) || (des ? compIndexByDes.get(des.trim().toUpperCase()) : undefined);
-for (const op of operations) {
-  if (op.kind === 'assign_designator' && !locateComp(op.componentId)) throw new Error('Target component not found: ' + op.componentId);
-  if ((op.kind === 'ground_exposed_pad' || op.kind === 'attach_pin_passive') && !locateComp(op.componentId, op.designator)) {
-    throw new Error('Target component not found: ' + op.designator + ' (' + op.componentId + ')');
-  }
-}
-
-const getSafeAnchor = (pd) => {
-  if (!pd.safeCursor) {
-    let maxX = pd.obstacles.length ? Math.max(...pd.obstacles.map((o) => o.maxX)) : 800;
-    const maxY = pd.obstacles.length ? Math.max(...pd.obstacles.map((o) => o.maxY)) : 600;
-    if (Number.isFinite(pd.frameMaxX) && pd.frameMaxX > maxX) maxX = pd.frameMaxX;
-    const snap10 = (v) => Math.ceil(v / 10) * 10;
-    pd.safeCursor = { originX: snap10(maxX + 120), originY: snap10(maxY - 80), idx: 0 };
-  }
-  const idx = pd.safeCursor.idx++;
-  return { x: pd.safeCursor.originX + (idx % 4) * 150, y: pd.safeCursor.originY - Math.floor(idx / 4) * 160 };
-};
-const pageRef = (id3) => ({ projectId: id3.projectId, schematicName: id3.schematicName, pageName: id3.pageName });
-const addWire = async (id3, line, net) => assertSourceOk(await eda.sch_SourcePrimitiveWire.add({ ...pageRef(id3), line, ...(net ? { net } : {}) }), 'wire.add');
-const addFlag = async (id3, type, net, x, y, rotation = 0) => assertSourceOk(await eda.sch_SourcePrimitiveComponent.addNetFlag({ ...pageRef(id3), type, net, x, y, rotation }), 'addNetFlag(' + net + ')');
-const addLabel = async (id3, net, x, y, rotation = 0) => assertSourceOk(await eda.sch_SourcePrimitiveAttribute.addNetLabel({ ...pageRef(id3), net, x, y, rotation }), 'addNetLabel(' + net + ')');
-const getPinGeomList = async (id3, primitiveId, label) => {
-  const g = assertSourceOk(await eda.sch_SourcePin.getGeometry({ ...pageRef(id3), primitiveId }), 'pin.getGeometry(' + label + ')');
-  return Array.isArray(g) ? g : g?.pins || [];
-};
-const placeTwoPinPassive = async (id3, dev, anchor, designator, labelKind) => {
-  const added = assertSourceOk(await eda.sch_SourcePrimitiveComponent.add({ ...pageRef(id3), libraryUuid: dev.libraryUuid, name: dev.name, x: anchor.x, y: anchor.y, designator, rotation: 90 }), 'component.add(' + designator + ')');
-  const pPins = (await getPinGeomList(id3, added.primitiveId || added.id, designator)).slice().sort((a, b) => b.y - a.y);
-  if (pPins.length < 2) throw new Error('Added ' + labelKind + ' has <2 pins: ' + designator);
-  return [pPins[0], pPins[1]];
-};
-
+${LCEDA_PREFLIGHT_SOURCE}
 const appliedIds = [], placementSummary = [], touchedPageUuids = new Set();
 for (const op of operations) {
   if (op.kind === 'assign_designator') {
-    const loc = locateComp(op.componentId), id3 = loc.page, currentDes = loc.des || '?';
-    if (currentDes !== op.expectedBefore && !(currentDes.includes('?') && op.expectedBefore.includes('?'))) {
-      throw new Error('Precondition mismatch for ' + op.componentId + ': expected ' + op.expectedBefore + ', got ' + currentDes);
-    }
+    const loc = targets.get(op), id3 = loc.page;
     assertSourceOk(await eda.sch_SourcePrimitiveComponent.update({ ...pageRef(id3), primitiveId: loc.pid, designator: op.after }), 'component.update(' + op.after + ')');
     touchedPageUuids.add(id3.pageUuid); appliedIds.push(op.id);
     placementSummary.push({ opId: op.id, kind: op.kind, mode: 'attribute', pageName: id3.pageName });
   } else if (op.kind === 'ground_exposed_pad') {
-    const loc = locateComp(op.componentId, op.designator), id3 = loc.page, pd = pageData.get(id3.pageUuid);
-    const pinList = await getPinGeomList(id3, loc.pid, op.designator);
-    const pin = pinList.find((p) => String(p.pinNumber) === String(op.pinNumber)) || pinList.find((p) => String(p.pinName || '').toUpperCase() === String(op.pinName || '').toUpperCase());
-    if (!pin) throw new Error('EP pin not found: ' + op.designator + '.' + op.pinName + '(#' + op.pinNumber + ')');
+    const loc = targets.get(op), id3 = loc.page, pd = pageData.get(id3.pageUuid), pin = loc.pin;
     const side = String(pin.side || 'bottom').toLowerCase();
     if (side === 'bottom') {
       const endY = pin.y - 25;
@@ -225,10 +280,7 @@ for (const op of operations) {
     touchedPageUuids.add(id3.pageUuid); appliedIds.push(op.id);
     placementSummary.push({ opId: op.id, kind: op.kind, mode: 'direct', pageName: id3.pageName });
   } else if (op.kind === 'attach_pin_passive') {
-    const loc = locateComp(op.componentId, op.designator), id3 = loc.page, pd = pageData.get(id3.pageUuid);
-    const pinList = await getPinGeomList(id3, loc.pid, op.designator);
-    const pin = pinList.find((p) => String(p.pinNumber) === String(op.pinNumber)) || pinList.find((p) => String(p.pinName || '').toUpperCase() === String(op.pinName || '').toUpperCase());
-    if (!pin) throw new Error('Target pin not found: ' + op.designator + '.' + op.pinName + '(#' + op.pinNumber + ')');
+    const loc = targets.get(op), id3 = loc.page, pd = pageData.get(id3.pageUuid), pin = loc.pin;
     const side = String(pin.side || 'right').toLowerCase(), signalNet = op.existingNet || op.fallbackNetName;
     let mode = 'safe_zone', anchor = null, directSourcePin = null;
     if (op.placementMode !== 'safe-zone-only' && !op.existingNet && (side === 'left' || side === 'right')) {
@@ -265,7 +317,7 @@ for (const op of operations) {
     touchedPageUuids.add(id3.pageUuid); appliedIds.push(op.id);
     placementSummary.push({ opId: op.id, kind: op.kind, mode, pageName: id3.pageName });
   } else if (op.kind === 'add_i2c_pullup') {
-    const id3 = netToPage.get(op.targetNet) || pages[0], pd = pageData.get(id3.pageUuid);
+    const id3 = targets.get(op).page, pd = pageData.get(id3.pageUuid);
     const [topPin, botPin] = await placeTwoPinPassive(id3, lcscCache.get(op.part.lcscId), getSafeAnchor(pd), op.newDesignator, 'pullup resistor');
     const pwrY = topPin.y + 20, turnY = botPin.y - 15, endX = botPin.x + Math.max(55, Math.ceil((op.targetNet.length * 7 + 16) / 10) * 10);
     await addWire(id3, [[topPin.x, topPin.y], [topPin.x, pwrY]]); await addFlag(id3, 'Power', op.pullupRailNet, topPin.x, pwrY, 0);

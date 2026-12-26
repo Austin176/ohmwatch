@@ -130,7 +130,7 @@ export function parseResistanceOhms(c: ProjectComponent): number | null {
 }
 
 export function parseCapacitanceUf(c: ProjectComponent): number | null {
-  if (!isCapacitor(c)) return null;
+  if (!isCapacitor(c) || !isPopulated(c)) return null;
   const nominal = parsePassiveValue('C', c.value);
   if (nominal) return Number((nominal.si * 1e6).toPrecision(12));
   if (ambiguousValue(c)) return null;

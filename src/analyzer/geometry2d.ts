@@ -4,6 +4,8 @@ const EPS = 1e-4;
 const CELL_BIAS = 0x200000;
 const CELL_STRIDE = 0x400000;
 
+export class GeometryBudgetError extends Error {}
+
 /**
  * Flat typed-array 2D uniform spatial hash grid: zero Map / JS-array allocations in hot loops.
  */
@@ -20,7 +22,25 @@ export class SpatialGrid2D {
   private readonly visited: Int32Array;
   private stamp = 0;
 
+  private work = 0;
+
+  private charge(cost: number) {
+    this.work += cost;
+    if (this.work > 12_000_000) throw new GeometryBudgetError('Spatial query budget exceeded');
+  }
+
+  private largeBox(x0: number, y0: number, x1: number, y1: number) {
+    if (![x0, y0, x1, y1].every(Number.isSafeInteger) || x1 < x0 || y1 < y0)
+      throw new GeometryBudgetError('Invalid spatial bounds');
+    const cells = (x1 - x0 + 1) * (y1 - y0 + 1);
+    const large = cells > 4096 || x0 < -CELL_BIAS || y0 < -CELL_BIAS || x1 >= CELL_BIAS || y1 >= CELL_BIAS;
+    this.charge(large ? 1 : cells);
+    return large;
+  }
+
   constructor(cellSize: number, capacity: number) {
+    if (!Number.isFinite(cellSize) || !Number.isSafeInteger(capacity) || capacity < 0 || capacity > 2_000_000)
+      throw new GeometryBudgetError('Invalid grid size');
     this.invCell = 1 / Math.max(0.25, cellSize);
     let sz = 64;
     const target = Math.max(64, capacity * 4);
@@ -92,7 +112,8 @@ export class SpatialGrid2D {
     const y0 = Math.floor(minY * this.invCell);
     const x1 = Math.floor(maxX * this.invCell);
     const y1 = Math.floor(maxY * this.invCell);
-    if ((x1 - x0 + 1) * (y1 - y0 + 1) > 4096) {
+    if (!Number.isSafeInteger(id) || id < 0 || id >= this.visited.length) throw new GeometryBudgetError('Invalid grid id');
+    if (this.largeBox(x0, y0, x1, y1) || this.entryCount >= 2_000_000) {
       this.overflow.push(id);
       return;
     }
@@ -104,6 +125,12 @@ export class SpatialGrid2D {
   }
 
   query(minX: number, minY: number, maxX: number, maxY: number, visit: (id: number) => boolean | void): void {
+    const x0 = Math.floor(minX * this.invCell);
+    const y0 = Math.floor(minY * this.invCell);
+    const x1 = Math.floor(maxX * this.invCell);
+    const y1 = Math.floor(maxY * this.invCell);
+    const large = this.largeBox(x0, y0, x1, y1);
+    this.charge(this.overflow.length + (large ? this.entryCount : 0));
     const s = ++this.stamp;
     const vis = this.visited;
     const ov = this.overflow;
@@ -114,10 +141,15 @@ export class SpatialGrid2D {
         if (visit(id) === true) return;
       }
     }
-    const x0 = Math.floor(minX * this.invCell);
-    const y0 = Math.floor(minY * this.invCell);
-    const x1 = Math.floor(maxX * this.invCell);
-    const y1 = Math.floor(maxY * this.invCell);
+    if (large) {
+      for (let i = 0; i < this.entryCount; i++) {
+        const id = this.entryId[i];
+        if (vis[id] === s) continue;
+        vis[id] = s;
+        if (visit(id) === true) return;
+      }
+      return;
+    }
     const keys = this.bucketKey;
     const heads = this.bucketHead;
     const ids = this.entryId;
@@ -135,6 +167,7 @@ export class SpatialGrid2D {
           if (k === key) {
             let cur = heads[slot];
             while (cur !== -1) {
+              this.charge(1);
               const id = ids[cur];
               if (vis[id] !== s) {
                 vis[id] = s;
