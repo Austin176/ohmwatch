@@ -31,6 +31,7 @@ jobs:
       - name: Install locked dependencies (core and UI test imports)
         run: |
           npm ci
+          npm pack --dry-run
           npm ci --prefix ui
 
       - name: Verify release metadata

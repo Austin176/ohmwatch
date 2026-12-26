@@ -39,6 +39,29 @@ function writeOwnedMarker(containerDir: string, kind: 'fix' | 'stage'): void {
   );
 }
 
+const scratchDirs = new Set<string>();
+export function createScratchDir(prefix: string): string {
+  const dir = mkdtempSync(prefix);
+  scratchDirs.add(dir);
+  return dir;
+}
+
+export function cleanupScratchDir(dir: string): void {
+  if (!scratchDirs.has(dir)) return;
+  rmSync(dir, { recursive: true, force: true });
+  scratchDirs.delete(dir);
+}
+
+const stages = new Map<string, string>();
+export function cleanupActiveStages(): void {
+  for (const dir of scratchDirs) {
+    try { cleanupScratchDir(dir); } catch { /* best effort on termination */ }
+  }
+  for (const [dir, base] of stages) {
+    try { cleanupOwnedTempDir(dir, base); } catch { /* leave unverified paths alone */ }
+  }
+}
+
 export function cleanupOwnedTempDir(containerDir: string, baseTmpDir?: string): void {
   function fail(msg: string): never { throw new Error(`Security error [UNOWNED_CLEANUP_REJECTED]: ${msg}`); }
   if (typeof containerDir !== 'string' || !containerDir.trim()) fail('containerDir must be a non-empty string.');
@@ -71,6 +94,7 @@ export function cleanupOwnedTempDir(containerDir: string, baseTmpDir?: string): 
     fail(`invalid ownership marker inside ${realContainer}.`);
   }
   rmSync(realContainer, { recursive: true, force: true });
+  stages.delete(absContainer);
 }
 
 export function createOwnedStageContainer(
@@ -81,6 +105,7 @@ export function createOwnedStageContainer(
   mkdirSync(baseTmp, { recursive: true });
   const containerDir = mkdtempSync(join(baseTmp, 'ohmwatch-stage-'));
   writeOwnedMarker(containerDir, 'stage');
+  stages.set(containerDir, baseTmp);
   return { containerDir, baseTmpDir: baseTmp };
 }
 
@@ -99,6 +124,7 @@ function createIsolatedCopy(
   mkdirSync(baseTmp, { recursive: true });
   const containerDir = mkdtempSync(join(baseTmp, `ohmwatch-${kind}-`));
   writeOwnedMarker(containerDir, kind);
+  if (kind === 'stage') stages.set(containerDir, baseTmp);
 
   const targetName = kind === 'fix' ? `fixed-${basename(sourceReal)}` : basename(sourceReal);
   const targetRoot = join(containerDir, targetName);

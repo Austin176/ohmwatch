@@ -883,7 +883,7 @@ test('Phase 2B Final Patch P1-2: Direct Agent plan_fix is blocked by default, re
     assert.equal(countPlanFiles(), 1);
 
     // MCP ohmwatch_plan_fix continues operating independently without breaking existing MCP boundary
-    const mcpPlanRes = await dispatchMcpTool('ohmwatch_plan_fix', { scanId: resE.scanId! }, { store });
+    const mcpPlanRes = await dispatchMcpTool('ohmwatch_plan_fix', { scanId: resE.scanId! }, { store, allowedRoots: [root] });
     assert.equal(mcpPlanRes.ok, true);
   } finally {
     rmSync(root, { recursive: true, force: true });

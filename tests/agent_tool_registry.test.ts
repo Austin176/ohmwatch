@@ -245,7 +245,7 @@ test('Phase 1 MCP ohmwatch_validate_findings validates without rescanning and pr
       },
       '0.6.1',
       store,
-      {
+      { allowedRoots: [projDir],
         snapshotProvider: async () => {
           snapshotCalls++;
           throw new Error('ohmwatch_validate_findings must NEVER trigger a rescan');
@@ -489,7 +489,7 @@ test('Phase 1 Round 2 Nested Schema validation: enforces array items, nested obj
     const r6 = await dispatchMcpTool(
       'ohmwatch_validate_findings',
       { scanId: scan.scanId, findings: [validItem] },
-      { store },
+      { store, allowedRoots: [projDir] },
     );
     assert.equal(r6.ok, true);
     assert.equal(r6.rejected, false);
@@ -603,7 +603,7 @@ test('Phase 1 Round 3 Schema Hardening: minItems, strict enum, additionalPropert
     const emptyFindings = await dispatchMcpTool(
       'ohmwatch_validate_findings',
       { scanId: scan.scanId, findings: [] },
-      { store },
+      { store, allowedRoots: [projDir] },
     );
     assert.equal(emptyFindings.ok, true);
     assert.equal((emptyFindings.output as { validatedCount: number }).validatedCount, 0);
@@ -640,7 +640,7 @@ test('Phase 1 Round 3 Schema Hardening: minItems, strict enum, additionalPropert
     const sevPass = await dispatchMcpTool(
       'ohmwatch_validate_findings',
       { scanId: scan.scanId, findings: [{ ...baseValid, severity: 'high' }] },
-      { store },
+      { store, allowedRoots: [projDir] },
     );
     assert.equal(sevPass.ok, true);
 
@@ -655,7 +655,7 @@ test('Phase 1 Round 3 Schema Hardening: minItems, strict enum, additionalPropert
     const catPass = await dispatchMcpTool(
       'ohmwatch_validate_findings',
       { scanId: scan.scanId, findings: [{ ...baseValid, category: 'electrical' }] },
-      { store },
+      { store, allowedRoots: [projDir] },
     );
     assert.equal(catPass.ok, true);
 
@@ -707,7 +707,7 @@ test('Phase 1 Round 3 Schema Hardening: minItems, strict enum, additionalPropert
           },
         ],
       },
-      { store },
+      { store, allowedRoots: [projDir] },
     );
     assert.equal(nestedValid.ok, true);
   } finally {
@@ -753,7 +753,7 @@ test('Phase 1 Final Contract Check: real controlled datasheet ref achieves L4 wi
           },
         ],
       },
-      { store },
+      { store, allowedRoots: [projDir] },
     );
 
     assert.equal(l4Res.ok, true);
@@ -808,7 +808,7 @@ test('Phase 1 Final Contract Check: real controlled datasheet ref achieves L4 wi
           },
         ],
       },
-      { store },
+      { store, allowedRoots: [projDir] },
     );
 
     assert.equal(fabricatedRes.ok, true);
@@ -1353,16 +1353,16 @@ test('C2-A0-13: MCP channel preserves existing compatibility for ohmwatch_explai
     const mcpExplain = await dispatchMcpTool(
       'ohmwatch_explain',
       { scanId: projA.scan.scanId, findingId: projA.findingId },
-      { store },
+      { store, allowedRoots: [root] },
     );
     assert.equal(mcpExplain.ok, true);
     assert.equal(mcpExplain.rejected, false);
 
-    const mcpGetPlan = await dispatchMcpTool('ohmwatch_get_plan', { planId: projA.plan.planId }, { store });
+    const mcpGetPlan = await dispatchMcpTool('ohmwatch_get_plan', { planId: projA.plan.planId }, { store, allowedRoots: [root] });
     assert.equal(mcpGetPlan.ok, true);
     assert.equal(mcpGetPlan.rejected, false);
 
-    const mcpVerify = await dispatchMcpTool('ohmwatch_verify', { runId: projA.run.runId }, { store });
+    const mcpVerify = await dispatchMcpTool('ohmwatch_verify', { runId: projA.run.runId }, { store, allowedRoots: [root] });
     assert.equal(mcpVerify.ok, true);
     assert.equal(mcpVerify.rejected, false);
 
@@ -1387,7 +1387,7 @@ test('C2-A0-13: MCP channel preserves existing compatibility for ohmwatch_explai
         },
       },
       '0.6.1',
-      store,
+      store, { allowedRoots: [root] },
     );
     const valRes = mcpValidate?.result as { isError?: boolean; content: Array<{ text: string }> };
     assert.ok(!valRes.isError);

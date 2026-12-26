@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { atomicWriteJson, withFileLock } from '../security/stateFiles.ts';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DATASHEET_EXTRACTOR_VERSION } from './datasheetExtractor.ts';
@@ -72,7 +73,7 @@ function loadCacheFile(cacheDir?: string): DynamicKnowledgeCacheFile {
 function saveCacheFile(cache: DynamicKnowledgeCacheFile, cacheDir?: string): void {
   const path = getDynamicKnowledgeCachePath(cacheDir);
   mkdirSync(join(path, '..'), { recursive: true });
-  writeFileSync(path, JSON.stringify(cache, null, 2), 'utf-8');
+  atomicWriteJson(path, cache);
 }
 
 export function isDynamicEntryFresh(
@@ -127,29 +128,31 @@ export function upsertDynamicKnowledgeEntry(
   incoming: Omit<DynamicKnowledgeEntry, 'cacheKey' | 'cachedAt' | 'expiresAt'> & { ttlMs?: number },
   options?: { cacheDir?: string; force?: boolean; nowMs?: number },
 ): { saved: boolean; entry: DynamicKnowledgeEntry; rejectedReason?: string } {
-  const cache = loadCacheFile(options?.cacheDir);
-  const cacheKey = buildDynamicKnowledgeKey(incoming);
-  const nowMs = options?.nowMs ?? Date.now();
-  const existing = cache.entries[cacheKey];
+  return withFileLock(getDynamicKnowledgeCachePath(options?.cacheDir) + '.lock', () => {
+    const cache = loadCacheFile(options?.cacheDir);
+    const cacheKey = buildDynamicKnowledgeKey(incoming);
+    const nowMs = options?.nowMs ?? Date.now();
+    const existing = cache.entries[cacheKey];
 
-  if (existing && !options?.force && isDynamicEntryFresh(existing, { nowMs }).fresh && TRUST_RANK[incoming.trustTier] < TRUST_RANK[existing.trustTier]) {
-    return {
-      saved: false,
-      entry: existing,
-      rejectedReason: `ANTI_DOWNGRADE: refused to overwrite ${existing.trustTier} entry with ${incoming.trustTier}`,
+    if (existing && !options?.force && isDynamicEntryFresh(existing, { nowMs }).fresh && TRUST_RANK[incoming.trustTier] < TRUST_RANK[existing.trustTier]) {
+      return {
+        saved: false,
+        entry: existing,
+        rejectedReason: `ANTI_DOWNGRADE: refused to overwrite ${existing.trustTier} entry with ${incoming.trustTier}`,
+      };
+    }
+    const { ttlMs = DEFAULT_CACHE_TTL_MS, ...rest } = incoming;
+    const entry: DynamicKnowledgeEntry = {
+      ...rest,
+      cacheKey,
+      canonicalManufacturer: canonicalizeManufacturer(incoming.manufacturer),
+      cachedAt: new Date(nowMs).toISOString(),
+      expiresAt: new Date(nowMs + ttlMs).toISOString(),
     };
-  }
-  const { ttlMs = DEFAULT_CACHE_TTL_MS, ...rest } = incoming;
-  const entry: DynamicKnowledgeEntry = {
-    ...rest,
-    cacheKey,
-    canonicalManufacturer: canonicalizeManufacturer(incoming.manufacturer),
-    cachedAt: new Date(nowMs).toISOString(),
-    expiresAt: new Date(nowMs + ttlMs).toISOString(),
-  };
-  cache.entries[cacheKey] = entry;
-  saveCacheFile(cache, options?.cacheDir);
-  return { saved: true, entry };
+    cache.entries[cacheKey] = entry;
+    saveCacheFile(cache, options?.cacheDir);
+    return { saved: true, entry };
+  });
 }
 
 export function getVerifiedDynamicProfiles(options?: { cacheDir?: string; nowMs?: number }): DatasheetConstraintProfile[] {
@@ -159,37 +162,41 @@ export function getVerifiedDynamicProfiles(options?: { cacheDir?: string; nowMs?
 }
 
 export function clearDynamicKnowledgeCache(options?: { cacheDir?: string; mpnFilter?: string }): { removedCount: number } {
-  const path = getDynamicKnowledgeCachePath(options?.cacheDir);
-  if (!existsSync(path)) return { removedCount: 0 };
-  const cache = loadCacheFile(options?.cacheDir);
-  if (!options?.mpnFilter) {
-    const prevCount = Object.keys(cache.entries).length;
-    rmSync(path, { force: true });
-    return { removedCount: prevCount };
-  }
-  const target = options.mpnFilter.trim().toUpperCase();
-  let removedCount = 0;
-  for (const [k, v] of Object.entries(cache.entries)) {
-    if (v.fullMpn.trim().toUpperCase() === target || k.includes(target)) {
-      delete cache.entries[k];
-      removedCount++;
+  return withFileLock(getDynamicKnowledgeCachePath(options?.cacheDir) + '.lock', () => {
+    const path = getDynamicKnowledgeCachePath(options?.cacheDir);
+    if (!existsSync(path)) return { removedCount: 0 };
+    const cache = loadCacheFile(options?.cacheDir);
+    if (!options?.mpnFilter) {
+      const prevCount = Object.keys(cache.entries).length;
+      rmSync(path, { force: true });
+      return { removedCount: prevCount };
     }
-  }
-  if (removedCount > 0) saveCacheFile(cache, options?.cacheDir);
-  return { removedCount };
+    const target = options.mpnFilter.trim().toUpperCase();
+    let removedCount = 0;
+    for (const [k, v] of Object.entries(cache.entries)) {
+      if (v.fullMpn.trim().toUpperCase() === target || k.includes(target)) {
+        delete cache.entries[k];
+        removedCount++;
+      }
+    }
+    if (removedCount > 0) saveCacheFile(cache, options?.cacheDir);
+    return { removedCount };
+  });
 }
 
 export function markDynamicKnowledgeForRevalidation(options?: { cacheDir?: string; mpnFilter?: string; cacheKey?: string }): { markedCount: number } {
-  const cache = loadCacheFile(options?.cacheDir);
-  const target = options?.mpnFilter?.trim().toUpperCase();
-  let markedCount = 0;
-  for (const entry of Object.values(cache.entries)) {
-    if (options?.cacheKey && entry.cacheKey !== options.cacheKey) continue;
-    if (!target || entry.fullMpn.trim().toUpperCase() === target) {
-      entry.trustTier = 'expired';
-      markedCount++;
+  return withFileLock(getDynamicKnowledgeCachePath(options?.cacheDir) + '.lock', () => {
+    const cache = loadCacheFile(options?.cacheDir);
+    const target = options?.mpnFilter?.trim().toUpperCase();
+    let markedCount = 0;
+    for (const entry of Object.values(cache.entries)) {
+      if (options?.cacheKey && entry.cacheKey !== options.cacheKey) continue;
+      if (!target || entry.fullMpn.trim().toUpperCase() === target) {
+        entry.trustTier = 'expired';
+        markedCount++;
+      }
     }
-  }
-  if (markedCount > 0) saveCacheFile(cache, options?.cacheDir);
-  return { markedCount };
+    if (markedCount > 0) saveCacheFile(cache, options?.cacheDir);
+    return { markedCount };
+  });
 }

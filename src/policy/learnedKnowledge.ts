@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { atomicWriteJson, withFileLock } from '../security/stateFiles.ts';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, posix, resolve, win32 } from 'node:path';
 import { validateBoardPolicy, type BoardPolicy } from './boardPolicy.ts';
@@ -136,10 +137,12 @@ export function loadLearnedKnowledge(baseDir?: string): LearnedKnowledgeStore {
 }
 
 function updateStore(baseDir: string | undefined, fn: (cur: LearnedKnowledgeStore) => LearnedKnowledgeStore): LearnedKnowledgeStore {
-  const next = fn(loadLearnedKnowledge(baseDir));
-  mkdirSync(resolveHome(baseDir), { recursive: true });
-  writeFileSync(getKnowledgePath(baseDir), JSON.stringify(next, null, 2), 'utf-8');
-  return next;
+  return withFileLock(getKnowledgePath(baseDir) + '.lock', () => {
+    const next = fn(loadLearnedKnowledge(baseDir));
+    mkdirSync(resolveHome(baseDir), { recursive: true });
+    atomicWriteJson(getKnowledgePath(baseDir), next);
+    return next;
+  });
 }
 
 export function addExemptPart(entry: { partNumber: string; category?: ExemptPartCategory; note?: string }, baseDir?: string): LearnedKnowledgeStore {
@@ -276,6 +279,6 @@ export function saveProjectPersistedPolicy(projectPath: string, policy: unknown,
   if (!checked.ok || !checked.policy) throw new Error(`策略校验失败：${checked.errors.join('；')}`);
   mkdirSync(getPolicyDir(baseDir), { recursive: true });
   const policyPath = getProjectPolicyFilePath(projectPath, baseDir);
-  writeFileSync(policyPath, JSON.stringify({ version: 1, projectPath: resolve(projectPath), savedAt: new Date().toISOString(), policy: checked.policy }, null, 2), 'utf-8');
+  atomicWriteJson(policyPath, { version: 1, projectPath: resolve(projectPath), savedAt: new Date().toISOString(), policy: checked.policy });
   return { policyPath, policy: checked.policy };
 }

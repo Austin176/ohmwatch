@@ -362,7 +362,7 @@ test('Track 2: MCP ohmwatch_investigation_brief and ohmwatch_scan investigationS
       id: 99,
       method: 'tools/call',
       params: { name: 'ohmwatch_investigation_brief', arguments: { scanId: outObj.scanId, format: 'both', lang: 'zh' } },
-    }, '1.1.0', store, {
+    }, '1.1.0', store, { allowedRoots: [projDir],
       snapshotProvider: async () => {
         throw new Error('ohmwatch_investigation_brief must NEVER rescan');
       },

@@ -12,7 +12,7 @@ import { MCP_TOOL_DEFINITIONS, type McpToolDefinition } from '../agent/toolRegis
 import type { ToolDispatchOutcome, ToolJsonSchema, ToolJsonSchemaProperty } from '../agent/types.ts';
 import { renderRevisionDiffMarkdown } from '../diff/markdown.ts';
 import { diffRevisionTargets } from '../diff/revisionDiff.ts';
-import { resolveTrustedProjectPath } from '../security/pathGuard.ts';
+import { trustedPath, trustedProject, trustedScan } from './access.ts';
 import {
   createNotAvailableResult,
   getBatch2ReadonlyAdapters,
@@ -194,16 +194,6 @@ export interface Batch2McpDispatchContext extends McpReadonlyAdapterContext {
   readonly batch2Adapters?: Partial<Batch2ReadonlyAdapters>;
 }
 
-function guardOptionalPath(inputPath: string | undefined, allowedRoots?: readonly string[]): string | undefined {
-  if (!inputPath) return undefined;
-  const trimmed = inputPath.trim();
-  if (!trimmed) return undefined;
-  if (allowedRoots && allowedRoots.length > 0) {
-    return resolveTrustedProjectPath(trimmed, { allowedRoots: [...allowedRoots] }).realPath;
-  }
-  return trimmed;
-}
-
 function resolveScanOrProjectTarget(
   args: Record<string, unknown>,
   ctx: Batch2McpDispatchContext,
@@ -214,11 +204,7 @@ function resolveScanOrProjectTarget(
   if (!scanId && !explicitProjectPath) {
     throw new Error(`Invalid argument for ${toolName}: provide at least one of "scanId" or "projectPath".`);
   }
-  let projectPath = explicitProjectPath ? guardOptionalPath(explicitProjectPath, ctx.allowedRoots) : undefined;
-  if (scanId && !projectPath) {
-    const scan = ctx.store.getScan(scanId);
-    if (scan) projectPath = scan.projectPath;
-  }
+  const projectPath = scanId ? trustedScan(scanId, ctx, explicitProjectPath).projectPath : trustedProject(explicitProjectPath!, ctx);
   return { ...(scanId ? { scanId } : {}), ...(projectPath ? { projectPath } : {}) };
 }
 
@@ -281,10 +267,10 @@ export async function dispatchBatch2McpTool(
 
     if (rawToolName === 'ohmwatch_diff_revisions') {
       const req: DiffRevisionsRequest = {
-        basePath: guardOptionalPath(String(args.basePath), ctx.allowedRoots)!,
-        headPath: guardOptionalPath(String(args.headPath), ctx.allowedRoots)!,
+        basePath: trustedProject(String(args.basePath), ctx),
+        headPath: trustedProject(String(args.headPath), ctx),
         offline: args.offline !== false,
-        policyPath: guardOptionalPath(trimString(args.policyPath), ctx.allowedRoots),
+        policyPath: trimString(args.policyPath) ? trustedPath(String(args.policyPath), ctx) : undefined,
         stages: Array.isArray(args.stages) ? (args.stages as ReviewStage[]) : undefined,
         includeMarkdown: args.includeMarkdown === true,
       };

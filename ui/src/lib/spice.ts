@@ -3,7 +3,8 @@ import type { ScanRecord } from '../types/workbench.ts';
 import { parsePassiveValue } from '../../../src/analyzer/netParsers.ts';
 
 type Part = NonNullable<NonNullable<ScanRecord['snapshot']>['components']>[number];
-export type Analysis = 'op' | 'tran' | 'ac' | 'dc';
+import type { Analysis } from '../../../src/application/simulationTypes.ts';
+export type { Analysis } from '../../../src/application/simulationTypes.ts';
 export type Trace = { name: string; unit: string; y: number[] };
 export type Plot = { x: number[]; traces: Trace[]; warnings: string[] };
 

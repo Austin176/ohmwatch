@@ -288,6 +288,7 @@ export class ControlledLLMGateway {
             ...(lengthRetryUsed && { retryOutputLimit: maxRetryOutputTokens }),
             maxOutputBytes: this.budget.maxOutputBytes, abortSignal: req.abortSignal, responseSchema: LLM_RESPONSE_JSON_SCHEMA,
           });
+          req.abortSignal?.throwIfAborted();
           attemptedCalls += rawResponse.attempts ?? 1;
           attempts = attemptedCalls;
           lastResponse = rawResponse;

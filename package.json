@@ -61,7 +61,9 @@
   ],
   "license": "AGPL-3.0-only",
   "devDependencies": {
+    "@o.z/ngspice-wasm": "0.0.0",
     "@types/node": "^26.6.11",
+    "esbuild": "0.25.12",
     "typescript": "^7.0.2"
   }
 }

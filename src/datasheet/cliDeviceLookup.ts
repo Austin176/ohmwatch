@@ -1,5 +1,7 @@
+import { createScratchDir, cleanupScratchDir } from '../security/workspace.ts';
+import { atomicWriteJson, withFileLock } from '../security/stateFiles.ts';
 // SPDX-License-Identifier: AGPL-3.0-only
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { normalizePackageToken } from './deviceIdentity.ts';
@@ -100,7 +102,7 @@ function loadCliCache(cacheFile: string): CliLookupCacheFile {
 }
 
 async function defaultCliInvoker(queries: CliDeviceLookupQuery[], timeoutMs = 45_000): Promise<CliDeviceInfo[]> {
-  const workDir = mkdtempSync(join(tmpdir(), 'ohmwatch-cli-lookup-'));
+  const workDir = createScratchDir(join(tmpdir(), 'ohmwatch-cli-lookup-'));
   let sessionId: string | undefined;
   try {
     sessionId = (await openProjectSession(undefined, true, timeoutMs)).sessionId;
@@ -110,7 +112,7 @@ async function defaultCliInvoker(queries: CliDeviceLookupQuery[], timeoutMs = 45
     return Array.isArray(raw) ? raw : [];
   } finally {
     if (sessionId) await closeSession(sessionId, true).catch(() => {});
-    rmSync(workDir, { recursive: true, force: true });
+    cleanupScratchDir(workDir);
   }
 }
 
@@ -144,13 +146,19 @@ export async function lookupDevicesWithStatus(queries: CliDeviceLookupQuery[], o
     return { results, status: cacheHits > 0 ? 'partial_cache' : 'error', warnings };
   }
 
-  let dirty = false;
+  const updates: CliLookupCacheFile["entries"] = {};
   missed.forEach((m, mIdx) => {
     const items = fetched!.filter((r) => r.queryIndex === mIdx).map((r) => ({ ...r, queryIndex: m.origIndex }));
     results.push(...items);
-    if (m.cacheKey && items.length) { cache.entries[m.cacheKey] = { savedAtMs: now, items }; dirty = true; }
+    if (m.cacheKey && items.length) { updates[m.cacheKey] = { savedAtMs: now, items }; }
   });
-  if (dirty) try { mkdirSync(join(cacheFile, '..'), { recursive: true }); writeFileSync(cacheFile, JSON.stringify(cache, null, 2), 'utf-8'); } catch {}
+  if (Object.keys(updates).length) try {
+    withFileLock(cacheFile + '.lock', () => {
+      const latest = loadCliCache(cacheFile);
+      Object.assign(latest.entries, updates);
+      atomicWriteJson(cacheFile, latest);
+    });
+  } catch { /* optional cache */ }
   return { results, status: 'ok', warnings };
 }
 

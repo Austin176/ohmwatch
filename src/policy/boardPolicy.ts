@@ -284,7 +284,7 @@ export function validateBoardPolicy(raw: unknown): PolicyValidationResult {
   return errors.length > 0 ? { ok: false, errors } : { ok: true, policy: base, errors: [] };
 }
 
-function discoverPolicyFile(projectPath?: string): string | undefined {
+export function discoverPolicyFile(projectPath?: string): string | undefined {
   if (!projectPath || !existsSync(projectPath)) return undefined;
   const abs = resolve(projectPath);
   if (statSync(abs).isDirectory()) { const p = join(abs, 'ohmwatch.policy.json'); return existsSync(p) ? p : undefined; }

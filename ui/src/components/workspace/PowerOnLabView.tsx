@@ -141,6 +141,16 @@ export function PowerOnLabView({
     return applyLocalThermalWhatIf(powerOnModel, ambientTempC, loadScale);
   }, [powerOnModel, ambientTempC, loadScale]);
 
+  const requestEpoch = useRef(0);
+  const requestController = useRef<AbortController | null>(null);
+  useEffect(() => {
+    setSimLoading(false);
+    return () => {
+      requestEpoch.current++;
+      requestController.current?.abort();
+    };
+  }, [projectPath]);
+
   const runServerSimulate = useCallback(
     async (overrides: {
       railVoltageOverrides?: Record<string, number>;
@@ -150,10 +160,13 @@ export function PowerOnLabView({
       componentPowerOverridesW?: Record<string, { powerW: number; rThetaJaCPerW?: number }>;
     }) => {
       if (!projectPath.trim()) return;
+      const epoch = ++requestEpoch.current;
+      requestController.current?.abort();
+      const controller = requestController.current = new AbortController();
       setSimLoading(true);
       try {
         const resp = await fetch(apiUrl('/api/power-on/simulate'), {
-          method: 'POST',
+          signal: controller.signal, method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             projectPath,
@@ -168,11 +181,15 @@ export function PowerOnLabView({
         });
         if (!resp.ok) return;
         const data = (await resp.json()) as { powerOnModel?: PowerOnSimulationModel };
+        if (epoch !== requestEpoch.current) return;
         if (data.powerOnModel) {
           onUpdatePowerOnModel(data.powerOnModel);
         }
+      } catch (error) {
+        if (epoch !== requestEpoch.current) return;
+        console.warn('Simulation unavailable', error);
       } finally {
-        setSimLoading(false);
+        if (epoch === requestEpoch.current) setSimLoading(false);
       }
     },
     [projectPath, ambientTempC, loadScale, powerOnModel, onUpdatePowerOnModel],

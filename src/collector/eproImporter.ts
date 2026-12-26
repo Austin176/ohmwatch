@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { createScratchDir, cleanupScratchDir } from '../security/workspace.ts';
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { closeSession, invokeCode, openProjectSession, toPosixPath, validateSourceFile } from '../cli/lceda.ts';
@@ -170,7 +171,7 @@ export async function collectSnapshotFromProject(
       throw new Error(`Security error [ARCHIVE_TOO_LARGE]: zip archive (${st.size} bytes) must be between 1 and ${MAX_EPRO_ARCHIVE_BYTES} bytes.`);
     }
     const zipHashBefore = computeFileHash(absZip);
-    const container = mkdtempSync(join(tmpdir(), 'ohmwatch-zip-extract-'));
+    const container = createScratchDir(join(tmpdir(), 'ohmwatch-zip-extract-'));
     try {
       const extractDir = join(container, 'extracted');
       extractZipSafely(absZip, extractDir);
@@ -182,7 +183,7 @@ export async function collectSnapshotFromProject(
         throw new Error('Security error [SOURCE_MODIFIED_DURING_SCAN]: source .zip changed during scan.');
       }
       return { ...res, sourceFile: absZip, sourceHash: zipHashBefore, projectRootDir: dirname(absZip) };
-    } finally { rmSync(container, { recursive: true, force: true }); }
+    } finally { cleanupScratchDir(container); }
   }
 
   if (!isEproArchivePath(inputPath)) {

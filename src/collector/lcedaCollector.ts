@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createScratchDir, cleanupScratchDir } from '../security/workspace.ts';
+import { writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { invokeCode, LCEDA_BARRIER_GUARD_SOURCE } from '../cli/lceda.ts';
@@ -667,7 +668,7 @@ export function buildLcedaCollectorScript(waitForReady = false): string {
 }
 
 export async function collectProjectSnapshot(sessionId: string, options?: { waitForReady?: boolean }): Promise<ProjectSnapshot> {
-  const scriptDir = mkdtempSync(join(tmpdir(), 'ohmwatch-collect-'));
+  const scriptDir = createScratchDir(join(tmpdir(), 'ohmwatch-collect-'));
   try {
     const scriptFile = join(scriptDir, 'collect.js');
     writeFileSync(scriptFile, buildLcedaCollectorScript(options?.waitForReady ?? false), 'utf-8');
@@ -680,6 +681,6 @@ export async function collectProjectSnapshot(sessionId: string, options?: { wait
     const enriched = (Array.isArray(result) ? result : [result]).map((board) => enrichMigratedSnapshot(board));
     return Array.isArray(result) ? combineBoardSnapshots(enriched) : enriched[0]!;
   } finally {
-    rmSync(scriptDir, { recursive: true, force: true });
+    cleanupScratchDir(scriptDir);
   }
 }

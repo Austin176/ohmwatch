@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { atomicWriteJson } from '../security/stateFiles.ts';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { buildCircuitContext } from '../analyzer/circuitContext.ts';
@@ -29,6 +30,7 @@ export type DualEngineScanMode = ScanMode | 'debug';
 export interface DualEngineReviewOptions extends DynamicScanOptions {
   mode?: DualEngineScanMode;
   enableAiReview?: boolean;
+  propagateGatewayErrors?: boolean;
   allowExternalTransmission?: boolean;
   enableWebSearch?: boolean;
   aiStages?: AiReviewStage[];
@@ -103,7 +105,7 @@ function saveAiCache(cacheDir: string | undefined, rec: CachedAiReviewRecord): v
   try {
     const path = getAiCacheFile(cacheDir, rec.cacheKey);
     mkdirSync(join(path, '..'), { recursive: true });
-    writeFileSync(path, JSON.stringify(rec, null, 2), 'utf-8');
+    atomicWriteJson(path, rec);
   } catch { /* non-fatal */ }
 }
 
@@ -346,6 +348,7 @@ export async function runDualEngineHardwareReview(
   const mode: DualEngineScanMode = options?.mode ?? options?.scanMode ?? 'quick';
   const warnings: string[] = [];
 
+  if (options?.propagateGatewayErrors) options.signal?.throwIfAborted();
   const adaptive = await runAdaptiveAudit(snapshot, { ...options, scanMode: mode === 'debug' ? 'dynamic' : mode });
   warnings.push(...adaptive.warnings);
 
@@ -514,6 +517,7 @@ export async function runDualEngineHardwareReview(
                 validateContent: content => { parsed = parseReviewContent(content, activeStage); },
                 untrustedData: projected.data, maxOutputTokens: effectiveMaxOutputTokens, abortSignal: options?.signal });
             } catch (roundErr) {
+              options?.signal?.throwIfAborted();
               if (stageCandidates.length) {
                 warnings.push('PENDING_PRIOR_REVIEW ' + activeStage + ' failed follow-up count=' + stageCandidates.length);
                 pendingPriorGrounded += stageCandidates.slice(0, 6).filter(candidate =>
@@ -630,6 +634,8 @@ export async function runDualEngineHardwareReview(
         if (!complete) warnings.push('AI review incomplete or limited; deterministic results preserved. Partial AI output not cached.');
         if (complete && cacheAllowed && !warnings.some(w => w.startsWith('PENDING_PRIOR_REVIEW '))) saveAiCache(options?.aiCacheDir, { cacheKey, savedAt: new Date().toISOString(), aiFindings, crossReviewNotes, boardIntent });
       } catch (err) {
+        if (options?.propagateGatewayErrors) options.signal?.throwIfAborted();
+        if (options?.propagateGatewayErrors && err instanceof LlmGatewayError) throw err;
         warnings.push(`AI 审查通道异常已安全降级，确定性检查结果完整保留：${redactLlmSecrets(err instanceof Error ? err.message : String(err))}`);
       }
     }

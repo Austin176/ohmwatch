@@ -176,7 +176,7 @@ export interface ScanRecord {
   overallReleaseVerdict?: OverallReleaseVerdict;
   missingOperatingConditions?: string[];
   coverage?: {
-    waivedFindings?: Array<{ findingKey?: string; evidenceHash?: string }>;
+    waivedFindings?: Array<Partial<import('../../../src/policy/boardPolicy.ts').WaivedFindingRecord>>;
     passedFindingKeys?: string[];
     derivedRails?: Array<{
       net: string;
@@ -237,6 +237,12 @@ export interface ScanRecord {
       danglingWireEndpoints?: Array<{ pageIndex: number; net?: string; x: number; y: number }>;
       detachedNetLabels?: Array<{ pageIndex: number; net: string; designator?: string }>;
     };
+    nativeDrcExecuted?: boolean;
+    schDrcPassed?: boolean;
+    schDrcStrictPassed?: boolean;
+    schDrcDegraded?: boolean;
+    schDrcItems?: unknown[];
+    pcbDrcItems?: unknown[];
     pcbDrcState?: string;
     pcbStackup?: {
       layerCount: number;

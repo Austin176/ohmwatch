@@ -1,3 +1,5 @@
+import { getVendorPreset } from '../../src/llm/vendorRegistry.ts';
+import { requestReport } from './lib/reportRequest.ts';
 import { preservePreviousReview } from './aiReviewState';
 import { exampleCategory, exampleTitle } from './lib/exampleDisplay.ts';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -260,7 +262,14 @@ export function App() {
   const [modelConfig, setModelConfig] = useState<ModelConfig>(loadSavedModelConfig);
   const [pendingPrompt, setPendingPrompt] = useState<{ id: number; text: string } | null>(null);
   const aiReviewEpoch = useRef(0);
-  useEffect(() => { aiReviewEpoch.current++; }, [projectPath]);
+  const reviewController = useRef<AbortController | null>(null);
+  useEffect(() => {
+    setAiReviewing(false);
+    return () => {
+      aiReviewEpoch.current++;
+      reviewController.current?.abort();
+    };
+  }, [projectPath]);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -281,6 +290,7 @@ export function App() {
 
   const hasApiKey = Boolean(
     modelConfig.apiKey.trim() ||
+    getVendorPreset(modelConfig.provider)?.apiKeyEnv ||
       modelConfig.provider.toLowerCase().includes('ollama') ||
       (modelConfig.baseUrl ?? '').includes('127.0.0.1') ||
       (modelConfig.baseUrl ?? '').includes('localhost'),
@@ -450,6 +460,8 @@ export function App() {
       const effectiveFab = opts?.fabProfileOverride !== undefined ? opts.fabProfileOverride : fabProfileId;
       const effectiveSimPreflight = opts?.simPreflight ?? simPreflightEnabled;
       aiReviewEpoch.current++;
+    reviewController.current?.abort();
+    setAiReviewing(false);
       clearBoardTransientSelection();
       setScanning(true);
       setScanCancelled(false);
@@ -717,19 +729,22 @@ export function App() {
       return;
     }
     const reviewEpoch = ++aiReviewEpoch.current;
+    reviewController.current?.abort();
+    const controller = reviewController.current = new AbortController();
     setAiReviewing(true);
     try {
       const resp = await fetch(apiUrl('/api/ai-review'), {
+        signal: controller.signal,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ projectPath, modelConfig }),
       });
       const data = await resp.json();
+      if (reviewEpoch !== aiReviewEpoch.current) return;
       if (!resp.ok) {
         showToast(data.error || 'AI 拓扑复核失败');
         return;
       }
-      if (reviewEpoch !== aiReviewEpoch.current) return;
       const nextAi: Finding[] = Array.isArray(data.findings) ? data.findings : [];
       const warnings: string[] = Array.isArray(data.warnings) ? [...data.warnings] : [];
       if (data.aiComplete === false) warnings.unshift('本次 AI 复核未完成，不能视为检查通过。');
@@ -762,9 +777,10 @@ export function App() {
           : 'AI 拓扑复核完成，未发现额外可疑隐患',
       );
     } catch (err) {
+      if (reviewEpoch !== aiReviewEpoch.current) return;
       showToast(err instanceof Error ? err.message : 'AI 拓扑复核失败');
     } finally {
-      setAiReviewing(false);
+      if (reviewEpoch === aiReviewEpoch.current) setAiReviewing(false);
     }
   }, [hasApiKey, modelConfig, projectPath, showToast, aiReviewStats]);
 
@@ -806,27 +822,18 @@ export function App() {
     let md = '';
     let filename = `${exportScan.projectId || 'ohmwatch'}-report.md`;
     try {
-      const resp = await fetch(apiUrl('/api/report'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const report = await requestReport(apiUrl('/api/report'), {
           projectPath: scannedPath || exportScan.projectPath || projectPath,
           scanId: exportScan.scanId,
           sourceHash: exportScan.sourceHash,
           verbose: true,
-        }),
-      });
-      if (resp.ok) {
-        const data = await resp.json();
-        if (typeof data.markdown === 'string' && data.markdown.trim()) {
-          md = data.markdown;
-          if (typeof data.filename === 'string' && data.filename.trim()) filename = data.filename;
-        }
-      }
-    } catch {
-      // Fallback to local report builder if server is unreachable
+        }, 'markdown');
+      md = report?.text ?? buildMarkdownReport(exportScan, label);
+      filename = report?.filename || filename;
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '报告导出失败，请重新扫描。', undefined, 'error');
+      return;
     }
-    if (!md) md = buildMarkdownReport(exportScan, label);
     const res = await saveTextDocument(md, filename, 'md', 'text/markdown;charset=utf-8');
     if (res.cancelled) return;
     if (!res.ok) {
@@ -850,28 +857,19 @@ export function App() {
     let html = '';
     let filename = `${exportScan.projectId || 'ohmwatch'}-report.html`;
     try {
-      const resp = await fetch(apiUrl('/api/report'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const report = await requestReport(apiUrl('/api/report'), {
           projectPath: scannedPath || exportScan.projectPath || projectPath,
           scanId: exportScan.scanId,
           sourceHash: exportScan.sourceHash,
           verbose: true,
           format: 'html',
-        }),
-      });
-      if (resp.ok) {
-        const data = await resp.json();
-        if (typeof data.html === 'string' && data.html.trim()) {
-          html = data.html;
-          if (typeof data.filename === 'string' && data.filename.trim()) filename = data.filename;
-        }
-      }
-    } catch {
-      // Fallback to local report builder if server is unreachable
+        }, 'html');
+      html = report?.text ?? buildInteractiveHtmlReport(exportScan, label);
+      filename = report?.filename || filename;
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '报告导出失败，请重新扫描。', undefined, 'error');
+      return;
     }
-    if (!html) html = buildInteractiveHtmlReport(exportScan, label);
     const res = await saveTextDocument(html, filename, 'html', 'text/html;charset=utf-8');
     if (res.cancelled) return;
     if (!res.ok) {
@@ -1109,7 +1107,7 @@ export function App() {
     } else {
       setCopilotOpen(true);
     }
-    if (!hasApiKey) {
+    if (!hasApiKey && !modelConfig.envKey) {
       setSettingsOpen(true);
       return;
     }

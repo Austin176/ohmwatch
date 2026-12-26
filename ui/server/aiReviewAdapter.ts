@@ -138,7 +138,7 @@ export function createReviewProvider(
     OHMWATCH_LLM_REASONING_EFFORT: cfg.reasoningEffort ?? env.OHMWATCH_LLM_REASONING_EFFORT,
     OHMWATCH_LLM_THINKING_BUDGET: cfg.thinkingBudget === undefined ? env.OHMWATCH_LLM_THINKING_BUDGET : String(cfg.thinkingBudget),
     OHMWATCH_LLM_INCLUDE_THOUGHTS: cfg.includeThoughts === undefined ? env.OHMWATCH_LLM_INCLUDE_THOUGHTS : String(cfg.includeThoughts),
-    OHMWATCH_LLM_API_KEY: cfg.apiKey?.trim() || undefined,
+    ...(cfg.apiKey?.trim() && { OHMWATCH_LLM_API_KEY: cfg.apiKey.trim() }),
     OHMWATCH_LLM_MODEL: meta.modelId,
     OHMWATCH_LLM_ENDPOINT: meta.endpoint,
     OHMWATCH_LLM_ENABLE_WEB_SEARCH: cfg.enableWebSearch ? '1' : '0',

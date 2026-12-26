@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { getTrustedProjectRoots } from '../security/pathGuard.ts';
 import { createHash } from 'node:crypto';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join, parse, relative, resolve } from 'node:path';
@@ -148,16 +149,17 @@ export async function handleMcpRequest(
     if (req.method === 'tools/list') return ok(req.id, { tools: ALL_MCP_TOOL_DEFINITIONS });
     if (req.method === 'tools/call') {
       const name = String(req.params?.name || '');
-      const outcome = isBatch2McpTool(name)
+      const allowedRoots = getTrustedProjectRoots(ctxOverrides?.allowedRoots);
+    const outcome = isBatch2McpTool(name)
         ? await dispatchBatch2McpTool(name, req.params?.arguments, {
             store: wfStore,
             toolVersion,
-            allowedRoots: ctxOverrides?.allowedRoots,
+            allowedRoots,
             authorizedProjectId: ctxOverrides?.authorizedProjectId,
             authorizedProjectPath: ctxOverrides?.authorizedProjectPath,
             batch2Adapters: ctxOverrides?.batch2Adapters,
           })
-        : await dispatchMcpTool(name, req.params?.arguments, { store: wfStore, ...ctxOverrides });
+        : await dispatchMcpTool(name, req.params?.arguments, { store: wfStore, ...ctxOverrides, allowedRoots });
       if (!outcome.ok) return toolErr(req.id, outcome.error?.message || `Tool call failed: ${name}`);
       return ok(req.id, { content: [{ type: 'text', text: JSON.stringify(outcome.output, null, 2) }] });
     }

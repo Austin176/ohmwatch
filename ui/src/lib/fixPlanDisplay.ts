@@ -156,3 +156,11 @@ export function summarizeVerifyResult(vr: FixPlanVerifyResult | undefined | null
     limitations,
   };
 }
+
+export function describeRepairRun(run?: { state?: string; verifyResult?: FixPlanVerifyResult }) {
+  const verification = summarizeVerifyResult(run?.verifyResult);
+  const success = run?.state === 'SUCCEEDED' && verification.status !== 'FAIL' && verification.status !== 'INCOMPLETE';
+  const message = success ? (verification.passed ? '复扫验证通过' : '已完成隔离副本应用')
+    : `修复未成功（${run?.state ?? 'UNKNOWN'}，验证 ${verification.status ?? 'UNKNOWN'}）`;
+  return { success, message };
+}

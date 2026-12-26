@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { trustedProject, trustedScan } from './access.ts';
 import { existsSync, statSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { dirname } from 'node:path';
 import { runDeterministicAuditWithCoverage } from '../analyzer/rules.ts';
 import type { CheckConclusion } from '../analyzer/ruleContract.ts';
 import { auditBomSmtCostdown } from '../bom/smtCostAudit.ts';
@@ -61,18 +62,10 @@ async function resolveReadonlyTarget(
   ctx: McpReadonlyAdapterContext,
 ): Promise<ResolvedReadonlyTarget> {
   if (req.scanId) {
-    const scan = ctx.store.getScan(req.scanId.trim());
-    if (!scan) {
-      throw new Error(`Scan not found: ${req.scanId}`);
-    }
-    const projectPath = scan.projectPath || req.projectPath;
-    const pathExists = Boolean(projectPath && existsSync(projectPath));
-    const projectRootDir = pathExists && projectPath
-      ? (statSync(projectPath).isDirectory() ? projectPath : dirname(projectPath))
-      : undefined;
-    const policy = pathExists && projectPath
-      ? loadEffectiveBoardPolicy({ projectPath }).policy
-      : loadEffectiveBoardPolicy({}).policy;
+    const scan = trustedScan(req.scanId, ctx, req.projectPath);
+    const projectPath = scan.projectPath;
+    const projectRootDir = statSync(projectPath).isDirectory() ? projectPath : dirname(projectPath);
+    const policy = loadEffectiveBoardPolicy({ projectPath }).policy;
     const sourceHash = scan.sourceHash || scan.snapshot.sourceProvenance?.sourceHash || null;
     return {
       snapshot: withSourceHash(scan.snapshot, sourceHash),
@@ -87,7 +80,7 @@ async function resolveReadonlyTarget(
     throw new Error('Missing target: provide either "scanId" or "projectPath".');
   }
 
-  const abs = resolve(req.projectPath.trim());
+  const abs = trustedProject(req.projectPath.trim(), ctx);
   if (!existsSync(abs)) {
     throw new Error(`Project path not found: ${abs}`);
   }

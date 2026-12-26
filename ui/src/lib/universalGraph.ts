@@ -76,38 +76,15 @@ export type GraphNet = {
   sources: string[];
   loads: string[];
 };
-type RegulatorStep = {
-  result: 'MATCHED' | 'UNKNOWN' | 'SHORT_TO_GROUND' | 'OPEN';
-  reason: string;
-  candidates: { ref: string; pin: string; net: string; node: string }[];
-};
-export type GraphModule = {
-  regulatorTrace?: Record<'sw' | 'inductor' | 'feedback' | 'inputCap' | 'outputCap' | 'output', RegulatorStep>;
-  id: string;
-  type: string;
-  refs: string[];
-  inputs: string[];
-  outputs: string[];
-  biasNodes?: string[];
-  ground?: string;
-  evidence: string[];
-  confidence: number;
-  missing: string[];
-  parameters: Record<string, number>;
-  dependencies: string[];
-  nets: string[];
-  simulatable: boolean;
-  controls: string[];
-  shared: string[];
-  feedback: boolean;
-};
+import type { GraphModule, RegulatorStep } from '../../../src/application/simulationTypes.ts';
+export type { GraphModule } from '../../../src/application/simulationTypes.ts';
 export type UniversalGraph = {
   parts: GraphPart[];
   nets: GraphNet[];
   modules: GraphModule[];
   unclassified: string[];
   pcbEvidence?: ReturnType<typeof pinEvidence>;
-  emptyPads?: ReturnType<typeof emptyPadEvidence>;
+  emptyPads?: import('../../../src/application/simulationTypes.ts').EmptyPad[];
 };
 const profiles = BUILTIN_DATASHEET_PROFILES.map((profile) => ({
   profile,

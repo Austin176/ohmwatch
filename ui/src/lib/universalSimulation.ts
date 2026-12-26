@@ -62,23 +62,12 @@ export type PartModel = {
   hash?: string;
   tested?: string;
 };
-export type SimulationJob = {
-  diagnostic?: boolean;
-  scenario?: string;
-  step?: { start: number; release: number };
-  moduleId: string;
-  mode: Analysis;
-  netlist: string;
-  refs: string[];
-  nodes: Record<string, string>;
-  devices: Record<string, string>;
-  assumption: string;
-  probe: string;
-};
+import type { SimulationJob } from '../../../src/application/simulationTypes.ts';
+export type { SimulationJob } from '../../../src/application/simulationTypes.ts';
 export type SimulationPlan = {
   models: PartModel[];
   jobs: SimulationJob[];
-  skipped: { moduleId: string; reason: string; kind?: 'rejected'; code?: string }[];
+  skipped: import('../../../src/application/simulationTypes.ts').SkippedJob[];
 };
 const positive = (x?: number): x is number => x !== undefined && Number.isFinite(x) && x > 0;
 function match(p: GraphPart, library?: LocalLibrary): PartModel {

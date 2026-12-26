@@ -31,7 +31,9 @@ export interface ScanReportData {
   };
   coverage?: AuditCoverage;
   uncoveredIcs?: UncoveredIcGap[];
-  activePolicy?: ResolvedBoardPolicy;
+  activePolicy?: Omit<ResolvedBoardPolicy, 'source'> & {
+    source: ResolvedBoardPolicy['source'] | 'custom' | 'project-file' | 'auto-profiled';
+  };
   summary: {
     total: number; deterministicCount: number; semanticCount: number;
     critical: number; high: number; medium: number; low: number; autoFixable: number;

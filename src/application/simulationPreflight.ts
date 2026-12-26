@@ -2,8 +2,7 @@
 import { existsSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
 import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
-import type { GraphModule, UniversalGraph } from '../../ui/src/lib/universalGraph.ts';
-import type { SimulationJob, SimulationPlan } from '../../ui/src/lib/universalSimulation.ts';
+import type { GraphModule, SimulationJob, EmptyPad as Pad, SkippedJob } from './simulationTypes.ts';
 
 type Job = Pick<SimulationJob, 'moduleId' | 'mode' | 'refs' | 'probe' | 'assumption' | 'diagnostic'> & {
   state: 'unattempted' | 'outOfScope' | 'succeeded' | 'error';
@@ -11,7 +10,6 @@ type Job = Pick<SimulationJob, 'moduleId' | 'mode' | 'refs' | 'probe' | 'assumpt
   result?: { samples: number; value: number; unit: string; end?: number };
 };
 type Ratio = { n: number; d: number };
-type Pad = NonNullable<UniversalGraph['emptyPads']>[number];
 export interface PreflightBoard {
   boardId: string;
   reason: string;
@@ -21,8 +19,8 @@ export interface PreflightBoard {
     unattempted: number; outOfScope: number; skipped: number; rejected: number;
   };
   jobs: Job[];
-  skipped: SimulationPlan['skipped'];
-  rejected: SimulationPlan['skipped'];
+  skipped: SkippedJob[];
+  rejected: SkippedJob[];
   regulatorTraces: { moduleId: string; refs: string[]; steps: NonNullable<GraphModule['regulatorTrace']> }[];
   emptyPads: { available: boolean; counts: Record<Pad['reason'], number>; items: Pad[] };
 }
@@ -48,8 +46,8 @@ function emptyBoard(boardId: string): PreflightBoard {
   };
 }
 
-async function runBoard(snapshot: ProjectSnapshot, board: PreflightBoard, deadline: number, jobMs: number) {
-  const source = new URL('../../ui/scripts/simulationWorker.ts', import.meta.url);
+async function runBoard(snapshot: ProjectSnapshot, board: PreflightBoard, deadline: number, jobMs: number, signal?: AbortSignal) {
+  const source = new URL('ui/scripts/simulationWorker.ts', new URL('../../', import.meta.url));
   // A bundled desktop server ships the same worker beside its own .mjs entry.
   const entry = import.meta.url.endsWith('.mjs') ? new URL('./simulationWorker.mjs', import.meta.url)
     : existsSync(source) ? source : new URL('../../dist/simulationWorker.mjs', import.meta.url);
@@ -59,8 +57,12 @@ async function runBoard(snapshot: ProjectSnapshot, board: PreflightBoard, deadli
   let active: Job | undefined;
   let jobTimer: NodeJS.Timeout | undefined;
   let totalTimer: NodeJS.Timeout | undefined;
+  let cancel: (() => void) | undefined;
   try {
     await new Promise<void>((resolve, reject) => {
+      cancel = () => reject(signal?.reason);
+      signal?.addEventListener("abort", cancel, { once: true });
+      signal?.throwIfAborted();
       const fail = (reason: string) => reject(Error(reason));
       totalTimer = setTimeout(() => fail('预检总时限已到'), Math.max(0, deadline - Date.now()));
       worker.once('error', reject);
@@ -83,6 +85,7 @@ async function runBoard(snapshot: ProjectSnapshot, board: PreflightBoard, deadli
     if (active) Object.assign(active, { state: 'error', reason: String(err) });
     throw err;
   } finally {
+    if (cancel) signal?.removeEventListener("abort", cancel);
     clearTimeout(totalTimer);
     clearTimeout(jobTimer);
     worker.removeAllListeners('message');
@@ -92,19 +95,21 @@ async function runBoard(snapshot: ProjectSnapshot, board: PreflightBoard, deadli
 
 // Only snapshot data crosses the worker boundary. No caller-supplied decks or models.
 export async function runSimulationPreflight(
-  snapshot: ProjectSnapshot, { jobMs = 30_000, totalMs = 90_000 } = {},
+  snapshot: ProjectSnapshot, { jobMs = 30_000, totalMs = 90_000, signal }: { jobMs?: number; totalMs?: number; signal?: AbortSignal } = {},
 ): Promise<SimulationPreflight> {
   const deadline = Date.now() + totalMs;
   const boards: PreflightBoard[] = [];
   for (const item of snapshot.boards?.length ? snapshot.boards : [snapshot]) {
+    signal?.throwIfAborted();
     const board = emptyBoard(item.boardId || item.boardName || String(boards.length + 1));
     boards.push(board);
     if (item.schDocumentState === 'not_available' || !item.components.length) board.reason = '缺少原理图元件，无法预检';
     else if (Date.now() >= deadline) board.reason = '预检总时限已到，未运行';
     else {
       try {
-        await runBoard(item, board, deadline, jobMs);
+        await runBoard(item, board, deadline, jobMs, signal);
       } catch (err) {
+        signal?.throwIfAborted();
         board.reason = '预检求解不可用或中断 · ' + (err instanceof Error ? err.message : String(err));
       }
     }

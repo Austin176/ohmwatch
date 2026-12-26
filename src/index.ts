@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+import { fileURLToPath } from 'node:url';
+import { getVendorPreset } from './llm/vendorRegistry.ts';
+import { closeHeadlessSessions } from './cli/lceda.ts';
+import { cleanupActiveStages } from './security/workspace.ts';
 // SPDX-License-Identifier: AGPL-3.0-only
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
@@ -269,7 +273,8 @@ async function cmdScan(args: string[]): Promise<void> {
     if (!/^[A-Z][A-Z0-9_]*_API_KEY$/.test(keyEnv) || !process.env[keyEnv]) throw new Error('Invalid or missing API key variable.');
     aiEnv.OHMWATCH_LLM_API_KEY = process.env[keyEnv];
   }
-  const cliAiBudget = reasoningBudgetFor(aiEnv.OHMWATCH_LLM_MODEL) ?? reasoningBudgetFor(crossReviewModel)
+  const effectiveModel = aiEnv.OHMWATCH_LLM_MODEL?.trim() || getVendorPreset(providerId ?? aiEnv.OHMWATCH_LLM_PROVIDER)?.defaultModel;
+  const cliAiBudget = reasoningBudgetFor(effectiveModel) ?? reasoningBudgetFor(crossReviewModel)
     ?? { timeoutMs: 120_000, totalReviewMs: 360_000, maxOutputTokens: 8192 };
   const multiBoard = Boolean(snapshot.boards?.length);
   const aiScopeWarning = multiBoard && (enableAi || includeAiBrief) ? 'AI 拓扑复核和线索包需要单板网表。本次仅执行分板规则审查。' : null;
@@ -598,7 +603,7 @@ async function cmdLlm(args: string[]): Promise<void> {
   }
   if (subcmd === 'smoke') {
     assertKnownFlags(rest, [], ['--enable-ai-review', '--json']);
-    const budget = reasoningBudgetFor(process.env.OHMWATCH_LLM_MODEL);
+    const budget = reasoningBudgetFor(process.env.OHMWATCH_LLM_MODEL?.trim() || getVendorPreset(process.env.OHMWATCH_LLM_PROVIDER)?.defaultModel);
     const result = await new ControlledLLMGateway({ enableAiReview: rest.includes('--enable-ai-review'),
       provider: () => createLlmProviderFromEnv(process.env, undefined, budget), store: new WorkflowStore(), budget }).invoke({
       runId: `llmsmoke_${Date.now().toString(36)}`, taskLabel: 'Phase 4.3.1 Controlled LLM Provider Smoke Test',
@@ -616,7 +621,7 @@ async function cmdLlm(args: string[]): Promise<void> {
     const store = new WorkflowStore(undefined, { projectPath: trusted }), loaded = await collectSnapshotFromProject(trusted);
     const { findings: deterministicFindings } = runDeterministicAuditWithCoverage(loaded.snapshot, { projectRootDir: loaded.projectRootDir });
     const review = await runControlledSemanticReview({ enableAiReview: rest.includes('--enable-ai-review'),
-      snapshot: loaded.snapshot, deterministicFindings, store, budget: reasoningBudgetFor(process.env.OHMWATCH_LLM_MODEL) });
+      snapshot: loaded.snapshot, deterministicFindings, store, budget: reasoningBudgetFor(process.env.OHMWATCH_LLM_MODEL?.trim() || getVendorPreset(process.env.OHMWATCH_LLM_PROVIDER)?.defaultModel) });
     if (outPath) writeFileEnsuringDir(outPath, JSON.stringify(review, null, 2));
     if (rest.includes('--json')) { printJson(review); return; }
     const pr = review.projection;
@@ -712,11 +717,15 @@ async function cmdCorpus(args: string[]): Promise<void> {
 
 async function cmdUi(args: string[]): Promise<void> {
   const { spawn } = await import('node:child_process');
-  const uiDir = resolve(process.cwd(), 'ui'), isWin = process.platform === 'win32';
+  const uiDir = fileURLToPath(new URL('../ui/', import.meta.url)), isWin = process.platform === 'win32';
+  if (!existsSync(join(uiDir, 'server', 'index.ts'))) throw new Error('UI unavailable in CLI package. Use the desktop release or run npm ci --prefix ui in a source checkout.');
   const child = args.includes('--desktop')
     ? spawn(isWin ? 'npm.cmd' : 'npm', ['run', 'desktop:dev'], { cwd: uiDir, stdio: 'inherit', shell: isWin })
     : spawn(process.execPath, ['server/index.ts'], { cwd: uiDir, stdio: 'inherit' });
-  await new Promise<void>((r) => child.on('exit', () => r()));
+  await new Promise<void>((ok, fail) => {
+    child.once('error', fail);
+    child.once('exit', code => code === 0 ? ok() : fail(new Error(`UI exited with status ${code}`)));
+  });
 }
 
 async function cmdMcp(args: string[]): Promise<void> {
@@ -845,8 +854,19 @@ async function main(): Promise<void> {
     corpus: cmdCorpus, mcp: cmdMcp, ui: cmdUi,
   };
   const handler = handlers[cmd];
-  if (!handler) { printUsage(); throw new Error(`未知命令："${cmd}"。请使用 --help 查看可用命令。`); }
+  if (!handler) { if (!rest.includes('--json')) printUsage(); throw new Error(`未知命令："${cmd}"。请使用 --help 查看可用命令。`); }
   await handler(rest);
+}
+
+let closing = false;
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.on(signal, async () => {
+    if (closing) return;
+    closing = true;
+    await closeHeadlessSessions();
+    cleanupActiveStages();
+    process.exit(signal === 'SIGINT' ? 130 : 143);
+  });
 }
 
 main().catch((err) => {

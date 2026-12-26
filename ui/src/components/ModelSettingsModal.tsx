@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Check, Globe, KeyRound, Loader2, RefreshCw, Search, Wrench, X, Zap } from 'lucide-react';
 import { apiUrl } from '../lib/api.ts';
 import { useI18n } from '../lib/i18n.tsx';
@@ -49,24 +49,38 @@ export function ModelSettingsModal({
     error?: string;
   } | null>(null);
 
+  const requestEpoch = useRef(0);
+  const requestController = useRef<AbortController | null>(null);
+  useEffect(() => {
+    setTestingConn(false);
+    return () => {
+      requestEpoch.current++;
+      requestController.current?.abort();
+    };
+  }, [open, draft]);
+
   const handleTestConnection = async () => {
+    const epoch = ++requestEpoch.current;
+    requestController.current?.abort();
+    const controller = requestController.current = new AbortController();
     setTestingConn(true);
     setTestResult(null);
     try {
       const resp = await fetch(apiUrl('/api/model/test'), {
-        method: 'POST',
+        signal: controller.signal, method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ modelConfig: draft }),
       });
       const data = await resp.json();
-      setTestResult(data);
+      if (epoch === requestEpoch.current) setTestResult(data);
     } catch (err) {
+      if (epoch !== requestEpoch.current) return;
       setTestResult({
         ok: false,
         error: err instanceof Error ? err.message : String(err),
       });
     } finally {
-      setTestingConn(false);
+      if (epoch === requestEpoch.current) setTestingConn(false);
     }
   };
 
