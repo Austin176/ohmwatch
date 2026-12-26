@@ -10,7 +10,7 @@ import { LlmGatewayError, redactLlmSecrets, scrubLocalPathsForPrompt, type LlmGa
 import { createUntrustedAiOutputRecord, type LLMProvider, type LlmGenerateResponse, type UntrustedAiOutputRecord } from './providerResponse.ts';
 import { LLM_RESPONSE_JSON_SCHEMA, LLM_RESPONSE_SCHEMA_VERSION, validateLlmStructuredPayload } from './schemas/llmResponseSchema.ts';
 
-export const CONTROLLED_LLM_PROMPT_VERSION = 'phase4.3.1.1-gateway-v3' as const;
+export const CONTROLLED_LLM_PROMPT_VERSION = 'phase4.3.1.1-gateway-v4' as const;
 
 export type AllowedGatewayTaskLabel =
   | 'SMOKE_TEST' | 'CONNECTIVITY_CHECK' | 'STRUCTURED_SUMMARY_PROBE' | 'CIRCUIT_SEMANTIC_REVIEW'
@@ -57,7 +57,8 @@ const TASK_PROMPT_ADDENDA: Partial<Record<AllowedGatewayTaskLabel, string[]>> = 
   AI_HARDWARE_INDEPENDENT_REVIEW: [
     '6. Perform an independent senior schematic review WITHOUT prior deterministic findings (e.g. inductive load flyback protection, back-powering across partial power-down domains, boot/reset strapping, power sequencing, op-amp common-mode/feedback, MOSFET gate drive, bus topology, interface protection).',
     '7. Follow Hypothesis -> Tool/Evidence Check -> Legal Exception Counter-Check -> Conclusion. When uncertain about pin connections, series return-path resistors, duplicate designators, or unknown IC specs, request read-only tools from availableReadOnlyTools using their exact args schema (e.g. query_pin_and_net, query_local_subcircuit, lookup_lcsc_device, compute_electrical_math). NEVER emit a finding if a series resistor exists on the return path or if your own evidence refutes the concern. Output "content" as JSON string: {"toolRequests":[{"tool":"...","args":{...}}],"findings":[{"id":"...","stage":"SCH","title":"...","category":"...","severity":"critical|high|medium|low","designators":[...],"pins":[...],"nets":[...],"discoveryReason":"...","triggerCondition":"...","knownFacts":[...],"missingFacts":[...],"evidence":"...","legalAlternatives":[...],"impact":"...","recommendedVerification":"...","optionalFixes":[{"summary":"...","changes":[...],"basis":"...","sideEffects":"..."}],"objectiveCheckKind":"inductive_flyback_absence|partial_power_backfeed|floating_critical_pin|custom_unverified"}]}.',
-    '8. Grounding & conciseness discipline: Cite ONLY exact existing designators, pins, and nets from the current project. Do NOT emit generic checklists without specific circuit locations and physical/datasheet proof. Keep output concise (at most 6 highest-impact findings, 1 short sentence per text field, at most 1 optionalFix per finding) so the JSON completes cleanly within the token budget.',
+    '8. Request at most four available tools. When availableReadOnlyTools is empty, return an empty toolRequests array and finish with the supported findings, recording uncertainties in missingFacts. Put pin references in pins as Designator.PinNumber. An OPEN pin has no net name.',
+    '9. Grounding & conciseness discipline: Cite ONLY exact existing designators, pins, and nets from the current project. Do NOT emit generic checklists without specific circuit locations and physical/datasheet proof. Keep output concise (at most 6 highest-impact findings, 1 short sentence per text field, at most 1 optionalFix per finding) so the JSON completes cleanly within the token budget.',
   ],
   AI_PCB_INDEPENDENT_REVIEW: [
     '6. Perform an independent senior PCB physical layout review WITHOUT prior deterministic findings (e.g. power bottleneck vias/traces, decoupling loop inductance, high-speed return-path discontinuity, switching node noise coupling, thermal via sufficiency, creepage/clearance isolation).',
@@ -295,6 +296,10 @@ export class ControlledLLMGateway {
       }
 
       const payload = validateLlmStructuredPayload(rawResponse.content, { maxOutputBytes: this.budget.maxOutputBytes, providerId: provider.providerId, requestId });
+      const serialized = JSON.stringify([payload, rawResponse.model]);
+      if (redactLlmSecrets(serialized, knownSecrets) !== serialized) {
+        fail('LLM_RESPONSE_INVALID', 'Sensitive provider output rejected before persistence.', provider.providerId);
+      }
       const endTimeMs = Date.now();
       const endTimeIso = new Date(endTimeMs).toISOString();
       const latencyMs = rawResponse.latencyMs >= 0 ? rawResponse.latencyMs : endTimeMs - startTimeMs;

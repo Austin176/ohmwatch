@@ -374,6 +374,26 @@ Ships 5 built-in presets (`mcu-mainboard`, `sensor-breakout`, `power-industrial`
 | **Bounded Dual-Engine AI Stress Test** | `ext-02-usbhub` (clean baseline: 4 AI hypotheses 100% rejected by deterministic verifier, `0` FP leaks), `ext-01-mppt-charger` (`U6 ILIM OPEN` surfaced as `SUPPORTED_RISK`), `esp32-h2-zigbee.epro2` (61 components, `18,669` tokens, `$0.011418`, `35.0s`) | [`docs/RELEASE_ACCEPTANCE.md`](docs/RELEASE_ACCEPTANCE.md) |
 | **Historical 6-Board P2-3 Archive (`v0.7.0`)** | `100.0%` actionable precision (`19 TP / 0 FP`), `100.0%` errata recall (`8 / 8`), `27.73s` avg scan latency, `$0.00` API cost (archived separately as historical sample-specific evidence) | [`benchmarks/external/P2_EXTERNAL_BENCHMARK_SUMMARY.md`](benchmarks/external/P2_EXTERNAL_BENCHMARK_SUMMARY.md) |
 
+### Live AI review on a public board (2026-12-26)
+
+Both routes reviewed the same [MiniDev Rev1 schematic](showcase/stm32f103-minidev/STM32F103_MiniDev_Rev1.epro2) after an offline scan of 27 components and 23 nets. The reference set contains four deterministic `FAIL` findings [addressed in Rev2](showcase/stm32f103-minidev/DESIGN_AND_AUDIT_WALKTHROUGH.md). Four additional `RISK` findings were excluded from the denominator. This is one run per route on a project we designed.
+
+| Route and requested model | Discovery | Capacitor v2 | Board JSON | Independent matches | Grounded candidates | Board time | Board tokens in / out |
+|---|---|---|---|---|---|---:|---:|
+| Custom Chat Completions relay · `gpt-6.3-astra` | HTTP 200 · 437 IDs | PASS · 46.72 s | 3/3 | 2/4 · U2, U3 | 2/2 | 51.65 s | 24,096 / 2,493 |
+| Alibaba Cloud DashScope · `qwen4-max` | HTTP 200 · 197 IDs | PASS · 10.51 s | 3/3 | 3/4 · LED1, U1, U2 | 5/6 | 122.15 s | 14,606 / 11,322 |
+
+Each model returned two independent review rounds and eight cross-review notes in a third call. Board time and tokens cover all three calls. Only final independent candidates count toward matches. The verifier checks component, pin and net references. A match can still contain incomplete evidence. The relay identified U3's input capacitance issue but counted only C2, omitting C7. One Qwen crystal finding referenced U1 pins without listing U1. The relay's upstream model identity was not independently verified.
+
+The first capacitor fixture omitted its supply. Both models flagged the missing source alongside the overvoltage (1 TP, 1 FP under that fixture's scoring). Both initial board reviews also requested tools after the last round and remained `UNKNOWN`. Version 2 specifies an external regulated supply and load, and the final board round offers no further tools. Both routes then scored 1 TP, 0 FP, 0 FN on the same capacitor test. `liveVerified` applies to that test. Board review status and evidence are reported separately.
+
+To reproduce, set `OHMWATCH_LLM_PROVIDER` and `OHMWATCH_LLM_MODEL` in a separate process for each route. Use `qwen` with `DASHSCOPE_API_KEY`, or `custom` with `OHMWATCH_LLM_API_KEY`, an HTTPS `OHMWATCH_LLM_ENDPOINT` including its version path, and the exact `OHMWATCH_LLM_TRUSTED_HOSTS` entry. Keep credentials outside the repository. The second command authorizes paid requests and transmission of the public fixture's projected facts. Each run checks the model list first and makes at most four generation requests, with no retries or web search.
+
+```bash
+node scripts/run-vendor-matrix.mts --mock --json
+node scripts/run-vendor-matrix.mts --configured --live --allow-paid --minidev --allow-external-upload --json
+```
+
 ---
 
 ## Controlled Safe Repair Loop

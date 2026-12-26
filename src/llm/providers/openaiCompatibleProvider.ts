@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createHash } from 'node:crypto';
+import { chatModelOptions } from '../modelPolicy.ts';
 import {
   assertResolvedEndpointNotPrivate, LLM_API_PROTOCOL_VERSION, MAX_LLM_OUTPUT_BYTES, MAX_LLM_OUTPUT_TOKENS,
   MAX_LLM_TIMEOUT_MS, localModelEndpoint, validateModelId, validateStrictLlmEndpoint, type DnsLookupFn, type OpenAiCompatibleProviderConfig,
@@ -28,6 +29,10 @@ function rejectsResponseFormat(body: string): boolean {
   const normalized = message.toLowerCase().replace(/['"\x60]/g, '');
   return /\bresponse_format\b\s*(?::\s*)?(?:(?:parameter|field|option|type) )?(?:is )?(?:not supported|unsupported|not allowed|not permitted|unrecognized)\b/.test(normalized)
     || /\b(?:unsupported|unknown|unrecognized|unexpected|does not support)(?: request)?(?: parameter| argument| field| option)?\s*:?\s+\bresponse_format\b/.test(normalized);
+}
+
+function authorizationValue(key: string): string {
+  return ['Bearer', key.trim()].join(' ');
 }
 
 const MAX_ERROR_BODY_BYTES = 4 * 1024;
@@ -152,7 +157,6 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
     validateModelId(this.config.model);
     const local = parsedEndpoint.protocol === 'http:';
     if (!local && !this.config.apiKey?.trim()) fail('LLM_AUTH_FAILED', 'Missing LLM API key.');
-    if (!local && (this.usesDefaultFetch || this.dnsLookupFn !== undefined)) await assertResolvedEndpointNotPrivate(parsedEndpoint, this.dnsLookupFn);
     if (request.abortSignal?.aborted) fail('LLM_ABORTED', 'LLM request was cancelled before dispatch.');
 
     const timeoutMs = Math.min(request.timeoutMs, this.defaultTimeoutMs);
@@ -160,20 +164,9 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
     const maxOutputBytes = Math.min(request.maxOutputBytes, this.defaultMaxOutputBytes);
     const base = (local ? parsedEndpoint.href : this.config.endpoint).replace(/\/+$/, '');
     const completionsUrl = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
-    const isDeepSeekFlash = parsedEndpoint.hostname === 'api.deepseek.com' && (this.model === 'deepseek-flash' || this.model.startsWith('deepseek-v4'));
-    const isDashScopeHost = parsedEndpoint.hostname === 'dashscope.aliyuncs.com' || parsedEndpoint.hostname.endsWith('.aliyuncs.com');
-    const isDashScopeDeepSeek = isDashScopeHost && /^deepseek-r1/i.test(this.model);
-    const isDashScopeQwenThinking = isDashScopeHost && /^qwen3\.[5-9]/i.test(this.model);
-    const enableDashScopeSearch = isDashScopeHost && this.config.enableWebSearch === true;
-
     const requestBody = {
       model: this.model,
-      ...(isDeepSeekFlash ? { thinking: { type: 'disabled' } } : {}),
-      ...(isDashScopeDeepSeek ? { enable_thinking: false } : {}),
-      ...(isDashScopeQwenThinking ? { thinking_budget: 2048 } : {}),
-      ...(enableDashScopeSearch ? { enable_search: true } : {}),
-      temperature: 0,
-      max_tokens: maxOutputTokens,
+      ...chatModelOptions(parsedEndpoint.hostname, this.model, maxOutputTokens, this.config.enableWebSearch === true),
       ...(!request.omitResponseFormat && { response_format: { type: 'json_object' } }),
       messages: [{ role: 'system', content: request.systemPrompt }, { role: 'user', content: request.userPrompt }],
     };
@@ -186,9 +179,13 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
     const t0 = Date.now();
 
     try {
+      if (!local && (this.usesDefaultFetch || this.dnsLookupFn !== undefined)) {
+        await assertResolvedEndpointNotPrivate(parsedEndpoint, this.dnsLookupFn, controller.signal);
+        controller.signal.throwIfAborted();
+      }
       const response = await this.fetchFn(completionsUrl, {
         method: 'POST', redirect: 'manual', credentials: 'omit', signal: controller.signal,
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...(!local && { Authorization: `Bearer ${this.config.apiKey.trim()}` }) },
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...(!local && { Authorization: authorizationValue(this.config.apiKey) }) },
         body: JSON.stringify(requestBody),
       });
 
@@ -233,9 +230,25 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
       if (toolCallsPresent || finishReason === 'tool_calls') fail('LLM_RESPONSE_INVALID', 'Security error [TOOL_CALLS_FORBIDDEN]: provider returned tool_calls in read-only Phase 4.3.1 mode.', { statusCode: response.status });
       if (functionCallPresent || finishReason === 'function_call') fail('LLM_RESPONSE_INVALID', 'Security error [FUNCTION_CALL_FORBIDDEN]: provider returned function_call in read-only Phase 4.3.1 mode.', { statusCode: response.status });
 
-      const content = typeof message?.content === 'string' ? message.content : '';
+      if (message?.refusal) fail('LLM_RESPONSE_INVALID', 'Provider declined the request.');
+      // Never promote a reasoning trace to the answer. Relays can split final text into parts.
+      const rawContent = message?.content;
+      const content = typeof rawContent === 'string' ? rawContent : Array.isArray(rawContent)
+        ? rawContent.map(part => {
+            if (part?.type !== 'text' || typeof part.text !== 'string' || part.tool_calls || part.function_call) {
+              fail('LLM_RESPONSE_INVALID', 'Unexpected content part.');
+            }
+            return part.text as string;
+          }).join('') : '';
+      if (finishReason === 'stop' && !content.trim()) fail('LLM_RESPONSE_INVALID', 'Provider returned no final text.');
+      if (this.config.apiKey.length >= 4 && (content.includes(this.config.apiKey) ||
+          (typeof wireObj!.model === 'string' && wireObj!.model.includes(this.config.apiKey)))) {
+        fail('LLM_RESPONSE_INVALID', 'Unsafe provider response.');
+      }
       const u = wireObj!.usage as Record<string, unknown> | undefined;
-      const finiteNum = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+      const finiteNum = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined;
+      const details = u?.completion_tokens_details as Record<string, unknown> | undefined;
+      const reasoningTokens = finiteNum(details?.reasoning_tokens);
 
       return {
         requestId: request.requestId,
@@ -243,7 +256,8 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
         model: typeof wireObj!.model === 'string' && wireObj!.model.trim() ? wireObj!.model.trim() : this.model,
         content,
         finishReason,
-        usage: { inputTokens: finiteNum(u?.prompt_tokens), outputTokens: finiteNum(u?.completion_tokens) },
+        usage: { inputTokens: finiteNum(u?.prompt_tokens), outputTokens: finiteNum(u?.completion_tokens),
+          ...(reasoningTokens !== undefined && { reasoningTokens }) },
         latencyMs: Date.now() - t0,
         responseHash: createHash('sha256').update(content, 'utf-8').digest('hex'),
         toolCallsPresent,
@@ -293,9 +307,6 @@ export async function fetchOpenAiCompatibleModelsBody(
   }
   const usesDefaultFetch = params.fetchFn === undefined;
   const fetchFn = params.fetchFn ?? globalThis.fetch;
-  if (!params.local && (usesDefaultFetch || params.dnsLookupFn !== undefined)) {
-    await assertResolvedEndpointNotPrivate(params.url, params.dnsLookupFn);
-  }
   if (params.abortSignal?.aborted) {
     throw new LlmGatewayError('LLM_ABORTED', '模型列表发现请求已取消。', { retryable: false, ...errBase });
   }
@@ -310,8 +321,12 @@ export async function fetchOpenAiCompatibleModelsBody(
   }, params.timeoutMs);
 
   try {
+    if (!params.local && (usesDefaultFetch || params.dnsLookupFn !== undefined)) {
+      await assertResolvedEndpointNotPrivate(params.url, params.dnsLookupFn, controller.signal);
+      controller.signal.throwIfAborted();
+    }
     const headers: Record<string, string> = { Accept: 'application/json' };
-    if (params.apiKey) headers['Authorization'] = `Bearer ${params.apiKey}`;
+    if (params.apiKey) headers['Authorization'] = authorizationValue(params.apiKey);
     const response = await fetchFn(params.url.href, {
       method: 'GET',
       redirect: 'manual',

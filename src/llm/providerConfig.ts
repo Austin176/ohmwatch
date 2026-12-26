@@ -127,7 +127,7 @@ export function parseTrustedCustomHosts(raw?: string): string[] {
   return hosts;
 }
 
-export async function assertResolvedEndpointNotPrivate(parsedUrl: URL, lookupFn?: DnsLookupFn): Promise<void> {
+export async function assertResolvedEndpointNotPrivate(parsedUrl: URL, lookupFn?: DnsLookupFn, signal?: AbortSignal): Promise<void> {
   const bareHost = parsedUrl.hostname.replace(/^\[|\]$/g, '').toLowerCase();
   if (!bareHost || isBlockedHostname(bareHost) || looksLikeObfuscatedIp(bareHost)) {
     cfgErr(`Security error [SSRF_HOST_BLOCKED]: endpoint host "${bareHost}" is prohibited.`);
@@ -138,10 +138,22 @@ export async function assertResolvedEndpointNotPrivate(parsedUrl: URL, lookupFn?
   if (literalVer !== 0) return;
 
   let records: ReadonlyArray<{ readonly address: string; readonly family?: number }>;
+  let interrupt: (() => void) | undefined;
   try {
-    records = lookupFn ? await lookupFn(bareHost) : await dnsLookup(bareHost, { all: true, verbatim: true });
+    signal?.throwIfAborted();
+    const lookup = lookupFn ? lookupFn(bareHost) : dnsLookup(bareHost, { all: true, verbatim: true });
+    // OS lookups cannot be cancelled. Stop waiting and never dispatch after the deadline.
+    records = signal ? await Promise.race([lookup, new Promise<never>((_, reject) => {
+      interrupt = () => reject(signal.reason);
+      signal.addEventListener('abort', interrupt, { once: true });
+      if (signal.aborted) interrupt();
+    })]) : await lookup;
+    signal?.throwIfAborted();
   } catch (err) {
+    signal?.throwIfAborted();
     throw new LlmGatewayError('LLM_PROVIDER_UNAVAILABLE', `DNS lookup failed for provider host "${bareHost}": ${err instanceof Error ? err.message : String(err)}`, { retryable: true });
+  } finally {
+    if (interrupt) signal?.removeEventListener('abort', interrupt);
   }
   if (!Array.isArray(records) || records.length === 0) {
     throw new LlmGatewayError('LLM_PROVIDER_UNAVAILABLE', `DNS lookup returned zero addresses for provider host "${bareHost}".`, { retryable: true });
@@ -164,6 +176,9 @@ export function validateStrictLlmEndpoint(endpointUrl: string, options?: LlmEndp
   }
   let parsed: URL;
   try { parsed = new URL(endpointUrl.trim()); } catch { cfgErr(`Malformed provider endpoint URL: ${endpointUrl}`); }
+  if (/[?#]/.test(endpointUrl)) {
+    cfgErr('LLM endpoint must be a base URL without a query or fragment.');
+  }
   if (parsed!.username || parsed!.password) {
     cfgErr('Security error [ENDPOINT_CREDENTIALS_FORBIDDEN]: embedded credentials in provider endpoint URL are forbidden.');
   }
@@ -324,7 +339,13 @@ export function resolveLlmConfigFromEnv(env: NodeJS.ProcessEnv = process.env): O
   const model = validateModelId((env.OHMWATCH_LLM_MODEL ?? '').trim() || preset?.defaultModel || '');
   let apiKey = (env.OHMWATCH_LLM_API_KEY ?? '').trim();
   let apiKeySourceEnv = apiKey ? 'OHMWATCH_LLM_API_KEY' : '';
-  if (!apiKey && preset?.apiKeyEnv) {
+  // Explicit provider selections (including UI requests) are bound to their origin.
+  // Preserve the legacy, provider-less CLI configuration for a single operator-trusted relay.
+  const target = new URL(endpoint);
+  const trustedRelay = !env.OHMWATCH_LLM_PROVIDER?.trim() && !target.port &&
+    trustedCustomHosts?.includes(target.hostname) && !TRUSTED_BUILTIN_OPENAI_COMPAT_HOSTS.has(target.hostname) &&
+    Object.values(OPENAI_COMPATIBLE_VENDOR_PRESETS).filter(p => env[p.apiKeyEnv]?.trim()).length === 1;
+  if (!apiKey && preset?.apiKeyEnv && (target.origin === new URL(preset.baseUrl).origin || trustedRelay)) {
     apiKey = (env[preset.apiKeyEnv] ?? '').trim();
     if (apiKey) apiKeySourceEnv = preset.apiKeyEnv;
   }

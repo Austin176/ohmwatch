@@ -43,7 +43,7 @@ import { renderInteractiveHtmlReport } from '../../src/report/interactiveHtml.ts
 import { runDualEngineHardwareReview } from '../../src/ai/dualEngineReview.ts';
 import { buildInvestigationPacket } from '../../src/ai/investigationPacket.ts';
 import { buildCircuitContext } from '../../src/analyzer/circuitContext.ts';
-import { createOpenAiCompatibleProvider } from '../../src/llm/providerFactory.ts';
+import { ControlledLLMGateway } from '../../src/llm/controlledGateway.ts';
 import { redactLlmSecrets } from '../../src/llm/providerErrors.ts';
 import { computeDirectoryHash, computeFileHash } from '../../src/security/integrity.ts';
 import { stripWinLocalVerbatimPrefix } from '../../src/security/pathGuard.ts';
@@ -51,7 +51,7 @@ import { runDeterministicAuditWithCoverage, type AuditFinding } from '../../src/
 import { simulatePdn } from '../../src/analyzer/pdn/run.ts';
 import { buildPowerOnSimulation, type PowerOnSimOptions } from '../../src/analyzer/powerOnSimulator.ts';
 import {
-  createAiSdkControlledProvider,
+  createReviewProvider,
   mapDualEngineFindingsForUi,
   resolveAdaptiveAiReviewBudget,
   resolveReviewProviderMeta,
@@ -2608,38 +2608,9 @@ const server = createServer(async (req, res) => {
         return sendJson(res, 400, { error: '无效的模型 API 地址。' });
       }
 
-      const buildControlledProvider = (targetCfg: ModelConfigInput, meta: { providerId: string; modelId: string; endpoint: string }, budget: { timeoutMs: number; maxOutputTokens: number }) => {
-        const native = nativeModelConfig(targetCfg);
-        if (native) return createOpenAiCompatibleProvider({ ...native, ...budget });
-        let host = '';
-        try { host = new URL(meta.endpoint).hostname.toLowerCase(); } catch { /* validated upstream */ }
-        if (meta.providerId === 'deepseek' && (meta.modelId === 'deepseek-flash' || meta.modelId.startsWith('deepseek-v4')) && host === 'api.deepseek.com') {
-          const apiKey = targetCfg.apiKey?.trim() || process.env.DEEPSEEK_API_KEY?.trim();
-          if (!apiKey) throw new Error('未配置 DeepSeek API Key。离线审查仍可使用。');
-          return createOpenAiCompatibleProvider({
-            providerId: 'deepseek',
-            model: meta.modelId,
-            endpoint: meta.endpoint,
-            apiKey,
-            timeoutMs: budget.timeoutMs,
-            maxOutputTokens: budget.maxOutputTokens,
-            enableWebSearch: targetCfg.enableWebSearch === true,
-          });
-        }
-        const model = buildLanguageModel(targetCfg);
-        return createAiSdkControlledProvider({
-          providerId: meta.providerId,
-          modelId: meta.modelId,
-          endpoint: meta.endpoint,
-          model,
-          timeoutMs: budget.timeoutMs,
-          maxOutputTokens: budget.maxOutputTokens,
-        });
-      };
-
       let provider;
       try {
-        provider = buildControlledProvider(cfg, { providerId, modelId, endpoint }, primaryBudget);
+        provider = createReviewProvider(cfg, { providerId, modelId, endpoint }, primaryBudget);
       } catch (err) {
         return sendJson(res, 400, { error: redactLlmSecrets(err instanceof Error ? err.message : String(err)) });
       }
@@ -2669,7 +2640,7 @@ const server = createServer(async (req, res) => {
           maxOutputTokens: Math.max(primaryBudget.maxOutputTokens, crossBudget.maxOutputTokens),
         };
         try {
-          crossReviewProvider = buildControlledProvider(crossCfg, crossMeta, crossBudget);
+          crossReviewProvider = createReviewProvider(crossCfg, crossMeta, crossBudget);
         } catch (err) {
           return sendJson(res, 400, { error: redactLlmSecrets(err instanceof Error ? err.message : String(err)) });
         }
@@ -2703,17 +2674,16 @@ const server = createServer(async (req, res) => {
       const cfg: ModelConfigInput = body.modelConfig ?? { provider: 'deepseek', model: 'deepseek-flash' };
       const started = Date.now();
       try {
-        const model = buildLanguageModel(cfg);
-        const resp = await generateText({
-          model,
-          prompt: 'Reply with OK only.',
-          maxOutputTokens: 16,
-          abortSignal: AbortSignal.timeout(15_000),
-        });
+        const meta = resolveReviewProviderMeta(cfg, FALLBACK_CATALOG);
+        const budget = { ...resolveAdaptiveAiReviewBudget(meta), maxRetries: 0 };
+        const provider = createReviewProvider(cfg, meta, budget);
+        const result = await new ControlledLLMGateway({ enableAiReview: true, store, provider, budget })
+          .invoke({ runId: 'connection_' + Date.now(), taskLabel: 'CONNECTIVITY_CHECK', untrustedData: 'ping' });
+        if (!result.output) throw new Error('Model did not return a validated response.');
         return sendJson(res, 200, {
           ok: true,
           latencyMs: Date.now() - started,
-          reply: (resp.text || 'OK').trim().slice(0, 60),
+          reply: result.output.payload.status,
         });
       } catch (err) {
         const msg = redactLlmSecrets(err instanceof Error ? err.message : String(err));

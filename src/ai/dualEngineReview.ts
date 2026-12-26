@@ -62,7 +62,7 @@ export interface DualEngineReviewResult {
   toolCalls: AiToolCallRecord[];
   debugDiagnosis?: HardwareDebugDiagnosisResult;
   telemetry: {
-    aiExecuted: boolean; aiCacheHit: boolean; totalTokensUsed: number; estimatedCostUsd: number | null;
+    aiExecuted: boolean; aiCacheHit: boolean; aiComplete?: boolean; totalTokensUsed: number; estimatedCostUsd: number | null;
     stageReviewsExecuted: AiReviewStage[]; toolCallCount: number; durationMs: number;
     dynamicCacheHitCount: number; externalQueryCount: number;
     crossReviewModel?: string; webSearchEnabled?: boolean;
@@ -371,6 +371,7 @@ export async function runDualEngineHardwareReview(
   let crossReviewNotes: DeterministicCrossReviewNote[] = [];
   let aiExecuted = false;
   let aiCacheHit = false;
+  let aiComplete = false;
   let totalInputTokens = 0;
   let totalOutputTokens = 0;
   const stageReviewsExecuted: AiReviewStage[] = [];
@@ -412,6 +413,7 @@ export async function runDualEngineHardwareReview(
     const cached = cacheAllowed ? loadAiCache(options?.aiCacheDir, cacheKey) : null;
     if (cached) {
       aiCacheHit = true;
+      aiComplete = true;
       aiFindings = cached.aiFindings;
       crossReviewNotes = cached.crossReviewNotes;
       if (cached.boardIntent) boardIntent = cached.boardIntent;
@@ -424,8 +426,12 @@ export async function runDualEngineHardwareReview(
       });
       const runId = `dual_${cacheKey.slice(0, 10)}`;
 
+      const maxRounds = Math.min(Math.max(1, options!.maxAiRounds ?? (requestedAiStages.length > 1 ? 1 : 2)), 3);
       const buildStagePayload = (stage: AiReviewStage, roundIdx: number, toolResults: Array<{ tool: string; args: Record<string, unknown>; result: unknown }>): { taskLabel: AllowedGatewayTaskLabel; untrustedData: Record<string, unknown> } => {
-        const roundTools = READ_ONLY_HARDWARE_TOOL_CATALOG.filter((t) => roundIdx > 0 || t.allowedInRound1 !== false).map((t) => ({ name: t.name, args: t.argsHint, description: t.description }));
+        const roundTools = roundIdx + 1 < maxRounds && toolset.getRemainingBudget() > 0
+          ? READ_ONLY_HARDWARE_TOOL_CATALOG.filter(t => roundIdx > 0 || t.allowedInRound1 !== false)
+            .map(t => ({ name: t.name, args: t.argsHint, description: t.description }))
+          : [];
         if (stage === 'PCB') {
           return {
             taskLabel: 'AI_PCB_INDEPENDENT_REVIEW',
@@ -469,7 +475,6 @@ export async function runDualEngineHardwareReview(
       };
 
       try {
-        const maxRounds = Math.min(Math.max(1, options!.maxAiRounds ?? (requestedAiStages.length > 1 ? 1 : 2)), 3);
         const collectedVerified: VerifiedAiFinding[] = [];
         const seenAiKeys = new Set<string>();
         let independentComplete = true;
@@ -592,6 +597,7 @@ export async function runDualEngineHardwareReview(
         }
 
         const complete = independentComplete && crossComplete && !inputLimited && adaptive.findings.length <= 20 && toolset.getCallRecords().every((r) => r.ok);
+        aiComplete = complete;
         if (!complete) warnings.push('AI review incomplete or limited; deterministic results preserved. Partial AI output not cached.');
         if (complete && cacheAllowed) saveAiCache(options?.aiCacheDir, { cacheKey, savedAt: new Date().toISOString(), aiFindings, crossReviewNotes, boardIntent });
       } catch (err) {
@@ -614,7 +620,7 @@ export async function runDualEngineHardwareReview(
     crossReviewNotes, missingConditionPrompts: aggregateMissingOperatingConditions(adaptive.coverage, aiFindings),
     toolCalls: [...toolset.getCallRecords()], ...(debugDiagnosis ? { debugDiagnosis } : {}),
     telemetry: {
-      aiExecuted, aiCacheHit, totalTokensUsed,
+      aiExecuted, aiCacheHit, aiComplete, totalTokensUsed,
       estimatedCostUsd: aiExecuted ? estimateLlmCostUsd(resolvedModelName, totalInputTokens, totalOutputTokens) : null,
       stageReviewsExecuted, toolCallCount: toolset.getCallRecords().length, durationMs: Date.now() - t0,
       dynamicCacheHitCount: adaptive.cacheHitCount, externalQueryCount: adaptive.externalQueryCount,

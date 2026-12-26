@@ -5,6 +5,8 @@ import type { LlmStructuredPayload } from './schemas/llmResponseSchema.ts';
 export interface LlmTokenUsage {
   readonly inputTokens?: number;
   readonly outputTokens?: number;
+  /** Subset of outputTokens when reported separately by the provider. */
+  readonly reasoningTokens?: number;
 }
 
 export interface LlmGenerateRequest {

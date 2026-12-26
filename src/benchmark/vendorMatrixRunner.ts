@@ -11,14 +11,14 @@ import { LlmGatewayError, LlmCircuitBreaker } from '../llm/providerErrors.ts';
 import { getVendorPreset, type LlmVendorPreset } from '../llm/vendorRegistry.ts';
 import { WorkflowStore } from '../security/approval.ts';
 
-const task = {
+export const capacitorTask = {
   components: [
     { designator: 'C1', value: '10uF 2V', pins: ['+5V', 'GND'] },
     { designator: 'C2', value: '100nF 25V', pins: ['+5V', 'GND'] },
   ],
   nets: ['+5V', 'GND'], alreadyDetectedByLayer1: [],
 };
-const taskHash = createHash('sha256').update(JSON.stringify(task)).digest('hex');
+const taskHash = createHash('sha256').update(JSON.stringify(capacitorTask)).digest('hex');
 const vendors = ['deepseek', 'qwen', 'zhipu', 'moonshot', 'anthropic', 'gemini'].map(id => getVendorPreset(id)!);
 const statuses = [401, 402, 403, 429];
 const mockKey = 'offline-fixture-secret-317246';
@@ -34,7 +34,7 @@ export function scoreFindings(content: string) {
     if (!Array.isArray(f?.designators) || !Array.isArray(f.nets) || typeof f.evidence !== 'string')
       throw new Error('Missing grounding');
     if (f.category === 'derating' && isDeepStrictEqual(f.designators, ['C1']) && f.nets.includes('+5V') &&
-        /2\s*V/i.test(f.evidence) && /5\s*V/i.test(f.evidence)) tp = 1;
+        /(?<![\d.])2(?:\.0+)?\s*V\b/i.test(f.evidence) && /(?<![\d.])5(?:\.0+)?\s*V\b/i.test(f.evidence)) tp = 1;
   }
   return { tp, fp: findings.length - tp, fn: 1 - tp, precision: tp / Math.max(1, findings.length), recall: tp };
 }
@@ -48,7 +48,7 @@ function mockTransport(v: LlmVendorPreset, status: number, count: { calls: numbe
     const auth = headers.get(google ? 'x-goog-api-key' : claude ? 'x-api-key' : 'authorization');
     const body = JSON.parse(String(init?.body));
     if (String(url) !== v.baseUrl + path || init?.method !== 'POST' || init.redirect !== 'manual' ||
-        auth !== (google || claude ? mockKey : 'Bearer ' + mockKey) ||
+        auth !== (google || claude ? mockKey : ['Bearer', mockKey].join(' ')) ||
         (claude && headers.get('anthropic-version') !== '2023-06-01') ||
         (!google && body.model !== v.defaultModel) || String(init.body).includes(mockKey) ||
         !JSON.stringify(body.contents ?? body.messages).includes('10uF 2V')) throw new Error('Invalid request');
@@ -77,7 +77,7 @@ async function runVendor(v: LlmVendorPreset, live: boolean, store: WorkflowStore
       const invoke = async () => {
         if (breaker.snapshot().open) return;
         return gateway.invoke({ runId: 'matrix_' + v.id + '_' + status,
-          taskLabel: 'CIRCUIT_SEMANTIC_REVIEW', untrustedData: task });
+          taskLabel: 'CIRCUIT_SEMANTIC_REVIEW', untrustedData: capacitorTask });
       };
       if (status !== 200) {
         try {
@@ -96,8 +96,8 @@ async function runVendor(v: LlmVendorPreset, live: boolean, store: WorkflowStore
       const output = (await invoke())?.output;
       if (!output || (!live && count.calls !== 1)) throw new Error('Missing response');
       const score = scoreFindings(output.payload.content);
-      if (!live && (score.tp !== 1 || score.fp || readFileSync(store.auditLogPath, 'utf8').includes(key)))
-        throw new Error('Mock verification failed');
+      if (score.tp !== 1 || score.fp) return { ...base, status: 'FAIL', reason: 'incorrect-result' };
+      if (!live && readFileSync(store.auditLogPath, 'utf8').includes(key)) throw new Error('Mock verification failed');
       return { ...base, status: 'PASS', score, breakerChecks: checked };
     }
   } catch (err) {
@@ -121,12 +121,11 @@ export function validateLedger(input: ReturnType<typeof ledger>) {
     const row = input.rows[i];
     const base = { vendor: v.id, model: v.defaultModel, protocol: v.protocol };
     if (row.status === 'UNKNOWN' && input.mode === 'live') return { ...base, status: 'UNKNOWN', reason: 'missing-key' };
-    if (row.status === 'FAIL' && 'reason' in row && ['gateway-or-validation', ...statuses.map(n => 'HTTP-' + n)].includes(row.reason))
+    if (row.status === 'FAIL' && 'reason' in row && ['gateway-or-validation', 'incorrect-result', ...statuses.map(n => 'HTTP-' + n)].includes(row.reason))
       return { ...base, status: 'FAIL', reason: row.reason };
     if (!('score' in row)) throw new Error('Missing score');
     const { tp, fp } = row.score;
-    if (![0, 1].includes(tp) || !Number.isInteger(fp) || fp < 0 || tp + fp > 8 ||
-        (input.mode === 'mock' && (!tp || fp))) throw new Error('Invalid score');
+    if (tp !== 1 || fp !== 0) throw new Error('Invalid score');
     return { ...base, status: 'PASS', breakerChecks: input.mode === 'mock' ? statuses : [],
       score: { tp, fp, fn: 1 - tp, precision: tp / Math.max(1, tp + fp), recall: tp } };
   });
