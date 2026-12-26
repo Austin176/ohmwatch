@@ -69,6 +69,20 @@ export function canonicalizeManufacturer(raw?: string): string | undefined {
 
 export const normalizePackageToken = (pkg?: string): string => (pkg ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
 
+/** A package column is a whole identifier. BGA, BGA64 and FBGA64 are not interchangeable. */
+export function packageTokensIn(text: string): string[] {
+  const packages = text.match(/(?<![a-z0-9])(?:[a-z]{0,4}(?:BGA|QFN|DFN|QFP|LGA|CSP)|SOT|SOIC|[a-z]{0,3}SOP|DIP|TO(?=-\d))(?:-?\d+(?:-\d+)*)?(?![a-z0-9])/gi) ?? [];
+  return [...new Set(packages.map(normalizePackageToken))];
+}
+
+/** Keep complete ordering codes, including voltage, temperature and packing suffixes. */
+export function partVariantsIn(text: string, targetMpn: string): string[] {
+  const { basePartNumber } = analyzeOrderingSuffix(targetMpn);
+  if (!basePartNumber) return [];
+  const tokens = text.toUpperCase().match(/[A-Z0-9]+(?:[-_./+][A-Z0-9]+)*/g) ?? [];
+  return [...new Set(tokens.filter(token => token.startsWith(basePartNumber)))];
+}
+
 /** Parses MPN structure WITHOUT stripping ordering suffixes for matching. */
 export function analyzeOrderingSuffix(mpn: string): OrderingSuffixAnalysis {
   const fullMpn = mpn.trim().toUpperCase();
