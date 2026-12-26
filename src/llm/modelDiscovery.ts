@@ -113,7 +113,7 @@ export function resolveModelDiscoveryTarget(options: ListModelsOptions): Resolve
         { retryable: false, providerId: canonicalId },
       );
     }
-    const base = nativeBase(native, explicitEndpoint || preset?.baseUrl || '');
+    const base = nativeBase(native, explicitEndpoint || preset?.baseUrl || '', options);
     return {
       providerId: canonicalId,
       protocol: native,
@@ -215,7 +215,7 @@ function extractDiscoveredModels(
 export async function listModels(options: ListModelsOptions): Promise<ListModelsResult> {
   const startedAt = Date.now();
   const apiKey = (options.apiKey ?? '').trim();
-  const knownSecrets: ReadonlyArray<string | undefined> = [apiKey];
+  const knownSecrets: ReadonlyArray<string | undefined> = [apiKey, ...(options.trustedCustomHosts ?? [])];
   const fallbackProviderId = (options.providerId ?? 'custom').trim().toLowerCase() || 'custom';
 
   const makeFailure = (
@@ -311,6 +311,7 @@ export async function listModels(options: ListModelsOptions): Promise<ListModels
           dnsLookupFn: options.dnsLookupFn,
         })
       : await fetchNativeModelsBody({
+          allowCustomEndpoint: options.allowCustomEndpoint, trustedCustomHosts: options.trustedCustomHosts,
           protocol: target.protocol,
           providerId: target.providerId,
           baseUrl: target.baseUrl,
@@ -343,7 +344,7 @@ export async function listModels(options: ListModelsOptions): Promise<ListModels
     return {
       ok: true,
       providerId: target.providerId,
-      endpoint: target.url.href,
+      endpoint: redactLlmSecrets(target.url.href, knownSecrets),
       models: details.map((d) => d.id),
       details,
       latencyMs: Date.now() - startedAt,

@@ -1,5 +1,38 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import type { ComponentPin, ProjectNet } from './lcedaCollector.ts';
+
+// One registry per board. Only qualify colliding labels, keeping unique names
+// readable and reserving every explicit name before assigning generated ones.
+export class BoardNets {
+  private groups = new Map<string, Map<string, {pins: ComponentPin[]; endpoints: ProjectNet['pins']}>>();
+
+  add(pin: ComponentPin, uniqueId: string, designator: string, scope: string) {
+    if (!pin.net) return;
+    let scopes = this.groups.get(pin.net);
+    if (!scopes) this.groups.set(pin.net, scopes = new Map());
+    let group = scopes.get(scope);
+    if (!group) scopes.set(scope, group = {pins: [], endpoints: []});
+    group.pins.push(pin);
+    group.endpoints.push({uniqueId, designator, pinNumber: pin.number, pinName: pin.name});
+  }
+
+  finish(): ProjectNet[] {
+    const used = new Set(this.groups.keys()), nets: ProjectNet[] = [];
+    for (const [label, scopes] of this.groups) for (const [scope, group] of scopes) {
+      let name = label;
+      if (scopes.size > 1 && scope !== 'global') {
+        name = label + '@' + scope;
+        while (used.has(name)) name += '_';
+        used.add(name);
+        for (const pin of group.pins) pin.net = name;
+      }
+      nets.push({name, pins: group.endpoints});
+    }
+    return nets.sort((a,b) => a.name.localeCompare(b.name));
+  }
+}
+
 export const SCHEMATIC_POINT_TOLERANCE = 2;
 export const NON_COMPONENT_SYMBOL_DOCTYPES = new Set([18, 19, 20, 21, 22, 23]);
 export const NET_MARKER_SYMBOL_DOCTYPES = new Set([18, 19]);
@@ -19,10 +52,12 @@ export interface SchematicSegment {
 export interface SchematicWireInput {
   segments: SchematicSegment[];
   netNames: Set<string>;
+  global?: boolean;
 }
 
 export interface SchematicNetMarkerInput {
   label: string;
+  global?: boolean;
   points: SchematicPoint[];
 }
 
@@ -35,18 +70,12 @@ export interface SchematicPinInput {
 
 export interface SolvedPageNets {
   pinNets: string[];
+  scopes: string[];
   // Physical fragments only. These IDs must never become global net names.
   localWires: Map<number, {page:number; wire:number; labels:string[]; count:number}>;
   uncertainPinIndices: number[];
   conflictingNetLabelCount: number;
   totalWireSegments: number;
-}
-
-interface BBox {
-  minX: number;
-  minY: number;
-  maxX: number;
-  maxY: number;
 }
 
 function pointToSegmentDistance(pt: SchematicPoint, seg: SchematicSegment): number {
@@ -56,37 +85,6 @@ function pointToSegmentDistance(pt: SchematicPoint, seg: SchematicSegment): numb
   if (len2 <= 1e-12) return Math.hypot(pt.x - seg.startX, pt.y - seg.startY);
   const t = Math.max(0, Math.min(1, ((pt.x - seg.startX) * dx + (pt.y - seg.startY) * dy) / len2));
   return Math.hypot(pt.x - (seg.startX + t * dx), pt.y - (seg.startY + t * dy));
-}
-
-function computeWireBBox(w: SchematicWireInput): BBox | null {
-  if (w.segments.length === 0) return null;
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  for (const s of w.segments) {
-    if (s.startX < minX) minX = s.startX;
-    if (s.endX < minX) minX = s.endX;
-    if (s.startX > maxX) maxX = s.startX;
-    if (s.endX > maxX) maxX = s.endX;
-    if (s.startY < minY) minY = s.startY;
-    if (s.endY < minY) minY = s.endY;
-    if (s.startY > maxY) maxY = s.startY;
-    if (s.endY > maxY) maxY = s.endY;
-  }
-  return {
-    minX: minX - SCHEMATIC_POINT_TOLERANCE,
-    minY: minY - SCHEMATIC_POINT_TOLERANCE,
-    maxX: maxX + SCHEMATIC_POINT_TOLERANCE,
-    maxY: maxY + SCHEMATIC_POINT_TOLERANCE,
-  };
-}
-
-function bboxOverlaps(a: BBox | null, b: BBox | null): boolean {
-  if (!a || !b) return false;
-  return a.minX <= b.maxX && a.maxX >= b.minX && a.minY <= b.maxY && a.maxY >= b.minY;
-}
-
-function pointInBBox(pt: SchematicPoint, b: BBox | null): boolean {
-  if (!b) return false;
-  return pt.x >= b.minX && pt.x <= b.maxX && pt.y >= b.minY && pt.y <= b.maxY;
 }
 
 /**
@@ -101,18 +99,13 @@ export function solvePageSchematicNets(
   pins: SchematicPinInput[],
 ): SolvedPageNets {
   const wireCount = wires.length;
-  const wireBBoxes = wires.map(computeWireBBox);
   const totalWireSegments = wires.reduce((s, w) => s + w.segments.length, 0);
-
-  const touchesWire = (pt: SchematicPoint, wIdx: number): boolean =>
-    pointInBBox(pt, wireBBoxes[wIdx]!) &&
-    wires[wIdx]!.segments.some((seg) => pointToSegmentDistance(pt, seg) <= SCHEMATIC_POINT_TOLERANCE);
-
-  const wiresTouch = (aIdx: number, bIdx: number): boolean =>
-    bboxOverlaps(wireBBoxes[aIdx]!, wireBBoxes[bIdx]!) &&
-    wires[aIdx]!.segments.some(
-      (s) => touchesWire({ x: s.startX, y: s.startY }, bIdx) || touchesWire({ x: s.endX, y: s.endY }, bIdx),
-    );
+  let budget = 4_000_000;
+  function spend(n = 1) {
+    budget -= n;
+    if (budget < 0) throw new Error('SCHEMATIC_PAGE_WORK_LIMIT');
+  }
+  spend(wireCount + pins.length + totalWireSegments + markers.length);
 
   const parents = Array.from({ length: wireCount + pins.length }, (_, i) => i);
   const findRoot = (i: number): number => {
@@ -130,26 +123,54 @@ export function solvePageSchematicNets(
     if (ra !== rb) parents[rb] = ra;
   };
 
-  for (let i = 0; i < wireCount; i++) {
-    for (let j = i + 1; j < wireCount; j++) {
-      if (wiresTouch(i, j) || wiresTouch(j, i)) union(i, j);
+  // Index padded segments and contacts. Query only endpoints, never interior
+  // intersections, so a crossing without a junction remains disconnected.
+  type Contact = { id: number; segment?: SchematicSegment; pin?: SchematicPoint };
+  const grid = new Map<string, Contact[]>();
+  const cell = (x: number) => {
+    const n = Math.floor(x / 32);
+    if (!Number.isSafeInteger(n)) throw new Error('SCHEMATIC_COORDINATE_INVALID');
+    return n;
+  };
+  function index(contact: Contact, x: number, y: number, u = x, v = y) {
+    const t = SCHEMATIC_POINT_TOLERANCE;
+    const x0 = cell(Math.min(x,u)-t), x1 = cell(Math.max(x,u)+t);
+    const y0 = cell(Math.min(y,v)-t), y1 = cell(Math.max(y,v)+t);
+    spend((x1-x0+1)*(y1-y0+1));
+    for (let i = x0; i <= x1; i++) for (let j = y0; j <= y1; j++) {
+      const key = i + ',' + j;
+      let bucket = grid.get(key);
+      if (!bucket) grid.set(key, bucket = []);
+      bucket.push(contact);
     }
   }
-
-  for (let p = 0; p < pins.length; p++) {
-    const pos = pins[p]!.pos;
-    if (!pos) continue;
-    for (let w = 0; w < wireCount; w++) {
-      if (touchesWire(pos, w)) union(wireCount + p, w);
-    }
-    for (let p2 = p + 1; p2 < pins.length; p2++) {
-      const pos2 = pins[p2]!.pos;
-      if (pos2 && Math.hypot(pos.x - pos2.x, pos.y - pos2.y) <= SCHEMATIC_POINT_TOLERANCE) {
-        union(wireCount + p, wireCount + p2);
-      }
+  function visit(pt: SchematicPoint, hit: (id: number) => void) {
+    const bucket = grid.get(cell(pt.x) + ',' + cell(pt.y)) ?? [];
+    spend(1 + bucket.length);
+    for (const c of bucket) {
+      const distance = c.segment ? pointToSegmentDistance(pt, c.segment)
+        : Math.hypot(pt.x - c.pin!.x, pt.y - c.pin!.y);
+      if (distance <= SCHEMATIC_POINT_TOLERANCE) hit(c.id);
     }
   }
+  wires.forEach((wire, id) => {
+    for (const segment of wire.segments)
+      index({id, segment}, segment.startX, segment.startY, segment.endX, segment.endY);
+  });
+  wires.forEach((wire, id) => {
+    for (const seg of wire.segments) {
+      visit({x: seg.startX, y: seg.startY}, other => union(id, other));
+      visit({x: seg.endX, y: seg.endY}, other => union(id, other));
+    }
+  });
+  pins.forEach(({pos}, p) => {
+    if (!pos) return;
+    const id = wireCount + p;
+    visit(pos, other => union(id, other));
+    index({id, pin: pos}, pos.x, pos.y);
+  });
 
+  const globalRoots = new Set<number>();
   const labelsByRoot = new Map<number, Set<string>>();
   const addLabel = (root: number, label: string) => {
     const trimmed = label.trim();
@@ -160,20 +181,17 @@ export function solvePageSchematicNets(
   };
 
   wires.forEach((w, i) => {
+    if (w.global) globalRoots.add(findRoot(i));
     for (const lbl of w.netNames) addLabel(findRoot(i), lbl);
   });
 
   for (const marker of markers) {
     for (const pt of marker.points) {
-      for (let w = 0; w < wireCount; w++) {
-        if (touchesWire(pt, w)) addLabel(findRoot(w), marker.label);
-      }
-      for (let p = 0; p < pins.length; p++) {
-        const pos = pins[p]!.pos;
-        if (pos && Math.hypot(pos.x - pt.x, pos.y - pt.y) <= SCHEMATIC_POINT_TOLERANCE) {
-          addLabel(findRoot(wireCount + p), marker.label);
-        }
-      }
+      visit(pt, id => {
+        const root = findRoot(id);
+        addLabel(root, marker.label);
+        if (marker.global) globalRoots.add(root);
+      });
     }
   }
 
@@ -189,6 +207,7 @@ export function solvePageSchematicNets(
     pinCountByRoot.set(root, (pinCountByRoot.get(root) ?? 0) + 1);
   }
 
+  const scopes = pins.map(() => 'P' + boardPageIndex);
   const pinNets: string[] = [];
   const uncertainPinIndices: number[] = [];
   for (let p = 0; p < pins.length; p++) {
@@ -204,8 +223,10 @@ export function solvePageSchematicNets(
       uncertainPinIndices.push(p);
       pinNets.push('');
     } else if (labels && labels.size === 1) {
+      if (globalRoots.has(root)) scopes[p] = 'global';
       pinNets.push([...labels][0]!);
     } else if ((!labels || labels.size === 0) && (pinCountByRoot.get(root) ?? 0) >= 2) {
+      scopes[p] = 'anonymous' + boardPageIndex;
       pinNets.push(`$N_P${boardPageIndex}_${root}`);
     } else {
       pinNets.push('');
@@ -225,7 +246,9 @@ export function solvePageSchematicNets(
     if(ids?.length!==1)continue;
     const wire=ids[0]!, segs=wires[wire]!.segments;
     if(!segs.length||segs.length>64)continue;
-    const labels=[...(labelsByRoot.get(root)??[])], count=pinCountByRoot.get(root)!;
+    const names = labelsByRoot.get(root);
+    if (names && names.size > 2) continue;
+    const labels=[...(names??[])], count=pinCountByRoot.get(root)!;
     if(!((count===1&&!labels.length&&segs.length===1)||(count===2&&labels.length===2&&(wires[wire]!.netNames.size===2||wires[wire]!.netNames.size===0))))continue;
     // Require actual coincident endpoints, not proximity or a shared WIRE id.
     const vertices=segs.map(s=>[[s.startX,s.startY],[s.endX,s.endY]] as const);
@@ -244,7 +267,7 @@ export function solvePageSchematicNets(
 
   return {
     localWires,
-    pinNets,
+    pinNets, scopes,
     uncertainPinIndices,
     conflictingNetLabelCount: conflictingRoots.size,
     totalWireSegments,

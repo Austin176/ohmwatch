@@ -366,6 +366,19 @@ test('Clean Board 2: STM32F4 + 3-pin Ceramic Resonator + AT7456E (3V3, EP->GND) 
   assertBoardClean('Board2', snap);
 });
 
+// B06: these two minimal netlists originally omitted every capacitor.
+// Keep the omission as a negative control before testing the populated board.
+function verifyInputDecoupling(snap: ProjectSnapshot): ProjectSnapshot {
+  const result = runDeterministicAuditWithCoverage(snap);
+  const counts = result.coverage.ruleEvaluations!.find(r => r.ruleId === 'DS-LDO-INPUT-CAP-INSUFFICIENT')!.counts;
+  assert.equal(counts.FAIL, 1);
+  assert.equal(counts.PASS, 0);
+  return makeCleanSnapshot(snap.projectName, [...snap.components, {
+    uniqueId: 'cin', designator: 'C1', partNumber: '10uF', displayName: '10uF 16V', value: '10uF',
+    pins: [{ number: '1', name: '1', net: '+5V' }, { number: '2', name: '2', net: 'GND' }],
+  }]);
+}
+
 test('Clean Board 3: ESP32-S3 + TP4056 + AMS1117-3.3 + CH340C + USBLC6-2SC6 + JST Battery + Buttons', () => {
   const snap = makeCleanSnapshot('board3-esp32-charger', [
     {
@@ -456,7 +469,7 @@ test('Clean Board 3: ESP32-S3 + TP4056 + AMS1117-3.3 + CH340C + USBLC6-2SC6 + JS
       ],
     },
   ]);
-  assertBoardClean('Board3', snap);
+  assertBoardClean('Board3', verifyInputDecoupling(snap));
 });
 
 test('Clean Board 4: ESP-12F Module + AMS1117-3.3 + SG90 Servos + Slide Switch + Testpoint', () => {
@@ -517,7 +530,7 @@ test('Clean Board 4: ESP-12F Module + AMS1117-3.3 + SG90 Servos + Slide Switch +
       pins: [{ number: '1', name: '1', net: '+3V3' }],
     },
   ]);
-  assertBoardClean('Board4', snap);
+  assertBoardClean('Board4', verifyInputDecoupling(snap));
 });
 
 test('Clean Board 5: TI C2000 F280049CPZS + Dual-Supply TJA1051TK/3/1J (VIO=VCC) + Res_0805 + 104 Caps', () => {

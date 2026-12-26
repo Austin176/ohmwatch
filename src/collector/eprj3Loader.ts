@@ -15,7 +15,7 @@ export interface Eprj3ManifestInfo {
 
 const NON_COMPONENT_SYMBOL_DOCTYPES = new Set([18, 19, 20, 21, 22, 23]);
 const DRAWING_FRAME_ATTR_KEYS = new Set(['Page Size', 'Title Block', 'Title Block Position', '@Page No', '@Page Count', '@Schematic Name']);
-const EXCLUDED_DISCOVERY_DIRS = new Set(['.ohmwatch-tmp', '.git', 'node_modules', 'backup', 'bak']);
+const EXCLUDED_DISCOVERY_DIRS = new Set(['.ohmwatch-tmp', '.git', 'node_modules', 'backup', 'bak', '__macosx']);
 
 export function scanUnannotatedComponentsFromEsch2(
   esch2Files: string[], stats?: { malformedLines: number },
@@ -83,16 +83,19 @@ export function scanUnannotatedComponentsFromEsch2(
   return result;
 }
 
-function collectFilesByExt(dir: string, exts: string[], depth = 0): string[] {
-  if (!existsSync(dir) || depth > 8) return [];
+export function collectFilesByExt(dir: string, exts: string[], warnings: string[] = [], depth = 0): string[] {
+  if (!existsSync(dir)) return [];
+  if (depth > 8) { warnings.push('PROJECT_DEPTH_UNKNOWN: ' + dir); return []; }
   const entries = readdirSync(dir, { withFileTypes: true });
-  if (depth > 0 && entries.some((e) => e.isFile() && e.name.toLowerCase().endsWith('.eprj3'))) return [];
+  const manifests = entries.filter(e => e.isFile() && e.name.toLowerCase().endsWith('.eprj3'));
+  if (manifests.length && exts.includes('.eprj3')) return manifests.map(e => join(dir, e.name));
+  if (depth > 0 && manifests.length) return [];
   const out: string[] = [];
   for (const entry of entries) {
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (!EXCLUDED_DISCOVERY_DIRS.has(entry.name.toLowerCase())) out.push(...collectFilesByExt(full, exts, depth + 1));
-    } else if (exts.some((ext) => entry.name.toLowerCase().endsWith(ext))) {
+      if (!EXCLUDED_DISCOVERY_DIRS.has(entry.name.toLowerCase())) out.push(...collectFilesByExt(full, exts, warnings, depth + 1));
+    } else if (entry.isFile() && exts.some((ext) => entry.name.toLowerCase().endsWith(ext))) {
       out.push(full);
     }
   }
@@ -103,21 +106,27 @@ export function resolveEprj3Target(
   inputPath: string, options?: { allowedRoots?: string[]; enforceAllowedRoots?: boolean },
 ): { rootDir: string; eprj3File: string } {
   const { realPath: abs } = resolveTrustedProjectPath(inputPath, options);
+  return selectManifest(abs);
+}
+
+export function selectManifest(abs: string, offlineWarnings?: string[]) {
   if (statSync(abs).isFile()) {
     if (!abs.toLowerCase().endsWith('.eprj3')) throw new Error(`Expected a .eprj3 file or project directory, got: ${abs}`);
     const rootDir = dirname(abs);
     const siblings = readdirSync(rootDir).filter((n) => n.toLowerCase().endsWith('.eprj3')).sort();
-    if (siblings.length > 1) {
+    if (!offlineWarnings && siblings.length > 1) {
       throw new Error(`Ambiguous project directory (${rootDir}): found multiple .eprj3 files (${siblings.join(', ')}). Move each project into its own directory before scanning an explicit manifest.`);
     }
     return { rootDir, eprj3File: abs };
   }
-  const candidates = readdirSync(abs).filter((n) => n.toLowerCase().endsWith('.eprj3')).sort();
+  const candidates = offlineWarnings ? collectFilesByExt(abs, ['.eprj3'], offlineWarnings)
+    : readdirSync(abs, { withFileTypes: true }).filter(e => e.isFile() && e.name.toLowerCase().endsWith('.eprj3')).map(e => join(abs, e.name));
+  if (!candidates.length && offlineWarnings) return {rootDir: abs, eprj3File: ''};
   if (!candidates.length) throw new Error(`No .eprj3 manifest file found inside directory: ${abs}`);
   if (candidates.length > 1) {
     throw new Error(`Ambiguous project directory (${abs}): found multiple .eprj3 files (${candidates.join(', ')}). Please pass the exact .eprj3 file path.`);
   }
-  return { rootDir: abs, eprj3File: join(abs, candidates[0]!) };
+  return { rootDir: dirname(candidates[0]!), eprj3File: candidates[0]! };
 }
 
 export async function inspectEprj3OnDisk(
@@ -125,7 +134,9 @@ export async function inspectEprj3OnDisk(
 ): Promise<Eprj3ManifestInfo> {
   const { rootDir, eprj3File } = resolveEprj3Target(inputPath, pathOptions);
   const rawJson = JSON.parse(readFileSync(eprj3File, 'utf-8')) as { name?: string };
-  const schematicFiles = collectFilesByExt(rootDir, ['.esch2']);
+  const discoveryWarnings: string[] = [];
+  const schematicFiles = collectFilesByExt(rootDir, ['.esch2'], discoveryWarnings);
+  if (discoveryWarnings.length) throw new Error(discoveryWarnings.join(', '));
   const pcbFiles = collectFilesByExt(rootDir, ['.epcb2']);
   const formatChecks = runFormatValidate ? await Promise.all([...schematicFiles, ...pcbFiles].map(validateSourceFile)) : [];
   const parseStats = { malformedLines: 0 };
@@ -186,7 +197,7 @@ function refineViaDimensions(board: ProjectSnapshot, source: ProjectSnapshot): v
 
 export function supplementStagedGeometry(board: ProjectSnapshot, source?: ProjectSnapshot): void {
   if (!board.pcbDrillIssues?.includes('FOOTPRINT_DRILLS_UNAVAILABLE') || !source?.pcbPads?.length ||
-      source.boardId !== board.boardId || source.offlineCoverageWarnings?.some(w => /BOARD_SCOPE_UNKNOWN|RECORDS_SKIPPED|Reuse Block/.test(w))) return;
+      source.boardId !== board.boardId || source.malformedRecordCount || source.pcbDrcState === 'unknown' || source.offlineCoverageWarnings?.some(w => /BOARD_SCOPE_UNKNOWN|RECORDS_SKIPPED|Reuse Block/.test(w))) return;
   const placements = new Map(source.pcbComponents?.map(c => [c.designator, c]));
   if (!board.pcbComponents?.length || board.pcbComponents.length !== placements.size ||
       placements.size !== source.pcbComponents?.length ||

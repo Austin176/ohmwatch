@@ -182,7 +182,7 @@ test('Track 2: runDualEngineHardwareReview routes cross-review to optional cross
                   severity: 'critical',
                   title: 'TPS5430 divider calculates 2.44V on +5V rail',
                   designators: ['U1', 'R1', 'R4'],
-                  pins: ['U1:VSENSE'],
+                  pins: ['U1:VSENSE', 'R1.1'],
                   nets: ['FB_5V', '+5V'],
                   discoveryReason: 'Computed Vref*(1+10k/10k)=2.44V',
                   triggerCondition: 'Power on',
@@ -362,7 +362,7 @@ test('Track 2: MCP ohmwatch_investigation_brief and ohmwatch_scan investigationS
       id: 99,
       method: 'tools/call',
       params: { name: 'ohmwatch_investigation_brief', arguments: { scanId: outObj.scanId, format: 'both', lang: 'zh' } },
-    }, '1.1.0', store, {
+    }, '1.1.0', store, { allowedRoots: [projDir],
       snapshotProvider: async () => {
         throw new Error('ohmwatch_investigation_brief must NEVER rescan');
       },

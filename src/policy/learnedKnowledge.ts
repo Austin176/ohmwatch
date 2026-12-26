@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { atomicWriteJson, withFileLock } from '../security/stateFiles.ts';
+import { redactLocalPaths } from '../report/sanitize.ts';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, posix, resolve, win32 } from 'node:path';
 import { validateBoardPolicy, type BoardPolicy } from './boardPolicy.ts';
@@ -33,10 +35,8 @@ export const normalizeFeedbackKind = (kind: string): CanonicalFeedbackKind =>
 
 const portableBasename = (v: string) => posix.basename(win32.basename(v));
 
-export function sanitizeFeedbackText(raw: string): string {
-  return raw
-    .replace(/[A-Za-z]:\\(?:[^\s"'`<>|*?]+\\)+[^\s"'`<>|*?]+/g, '<REDACTED_WIN_PATH>')
-    .replace(/(?:^|(?<=[\s"'`(]))\/(?:Users|home|root|var|tmp|etc|opt|mnt)\/[^\s"'`<>)]+/g, '<REDACTED_POSIX_PATH>')
+export function sanitizeFeedbackText(raw: string, knownPaths?: ReadonlyArray<string | undefined>): string {
+  return redactLocalPaths(raw, [homedir(), ...(knownPaths ?? [])])
     .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{16,}|AIza[0-9A-Za-z_-]{16,})\b/g, '<REDACTED_TOKEN>')
     .replace(/\bBearer\s+[A-Za-z0-9._-]{12,}\b/gi, 'Bearer <REDACTED_TOKEN>')
     .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '<REDACTED_EMAIL>');
@@ -136,10 +136,12 @@ export function loadLearnedKnowledge(baseDir?: string): LearnedKnowledgeStore {
 }
 
 function updateStore(baseDir: string | undefined, fn: (cur: LearnedKnowledgeStore) => LearnedKnowledgeStore): LearnedKnowledgeStore {
-  const next = fn(loadLearnedKnowledge(baseDir));
-  mkdirSync(resolveHome(baseDir), { recursive: true });
-  writeFileSync(getKnowledgePath(baseDir), JSON.stringify(next, null, 2), 'utf-8');
-  return next;
+  return withFileLock(getKnowledgePath(baseDir) + '.lock', () => {
+    const next = fn(loadLearnedKnowledge(baseDir));
+    mkdirSync(resolveHome(baseDir), { recursive: true });
+    atomicWriteJson(getKnowledgePath(baseDir), next);
+    return next;
+  });
 }
 
 export function addExemptPart(entry: { partNumber: string; category?: ExemptPartCategory; note?: string }, baseDir?: string): LearnedKnowledgeStore {
@@ -276,6 +278,6 @@ export function saveProjectPersistedPolicy(projectPath: string, policy: unknown,
   if (!checked.ok || !checked.policy) throw new Error(`策略校验失败：${checked.errors.join('；')}`);
   mkdirSync(getPolicyDir(baseDir), { recursive: true });
   const policyPath = getProjectPolicyFilePath(projectPath, baseDir);
-  writeFileSync(policyPath, JSON.stringify({ version: 1, projectPath: resolve(projectPath), savedAt: new Date().toISOString(), policy: checked.policy }, null, 2), 'utf-8');
+  atomicWriteJson(policyPath, { version: 1, projectPath: resolve(projectPath), savedAt: new Date().toISOString(), policy: checked.policy });
   return { policyPath, policy: checked.policy };
 }

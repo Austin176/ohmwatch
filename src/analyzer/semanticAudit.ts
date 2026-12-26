@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { parseSingleObject } from '../llm/schemas/llmResponseSchema.ts';
 import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import type { AuditFinding } from './rules.ts';
 import { matchDatasheetProfile } from '../datasheet/specs.ts';
@@ -74,18 +75,44 @@ export function buildSemanticPrompt(snapshot: ProjectSnapshot, deterministicFind
 }
 
 export function extractJsonObject(raw: string): unknown {
-  if (Buffer.byteLength(raw, 'utf-8') > MAX_RAW_RESPONSE_BYTES) {
-    throw new Error(`Model response exceeds maximum allowed size (${MAX_RAW_RESPONSE_BYTES} bytes).`);
+  return parseSingleObject(raw, MAX_RAW_RESPONSE_BYTES);
+}
+
+/** Strict task JSON. Do not include untrusted text in errors or correction prompts. */
+export interface CrossTarget { ref: string; ruleId: string; designators: string[] }
+
+export function checkCrossCoverage(targets: CrossTarget[], raw: unknown[]) {
+  const accepted = new Map<string, Record<string, unknown>>();
+  const key = (ids: string[]) => JSON.stringify([...ids].sort());
+  let invalid = 0;
+  for (const entry of raw) {
+    const review = entry as Record<string, unknown>;
+    if (!review || !Array.isArray(review.designators)) { invalid++; continue; }
+    const ids = key(review.designators);
+    // Older clients may omit ref only when the full tuple is unambiguous.
+    const matches = targets.filter(t => (review.ref === undefined || t.ref === review.ref) &&
+      t.ruleId === review.ruleId && key(t.designators) === ids);
+    if (matches.length !== 1 || accepted.has(matches[0].ref)) { invalid++; continue; }
+    accepted.set(matches[0].ref, { ...review, ref: matches[0].ref });
   }
-  const trimmed = raw.trim();
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = fenced ? fenced[1].trim() : trimmed;
-  const start = candidate.indexOf('{');
-  const end = candidate.lastIndexOf('}');
-  if (start === -1 || end === -1 || end <= start) {
-    throw new Error(`Model response did not contain a JSON object: ${raw.slice(0, 200)}`);
-  }
-  return JSON.parse(candidate.slice(start, end + 1));
+  const missing = targets.filter(t => !accepted.has(t.ref)).map(t => t.ref);
+  return { reviews: [...accepted.values()], missing, invalid, complete: !missing.length && !invalid };
+}
+
+export function parseReviewContent(raw: string, stage: 'SCH' | 'PCB' | 'GBR' | 'cross') {
+  const data = parseSingleObject(raw, MAX_RAW_RESPONSE_BYTES);
+  const refs = (v: unknown) => Array.isArray(v) && v.every(s => typeof s === 'string' && s.trim());
+  const text = (v: unknown) => typeof v === 'string' && v.trim();
+  const valid = stage === 'cross'
+    ? Array.isArray(data?.reviews) && data.reviews.every((r: Record<string, unknown>) =>
+      text(r?.ruleId) && refs(r.designators) && text(r.rationale) &&
+      ['confirmed', 'possible_false_positive', 'needs_more_evidence', 'shared_root_cause'].includes(String(r.assessment)))
+    : Array.isArray(data?.toolRequests) && Array.isArray(data.findings) &&
+      data.toolRequests.every((t: Record<string, unknown>) => text(t?.tool) && t.args && typeof t.args === 'object' && !Array.isArray(t.args)) &&
+      data.findings.every((f: Record<string, unknown>) => text(f?.title) && text(f.evidence) &&
+        (f.stage === undefined || f.stage === stage) && refs(f.designators) && refs(f.nets) && (f.pins === undefined || refs(f.pins)));
+  if (!valid) throw new Error('Invalid review fields');
+  return data as Record<string, unknown>;
 }
 
 export function verifyAndNormalizeSemanticFindings(

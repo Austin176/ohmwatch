@@ -29,6 +29,10 @@ API Key 不再持久化到浏览器 localStorage。可使用环境变量（例�
 ## 已知边界 / Known limitations
 本地 API 的 Host/Origin 检查不是本地进程身份认证；桌面 bridge 会话认证、操作系统安全凭据存储和 Tauri CSP 仍需在真机集成中设计验证。当前提供的是内存会话 Key 与环境变量方案，不是系统钥匙串。真实板卡、实际 PDF 下载/提取和模型服务均不可由离线纯逻辑测试替代。历史基准为旧版本的样本内成绩。
 
+### 工具链与锁文件约束（Toolchain & Lockfile Guardrails）
+- **双 TypeScript 版本边界**：根仓库 `package.json` 使用 `typescript ^7.0.2` 校验 `src/` 与 `tests/`，`ui/package.json` 因 Vite 6 / React 19 生态约束固定使用 `typescript ^5.8.0`。凡修改被 `ui/` 复用的 `src/` 模块，发版与回归必须同时执行 `npm run typecheck` 与 `npm run typecheck --prefix ui`。
+- **`@o.z/ngspice-wasm: "0.0.0"` 锁文件保护**：根包与 `ui/` 均固定依赖 `"@o.z/ngspice-wasm": "0.0.0"`（上游实际发布版本号）。依赖安装与发版门禁必须坚持 `npm ci` / `npm ci --prefix ui` 锁定 `package-lock.json` 与 `ui/package-lock.json`，禁止盲目执行 `npm update` 破坏本地仿真 Worker 构建与回归。
+
 ## 官方生态差距矩阵（公开文档调查，非 SDK 实测）
 
 公开仓库入口：<https://github.com/easyeda>。以下为 2026-12-09 公开说明核查，不固定 commit、未完整检出源代码；许可证未核实项不据此复制源码。没有官方合作或兼容性认证声明。

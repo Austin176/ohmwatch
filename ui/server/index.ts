@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { clientSignal, configureTimeouts } from './httpLifecycle.ts';
 import { listProjectExamples } from './examples.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import {
@@ -8,12 +9,16 @@ import {
   checkSessionToken,
   compareSemver,
   existingPathWithin,
+  getAllowedViewerParentOrigins,
+  getBoundedLru,
   HttpInputError,
   isSafeLocalWritePath,
   parseSha256Sums,
   readBoundedJson,
   registeredFilePath,
+  resolveViewerParentOrigin,
   safePublicHttpsOpenCommand,
+  setBoundedLru,
 } from './requestGuard.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, lstatSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -24,11 +29,9 @@ import { homedir, userInfo } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 import { convertToModelMessages, generateText, stepCountIs, streamText, tool, type UIMessage } from 'ai';
-import { nativeTransport } from '../../src/llm/providers/native.ts';
-import { localModelEndpoint, nativeProtocol, resolveLlmConfigFromEnv } from '../../src/llm/providerConfig.ts';
-import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
-import { createGoogleGenerativeAI } from '@ai-sdk/google';
-import { createAnthropic } from '@ai-sdk/anthropic';
+import { getVendorPreset } from '../../src/llm/vendorRegistry.ts';
+import { buildLanguageModel, FALLBACK_CATALOG, inferProtocol, type ModelConfigInput, type CatalogModel, type CatalogProvider } from './languageModel.ts';
+export type { ModelConfigInput } from './languageModel.ts';
 import { z } from 'zod';
 import { lookupDevicesWithStatus } from '../../src/datasheet/cliDeviceLookup.ts';
 import { transientDeck, savedModel, verifyAndSave, lookupSchema, jobSchema, currentPrompt } from './boardModels.ts';
@@ -44,7 +47,7 @@ import { runDualEngineHardwareReview } from '../../src/ai/dualEngineReview.ts';
 import { buildInvestigationPacket } from '../../src/ai/investigationPacket.ts';
 import { buildCircuitContext } from '../../src/analyzer/circuitContext.ts';
 import { ControlledLLMGateway } from '../../src/llm/controlledGateway.ts';
-import { redactLlmSecrets } from '../../src/llm/providerErrors.ts';
+import { LlmGatewayError, redactLlmSecrets } from '../../src/llm/providerErrors.ts';
 import { computeDirectoryHash, computeFileHash } from '../../src/security/integrity.ts';
 import { stripWinLocalVerbatimPrefix } from '../../src/security/pathGuard.ts';
 import { runDeterministicAuditWithCoverage, type AuditFinding } from '../../src/analyzer/rules.ts';
@@ -119,12 +122,17 @@ const UI_ROOT = process.env.OHMWATCH_UI_ROOT
 const REPO_ROOT = process.env.OHMWATCH_REPO_ROOT
   ? resolve(stripWinLocalVerbatimPrefix(process.env.OHMWATCH_REPO_ROOT))
   : resolve(UI_ROOT, '..');
-const PORT = Number(process.env.OHMWATCH_UI_PORT ?? 4317);
+let PORT = Number(process.env.OHMWATCH_UI_PORT ?? 4317);
 const SESSION_TOKEN = process.env.OHMWATCH_SESSION_TOKEN?.trim() || randomBytes(32).toString('hex');
 const IS_TAURI_MANAGED = process.env.OHMWATCH_TAURI_MODE === '1';
 
-type CachedScanResult = ExecuteScanResult & { simulationPreflight?: SimulationPreflight };
+type CachedScanResult = ExecuteScanResult & {
+  simulationPreflight?: SimulationPreflight;
+  appliedPolicySource?: 'custom' | 'project-file' | 'auto-profiled' | 'preset';
+};
+const reviews = new WeakMap<CachedScanResult, Awaited<ReturnType<typeof runDualEngineHardwareReview>>>();
 
+const MAX_PROJECT_CACHE_ENTRIES = 6;
 const store = new WorkflowStore();
 const latestScansByProject = new Map<string, CachedScanResult>();
 const latestPoliciesByProject = new Map<string, BoardPolicy>();
@@ -366,143 +374,7 @@ function cachePdfBuffer(sha256: string, buf: Buffer, fileName: string) {
   }
 }
 
-export interface ModelConfigInput {
-  provider: string;
-  protocol?: 'openai-compatible' | 'gemini' | 'anthropic';
-  model: string;
-  apiKey?: string;
-  baseUrl?: string;
-  envKey?: string;
-  enableWebSearch?: boolean;
-  crossReviewModel?: string;
-  crossReviewProvider?: string;
-  crossReviewProtocol?: 'openai-compatible' | 'gemini' | 'anthropic';
-  crossReviewBaseUrl?: string;
-  crossReviewApiKey?: string;
-}
-
-interface CatalogModel {
-  id: string;
-  name: string;
-  toolCall: boolean;
-  reasoning: boolean;
-  contextLimit?: number;
-}
-
-interface CatalogProvider {
-  id: string;
-  name: string;
-  protocol: 'openai-compatible' | 'gemini' | 'anthropic';
-  baseUrl: string;
-  envKey: string;
-  models: CatalogModel[];
-}
-
-const FALLBACK_CATALOG: CatalogProvider[] = [
-  {
-    id: 'teleai',
-    name: '天翼 AI 星辰 (TeleAI)',
-    protocol: 'openai-compatible',
-    baseUrl: 'https://api-maas.teleai.com.cn/v1',
-    envKey: 'TELEAI_API_KEY',
-    models: [
-      { id: 'Xing4.1-Preview', name: '星辰 Xing4.1-Preview', toolCall: true, reasoning: true, contextLimit: 1000000 },
-      { id: 'Xing4.0-29B-A4B', name: '星辰 Xing4.0-29B-A4B', toolCall: true, reasoning: false, contextLimit: 262144 },
-      { id: 'TeleChat3-438B-A24B', name: 'TeleChat3-438B-A24B', toolCall: true, reasoning: false, contextLimit: 262144 },
-    ],
-  },
-  {
-    id: 'ollama',
-    name: 'Ollama (本地免费模型)',
-    protocol: 'openai-compatible',
-    baseUrl: 'http://127.0.0.1:11434/v1',
-    envKey: '',
-    models: [
-      { id: 'qwen2.5:7b', name: 'Qwen 2.5 7B (本地)', toolCall: true, reasoning: false, contextLimit: 32768 },
-      { id: 'deepseek-r1:8b', name: 'DeepSeek R1 8B (本地)', toolCall: false, reasoning: true, contextLimit: 32768 },
-    ],
-  },
-  ...['lmstudio', 'vllm'].map(id => ({
-    id, name: id === 'lmstudio' ? 'LM Studio' : 'vLLM',
-    protocol: 'openai-compatible' as const, baseUrl: localModelEndpoint(id)!, envKey: '', models: [],
-  })),
-  {
-    id: 'deepseek',
-    name: 'DeepSeek',
-    protocol: 'openai-compatible',
-    baseUrl: 'https://api.deepseek.com/v1',
-    envKey: 'DEEPSEEK_API_KEY',
-    models: [
-      { id: 'deepseek-flash', name: 'DeepSeek V4.1 Flash', toolCall: true, reasoning: false, contextLimit: 65536 },
-    ],
-  },
-  {
-    id: 'alibaba',
-    name: 'Alibaba Cloud (Qwen)',
-    protocol: 'openai-compatible',
-    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-    envKey: 'DASHSCOPE_API_KEY',
-    models: [
-      { id: 'qwen-plus', name: 'Qwen Plus', toolCall: true, reasoning: false, contextLimit: 131072 },
-      { id: 'qwen-max', name: 'Qwen Max', toolCall: true, reasoning: false, contextLimit: 131072 },
-      { id: 'qwen3-coder-plus', name: 'Qwen3 Coder Plus', toolCall: true, reasoning: false, contextLimit: 131072 },
-    ],
-  },
-  {
-    id: 'google',
-    name: 'Google Gemini',
-    protocol: 'gemini',
-    baseUrl: '',
-    envKey: 'GEMINI_API_KEY',
-    models: [
-      { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash', toolCall: true, reasoning: true, contextLimit: 1048576 },
-      { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', toolCall: true, reasoning: true, contextLimit: 1048576 },
-    ],
-  },
-  {
-    id: 'anthropic',
-    name: 'Anthropic Claude',
-    protocol: 'anthropic',
-    baseUrl: '',
-    envKey: 'ANTHROPIC_API_KEY',
-    models: [
-      { id: 'claude-sonnet-4-20250514', name: 'Claude Sonnet 4', toolCall: true, reasoning: true, contextLimit: 200000 },
-      { id: 'claude-3-5-sonnet-latest', name: 'Claude 3.5 Sonnet', toolCall: true, reasoning: false, contextLimit: 200000 },
-    ],
-  },
-  {
-    id: 'openai',
-    name: 'OpenAI',
-    protocol: 'openai-compatible',
-    baseUrl: 'https://api.openai.com/v1',
-    envKey: 'OPENAI_API_KEY',
-    models: [
-      { id: 'gpt-4o', name: 'GPT-4o', toolCall: true, reasoning: false, contextLimit: 128000 },
-      { id: 'gpt-4o-mini', name: 'GPT-4o Mini', toolCall: true, reasoning: false, contextLimit: 128000 },
-    ],
-  },
-  {
-    id: 'openrouter',
-    name: 'OpenRouter',
-    protocol: 'openai-compatible',
-    baseUrl: 'https://openrouter.ai/api/v1',
-    envKey: 'OPENROUTER_API_KEY',
-    models: [
-      { id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', toolCall: true, reasoning: true, contextLimit: 200000 },
-      { id: 'deepseek/deepseek-chat', name: 'DeepSeek Chat', toolCall: true, reasoning: false, contextLimit: 65536 },
-    ],
-  },
-];
-
 let cachedCatalog: { fetchedAt: number; source: 'models.dev' | 'fallback'; providers: CatalogProvider[] } | null = null;
-
-function inferProtocol(providerId: string, npmPkg?: string): 'openai-compatible' | 'gemini' | 'anthropic' {
-  const id = providerId.toLowerCase();
-  const npm = (npmPkg ?? '').toLowerCase();
-  if (id === 'google' || id === 'gemini' || npm.includes('@ai-sdk/google')) return 'gemini';
-  if (id === 'anthropic' || npm.includes('@ai-sdk/anthropic')) return 'anthropic';
-  return 'openai-compatible';
-}
 
 async function fetchModelsDevCatalog(forceRefresh = false): Promise<{
   fetchedAt: number;
@@ -542,6 +414,8 @@ async function fetchModelsDevCatalog(forceRefresh = false): Promise<{
     const providers: CatalogProvider[] = [];
     for (const [key, p] of Object.entries(raw)) {
       if (!p || typeof p !== 'object' || !p.models) continue;
+      const preset = getVendorPreset(p.id || key);
+      if (preset && providers.some(p => p.id === preset.id)) continue;
       const protocol = inferProtocol(p.id || key, p.npm);
       const models: CatalogModel[] = Object.entries(p.models)
         .map(([mKey, m]) => ({
@@ -554,23 +428,22 @@ async function fetchModelsDevCatalog(forceRefresh = false): Promise<{
         .slice(0, 60);
       if (models.length === 0) continue;
       providers.push({
-        id: p.id || key,
+        id: preset?.id ?? (p.id || key),
         name: p.name || key,
         protocol,
-        baseUrl: p.api || (key === 'openai' ? 'https://api.openai.com/v1' : ''),
-        envKey: Array.isArray(p.env) && p.env[0] ? p.env[0] : `${key.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_API_KEY`,
+        baseUrl: preset?.baseUrl ?? (p.api || ''),
+        envKey: preset?.apiKeyEnv ?? (Array.isArray(p.env) && p.env[0] ? p.env[0] : `${key.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_API_KEY`),
         models,
       });
     }
 
-    const guaranteedIds = new Set(['teleai', 'ollama', 'lmstudio', 'vllm']);
-    for (const gp of FALLBACK_CATALOG.filter((p) => guaranteedIds.has(p.id))) {
+    for (const gp of FALLBACK_CATALOG) {
       if (!providers.some((p) => p.id.toLowerCase() === gp.id)) {
         providers.push(gp);
       }
     }
 
-    const priority = ['deepseek', 'teleai', 'alibaba', 'ollama', 'google', 'anthropic', 'openai', 'openrouter', 'moonshotai', 'zhipuai', 'siliconflow', 'groq', 'xai'];
+    const priority = ['deepseek', 'teleai', 'qwen', 'ollama', 'gemini', 'anthropic', 'openai', 'openrouter', 'moonshotai', 'zhipuai', 'siliconflow', 'groq', 'xai'];
     providers.sort((a, b) => {
       const ia = priority.indexOf(a.id);
       const ib = priority.indexOf(b.id);
@@ -590,103 +463,6 @@ async function fetchModelsDevCatalog(forceRefresh = false): Promise<{
 
   cachedCatalog = { fetchedAt: Date.now(), source: 'fallback', providers: FALLBACK_CATALOG };
   return cachedCatalog;
-}
-
-function nativeModelConfig(cfg: ModelConfigInput) {
-  const native = nativeProtocol(cfg.provider) ?? nativeProtocol(cfg.protocol);
-  if (!native) return;
-  const meta = resolveReviewProviderMeta(cfg, FALLBACK_CATALOG);
-  return resolveLlmConfigFromEnv({
-    ...process.env,
-    OHMWATCH_LLM_PROVIDER: native,
-    OHMWATCH_LLM_MODEL: meta.modelId,
-    OHMWATCH_LLM_ENDPOINT: meta.endpoint,
-    OHMWATCH_LLM_API_KEY: cfg.apiKey?.trim() || (cfg.envKey ? process.env[cfg.envKey.trim()] : undefined),
-  });
-}
-
-function buildLanguageModel(cfg: ModelConfigInput) {
-  const protocol = cfg.protocol ?? inferProtocol(cfg.provider);
-  const providerId = (cfg.provider || '').trim().toLowerCase();
-  const local = localModelEndpoint(providerId, cfg.baseUrl || undefined);
-  if (local) {
-    if (protocol !== 'openai-compatible' || !cfg.model?.trim()) throw new Error('Local model ID and OpenAI-compatible protocol required.');
-    const compat = createOpenAICompatible({
-      name: providerId, baseURL: local,
-      fetch: (_input, init) => fetch(local + '/chat/completions', {
-        method: 'POST', body: init?.body, signal: init?.signal,
-        headers: { 'Content-Type': 'application/json' }, redirect: 'error', credentials: 'omit',
-      }),
-    });
-    return compat(cfg.model);
-  }
-  const envKeyName = cfg.envKey?.trim();
-  const envValue = envKeyName ? process.env[envKeyName] : undefined;
-
-  // Non-review SDK features use the same fixed destination and credential headers.
-  const config = nativeModelConfig(cfg);
-  if (config?.native) {
-    const send = nativeTransport(config, config.native);
-    const options = {
-      apiKey: config.apiKey,
-      baseURL: config.endpoint,
-      fetch: (input: RequestInfo | URL, init?: RequestInit) => {
-        if (!init?.body) throw new Error('Missing native request body.');
-        return send(init.body, init.signal, String(input).includes(':streamGenerateContent'));
-      },
-    };
-    if (config.native === 'gemini') return createGoogleGenerativeAI(options)(config.model);
-    if (config.native === 'anthropic') return createAnthropic(options)(config.model);
-    return createOpenAICompatible({ ...options, name: 'azure' })(config.model);
-  }
-
-  const providerFallbackEnv =
-    providerId === 'deepseek'
-      ? process.env.DEEPSEEK_API_KEY
-      : providerId === 'alibaba'
-        ? process.env.DASHSCOPE_API_KEY
-        : providerId === 'openai'
-          ? process.env.OPENAI_API_KEY
-          : providerId === 'teleai'
-            ? process.env.TELEAI_API_KEY
-            : !providerId
-              ? process.env.DEEPSEEK_API_KEY || process.env.DASHSCOPE_API_KEY || process.env.OPENAI_API_KEY
-              : undefined;
-  const providerBaseUrl = cfg.baseUrl?.trim() || FALLBACK_CATALOG.find((p) => p.id === providerId)?.baseUrl || 'https://api.deepseek.com/v1';
-  const endpoint = new URL(providerBaseUrl);
-  const apiKey = cfg.apiKey?.trim() || envValue || providerFallbackEnv;
-  if (!apiKey) {
-    throw new Error(
-      `未配置 ${cfg.provider || '当前模型'} 的 API Key（${envKeyName || '请在模型设置中填写'}），可先点「预览 PDF」直接查看手册，或在「模型设置」中填写 Key。`,
-    );
-  }
-  const isDeepSeekFlash = endpoint.hostname === 'api.deepseek.com' && ((cfg.model || 'deepseek-flash') === 'deepseek-flash' || (cfg.model || '').startsWith('deepseek-v4'));
-  const isDashScope = endpoint.hostname === 'dashscope.aliyuncs.com' || endpoint.hostname.endsWith('.aliyuncs.com');
-  const isDashScopeDeepSeek = isDashScope && /^deepseek-r1/i.test(cfg.model || '');
-  const isDashScopeQwenThinking = isDashScope && /^qwen3\.[5-9]/i.test(cfg.model || '');
-  const enableDashScopeSearch = isDashScope && cfg.enableWebSearch === true;
-  const needsCompatFetchPatch = isDeepSeekFlash || isDashScopeDeepSeek || isDashScopeQwenThinking || enableDashScopeSearch;
-
-  const compat = createOpenAICompatible({
-    name: cfg.provider || 'openai-compatible',
-    baseURL: providerBaseUrl,
-    apiKey,
-    ...(needsCompatFetchPatch ? {
-      fetch: (input: RequestInfo | URL, init?: RequestInit) => {
-        if (typeof init?.body !== 'string') return fetch(input, init);
-        const body = JSON.parse(init.body) as Record<string, unknown>;
-        const patched: Record<string, unknown> = {
-          ...body,
-          ...(isDeepSeekFlash ? { thinking: { type: 'disabled' } } : {}),
-          ...(isDashScopeDeepSeek ? { enable_thinking: false } : {}),
-          ...(isDashScopeQwenThinking ? { thinking_budget: 2048 } : {}),
-          ...(enableDashScopeSearch ? { enable_search: true } : {}),
-        };
-        return fetch(input, { ...init, body: JSON.stringify(patched) });
-      },
-    } : {}),
-  });
-  return compat(cfg.model || 'deepseek-flash');
 }
 
 async function readJsonBody<T = Record<string, unknown>>(req: IncomingMessage): Promise<T> {
@@ -883,7 +659,14 @@ const BOARD_PRESETS = [
   { id: 'hand-solder-proto', name: '手工焊接原型板', desc: '放宽部分自动化贴片 DFM 提示，聚焦电气安全' },
 ];
 
+function gatewayDetails(err: unknown) {
+  return err instanceof LlmGatewayError ? {
+    errorCode: err.code, statusCode: err.statusCode, retryAfterSec: err.retryAfterSec, retryable: err.retryable,
+  } : {};
+}
+
 const server = createServer(async (req, res) => {
+  const signal = clientSignal(req, res);
   try {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
@@ -907,8 +690,19 @@ const server = createServer(async (req, res) => {
         return res.end('easyeda-viewer.html not found');
       }
       if (url.searchParams.get('chrome') === 'canvas') {
+        const allowedParentOrigins = getAllowedViewerParentOrigins(PORT);
+        const resolvedParentOrigin = resolveViewerParentOrigin(url.searchParams.get('parentOrigin'), PORT);
+        const originGuardHead = `<script>window.__owAllowedParentOrigins=new Set(${JSON.stringify(allowedParentOrigins)});window.__owParentOrigin=${JSON.stringify(resolvedParentOrigin)};</script>`;
         let html = readFileSync(viewerFile, 'utf8');
         html = html.replace('const n=new Rb(e,', 'const n=window.__owRb=new Rb(e,');
+        html = html.replace(
+          'function Tn(e,t={}){window.parent?.postMessage({source:"easyeda-viewer",event:e,...t},"*")}',
+          'function Tn(e,t={}){if(window.parent&&window.parent!==window&&window.__owAllowedParentOrigins?.has(window.__owParentOrigin))window.parent.postMessage({source:"easyeda-viewer",event:e,...t},window.__owParentOrigin)}',
+        );
+        html = html.replace(
+          'window.addEventListener("message",e=>{const t=e.data;if(!(!t||t.source!=="easyeda-viewer"))',
+          'window.addEventListener("message",e=>{if(!window.__owAllowedParentOrigins?.has(e.origin))return;window.__owParentOrigin=e.origin;const t=e.data;if(!(!t||t.source!=="easyeda-viewer"))',
+        );
         const bridgeStyle = `<style>
 .ev-float-toggles{display:none!important;}
 .ow-pin-layer{position:absolute;inset:0;pointer-events:none;z-index:12;overflow:hidden;}
@@ -927,7 +721,11 @@ const server = createServer(async (req, res) => {
   try {
     const rb = window.__owRb;
     if (!rb) return;
-    const post = (event, extra) => window.parent?.postMessage({ source: 'easyeda-viewer', event, ...extra }, '*');
+    const post = (event, extra) => {
+      if (window.parent && window.parent !== window && window.__owAllowedParentOrigins?.has(window.__owParentOrigin)) {
+        window.parent.postMessage({ source: 'easyeda-viewer', event, ...extra }, window.__owParentOrigin);
+      }
+    };
     let activeMarkers = [];
     let activeDesignator = '';
     let markersVisible = true;
@@ -1095,6 +893,8 @@ const server = createServer(async (req, res) => {
     }
 
     window.addEventListener('message', async (ev) => {
+      if (!window.__owAllowedParentOrigins?.has(ev.origin)) return;
+      window.__owParentOrigin = ev.origin;
       const d = ev.data;
       if (!d || d.source !== 'easyeda-viewer') return;
       try {
@@ -1151,7 +951,7 @@ const server = createServer(async (req, res) => {
   } catch {}
 })();
 </script>`;
-        if (html.includes('</head>')) html = html.replace('</head>', `${bridgeStyle}\n</head>`);
+        if (html.includes('</head>')) html = html.replace('</head>', `${originGuardHead}\n${bridgeStyle}\n</head>`);
         if (html.includes('</body>')) html = html.replace('</body>', `${bridgeScript}\n</body>`);
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
@@ -1784,11 +1584,12 @@ const server = createServer(async (req, res) => {
 
       const cfg: ModelConfigInput = body.modelConfig ?? { provider: 'deepseek', model: 'deepseek-flash' };
       const protocol = cfg.protocol ?? inferProtocol(cfg.provider);
+      if (protocol === 'openai-responses') throw new Error('Responses is available for AI review only.');
       const model = buildLanguageModel(cfg);
 
       const compiled = await compileDatasheetWithAi({
         model,
-        protocol,
+        protocol: protocol === 'azure' ? 'openai-compatible' : protocol,
         pdfBuffer,
         pdfFileName,
         designator: body.designator,
@@ -2166,18 +1967,12 @@ const server = createServer(async (req, res) => {
         presetName = body.presetName;
       }
 
-      const abortController = new AbortController();
-      const onClientClose = () => {
-        if (!res.writableEnded) abortController.abort('CLIENT_CANCELLED');
-      };
-      req.on('close', onClientClose);
-
       try {
         const payload = await runSerializedProjectScan(projectCacheKey, async () => {
-          if (abortController.signal.aborted) {
+          if (signal.aborted) {
             throw new Error('SCAN_CANCELLED: client cancelled scan before execution.');
           }
-          const cachedScan = latestScansByProject.get(projectCacheKey);
+          const cachedScan = getBoundedLru(latestScansByProject, projectCacheKey);
           let canReuseSnapshot = false;
 
           const effectiveBefore = loadEffectiveBoardPolicy({
@@ -2238,7 +2033,7 @@ const server = createServer(async (req, res) => {
             policy: effectivePolicyOverride ? applyGlobalSmtPref(effectivePolicyOverride) : undefined,
             presetName,
             stages: body.stages,
-            signal: abortController.signal,
+            signal,
             store,
             enforceAllowedRoots: false,
             extraTrustedProfiles: getUserDatasheetProfiles(),
@@ -2279,7 +2074,7 @@ const server = createServer(async (req, res) => {
               fabProfileId,
               policy: applyGlobalSmtPref(boardProfile.suggestedPolicy),
               stages: body.stages,
-              signal: abortController.signal,
+              signal,
               store,
               enforceAllowedRoots: false,
               extraTrustedProfiles: getUserDatasheetProfiles(),
@@ -2290,17 +2085,18 @@ const server = createServer(async (req, res) => {
 
           let finalScan: CachedScanResult = scan;
           if (body.simPreflight === true) {
-            if (abortController.signal.aborted) {
+            if (signal.aborted) {
               throw new Error('SCAN_CANCELLED: client cancelled scan before simulation preflight.');
             }
-            const simulationPreflight = await runSimulationPreflight(scan.snapshot);
-            if (abortController.signal.aborted) {
+            const simulationPreflight = await runSimulationPreflight(scan.snapshot, { signal });
+            if (signal.aborted) {
               throw new Error('SCAN_CANCELLED: client cancelled scan during simulation preflight.');
             }
             finalScan = { ...scan, simulationPreflight };
           }
 
-          latestScansByProject.set(projectCacheKey, finalScan);
+          finalScan = { ...finalScan, appliedPolicySource };
+          setBoundedLru(latestScansByProject, projectCacheKey, finalScan, MAX_PROJECT_CACHE_ENTRIES);
           const images = standaloneGerber ? [] : findProjectImages(projectPath);
           if (!standaloneGerber && matchedExample?.schematicPath) images.unshift(matchedExample.schematicPath);
           scannedProjectRoots.add(rootForImages);
@@ -2313,7 +2109,7 @@ const server = createServer(async (req, res) => {
                 : effectiveBefore.policy),
           );
 
-          latestPoliciesByProject.set(projectCacheKey, activePolicy);
+          setBoundedLru(latestPoliciesByProject, projectCacheKey, activePolicy, MAX_PROJECT_CACHE_ENTRIES);
           const powerOnModel = finalScan.snapshot.boards?.length ? null : computePowerOnForScan(finalScan, activePolicy);
           const scanProjectRoot = statSync(finalScan.projectPath).isDirectory() ? finalScan.projectPath : dirname(finalScan.projectPath);
           const scanTrustedProfiles = [
@@ -2344,13 +2140,13 @@ const server = createServer(async (req, res) => {
           };
         });
 
-        if (abortController.signal.aborted || res.writableEnded) {
+        if (signal.aborted || res.writableEnded) {
           return;
         }
         return sendJson(res, 200, payload);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        if (abortController.signal.aborted || msg.includes('SCAN_CANCELLED')) {
+        if (signal.aborted || msg.includes('SCAN_CANCELLED')) {
           if (!res.headersSent) {
             return sendJson(res, 499, { cancelled: true, error: '扫描已取消' });
           }
@@ -2359,8 +2155,6 @@ const server = createServer(async (req, res) => {
         // Drop stale cached scan/preflight when a subsequent scan fails.
         latestScansByProject.delete(projectCacheKey);
         throw err;
-      } finally {
-        req.off('close', onClientClose);
       }
     }
 
@@ -2437,6 +2231,7 @@ const server = createServer(async (req, res) => {
         return sendJson(res, 409, { error: '工程源文件已变化，请重新扫描后再导出报告。' });
       }
       const policy = latestPoliciesByProject.get(scanKey);
+      const review = reviews.get(scan);
       const snap = scan.snapshot;
       const isGerberOnly = snap.sourceProvenance?.format === 'gerber';
       const reportData = {
@@ -2466,7 +2261,9 @@ const server = createServer(async (req, res) => {
         },
         semanticModel: null,
         coverage: scan.coverage,
-        activePolicy: policy ? { source: 'default' as const, policy } : undefined,
+        activePolicy: policy && scan.appliedPolicySource ? { source: scan.appliedPolicySource, policy } : undefined,
+        ...(review && { aiReview: { findings: review.aiFindings, warnings: review.warnings,
+          crossReviewNotes: review.crossReviewNotes, telemetry: review.telemetry } }),
         summary: {
           total: scan.findings.length,
           deterministicCount: scan.findings.length,
@@ -2485,6 +2282,7 @@ const server = createServer(async (req, res) => {
           snapshot: snap,
           presetName: policy?.preset ?? 'default',
           sourceHash: scan.sourceHash,
+          knownPaths: [homedir(), scan.projectPath, dirname(scan.projectPath)],
           verbose: Boolean(body.verbose),
         });
         return sendJson(res, 200, {
@@ -2612,7 +2410,7 @@ const server = createServer(async (req, res) => {
       try {
         provider = createReviewProvider(cfg, { providerId, modelId, endpoint }, primaryBudget);
       } catch (err) {
-        return sendJson(res, 400, { error: redactLlmSecrets(err instanceof Error ? err.message : String(err)) });
+        return sendJson(res, 400, { ...gatewayDetails(err), error: redactLlmSecrets(err instanceof Error ? err.message : String(err)) });
       }
 
       let crossReviewProvider;
@@ -2622,7 +2420,7 @@ const server = createServer(async (req, res) => {
       if (crossModelInput) {
         const useSameVendor = !cfg.crossReviewProvider?.trim() || cfg.crossReviewProvider.trim().toLowerCase() === providerId;
         const crossCfg: ModelConfigInput = useSameVendor
-          ? { ...cfg, model: crossModelInput }
+          ? { ...cfg, model: crossModelInput, reasoningEffort: undefined, thinkingBudget: undefined, includeThoughts: undefined }
           : {
               provider: cfg.crossReviewProvider!.trim(),
               protocol: cfg.crossReviewProtocol,
@@ -2635,18 +2433,22 @@ const server = createServer(async (req, res) => {
         crossMeta = resolveReviewProviderMeta(crossCfg, FALLBACK_CATALOG);
         const crossBudget = resolveAdaptiveAiReviewBudget({ providerId: crossMeta.providerId, modelId: crossMeta.modelId });
         effectiveBudget = {
+          ...primaryBudget,
+          maxRetryOutputTokens: Math.max(primaryBudget.maxRetryOutputTokens,
+            crossBudget.maxRetryOutputTokens),
           timeoutMs: Math.max(primaryBudget.timeoutMs, crossBudget.timeoutMs),
           totalReviewMs: Math.max(primaryBudget.totalReviewMs, crossBudget.totalReviewMs),
           maxOutputTokens: Math.max(primaryBudget.maxOutputTokens, crossBudget.maxOutputTokens),
         };
         try {
-          crossReviewProvider = createReviewProvider(crossCfg, crossMeta, crossBudget);
+          crossReviewProvider = createReviewProvider(crossCfg, crossMeta, crossBudget, process.env, true);
         } catch (err) {
-          return sendJson(res, 400, { error: redactLlmSecrets(err instanceof Error ? err.message : String(err)) });
+          return sendJson(res, 400, { ...gatewayDetails(err), error: redactLlmSecrets(err instanceof Error ? err.message : String(err)) });
         }
       }
 
       const review = await runDualEngineHardwareReview(scan.snapshot, {
+        signal, propagateGatewayErrors: true,
         mode: 'deep',
         enableAiReview: true,
         enableWebSearch,
@@ -2662,6 +2464,9 @@ const server = createServer(async (req, res) => {
           crossReviewModelIdForCache: `${crossMeta.providerId}:${crossMeta.modelId}`,
         } : {}),
       });
+      signal.throwIfAborted();
+      if (latestScansByProject.get(scanKey) !== scan) return sendJson(res, 409, { error: '扫描已更新，请重新复核。' });
+      reviews.set(scan, review);
       return sendJson(res, 200, mapDualEngineFindingsForUi(review, {
         provider: providerId,
         model: modelId,
@@ -2678,7 +2483,7 @@ const server = createServer(async (req, res) => {
         const budget = { ...resolveAdaptiveAiReviewBudget(meta), maxRetries: 0 };
         const provider = createReviewProvider(cfg, meta, budget);
         const result = await new ControlledLLMGateway({ enableAiReview: true, store, provider, budget })
-          .invoke({ runId: 'connection_' + Date.now(), taskLabel: 'CONNECTIVITY_CHECK', untrustedData: 'ping' });
+          .invoke({ abortSignal: signal, runId: 'connection_' + Date.now(), taskLabel: 'CONNECTIVITY_CHECK', untrustedData: 'ping' });
         if (!result.output) throw new Error('Model did not return a validated response.');
         return sendJson(res, 200, {
           ok: true,
@@ -2690,7 +2495,7 @@ const server = createServer(async (req, res) => {
         return sendJson(res, 200, {
           ok: false,
           latencyMs: Date.now() - started,
-          error: msg,
+          error: msg, ...gatewayDetails(err),
         });
       }
     }
@@ -2720,6 +2525,7 @@ const server = createServer(async (req, res) => {
       ].join('\n\n');
 
       const result = streamText({
+        abortSignal: signal,
         model,
         system: systemPrompt,
         messages: await convertToModelMessages(messages),
@@ -2744,7 +2550,7 @@ const server = createServer(async (req, res) => {
                 enforceAllowedRoots: false,
                 extraTrustedProfiles: getUserDatasheetProfiles(),
               });
-              latestScansByProject.set(canonicalPathKey(target), scan);
+              setBoundedLru(latestScansByProject, canonicalPathKey(target), scan, MAX_PROJECT_CACHE_ENTRIES);
               return {
                 scanId: scan.scanId,
                 projectId: scan.projectId,
@@ -2837,15 +2643,26 @@ const server = createServer(async (req, res) => {
     sendJson(res, 404, { error: `Unknown route: ${req.method} ${url.pathname}` });
   } catch (err) {
     const message = redactLlmSecrets(err instanceof Error ? err.message : String(err));
-    if (!res.headersSent) sendJson(res, err instanceof HttpInputError ? err.status : 500, { error: message });
+    if (!res.headersSent) sendJson(res, err instanceof HttpInputError ? err.status : 500, { error: message, ...gatewayDetails(err) });
     else res.end();
   }
 });
 
+configureTimeouts(server);
+if (IS_TAURI_MANAGED) {
+  const parent = process.ppid;
+  process.stdin.once('end', () => process.exit(0)).resume();
+  setInterval(() => {
+    try { process.kill(parent, 0); } catch { process.exit(0); }
+  }, 2000).unref();
+}
+
 server.listen(PORT, '127.0.0.1', () => {
   const address = server.address();
   const boundPort = address && typeof address === 'object' ? address.port : PORT;
-  console.log(`[OhmWatch UI Server] listening on http://127.0.0.1:${boundPort}`);
+  PORT = boundPort;
+  if (IS_TAURI_MANAGED) console.log(`OHMWATCH_UI_PORT=${boundPort}`);
+  else console.log(`[OhmWatch UI Server] listening on http://127.0.0.1:${boundPort}`);
 });
 
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { atomicWriteJson, withFileLock } from '../security/stateFiles.ts';
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -32,12 +33,14 @@ export function getSavedLcedaBinary(): string | null {
 
 export function setSavedLcedaBinary(binPath: string | null): void {
   const file = settingsPath();
-  let cur: Record<string, unknown> = {};
-  try { if (existsSync(file)) cur = JSON.parse(readFileSync(file, 'utf-8')) as Record<string, unknown>; } catch { cur = {}; }
-  if (binPath?.trim()) cur.lcedaBin = resolve(binPath.trim());
-  else delete cur.lcedaBin;
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, JSON.stringify(cur, null, 2), 'utf-8');
+  return withFileLock(file + '.lock', () => {
+    let cur: Record<string, unknown> = {};
+    try { if (existsSync(file)) cur = JSON.parse(readFileSync(file, 'utf-8')) as Record<string, unknown>; } catch { cur = {}; }
+    if (binPath?.trim()) cur.lcedaBin = resolve(binPath.trim());
+    else delete cur.lcedaBin;
+    mkdirSync(dirname(file), { recursive: true });
+    atomicWriteJson(file, cur);
+  });
 }
 
 function buildAutoCandidates(): string[] {
@@ -102,9 +105,11 @@ async function ensureLcedaOwnerRunning(maxWaitMs = 35_000): Promise<boolean> {
     try { if ((await runLcedaCommand<{ connected?: boolean }>(['doctor'], 4_000)).value?.connected) return true; } catch { /* launch */ }
     const bin = resolveLcedaBinary();
     try {
-      const child = process.platform === 'win32'
-        ? spawn('cmd.exe', ['/c', 'start', '""', '/min', bin], { detached: true, stdio: 'ignore', windowsHide: true, env: buildCleanLcedaEnv() })
-        : spawn(bin, [], { detached: true, stdio: 'ignore', env: buildCleanLcedaEnv() });
+      const child = spawn(bin, [], ownerLaunchOptions());
+      await new Promise<void>((ok, fail) => {
+        child.once('error', fail);
+        child.once('spawn', ok);
+      });
       child.unref();
     } catch { return false; }
     for (const deadline = Date.now() + maxWaitMs; Date.now() < deadline;) {
@@ -147,6 +152,11 @@ export function selectInteractiveSession(sessions: readonly LcedaSession[]): Lce
   return candidates[0];
 }
 
+const headlessSessions = new Set<string>();
+export async function closeHeadlessSessions(): Promise<void> {
+  await Promise.allSettled(Array.from(headlessSessions, id => closeSession(id)));
+}
+
 export async function openProjectSession(eprj3FilePath?: string, headless = true, timeoutMs = 60_000): Promise<LcedaOpenedSession> {
   const args = ['open', ...(eprj3FilePath ? ['--path', toPosixPath(eprj3FilePath)] : []), '--headless', String(headless)];
   let res = await runLcedaCommand<LcedaOpenedSession>(args, timeoutMs);
@@ -157,11 +167,13 @@ export async function openProjectSession(eprj3FilePath?: string, headless = true
     res = await runLcedaCommand<LcedaOpenedSession>(args, timeoutMs);
   }
   if (!res.ok || !res.value?.sessionId) throw new Error(`Failed to open .eprj3 project: ${JSON.stringify(res.error ?? res)}`);
+  if (headless) headlessSessions.add(res.value.sessionId);
   return res.value;
 }
 
 export async function closeSession(sessionId: string, destroy = true): Promise<void> {
-  await runLcedaCommand(['session', 'close', '--session', sessionId, ...(destroy ? ['--destroy'] : [])], 15_000).catch(() => undefined);
+  const result = await runLcedaCommand(['session', 'close', '--session', sessionId, ...(destroy ? ['--destroy'] : [])], 15_000).catch(() => undefined);
+  if (result?.ok) headlessSessions.delete(sessionId);
 }
 
 export async function validateSourceFile(filePath: string): Promise<FormatValidateResult> {
@@ -204,4 +216,8 @@ export async function invokeCode<T = unknown>(sessionId: string, code: string, t
     throw new LcedaInvokeError(`LCEDA invoke failed ${tag}${JSON.stringify(res.error ?? res)}`, res.error?.code === 'REQUEST_TIMEOUT' ? 'cli-timeout' : 'cli-error', res);
   }
   return res.value as T;
+}
+
+export function ownerLaunchOptions() {
+  return { detached: true, stdio: 'ignore' as const, windowsHide: true, shell: false, env: buildCleanLcedaEnv() };
 }

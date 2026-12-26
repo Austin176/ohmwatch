@@ -1,7 +1,11 @@
 #!/usr/bin/env node
+import { fileURLToPath } from 'node:url';
+import { getVendorPreset } from './llm/vendorRegistry.ts';
+import { closeHeadlessSessions } from './cli/lceda.ts';
+import { cleanupActiveStages } from './security/workspace.ts';
 // SPDX-License-Identifier: AGPL-3.0-only
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { userInfo } from 'node:os';
+import { homedir, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { runPlannedAgent } from './agent/executor.ts';
@@ -72,6 +76,11 @@ const printFindingList = (items: Array<Pick<AuditFinding, 'severity' | 'ruleId' 
 };
 
 async function cmdDoctor(args: string[]): Promise<void> {
+  if (args.includes('--help') || args.includes('-h')) {
+    console.log('Usage:\n  node src/index.ts doctor [--json]');
+    return;
+  }
+  assertKnownFlags(args, [], ['--json']);
   const report = await executeDoctor();
   if (args.includes('--json')) return printJson(report);
   const { bin, bridge, activeSessions: sessions } = report;
@@ -151,7 +160,7 @@ async function cmdScan(args: string[]): Promise<void> {
   if (args.includes('--help') || args.includes('-h')) { printUsage(); return; }
   assertKnownFlags(
     args,
-    ['--project', '--gerber', '--fab', '--out', '--out-md', '--out-html', '--dump-snapshot', '--policy', '--preset', '--mode', '--external-budget-ms', '--external-request-timeout-ms', '--external-max-concurrency', '--stage', '--local-pdf', '--provider', '--vendor', '--protocol', '--base-url', '--model', '--api-key-env', '--cross-review-model'],
+    ['--project', '--gerber', '--fab', '--out', '--out-md', '--out-html', '--dump-snapshot', '--policy', '--preset', '--mode', '--external-budget-ms', '--external-request-timeout-ms', '--external-max-concurrency', '--stage', '--local-pdf', '--provider', '--vendor', '--protocol', '--base-url', '--model', '--api-key-env', '--reasoning-effort', '--thinking-budget', '--include-thoughts', '--cross-review-model'],
     ['--json', '--ai', '--ai-brief', '--enable-web-search', '--verbose', '--allow-external-upload', '--force-rescan', '--offline', '--sim-preflight'],
   );
 
@@ -252,7 +261,25 @@ async function cmdScan(args: string[]): Promise<void> {
     maxConcurrentExternalRequests, localDatasheets, ...(stages ? { stages } : {}), ...(fabProfileId ? { fabProfileId } : {}),
   };
   const allowExternalUpload = args.includes('--allow-external-upload') || process.env.OHMWATCH_ALLOW_EXTERNAL_UPLOAD === '1' || process.env.OHMWATCH_ALLOW_EXTERNAL_UPLOAD === 'true';
-  const cliAiBudget = reasoningBudgetFor(process.env.OHMWATCH_LLM_MODEL) ?? reasoningBudgetFor(crossReviewModel)
+  const aiEnv = { ...process.env };
+  const protocol = getArgValue(args, '--protocol');
+  if (protocol && !['openai-compatible', 'anthropic', 'gemini', 'openai-responses', 'azure'].includes(protocol))
+    throw new Error('Unsupported review protocol.');
+  const providerId = getArgValue(args, '--provider') ?? getArgValue(args, '--vendor');
+  if (protocol || providerId) aiEnv.OHMWATCH_LLM_PROVIDER = protocol && protocol !== 'openai-compatible'
+    ? protocol : providerId ?? 'custom';
+  for (const [flag, name] of [['--base-url', 'ENDPOINT'], ['--model', 'MODEL'], ['--reasoning-effort', 'REASONING_EFFORT'],
+    ['--thinking-budget', 'THINKING_BUDGET'], ['--include-thoughts', 'INCLUDE_THOUGHTS']]) {
+    const value = getArgValue(args, flag);
+    if (value !== undefined) aiEnv['OHMWATCH_LLM_' + name] = value;
+  }
+  const keyEnv = getArgValue(args, '--api-key-env');
+  if (keyEnv) {
+    if (!/^[A-Z][A-Z0-9_]*_API_KEY$/.test(keyEnv) || !process.env[keyEnv]) throw new Error('Invalid or missing API key variable.');
+    aiEnv.OHMWATCH_LLM_API_KEY = process.env[keyEnv];
+  }
+  const effectiveModel = aiEnv.OHMWATCH_LLM_MODEL?.trim() || getVendorPreset(providerId ?? aiEnv.OHMWATCH_LLM_PROVIDER)?.defaultModel;
+  const cliAiBudget = reasoningBudgetFor(effectiveModel) ?? reasoningBudgetFor(crossReviewModel)
     ?? { timeoutMs: 120_000, totalReviewMs: 360_000, maxOutputTokens: 8192 };
   const multiBoard = Boolean(snapshot.boards?.length);
   const aiScopeWarning = multiBoard && (enableAi || includeAiBrief) ? 'AI 拓扑复核和线索包需要单板网表。本次仅执行分板规则审查。' : null;
@@ -260,10 +287,13 @@ async function cmdScan(args: string[]): Promise<void> {
   const deepReview = enableAi && !multiBoard ? await runDualEngineHardwareReview(snapshot, {
     ...scanOptions, mode: modeRaw === 'debug' ? 'debug' : 'deep', enableAiReview: true, allowExternalTransmission: allowExternalUpload,
     enableWebSearch, aiBudget: cliAiBudget,
-    provider: () => createLlmProviderFromEnv(process.env, undefined, { timeoutMs: cliAiBudget.timeoutMs, maxOutputTokens: cliAiBudget.maxOutputTokens, enableWebSearch }),
+    provider: () => createLlmProviderFromEnv(aiEnv, undefined, { timeoutMs: cliAiBudget.timeoutMs, maxOutputTokens: cliAiBudget.maxOutputTokens, enableWebSearch }),
     ...(crossReviewModel ? {
       crossReviewModelIdForCache: crossReviewModel,
-      crossReviewProvider: () => createLlmProviderFromEnv(process.env, undefined, { model: crossReviewModel, timeoutMs: cliAiBudget.timeoutMs, maxOutputTokens: cliAiBudget.maxOutputTokens, enableWebSearch }),
+      crossReviewProvider: () => createLlmProviderFromEnv({ ...aiEnv,
+        OHMWATCH_LLM_REASONING_EFFORT: undefined, OHMWATCH_LLM_THINKING_BUDGET: undefined,
+        OHMWATCH_LLM_INCLUDE_THOUGHTS: undefined, OHMWATCH_LLM_DEPLOYMENT_MODEL: undefined,
+      }, undefined, { model: crossReviewModel, timeoutMs: cliAiBudget.timeoutMs, maxOutputTokens: cliAiBudget.maxOutputTokens, enableWebSearch }),
     } : {}),
   }) : undefined;
   const adaptiveRes = deepReview || quickScanRecord ? undefined : await runAdaptiveAudit(snapshot, scanOptions);
@@ -322,6 +352,7 @@ async function cmdScan(args: string[]): Promise<void> {
         snapshot,
         presetName: resolvedPolicy.presetName ?? resolvedPolicy.policy.preset,
         sourceHash: quickScanRecord?.sourceHash,
+        knownPaths: [homedir(), projectRootDir, projectPath ? resolve(projectPath) : undefined],
         verbose,
       }),
     );
@@ -446,6 +477,11 @@ async function cmdApply(args: string[]): Promise<void> {
 }
 
 async function cmdVerify(args: string[]): Promise<void> {
+  if (args.includes('--help') || args.includes('-h')) {
+    console.log('Usage:\n  node src/index.ts verify --run <RUN_ID> [--json]');
+    return;
+  }
+  assertKnownFlags(args, ['--run'], ['--json']);
   const runId = requireArg(args, '--run', '请通过 --run <RUN_ID> 查看复验结果。');
   const run = new WorkflowStore().getRun(runId);
   if (!run) throw new Error(`未找到执行记录：${runId}`);
@@ -581,7 +617,7 @@ async function cmdLlm(args: string[]): Promise<void> {
   }
   if (subcmd === 'smoke') {
     assertKnownFlags(rest, [], ['--enable-ai-review', '--json']);
-    const budget = reasoningBudgetFor(process.env.OHMWATCH_LLM_MODEL);
+    const budget = reasoningBudgetFor(process.env.OHMWATCH_LLM_MODEL?.trim() || getVendorPreset(process.env.OHMWATCH_LLM_PROVIDER)?.defaultModel);
     const result = await new ControlledLLMGateway({ enableAiReview: rest.includes('--enable-ai-review'),
       provider: () => createLlmProviderFromEnv(process.env, undefined, budget), store: new WorkflowStore(), budget }).invoke({
       runId: `llmsmoke_${Date.now().toString(36)}`, taskLabel: 'Phase 4.3.1 Controlled LLM Provider Smoke Test',
@@ -599,7 +635,7 @@ async function cmdLlm(args: string[]): Promise<void> {
     const store = new WorkflowStore(undefined, { projectPath: trusted }), loaded = await collectSnapshotFromProject(trusted);
     const { findings: deterministicFindings } = runDeterministicAuditWithCoverage(loaded.snapshot, { projectRootDir: loaded.projectRootDir });
     const review = await runControlledSemanticReview({ enableAiReview: rest.includes('--enable-ai-review'),
-      snapshot: loaded.snapshot, deterministicFindings, store, budget: reasoningBudgetFor(process.env.OHMWATCH_LLM_MODEL) });
+      snapshot: loaded.snapshot, deterministicFindings, store, budget: reasoningBudgetFor(process.env.OHMWATCH_LLM_MODEL?.trim() || getVendorPreset(process.env.OHMWATCH_LLM_PROVIDER)?.defaultModel) });
     if (outPath) writeFileEnsuringDir(outPath, JSON.stringify(review, null, 2));
     if (rest.includes('--json')) { printJson(review); return; }
     const pr = review.projection;
@@ -665,26 +701,40 @@ async function cmdPolicy(args: string[]): Promise<void> {
 }
 
 function cmdKnowledge(args: string[]): void {
-  const sub = args[0] ?? 'list', asJson = args.includes('--json'), mpnFilter = getArgValue(args.slice(1), '--mpn');
+  const sub = args[0] ?? 'list';
+  if (sub === '--help' || sub === '-h') {
+    console.log('Usage:\n  node src/index.ts knowledge list [--json]\n  node src/index.ts knowledge clear [--mpn <mpn>] [--json]\n  node src/index.ts knowledge revalidate [--mpn <mpn>] [--json]\n  node src/index.ts knowledge audit-builtin [--json]');
+    return;
+  }
+  const rest = args.slice(1);
   if (sub === 'list') {
+    assertKnownFlags(rest, [], ['--json']);
     const entries = listDynamicKnowledgeEntries();
-    if (asJson) printJson(entries);
+    if (rest.includes('--json')) printJson(entries);
     else if (!entries.length) console.log('本地动态器件知识缓存为空。');
     else for (const e of entries) console.log(`- ${e.fullMpn} [${e.trustTier}] mfr=${e.manufacturer ?? 'unknown'} pkg=${e.packageName ?? 'any'} sha256=${e.documentSha256.slice(0, 12)} facts=${e.verifiedFacts.length}`);
   } else if (sub === 'clear') {
-    const res = clearDynamicKnowledgeCache({ mpnFilter });
-    console.log(asJson ? JSON.stringify(res) : `已清除 ${res.removedCount} 条本地动态器件知识缓存。`);
+    assertKnownFlags(rest, ['--mpn'], ['--json']);
+    const res = clearDynamicKnowledgeCache({ mpnFilter: getArgValue(rest, '--mpn') });
+    console.log(rest.includes('--json') ? JSON.stringify(res) : `已清除 ${res.removedCount} 条本地动态器件知识缓存。`);
   } else if (sub === 'revalidate') {
-    const res = markDynamicKnowledgeForRevalidation({ mpnFilter });
-    console.log(asJson ? JSON.stringify(res) : `已标记 ${res.markedCount} 条缓存为待重新验证。`);
+    assertKnownFlags(rest, ['--mpn'], ['--json']);
+    const res = markDynamicKnowledgeForRevalidation({ mpnFilter: getArgValue(rest, '--mpn') });
+    console.log(rest.includes('--json') ? JSON.stringify(res) : `已标记 ${res.markedCount} 条缓存为待重新验证。`);
   } else if (sub === 'audit-builtin') {
+    assertKnownFlags(rest, [], ['--json']);
     const a = auditBuiltinProfileEvidence();
-    if (asJson) printJson(a);
+    if (rest.includes('--json')) printJson(a);
     else console.log(`Builtin Profiles Audit: total=${a.totalProfiles}, verifiedWithProvenance=${a.verifiedWithProvenanceCount}, citedPendingHash=${a.citedPendingHashCount}, missingCitation=${a.missingCitationCount}, physicsConflict=${a.physicsConflictCount}`);
   } else throw new Error(`未知 knowledge 子命令："${sub}"（可选：list, clear, revalidate, audit-builtin）。`);
 }
 
 async function cmdCorpus(args: string[]): Promise<void> {
+  if (args.includes('--help') || args.includes('-h')) {
+    console.log('Usage:\n  node src/index.ts corpus --dir <folder> [--limit <n>] [--out <report.md>] [--json]');
+    return;
+  }
+  assertKnownFlags(args, ['--dir', '--limit', '--out'], ['--json']);
   const dirPath = requireArg(args, '--dir', '请通过 --dir <folder> 指定要批量校准的工程目录。');
   const limitVal = Number(getArgValue(args, '--limit') ?? '30'), outMd = getArgValue(args, '--out');
   const report = await runCorpusCalibration({ dirPath, limit: Number.isFinite(limitVal) && limitVal > 0 ? limitVal : 30, onProgress: (m) => process.stderr.write(`${m}\n`) });
@@ -694,12 +744,21 @@ async function cmdCorpus(args: string[]): Promise<void> {
 }
 
 async function cmdUi(args: string[]): Promise<void> {
+  if (args.includes('--help') || args.includes('-h')) {
+    console.log('Usage:\n  node src/index.ts ui [--desktop]');
+    return;
+  }
+  assertKnownFlags(args, [], ['--desktop']);
   const { spawn } = await import('node:child_process');
-  const uiDir = resolve(process.cwd(), 'ui'), isWin = process.platform === 'win32';
+  const uiDir = fileURLToPath(new URL('../ui/', import.meta.url)), isWin = process.platform === 'win32';
+  if (!existsSync(join(uiDir, 'server', 'index.ts'))) throw new Error('UI unavailable in CLI package. Use the desktop release or run npm ci --prefix ui in a source checkout.');
   const child = args.includes('--desktop')
     ? spawn(isWin ? 'npm.cmd' : 'npm', ['run', 'desktop:dev'], { cwd: uiDir, stdio: 'inherit', shell: isWin })
     : spawn(process.execPath, ['server/index.ts'], { cwd: uiDir, stdio: 'inherit' });
-  await new Promise<void>((r) => child.on('exit', () => r()));
+  await new Promise<void>((ok, fail) => {
+    child.once('error', fail);
+    child.once('exit', code => code === 0 ? ok() : fail(new Error(`UI exited with status ${code}`)));
+  });
 }
 
 async function cmdMcp(args: string[]): Promise<void> {
@@ -799,7 +858,8 @@ function printUsage(): void {
     '  node src/index.ts brief [--chips <list>] [--project <path>] [--preset <name>] [--interfaces <list>] [--layers <2|4|6>] [--out <file.md>] [--json]',
     '  node src/index.ts policy presets | init --project <path> [--preset <name>] [--out <file>] | validate --file <file>',
     '  --sim-preflight (quick only) 离线局部直流/电路预检（非整板功能/实板硬件签核）',
-    '  node src/index.ts scan [--project <dir|.eprj3|.epro|.epro2>] [--mode quick|dynamic|deep] [--force-rescan] [--offline] [--sim-preflight] [--ai-brief] [--enable-web-search] [--cross-review-model <id>] [--external-budget-ms <ms>] [--external-request-timeout-ms <ms>] [--external-max-concurrency <1-4>] [--ai (deep only; env config)] [--local-pdf <mpn=file.pdf>] [--policy <file>] [--preset <name>] [--json] [--out <file.json>] [--out-md <file.md>] [--out-html <file.html>]',
+    '  node src/index.ts scan [--project <dir|.eprj3|.epro|.epro2>] [--gerber <dir|zip>] [--fab <profileId>] [--stage <SCH,PCB,GBR,SYNC|ALL>] [--mode quick|dynamic|deep] [--force-rescan] [--offline] [--sim-preflight] [--local-pdf <mpn=file.pdf>] [--policy <file>] [--preset <name>] [--dump-snapshot <file.json>] [--verbose] [--json] [--out <file.json>] [--out-md <file.md>] [--out-html <file.html>]',
+    '    AI / LLM options (deep mode only): [--ai] [--ai-brief] [--allow-external-upload] [--enable-web-search] [--provider <id>] [--vendor <id>] [--protocol <openai-compatible|openai-responses|anthropic|gemini|azure>] [--base-url <url>] [--model <id>] [--api-key-env <ENV_VAR>] [--reasoning-effort <low|medium|high|xhigh>] [--thinking-budget <tokens>] [--include-thoughts <true|false>] [--cross-review-model <id>] [--external-budget-ms <ms>] [--external-request-timeout-ms <ms>] [--external-max-concurrency <1-4>]',
     '  node src/index.ts diff --base <path> --head <path> [--offline] [--policy <file>] [--preset <name>] [--json] [--out <file.json>] [--out-md <file.md>]',
     '  node src/index.ts knowledge list | clear [--mpn <mpn>] | revalidate [--mpn <mpn>] | audit-builtin [--json]',
     '  node src/index.ts datasheet gaps --project <path> | validate --file <json> [--project <path>] [--strict-quotes] | approve/revoke ...',
@@ -811,7 +871,7 @@ function printUsage(): void {
     '  node src/index.ts agent --project <dir_or_eprj3> --task "<review task>" [--json]',
     '  node src/index.ts mcp [--print-config]',
     '  node src/index.ts corpus --dir <folder> [--limit 20] [--out <report.md>] [--json]',
-    '  node src/index.ts ui [--desktop] [--no-open]',
+    '  node src/index.ts ui [--desktop]',
     '  node src/index.ts --help | --version',
   ].join('\n'));
 }
@@ -828,8 +888,19 @@ async function main(): Promise<void> {
     corpus: cmdCorpus, mcp: cmdMcp, ui: cmdUi,
   };
   const handler = handlers[cmd];
-  if (!handler) { printUsage(); throw new Error(`未知命令："${cmd}"。请使用 --help 查看可用命令。`); }
+  if (!handler) { if (!rest.includes('--json')) printUsage(); throw new Error(`未知命令："${cmd}"。请使用 --help 查看可用命令。`); }
   await handler(rest);
+}
+
+let closing = false;
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.on(signal, async () => {
+    if (closing) return;
+    closing = true;
+    await closeHeadlessSessions();
+    cleanupActiveStages();
+    process.exit(signal === 'SIGINT' ? 130 : 143);
+  });
 }
 
 main().catch((err) => {

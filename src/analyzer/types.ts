@@ -41,6 +41,7 @@ export interface AuditFinding {
   title: string;
   designators: string[];
   nets: string[];
+  pinTarget?: { instance: string; number: string; name: string; expected: string; observed: string };
   evidence: string;
   suggestion: string;
   datasheetUrl?: string;

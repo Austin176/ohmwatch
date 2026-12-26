@@ -1,3 +1,4 @@
+import { validFields } from '../mcp/frames.ts';
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { WorkflowStore } from '../security/approval.ts';
 import { createImmutableStringSetView, trimString, type ImmutableStringSetView } from './safeJson.ts';
@@ -207,6 +208,7 @@ export function evaluateToolCallPolicy(params: {
     trustedPlanFixCapability?: TrustedPlanFixCapability;
   };
 }): PolicyDecision {
+  if (params.channel === 'mcp' && !validFields(params.args)) return deny('INVALID_ARGUMENTS', 'Tool arguments exceed field or nesting limits.');
   const normalized = params.rawToolName.trim().toLowerCase();
 
   if (isLegacyDisabledFixTool(normalized)) {
@@ -295,6 +297,7 @@ export function recordToolAudit(
     rejected: boolean;
     durationMs: number;
     errorCode?: ToolErrorCode;
+    correlationId?: string;
     scanId?: string;
     planId?: string;
     summary?: Record<string, unknown>;
@@ -306,6 +309,7 @@ export function recordToolAudit(
     toolName: entry.toolName,
     status: entry.ok ? 'OK' : entry.rejected ? 'REJECTED' : 'ERROR',
     durationMs: entry.durationMs,
+    ...(entry.correlationId && { correlationId: entry.correlationId }),
     ...(entry.errorCode ? { errorCode: entry.errorCode } : {}),
     ...(entry.scanId ? { scanId: entry.scanId } : {}),
     ...(entry.planId ? { planId: entry.planId } : {}),

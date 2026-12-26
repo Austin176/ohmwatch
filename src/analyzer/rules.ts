@@ -81,6 +81,8 @@ export function runDeterministicAuditWithCoverage(
   // A clean stage is not evidence for every rule registered in the catalog.
   const evaluated = new Set<string>(), uncertain = new Set<string>();
   const termination = 'PROTO-CAN-RS485-TERMINATION';
+  const inputCapRule = 'DS-LDO-INPUT-CAP-INSUFFICIENT';
+  let unknownInputCaps = 0;
   const measuredPasses = new Map<string, number>([[I2C_MISSING, 0], [I2C_SIZING, 0], [LOGIC_MARGIN, 0], [termination, 0]]);
   for (const id of HARDWARE_RULES) measuredPasses.set(id, 0);
   const skippedByRule: Record<string, number> = {};
@@ -158,7 +160,13 @@ export function runDeterministicAuditWithCoverage(
             autoFixable: false, reviewStatus: 'REVIEW_REQUIRED',
           });
         }
-        findings.push(...runCrossDatasheetChecks(snapshot, profiles, { circuitContext, policy: options?.policy, evaluated }));
+        findings.push(...runCrossDatasheetChecks(snapshot, profiles, {
+          circuitContext, policy: options?.policy, evaluated,
+          onInputCap(status) {
+            if (status === 'UNKNOWN') unknownInputCaps++;
+            else measuredPasses.set(inputCapRule, (measuredPasses.get(inputCapRule) ?? 0) + 1);
+          },
+        }));
         evaluateEngineering('SCH');
       } catch (err) {
         stageStates.SCH = 'ERROR';
@@ -301,6 +309,7 @@ export function runDeterministicAuditWithCoverage(
     return rec;
   };
   for (const rid of RULE_CONTRACTS.keys()) ensureEval(rid);
+  if (unknownInputCaps && !disabledSet.has(inputCapRule)) ensureEval(inputCapRule).counts.UNKNOWN += unknownInputCaps;
   for (const f of activeFindings) {
     const rec = ensureEval(f.ruleId);
     const concl = f.conclusion ?? 'UNKNOWN';

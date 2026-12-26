@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { combinedTables } from '../collector/externalTables.ts';
 import {
   formatCompLabel,
   isCapacitor,
@@ -30,6 +31,7 @@ import {
   normalizeLcscId,
   normalizeSmdPackage,
   resolveBasicCatalog,
+  sameNominalValue,
   type BasicCatalogEntry,
   type CapacitorDielectric,
   type ExternalCatalogOverlay,
@@ -140,6 +142,7 @@ export interface SmtCostAuditSummary {
 
 export interface SmtCostAuditResult {
   readonly projectName: string;
+  externalTables?: import('../collector/externalTables.ts').ExternalTables;
   readonly catalogSourceSummary: {
     readonly builtinEntries: number;
     readonly externalEntriesAccepted: number;
@@ -255,12 +258,6 @@ function extractPackage(c: ProjectComponent): string | null {
     normalizeSmdPackage(c.partNumber) ??
     normalizeSmdPackage(c.displayName)
   );
-}
-
-function valuesMatch(a: number, b: number): boolean {
-  if (a === b) return true;
-  const maxAbs = Math.max(Math.abs(a), Math.abs(b));
-  return maxAbs > 0 && Math.abs(a - b) / maxAbs <= 1e-3;
 }
 
 function resolveMarketFields(
@@ -548,8 +545,26 @@ export function auditBomSmtCostdown(
       if (parsedOhms === null) missingParams.push('resistanceOhms');
       if (tolerancePct === null) missingParams.push('tolerancePct');
       if (ratedPowerW === null) missingParams.push('ratedPowerW');
+      if (!ratedVoltageV) missingParams.push('ratedVoltageV');
 
-      if (missingParams.length > 0) {
+      const sameValueCandidates = catalog.filter(
+        (e) =>
+          e.category === 'resistor' &&
+          e.lcscId !== normLcsc &&
+          typeof e.nominalOhms === 'number' &&
+          sameNominalValue(e.nominalOhms, parsedOhms!),
+      );
+      const lossless: BasicCatalogEntry[] = [];
+      const rejectedCandidates: RejectedCandidateDetail[] = [];
+      for (const cand of sameValueCandidates) {
+        const deg = evaluateCandidateDegradation(spec, cand);
+        if (deg.length === 0) lossless.push(cand);
+        else rejectedCandidates.push({ lcscId: cand.lcscId, partNumber: cand.partNumber, reasons: deg });
+      }
+
+      // A known downgrade is conclusive even if the original voltage is missing.
+      const allBlocked = rejectedCandidates.length > 0 && !lossless.length;
+      if (missingParams.some(param => param !== 'ratedVoltageV' || !allBlocked)) {
         unknownCount++;
         if (tier === 'extended') nonReplaceableExtendedPartKeys.add(partKey);
         items.push({
@@ -570,21 +585,6 @@ export function auditBomSmtCostdown(
           reason: `关键参数缺失（${missingParams.join(', ')}），标记 UNKNOWN 并禁止盲替。`,
         });
         continue;
-      }
-
-      const sameValueCandidates = catalog.filter(
-        (e) =>
-          e.category === 'resistor' &&
-          e.lcscId !== normLcsc &&
-          typeof e.nominalOhms === 'number' &&
-          valuesMatch(e.nominalOhms, parsedOhms!),
-      );
-      const lossless: BasicCatalogEntry[] = [];
-      const rejectedCandidates: RejectedCandidateDetail[] = [];
-      for (const cand of sameValueCandidates) {
-        const deg = evaluateCandidateDegradation(spec, cand);
-        if (deg.length === 0) lossless.push(cand);
-        else rejectedCandidates.push({ lcscId: cand.lcscId, partNumber: cand.partNumber, reasons: deg });
       }
 
       if (lossless.length > 0) {
@@ -712,7 +712,7 @@ export function auditBomSmtCostdown(
         e.category === 'capacitor' &&
         e.lcscId !== normLcsc &&
         typeof e.nominalUf === 'number' &&
-        valuesMatch(e.nominalUf, nominalUf!),
+        sameNominalValue(e.nominalUf, nominalUf!),
     );
     const lossless: BasicCatalogEntry[] = [];
     const rejectedCandidates: RejectedCandidateDetail[] = [];
@@ -840,6 +840,7 @@ export function auditBomSmtCostdown(
 
   return {
     projectName: snapshot.projectName,
+    externalTables: combinedTables(snapshot),
     catalogSourceSummary: {
       builtinEntries,
       externalEntriesAccepted,

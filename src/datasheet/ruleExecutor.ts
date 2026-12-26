@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollector.ts';
-import { formatCompLabel, isPopulatedResistor, isCapacitor, isIcOrActive, isTantalumOrElectrolyticCapacitor } from '../analyzer/componentClassifiers.ts';
+import { formatCompLabel, isPopulated, isPopulatedResistor, isCapacitor, isIcOrActive, isTantalumOrElectrolyticCapacitor } from '../analyzer/componentClassifiers.ts';
 import type { CircuitContext } from '../analyzer/circuitContext.ts';
 import { GROUND_NET_RE, parseResistanceOhms, POSITIVE_POWER_PIN_RE, parseCapacitanceUf, parsePotentialFromNetName, parseVoltageFromNetName } from '../analyzer/netParsers.ts';
 import type { AuditFinding } from '../analyzer/types.ts';
@@ -26,19 +26,16 @@ const compLabel = (c: ProjectComponent) => (/\?$/.test(c.designator) ? `${c.desi
 const fmtPf = (pf: number) => (pf >= 1e6 ? `${Number((pf / 1e6).toFixed(2))}µF` : pf >= 1e3 ? `${Number((pf / 1e3).toFixed(2))}nF` : `${Math.round(pf)}pF`);
 const fmtUf = (uf: number) => (uf >= 1 ? `${Number(uf.toFixed(2))}µF` : `${Math.round(uf * 1000)}nF`);
 
-function getComponentSupplyVoltage(comp: ProjectComponent, ctx?: CircuitContext): number | null {
-  let maxV: number | null = null;
-  for (const p of comp.pins) {
-    if (!p.net || !SUPPLY_PIN_RE.test(p.name)) continue;
-    const v = ctx ? ctx.resolveNetVoltage(p.net) : parseVoltageFromNetName(p.net);
-    if (v !== null && (maxV === null || v > maxV)) maxV = v;
-  }
-  return maxV;
+function getComponentSupplyVoltage(comp: ProjectComponent, ctx?: CircuitContext, domain?: string): number | null {
+  const supplies = comp.pins.filter(p => domain ? p.name.trim().toUpperCase() === domain.toUpperCase() : SUPPLY_PIN_RE.test(p.name));
+  const nets = new Set(supplies.map(p => p.net.trim()));
+  const net = supplies[0]?.net.trim();
+  return net && nets.size === 1 ? (ctx ? ctx.resolveNetVoltage(net) : parseVoltageFromNetName(net)) : null;
 }
 
 function findCapsToGnd(peers: ProjectComponent[], net: string, gndRe: RegExp, pred: (c: ProjectComponent) => boolean): ProjectComponent[] {
   return peers.filter((c) => {
-    if (!pred(c) || c.addIntoBom === false || c.pins.length !== 2) return false;
+    if (!pred(c) || !isPopulated(c) || c.pins.length !== 2) return false;
     const [n0, n1] = [c.pins[0].net?.trim(), c.pins[1].net?.trim()];
     return Boolean(n0 && n1 && ((n0 === net && gndRe.test(n1)) || (n1 === net && gndRe.test(n0))));
   });
@@ -55,16 +52,20 @@ function pushFinding(
 }
 
 function checkPinDatasheetRules(
-  snapshot: ProjectSnapshot, comp: ProjectComponent, label: string, compSupplyV: number | null,
+  snapshot: ProjectSnapshot, comp: ProjectComponent, label: string, ctx: CircuitContext | undefined,
   pinRules: PinDatasheetRule[], findings: AuditFinding[], netToComponents?: Map<string, ProjectComponent[]>, evaluated?: Set<string>,
 ): void {
   const seen = new Set<string>();
   const hasNetlist = snapshot.netlistSource !== 'canvas_fallback';
 
   for (const pr of pinRules) {
+    const compSupplyV = getComponentSupplyVoltage(comp, ctx, pr.supplyPinName);
     if (pr.whenSupplyAboveV !== undefined && (compSupplyV === null || compSupplyV <= pr.whenSupplyAboveV)) continue;
     for (const mp of comp.pins.filter((p) => cachedRegex(pr.pinNameRegex).test(p.name))) {
-      const pinTag = `${label}.${mp.name}(#${mp.number})`;
+      if (pr.pinNumber && (mp.number.trim() !== pr.pinNumber ||
+          comp.pins.filter(p => p.number.trim() === pr.pinNumber || cachedRegex(pr.pinNameRegex).test(p.name)).length !== 1)) continue;
+      const pinTarget = { instance: comp.uniqueId || label, number: mp.number, name: mp.name,
+        expected: pr.requirement, observed: mp.net || 'OPEN' };
       if (pr.mustNotFloat && !mp.net) {
         // A conflict on another pin must not suppress a reliable open-pin finding.
         const des = comp.designator.trim().toUpperCase();
@@ -74,13 +75,13 @@ function checkPinDatasheetRules(
             uncertain?.includes(des + '.' + mp.number.trim().toUpperCase()) ||
             (!uncertain?.length && snapshot.uncertainDesignators?.includes(des))) continue;
         pushFinding(findings, comp, label, {
-          ruleId: pr.ruleCode, severity: pr.severity, title: pr.title, nets: [pinTag],
+          ruleId: pr.ruleCode, severity: pr.severity, title: pr.title, nets: [], pinTarget,
           evidence: `[${pr.sectionRef}] ${label}(${comp.partNumber}) 的 ${mp.name}(#${mp.number}) 引脚悬空。${pr.requirement}`, suggestion: pr.suggestion,
         });
       } else if (pr.mustNotConnectToNetRegex && mp.net && cachedRegex(pr.mustNotConnectToNetRegex).test(mp.net.trim())) {
         pushFinding(findings, comp, label, {
           ruleId: pr.wrongNetRuleCode || `${pr.ruleCode}-WRONG-NET`, severity: 'critical',
-          title: pr.wrongNetTitle || `${pr.title}（误接禁止网络 ${mp.net}）`, nets: [mp.net, pinTag],
+          title: pr.wrongNetTitle || `${pr.title}（误接禁止网络 ${mp.net}）`, nets: [mp.net], pinTarget,
           evidence: `[${pr.sectionRef}] ${label}(${comp.partNumber}) 的 ${mp.name}(#${mp.number}) 误接至 ${mp.net}。${pr.requirement}`, suggestion: pr.suggestion,
         });
       }
@@ -156,7 +157,7 @@ function checkPinDatasheetRules(
 
 function checkLinearRegulatorRules(
   snapshot: ProjectSnapshot, comp: ProjectComponent, label: string, lr: LinearRegulatorThermalRule,
-  findings: AuditFinding[], ctx?: CircuitContext, policy?: BoardPolicy, hasAnyCapacitor?: boolean, evaluated?: Set<string>,
+  findings: AuditFinding[], ctx?: CircuitContext, policy?: BoardPolicy, onInputCap?: (status: 'PASS' | 'UNKNOWN') => void, evaluated?: Set<string>,
 ): void {
   const vinPin = comp.pins.find((p) => cachedRegex(lr.vinPinRegex).test(p.name) && p.net);
   const vinV = vinPin ? (ctx ? ctx.resolveNetVoltage(vinPin.net) : parseVoltageFromNetName(vinPin.net)) : null;
@@ -199,8 +200,12 @@ function checkLinearRegulatorRules(
     }
   }
 
-  if (snapshot.netlistSource !== 'canvas_fallback' && lr.minInputCapUf && lr.minInputCapUf > 0 && vinPin?.net && (hasAnyCapacitor ?? snapshot.components.some(isCapacitor))) {
-    const railCaps = findCapsToGnd(ctx?.netToComponents.get(vinPin.net.trim()) ?? snapshot.components, vinPin.net, LDO_GND_RE, isCapacitor);
+  if (lr.minInputCapUf && lr.minInputCapUf > 0) {
+    if (!vinPin?.net.trim() || snapshot.netlistSource === 'canvas_fallback' || snapshot.schDocumentState === 'unknown') {
+      onInputCap?.('UNKNOWN');
+      return;
+    }
+    const railCaps = findCapsToGnd(ctx?.netToComponents.get(vinPin.net.trim()) ?? snapshot.components, vinPin.net.trim(), LDO_GND_RE, isCapacitor);
     let unknown = false, totalUf = 0;
     const details: string[] = [];
     for (const cap of railCaps) {
@@ -209,7 +214,8 @@ function checkLinearRegulatorRules(
       totalUf += uf;
       details.push(`${compLabel(cap)}(${fmtUf(uf)})`);
     }
-    if (!unknown) evaluated?.add('DS-LDO-INPUT-CAP-INSUFFICIENT');
+    if (unknown) onInputCap?.('UNKNOWN');
+    else if (totalUf >= lr.minInputCapUf * 0.95) onInputCap?.('PASS');
     if (!unknown && totalUf < lr.minInputCapUf * 0.95) {
       const disp = fmtUf(totalUf);
       pushFinding(findings, comp, label, {
@@ -229,9 +235,23 @@ function checkMosfetModelRules(
   findings: AuditFinding[], ctx?: CircuitContext, policy?: BoardPolicy, evaluated?: Set<string>,
 ): void {
   if (snapshot.netlistSource === 'canvas_fallback') return;
-  const gPin = comp.pins.find((p) => /^(g|gate)$/i.test(p.name.trim()));
-  const dPin = comp.pins.find((p) => /^(d|drain)$/i.test(p.name.trim()));
-  const sPin = comp.pins.find((p) => /^(s|source)$/i.test(p.name.trim()));
+  const terminal = (role: RegExp) => {
+    const pins = comp.pins.filter(p => role.test(p.name.trim()));
+    const nets = new Set(pins.map(p => p.net.trim()));
+    if (nets.size <= 1) return pins[0];
+    pushFinding(findings, comp, label, {
+      ruleId: 'DS-MOSFET-PIN-CONFLICT', severity: 'medium', conclusion: 'UNKNOWN', reviewStatus: 'REVIEW_REQUIRED',
+      title: 'MOSFET 同一端子存在不同接网，无法确认工作电压',
+      nets: [...nets].filter(Boolean),
+      evidence: pins.map(p => p.name + '(#' + p.number + ')=' + (p.net || 'OPEN')).join(', '),
+      suggestion: '请核对封装脚号与各单元的 G、D、S 对应关系。',
+    });
+    return undefined;
+  };
+  const gPin = terminal(/^(g|gate)$/i);
+  const dPin = terminal(/^(d|drain)$/i);
+  const sPin = terminal(/^(s|source)$/i);
+
   if (!gPin || !dPin || !sPin) return;
 
   const pot = (net?: string) => (net ? (ctx ? ctx.resolveNetPotential(net) : parsePotentialFromNetName(net)) : null);
@@ -357,17 +377,15 @@ function fixedFeedback(comp: ProjectComponent, profile: DatasheetConstraintProfi
 export function runCrossDatasheetChecks(
   snapshot: ProjectSnapshot,
   profiles: DatasheetConstraintProfile[] = BUILTIN_DATASHEET_PROFILES,
-  options?: { circuitContext?: CircuitContext; policy?: BoardPolicy; evaluated?: Set<string> },
+  options?: { circuitContext?: CircuitContext; policy?: BoardPolicy; evaluated?: Set<string>; onInputCap?: (status: 'PASS' | 'UNKNOWN') => void },
 ): AuditFinding[] {
   const findings: AuditFinding[] = [];
-  const hasAnyCapacitor = snapshot.components.some(isCapacitor);
   for (const comp of snapshot.components) {
-    if (comp.addIntoBom === false) continue;
+    if (!isPopulated(comp)) continue;
     const profile = matchDatasheetProfile(comp, profiles);
     if (!profile) continue;
-    const compSupplyV = getComponentSupplyVoltage(comp, options?.circuitContext);
     const label = compLabel(comp);
-    if (profile.pinRules?.length) checkPinDatasheetRules(snapshot, comp, label, compSupplyV, profile.pinRules, findings, options?.circuitContext?.netToComponents, options?.evaluated);
+    if (profile.pinRules?.length) checkPinDatasheetRules(snapshot, comp, label, options?.circuitContext, profile.pinRules, findings, options?.circuitContext?.netToComponents, options?.evaluated);
     if (options?.circuitContext && snapshot.netlistSource !== 'canvas_fallback') {
       const expected = fixedFeedback(comp, profile, options.circuitContext);
       const fb = comp.pins.find(p => /^FB$/i.test(p.name.trim()))?.net;
@@ -398,13 +416,13 @@ export function runCrossDatasheetChecks(
         });
       }
     }
-    if (profile.linearRegulator) checkLinearRegulatorRules(snapshot, comp, label, profile.linearRegulator, findings, options?.circuitContext, options?.policy, hasAnyCapacitor, options?.evaluated);
+    if (profile.linearRegulator) checkLinearRegulatorRules(snapshot, comp, label, profile.linearRegulator, findings, options?.circuitContext, options?.policy, options?.onInputCap, options?.evaluated);
     if (profile.mosfetModel) checkMosfetModelRules(snapshot, comp, label, profile.mosfetModel, findings, options?.circuitContext, options?.policy, options?.evaluated);
     if (profile.declarativeConstraints?.length) {
       findings.push(...evaluateDeclarativeConstraints({
         snapshot, comp, constraints: profile.declarativeConstraints,
         availableFactKeys: profile.verifiedFactKeys ? new Set(profile.verifiedFactKeys) : undefined,
-        compSupplyV, circuitContext: options?.circuitContext,
+        compSupplyV: getComponentSupplyVoltage(comp, options?.circuitContext), circuitContext: options?.circuitContext,
       }).findings);
     }
   }

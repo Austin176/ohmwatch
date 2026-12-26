@@ -53,7 +53,7 @@ export function isResistor(c: ProjectComponent): boolean {
 
 export function isPopulated(c: ProjectComponent): boolean {
   return c.addIntoBom !== false &&
-    !/(?:^|[\s/,(])(?:DNP|DNI|NM|NC|不贴|不装)(?:$|[\s/),])/i.test(c.value ?? '');
+    !/(?:^|[\s/,(])(?:DNP|DNI|NM|NC|不贴|不装)(?:$|[\s/),])/i.test([c.value, c.libraryValue].join(' '));
 }
 
 export function isPopulatedResistor(c: ProjectComponent): boolean {

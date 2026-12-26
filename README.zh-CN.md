@@ -154,7 +154,7 @@ cd ohmwatch
 npm ci
 npm ci --prefix ui
 
-# 环境检查、构建前端与运行全部 1,143 项离线单元测试（无需安装 EDA）
+# 环境检查、构建前端与运行离线单元测试（无需安装 EDA）
 npm run doctor
 npm run build --prefix ui
 npm test
@@ -367,7 +367,7 @@ node src/index.ts datasheet gaps --project ./my_board.epro2
 
 | 验证维度 | 范围与实测结果 | 详细证据 |
 |---|---|---|
-| **离线自动化回归（当前工作树）** | **`1,143 / 1,143` 离线单元与回归测试全通过**（`0` 失败、`0` 跳过；覆盖 4 类离线归档拒收、原生 Claude/Gemini/Azure 与本地回环 LLM 及 PR 门禁单测），核心与 UI `typecheck`、前端构建全部全绿；不含真机 EDA 集成测试（`npm run test:integration`） | `npm test` (`node --test tests/*.test.ts`) |
+| **离线自动化回归（当前工作树）** | **`1,444 / 1,447` 离线测试通过**（`0` 失败、`3` 项既有可选 PDN 跳过，覆盖 4 类离线归档拒收、原生 Claude/Gemini/Azure 与本地回环 LLM 及 PR 门禁单测），核心与 UI `typecheck`、前端构建全部全绿；不含真机 EDA 集成测试（`npm run test:integration`） | `npm test` (`node --test tests/*.test.ts`) |
 | **真机无头 EDA 集成** | `npm run test:integration` 通过（`case1`/`case2`/`case3` 扫描 + `case2` 受控修复幂等闭环，源工程 SHA-256 零改动） | [`evidence/stage-f/manifest.json`](evidence/stage-f/manifest.json) |
 | **Batch 2 盲测与 5 模型双引擎横评（`v1.1.0`）** | **6 块未见开源板**（`ext-07..09` Dev `10 TP / 0 FP = 100.0%`；`ext-10..12` 一次性 Holdout 基线 `24 TP / 8 FP = 75.0%`）；`deepseek-v4.1-flash` 达 **`88.9%` (`8/9`) 精确率**与 **5 项真实盲区命中**；`qwen3.8-flash` **`3/3` 全板完成**；`qwen3.8-max` 在 `ext-10` 交叉复核捕获 **`7/8` 误报** | [`benchmarks/external/BATCH2_EXTERNAL_BENCHMARK_SUMMARY.md`](benchmarks/external/BATCH2_EXTERNAL_BENCHMARK_SUMMARY.md) |
 | **独立真实开源工程评测** | **18 块独立开源工程**（6 块 `dev_validation` + 12 块未见 `blind_test`，含 4 套真实 Gerber ZIP）+ **5 组完整（+1 组部分）公开 issue/errata 修复前后对照**；**32 条独立确认真实缺陷**（已核验子集 `29 TP / 3 FN / 0 FP`，召回率 90.6%；未逐条核验告警严格归为 `unconfirmed alerts`，绝不计入 TP/FP） | [`docs/BENCHMARK.md`](docs/BENCHMARK.md) · [`docs/BLIND_BENCHMARK_PROTOCOL.md`](docs/BLIND_BENCHMARK_PROTOCOL.md) |
@@ -375,6 +375,33 @@ node src/index.ts datasheet gaps --project ./my_board.epro2
 | **历史 6 板 P2-3 存档（`v0.7.0`）** | 精确率 `100.0% (19 TP / 0 FP)`、缺陷召回 `100.0% (8 / 8)`、平均扫描耗时 `27.73s`、API 费用 `$0.00`（作为旧版本样本内历史记录独立存档） | [`benchmarks/external/P2_EXTERNAL_BENCHMARK_SUMMARY.md`](benchmarks/external/P2_EXTERNAL_BENCHMARK_SUMMARY.md) |
 
 ---
+
+### 2026-12-26 原生流式协议复测
+
+电容 v2 和公开 [MiniDev Rev1 原理图](showcase/stm32f103-minidev/STM32F103_MiniDev_Rev1.epro2) 通过同一受控网关测试。Direct 为阿里云百炼直连，Relay 为受信 HTTPS 中转。型号是请求 ID，无法据此认证上游身份。default 表示未显式设置推理档位。
+
+| 线路 | 请求型号 | 协议 | 推理设置 | 电容 | 整板 · 有效响应/请求 | 独立命中 |
+|---|---|---|---|---|---|---|
+| Relay | `claude-opus-5-5` | Anthropic Messages SSE | budget 2048 | PASS | PASS 3/3 | 4/4 · LED1, U1, U2, U3 |
+| Relay | `claude-fable-5-1` | Anthropic Messages SSE | budget 2048 | UNKNOWN | UNKNOWN 3/3 | — |
+| Relay | `gemini-4-neon` | Gemini GenerateContent SSE | medium | PASS | PASS 3/3 | 4/4 · LED1, U1, U2, U3 |
+| Relay | `gemini-4-carbon` | Gemini GenerateContent SSE | medium | PASS | UNKNOWN 0/1 | — |
+| Relay | `gemini-4-helium` | Gemini GenerateContent SSE | medium | PASS | PASS 3/3 | 3/4 · LED1, U1, U2 |
+| Relay | `gpt-6.3-astra` | OpenAI Responses SSE | medium | PASS | PASS 3/3 | 2/4 · LED1, U1 |
+| Relay | `gpt-6.2-sol` | OpenAI Responses SSE | medium | PASS | PASS 3/3 | 1/4 · U1 |
+| Relay | `deepseek-v4.1-flash-1214` | OpenAI Chat SSE | default | PASS | PASS 3/3 | 3/4 · LED1, U1, U2 |
+| Relay | `minimax-m4` | OpenAI Chat SSE | default | PASS | PASS 3/3 | 2/4 · U1, U2 |
+| Relay | `glm-5.4` | OpenAI Chat SSE | default | PASS | PASS 3/3 | 3/4 · LED1, U1, U2 |
+| Direct (DashScope) | `glm-5.4` | OpenAI Chat SSE | default | UNKNOWN | UNKNOWN — | — |
+| Relay | `grok-4.6` | OpenAI Chat SSE | default | PASS | PASS 3/3 | 1/4 · LED1 |
+| Relay | `kimi-k3.2-flash` | OpenAI Chat SSE | default | PASS | PASS 2/2 | 2/4 · LED1, U2 |
+| Direct (DashScope) | `qwen4-max` | OpenAI Chat SSE | thinking_budget 2048 | PASS | UNKNOWN 3/3 | — |
+
+**身份例外。** 请求 `claude-fable-5-1` 时，电容和三次整板请求都回显 `claude-opus-5-5`，因此不计 Fable 成绩。百炼 GLM 电容响应未通过结构校验，未进入板测。Carbon 超时，未记录 HTTP 524。Qwen 三轮结构均有效，但整板审查未完成。
+
+只统计独立阶段有证据支持的 LED1、U1、U2、U3 命中，交叉复核不加分。首轮无需工具且有可核验候选时，可以两次请求完成审查。仅完整且可归属的结果计分。单板结果不能推断通用排名或量产可靠性。`guaranteesFabricationSuccess: false`。
+
+详见[桌面四协议实测与配置](docs/MODEL_COMPATIBILITY.md#native-streaming-retest)。
 
 ## 受控安全修复闭环
 
@@ -405,7 +432,7 @@ node src/index.ts verify --run <RUN_ID>
 ## 安全、隐私与能力边界
 
 - **默认离线与零上传**：常规扫描不上传工程文件或手册，受控联网检索默认关闭（仅显式传入 `--enable-web-search` 或启用 UI 开关时开启）。公开手册下载逐跳校验公网 IPv4、固定 DNS 并限制重定向、超时与下载体积（[`docs/RELIABILITY_REVIEW.md`](docs/RELIABILITY_REVIEW.md)）。
-- **离线归档四类拒收 & 受控 AI 协议边界**：离线 `.epro2` 采集对损坏包（`EPRO2_ZIP_DIRECTORY_MISSING`）、空证据包（`OFFLINE_NO_EVIDENCE`）、超限包（`ARCHIVE_TOO_LARGE`）与路径穿越包（`EPRO2_UNSAFE_PATH`，如 `../`、`/`、`C:\`）均不解压直接拒收并返回结构化错误码。Claude/Gemini/Azure 原生传输强制校验官方 HTTPS 端点与 TLS 证书；免密本地模型（`ollama`/`lmstudio`/`vllm`）锁定固定 `127.0.0.1` 回环端口（`11434`/`1234`/`8000`），外部真实 API 与本地模型联调待补充实测。
+- **离线归档四类拒收 & 受控 AI 协议边界**：离线 `.epro2` 采集对损坏包（`EPRO2_ZIP_DIRECTORY_MISSING`）、空证据包（`OFFLINE_NO_EVIDENCE`）、超限包（`ARCHIVE_TOO_LARGE`）与路径穿越包（`EPRO2_UNSAFE_PATH`，如 `../`、`/`、`C:\`）均不解压直接拒收并返回结构化错误码。Claude、Gemini、OpenAI Responses 仅允许官方或显式受信 HTTPS 主机，Azure 仅允许官方端点，均校验 TLS 证书；免密本地模型（`ollama`/`lmstudio`/`vllm`）锁定固定 `127.0.0.1` 回环端口（`11434`/`1234`/`8000`），本地模型联调待补充实测。
 - **全栈 Session Token (`X-OhmWatch-Token`) & 权限加固**：本地服务与 Tauri 桌面端每次启动生成随机 Session Token，除 `/api/health` 与 `OPTIONS` 外所有 `/api/*` 强制鉴权（图片与 PDF 端点支持 `?token=`），Tauri 同步收紧 CSP 并清除 Windows 管理员默认残留 ACE。
 - **`UNKNOWN` 结论严格对齐 & API Key 仅存当前会话**：`assessReviewStatus` 仅在显式 `conclusion === 'FAIL'` 时判定 `ISSUES_FOUND`，缺失或 `UNKNOWN` 结论写入 `evidenceGaps`（`UNKNOWN_FINDING_CONCLUSION`）保持 `INCOMPLETE`。工作台输入的模型 Key 仅留存内存会话，不持久化到浏览器 `localStorage`；长期使用请配置环境变量（如 `DEEPSEEK_API_KEY`）。
 - **EDA 与审查边界**：当前支持嘉立创 EDA 专业版（`lceda-pro` V4.1.70+）`.eprj3`/`.epro`/`.epro2`（`<= 32 MiB`）及标准 RS-274X/Excellon Gerber ZIP，暂不支持 KiCad/Altium。静态规则不能替代电路仿真、实板带载热测或 SI/PI/EMC 认证测试。

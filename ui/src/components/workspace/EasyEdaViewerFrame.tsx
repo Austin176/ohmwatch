@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, Loader2 } from 'lucide-react';
 import { apiUrl } from '../../lib/api.ts';
-import { shouldClampFocusZoom } from '../../lib/workbenchMetrics.ts';
+import {
+  ByteBoundedLruCache,
+  estimateBundleBytes,
+  isAllowedViewerMessageOrigin,
+  MAX_VIEWER_BUNDLE_CACHE_BYTES,
+  shouldClampFocusZoom,
+} from '../../lib/workbenchMetrics.ts';
 
 export interface ViewerDocumentItem {
   nodeId: string;
@@ -56,7 +62,7 @@ interface Props {
   onFallbackToCanvas?: () => void;
 }
 
-const bundleCache = new Map<string, BundleResponse>();
+const bundleCache = new ByteBoundedLruCache<BundleResponse>(MAX_VIEWER_BUNDLE_CACHE_BYTES);
 
 function isDocForStage(doc: ViewerDocumentItem, stage: 'schematic' | 'pcb'): boolean {
   const dt = String(doc.docType || '').toUpperCase();
@@ -130,10 +136,27 @@ export function EasyEdaViewerFrame({
   stageModeRef.current = stageMode;
   highlightDesignatorsRef.current = highlightDesignators;
 
+  const initialSrcRef = useRef(
+    apiUrl(
+      `/viewer/easyeda-viewer.html?chrome=canvas&theme=${theme}&lang=${locale}&logo=0&open=0&parentOrigin=${encodeURIComponent(window.location.origin)}`,
+    ),
+  );
+  const viewerOriginRef = useRef(
+    (() => {
+      try {
+        return new URL(initialSrcRef.current, window.location.origin).origin;
+      } catch {
+        return window.location.origin;
+      }
+    })(),
+  );
+
   const postCmd = useCallback((cmd: string, payload: Record<string, unknown> = {}) => {
+    const targetOrigin = viewerOriginRef.current;
+    if (!targetOrigin || targetOrigin === 'null') return;
     iframeRef.current?.contentWindow?.postMessage(
       { source: 'easyeda-viewer', cmd, ...payload },
-      '*',
+      targetOrigin,
     );
   }, []);
 
@@ -230,14 +253,11 @@ export function EasyEdaViewerFrame({
     [postCmd, scheduleLayerQuery],
   );
 
-  const initialSrcRef = useRef(
-    apiUrl(`/viewer/easyeda-viewer.html?chrome=canvas&theme=${theme}&lang=${locale}&logo=0&open=0`),
-  );
-
   // Listen for viewer postMessage events
   useEffect(() => {
     const onMessage = (ev: MessageEvent) => {
       if (ev.source !== iframeRef.current?.contentWindow) return;
+      if (!isAllowedViewerMessageOrigin(ev.origin, viewerOriginRef.current)) return;
       const data = ev.data as {
         source?: string;
         event?: string;
@@ -370,11 +390,7 @@ export function EasyEdaViewerFrame({
             throw new Error((err as { error?: string }).error || `HTTP ${resp.status}`);
           }
           bundle = (await resp.json()) as BundleResponse;
-          if (bundleCache.size > 6) {
-            const firstKey = bundleCache.keys().next().value;
-            if (firstKey) bundleCache.delete(firstKey);
-          }
-          bundleCache.set(cacheKey, bundle);
+          bundleCache.set(cacheKey, bundle, estimateBundleBytes(bundle.files ?? []));
         }
         if (cancelled) return;
         if (!bundle.files || bundle.files.length === 0) {

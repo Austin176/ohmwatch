@@ -1,3 +1,4 @@
+import type { VendorProtocol } from '../../../src/llm/vendorRegistry.ts';
 import type { ClassifiedGerberFile } from '../../../src/gerber/gerberImporter.ts';
 import type { PreflightBoard, SimulationPreflight } from '../../../src/application/simulationPreflight.ts';
 
@@ -5,7 +6,10 @@ export type { PreflightBoard, SimulationPreflight };
 
 export interface ModelConfig {
   provider: string;
-  protocol: 'openai-compatible' | 'gemini' | 'anthropic';
+  protocol: VendorProtocol;
+  reasoningEffort?: string;
+  thinkingBudget?: number;
+  includeThoughts?: boolean;
   model: string;
   apiKey: string;
   baseUrl: string;
@@ -13,7 +17,7 @@ export interface ModelConfig {
   enableWebSearch?: boolean;
   crossReviewModel?: string;
   crossReviewProvider?: string;
-  crossReviewProtocol?: 'openai-compatible' | 'gemini' | 'anthropic';
+  crossReviewProtocol?: VendorProtocol;
   crossReviewBaseUrl?: string;
   crossReviewApiKey?: string;
 }
@@ -176,7 +180,7 @@ export interface ScanRecord {
   overallReleaseVerdict?: OverallReleaseVerdict;
   missingOperatingConditions?: string[];
   coverage?: {
-    waivedFindings?: Array<{ findingKey?: string; evidenceHash?: string }>;
+    waivedFindings?: Array<Partial<import('../../../src/policy/boardPolicy.ts').WaivedFindingRecord>>;
     passedFindingKeys?: string[];
     derivedRails?: Array<{
       net: string;
@@ -237,6 +241,12 @@ export interface ScanRecord {
       danglingWireEndpoints?: Array<{ pageIndex: number; net?: string; x: number; y: number }>;
       detachedNetLabels?: Array<{ pageIndex: number; net: string; designator?: string }>;
     };
+    nativeDrcExecuted?: boolean;
+    schDrcPassed?: boolean;
+    schDrcStrictPassed?: boolean;
+    schDrcDegraded?: boolean;
+    schDrcItems?: unknown[];
+    pcbDrcItems?: unknown[];
     pcbDrcState?: string;
     pcbStackup?: {
       layerCount: number;

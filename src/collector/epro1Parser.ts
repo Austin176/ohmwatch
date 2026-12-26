@@ -20,6 +20,7 @@ import type {
   ProjectNet,
 } from './lcedaCollector.ts';
 import {
+  BoardNets,
   NET_MARKER_SYMBOL_DOCTYPES,
   NON_COMPONENT_SYMBOL_DOCTYPES,
   solvePageSchematicNets,
@@ -79,6 +80,7 @@ export interface Epro1ArchiveResult {
   nets: ProjectNet[];
   totalWireSegments: number;
   warnings: string[];
+  malformedRecordCount: number;
   uncertainDesignators: string[];
   uncertainPinKeys: string[];
   pcbBoardCount: number;
@@ -92,25 +94,29 @@ export interface Epro1ArchiveResult {
   silkscreenPaths: PcbSilkscreenPath[];
 }
 
-function parseJsonLines(text: string): unknown[][] {
+function parseJsonLines(text: string, invalid: (line: number) => void): unknown[][] {
   const rows: unknown[][] = [];
-  for (const line of text.split(/\r?\n/)) {
+  for (const [index, line] of text.split(/\r?\n/).entries()) {
     const trimmed = line.trim();
-    if (!trimmed.startsWith('[')) continue;
+    if (!trimmed) continue;
     try {
       const parsed = JSON.parse(trimmed) as unknown;
-      if (Array.isArray(parsed) && typeof parsed[0] === 'string') rows.push(parsed);
-    } catch { /* skip malformed line */ }
+      if (Array.isArray(parsed) && typeof parsed[0] === 'string' && parsed[0].trim()) {
+        rows.push(parsed);
+        continue;
+      }
+    } catch { /* count syntax and structure failures alike */ }
+    invalid(index + 1);
   }
   return rows;
 }
 
-function parseV1Symbol(text: string): V1Symbol {
+function parseV1Symbol(rows: unknown[][]): V1Symbol {
   const pins = new Map<string, V1SymbolPin>();
   const attrs: Array<{ parentId: string; key: string; value: string }> = [];
   const sections: string[] = [];
   let symbolType: number | null = null;
-  for (const row of parseJsonLines(text)) {
+  for (const row of rows) {
     const tag = str(row[0]).toUpperCase();
     if (tag === 'HEAD' && row[1] && typeof row[1] === 'object') {
       const st = optNum((row[1] as Record<string, unknown>).symbolType);
@@ -156,10 +162,10 @@ function unitPins(sym: V1Symbol, partId: string, designator = ''): V1SymbolPin[]
   return matched.length ? matched : pins;
 }
 
-function parseV1Footprint(uuid: string, text: string): V1Footprint {
+function parseV1Footprint(uuid: string, rows: unknown[][]): V1Footprint {
   const fp: V1Footprint = { uuid, pads: [], polys: [], artwork: new Set() };
   const seen = new Set<string>();
-  for (const row of parseJsonLines(text)) {
+  for (const row of rows) {
     const tag = str(row[0]).toUpperCase();
     // Empty PAD_NET rows may also point to artwork. Only unique, known
     // non-pad graphic objects can be excluded from the land mapping.
@@ -251,6 +257,13 @@ export function parseEpro1Archive(
   const boardPairs: { schematic?: string; pcb?: string }[] = [];
   const schByUid = new Map<string, { ref: string; device: string; footprint: string; numbers: string[] } | null>();
   const schRefs = new Set<string>(), repeatedRefs = new Set<string>();
+  const warnings: string[] = [];
+  let malformedRecordCount = 0;
+  const invalid = (name: string, line: number) => {
+    malformedRecordCount++;
+    warnings.push('EPRO1_RECORD_UNKNOWN: ' + name + ':' + line);
+  };
+  const rowsOf = (file: {name: string; text: string}) => parseJsonLines(file.text, line => invalid(file.name, line));
   const eschEntries: Array<{ name: string; text: string }> = [];
   const epcbEntries: Array<{ name: string; text: string }> = [];
 
@@ -265,7 +278,8 @@ export function parseEpro1Archive(
           symbols?: Record<string, { custom_tags?: unknown }>;
           devices?: Record<string, { title?: string; attributes?: Record<string, unknown>; custom_tags?: unknown }>;
         };
-        boardPairs.push(...Object.values(meta.boards ?? {}));
+        if (!meta || typeof meta !== 'object' || Array.isArray(meta)) throw new Error();
+        boardPairs.push(...Object.values(meta.boards ?? {}).filter(b => b && typeof b === 'object'));
         const schName = Object.values(meta.schematics ?? {}).find((s) => s?.name)?.name;
         const pcbName = Object.values(meta.pcbs ?? {}).find((p) => typeof p === 'string' && p.trim());
         if (schName || pcbName) projectName = (schName || pcbName || '').trim();
@@ -285,15 +299,15 @@ export function parseEpro1Archive(
             pushbuttons.add(devUuid);
           devices.set(devUuid, map);
         }
-      } catch { /* ignore */ }
+      } catch { invalid(ent.name, 1); }
     } else if (lower.endsWith('.esym')) {
       const uuid = ent.name.split('/').pop()!.replace(/\.esym$/i, '');
       if (symbols.has(uuid)) duplicateSymbols.add(uuid);
-      if (uuid) symbols.set(uuid, parseV1Symbol(ent.text));
+      if (uuid) symbols.set(uuid, parseV1Symbol(rowsOf(ent)));
     } else if (lower.endsWith('.efoo')) {
       const uuid = ent.name.split('/').pop()!.replace(/\.efoo$/i, '');
       if (footprints.has(uuid)) duplicateFootprints.add(uuid);
-      if (uuid) footprints.set(uuid, parseV1Footprint(uuid, ent.text));
+      if (uuid) footprints.set(uuid, parseV1Footprint(uuid, rowsOf(ent)));
     } else if (lower.endsWith('.esch')) {
       eschEntries.push(ent);
     } else if (lower.endsWith('.epcb')) {
@@ -302,8 +316,7 @@ export function parseEpro1Archive(
   }
 
   const components: ProjectComponent[] = [];
-  const netPinMap = new Map<string, ProjectNet['pins']>();
-  const warnings: string[] = [];
+  const registry = new BoardNets();
   const uncertainDesignators = new Set<string>();
   const uncertainPinKeys = new Set<string>();
   const unitPinKeys = new Set<string>();
@@ -313,9 +326,9 @@ export function parseEpro1Archive(
   let pageCount = 0;
 
   for (const sheet of eschEntries) {
-    pageCount++;
-    const pageIndex = pageCount;
-    const rows = parseJsonLines(sheet.text);
+    const rows = rowsOf(sheet);
+    if (!rows.length) continue;
+    const pageIndex = ++pageCount;
     const disputed = new Set<string>();
     const rawComps = new Map<string, {
       id: string; partId: string; x: number; y: number; rot: number; mirror: boolean; attrs: Map<string, string>;
@@ -402,7 +415,7 @@ export function parseEpro1Archive(
     }
     const rotSign = hitNeg > hitPos ? -1 : 1;
 
-    const netMarkers: Array<{ label: string; points: Array<{ x: number; y: number }> }> = [];
+    const netMarkers: Array<{ label: string; global: boolean; points: Array<{ x: number; y: number }> }> = [];
     const compEntries: Array<{
       comp: typeof rawComps extends Map<string, infer V> ? V : never;
       designator: string;
@@ -425,7 +438,7 @@ export function parseEpro1Archive(
           const pts = sym && sym.pins.size > 0
             ? [...sym.pins.values()].map((p) => transformV1Pin(c.x, c.y, c.rot, c.mirror, p, rotSign))
             : [{ x: c.x, y: c.y }];
-          netMarkers.push({ label, points: pts });
+          netMarkers.push({ label, global: !!c.attrs.get('Global Net Name'), points: pts });
         }
         continue;
       }
@@ -442,7 +455,7 @@ export function parseEpro1Archive(
       for (const pin of selectedPins) {
         solverPins.push({
           designator,
-          pinNumber: pin.number || pin.name || pin.id,
+          pinNumber: pin.number,
           pos: transformV1Pin(c.x, c.y, c.rot, c.mirror, pin, rotSign),
           missingSymbol: !sym,
         });
@@ -495,7 +508,8 @@ export function parseEpro1Archive(
       const { footprint, libraryFootprint } = recoverMigratedFootprint(baseFootprint, c.attrs, d, fpFromMap);
       const hiddenPinMap = parseHiddenPinMap(c.attrs, d);
       const pins = entry.pins.map((pin, idx) => {
-        const pinNum = pin.number || pin.name || pin.id;
+        const pinNum = pin.number;
+        if (!pinNum) uncertainDesignators.add(des.trim().toUpperCase());
         return {
           number: pinNum,
           name: recoverHiddenPinName({ number: pinNum, name: pin.name }, { hiddenPinMap }),
@@ -554,12 +568,7 @@ export function parseEpro1Archive(
         addIntoBom: bomTxt !== 'no' && bomTxt !== 'false',
         pins,
       });
-      for (const pin of pins) {
-        if (!pin.net) continue;
-        const arr = netPinMap.get(pin.net) ?? [];
-        arr.push({ uniqueId, designator: des, pinNumber: pin.number, pinName: pin.name });
-        netPinMap.set(pin.net, arr);
-      }
+      pins.forEach((pin, i) => registry.add(pin, uniqueId, des, solved.scopes[entry.pinStartIdx + i]!));
     }
   }
 
@@ -586,7 +595,7 @@ export function parseEpro1Archive(
     }>();
     const bindings = new Map<string, { num: string; net: string; pad: string; empty: boolean }[]>();
     const seenIds = new Set<string>(), duplicates = new Set<string>();
-    for (const row of parseJsonLines(pcb.text)) {
+    for (const row of rowsOf(pcb)) {
       const tag = str(row[0]).toUpperCase();
       if (tag === 'LINE') {
         const layer = num(row[4], 1);
@@ -725,9 +734,9 @@ export function parseEpro1Archive(
     schematicAvailable: pageCount > 0,
     pageCount,
     components,
-    nets: [...netPinMap.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([name, pins]) => ({ name, pins })),
+    nets: registry.finish(),
     totalWireSegments,
-    warnings,
+    warnings, malformedRecordCount,
     uncertainDesignators: [...uncertainDesignators],
     uncertainPinKeys: [...uncertainPinKeys],
     pcbBoardCount: epcbEntries.length,

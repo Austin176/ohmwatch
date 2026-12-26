@@ -1,3 +1,4 @@
+import { describeRepairRun } from '../lib/fixPlanDisplay.ts';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AssistantRuntimeProvider,
@@ -77,11 +78,9 @@ const PlanFixApprovalToolUI = makeAssistantToolUI<Record<string, unknown>, PlanF
           setDecisionState('rejected');
           setFeedback('已拒绝该修复计划，源工程保持零改动。');
         } else {
-          setDecisionState('approved');
-          const verifyStatus = data.run?.verifyResult?.passed
-            ? '复扫验证通过'
-            : '已完成隔离副本应用';
-          setFeedback(`${verifyStatus}（Run ID: ${data.run?.runId ?? 'ok'}）`);
+          const result = describeRepairRun(data.run);
+          setDecisionState(result.success ? 'approved' : 'error');
+          setFeedback(`${result.message}（Run ID: ${data.run?.runId ?? 'UNKNOWN'}）`);
         }
       } catch (err) {
         setDecisionState('error');

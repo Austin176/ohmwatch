@@ -112,7 +112,7 @@ export function resolveReviewProviderMeta(
   fallbackCatalog: ReadonlyArray<{ id: string; baseUrl: string }>,
 ): { providerId: string; modelId: string; endpoint: string } {
   const native = nativeProtocol(cfg.provider) ?? nativeProtocol(cfg.protocol);
-  const providerId = cfg.provider?.trim().toLowerCase() || native || 'deepseek';
+  const providerId = getVendorPreset(cfg.provider)?.id ?? (cfg.provider?.trim().toLowerCase() || native || 'deepseek');
   const defaults = native && nativeDefaults[native];
   const preset = getVendorPreset(providerId);
   const modelId = cfg.model?.trim() || (native === 'azure' && process.env.AZURE_OPENAI_DEPLOYMENT) || (defaults?.model ?? preset?.defaultModel ?? '');
@@ -125,17 +125,22 @@ export function resolveReviewProviderMeta(
 
 /** Review and connection checks use identical validation, credentials and wire protocol. */
 export function createReviewProvider(
-  cfg: { provider: string; protocol?: string; apiKey?: string; enableWebSearch?: boolean },
+  cfg: { provider: string; protocol?: string; apiKey?: string; reasoningEffort?: string; thinkingBudget?: number; includeThoughts?: boolean; enableWebSearch?: boolean },
   meta: ReturnType<typeof resolveReviewProviderMeta>,
   budget: { timeoutMs: number; maxOutputTokens: number },
   env: NodeJS.ProcessEnv = process.env,
+  crossReview = false,
 ) {
   const provider = nativeProtocol(cfg.provider) ?? nativeProtocol(cfg.protocol) ?? meta.providerId;
   // A client-supplied envKey must never be used to look up arbitrary process secrets.
   const config = resolveLlmConfigFromEnv({
     ...env,
     OHMWATCH_LLM_PROVIDER: provider,
-    OHMWATCH_LLM_API_KEY: cfg.apiKey?.trim() || undefined,
+    OHMWATCH_LLM_DEPLOYMENT_MODEL: crossReview ? undefined : env.OHMWATCH_LLM_DEPLOYMENT_MODEL,
+    OHMWATCH_LLM_REASONING_EFFORT: crossReview ? undefined : cfg.reasoningEffort ?? env.OHMWATCH_LLM_REASONING_EFFORT,
+    OHMWATCH_LLM_THINKING_BUDGET: crossReview ? undefined : cfg.thinkingBudget === undefined ? env.OHMWATCH_LLM_THINKING_BUDGET : String(cfg.thinkingBudget),
+    OHMWATCH_LLM_INCLUDE_THOUGHTS: crossReview ? undefined : cfg.includeThoughts === undefined ? env.OHMWATCH_LLM_INCLUDE_THOUGHTS : String(cfg.includeThoughts),
+    ...(cfg.apiKey?.trim() && { OHMWATCH_LLM_API_KEY: cfg.apiKey.trim() }),
     OHMWATCH_LLM_MODEL: meta.modelId,
     OHMWATCH_LLM_ENDPOINT: meta.endpoint,
     OHMWATCH_LLM_ENABLE_WEB_SEARCH: cfg.enableWebSearch ? '1' : '0',
@@ -177,6 +182,8 @@ export function mapDualEngineFindingsForUi(
 
   return {
     findings,
+    aiComplete: review.telemetry.aiComplete === true,
+    reviewCoverage: review.reviewCoverage,
     warnings: review.warnings,
     durationMs: review.telemetry.durationMs,
     model: meta.model,

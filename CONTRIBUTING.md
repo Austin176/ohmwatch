@@ -68,7 +68,13 @@ npm test
 
 # 3. Run TypeScript static type checking (requires devDependencies if installed)
 npm run typecheck
+npm run typecheck --prefix ui
 ```
+
+### Toolchain & Lockfile Boundaries
+
+- **Dual TypeScript versions**: The root package uses `typescript ^7.0.2` for `src/` and `tests/`, while `ui/` intentionally stays on `typescript ^5.8.0` for Vite 6 / React 19 compatibility. Because `ui/` imports shared modules from `src/`, always run **both** `npm run typecheck` and `npm run typecheck --prefix ui` before committing.
+- **`@o.z/ngspice-wasm: "0.0.0"` lockfile pin**: Both `package.json` and `ui/package.json` pin `"@o.z/ngspice-wasm": "0.0.0"` (the package's published version tag). Always install via `npm ci` / `npm ci --prefix ui` against the committed lockfiles (`package-lock.json` and `ui/package-lock.json`); do **not** run blanket `npm update` without re-verifying `ui/scripts/build-simulation-worker.mjs` and `tests/simulationPreflight.test.ts`.
 
 ---
 

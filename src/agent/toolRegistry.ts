@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { toolFailure } from '../mcp/toolFailure.ts';
+import { trustedPath, trustedProject, trustedScan } from '../mcp/access.ts';
 import { existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { buildCircuitContext } from '../analyzer/circuitContext.ts';
@@ -227,7 +229,8 @@ function assertAuthorizedScanAccess(
 }
 
 function getScanCheckedForAgent(scanId: string, ctx: ToolExecutionContext): ScanRecord {
-  if (ctx.channel === 'agent') requireTrustedProjectContext(ctx);
+  if (ctx.channel === 'mcp') return trustedScan(scanId, ctx);
+  requireTrustedProjectContext(ctx);
   const scan = ctx.store.getScan(scanId);
   if (!scan) throw new Error(`Scan not found: ${scanId}`);
   if (ctx.channel === 'agent') assertAuthorizedScanAccess(scan, ctx, undefined, { requireAuthorizedProjectPath: true });
@@ -589,9 +592,8 @@ function buildMcpToolset(
 }
 
 function getScanForMcp(scanId: string, ctx: ToolExecutionContext): ScanRecord {
-  const scan = ctx.store.getScan(scanId.trim());
-  if (!scan) throw new Error(`Scan not found: ${scanId}`);
-  return scan;
+  return trustedScan(scanId, ctx);
+
 }
 
 const PROJECT_PATH_PROP: ToolJsonSchemaProperty = { type: 'string', description: 'Path to a trusted .eprj3 directory or manifest file.' };
@@ -749,6 +751,10 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
       const planId = (args.planId as string).trim();
       const plan = ctx.store.getPlan(planId);
       if (!plan) throw new Error(`Plan not found: ${planId}`);
+      if (ctx.channel === 'mcp') {
+        const baseline = trustedScan(plan.baselineScanId, ctx, plan.projectPath);
+        if (baseline.projectId !== plan.projectId) throw new Error('Policy error [POLICY_VIOLATION]: CROSS_PROJECT_DENIED');
+      }
       if (agentAuth) {
         const baselineScanId = trimString(plan.baselineScanId);
         if (!baselineScanId) throw new Error(`Policy error [POLICY_VIOLATION]: CROSS_PROJECT_DENIED — plan "${plan.planId}" is missing baselineScanId.`);
@@ -774,6 +780,15 @@ const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
       const runId = (args.runId as string).trim();
       const run = ctx.store.getRun(runId);
       if (!run) throw new Error(`Run not found: ${runId}`);
+      if (ctx.channel === 'mcp') {
+        const plan = ctx.store.getPlan(run.planId);
+        if (!plan || run.projectId !== plan.projectId) throw new Error('Policy error [POLICY_VIOLATION]: CROSS_PROJECT_DENIED');
+        for (const id of new Set([plan.baselineScanId, run.verifyResult?.beforeScanId])) {
+          if (id && trustedScan(id, ctx, plan.projectPath).projectId !== run.projectId) {
+            throw new Error('Policy error [POLICY_VIOLATION]: CROSS_PROJECT_DENIED');
+          }
+        }
+      }
       if (agentAuth) {
         if (run.projectId !== agentAuth.authorizedProjectId) {
           throw new Error(`Policy error [POLICY_VIOLATION]: CROSS_PROJECT_DENIED — run "${run.runId}" belongs to project "${run.projectId}", not authorized project "${agentAuth.authorizedProjectId}".`);
@@ -1556,14 +1571,26 @@ export class UnifiedToolRegistry {
     });
     const failOutcome = (errObj: { code: NonNullable<ToolDispatchOutcome['error']>['code']; message: string; toolName: string }, rejected: boolean): ToolDispatchOutcome => {
       const durationMs = Date.now() - t0;
-      recordToolAudit(ctx.store, { channel, toolName: rawToolName, ok: false, rejected, durationMs, errorCode: errObj.code });
-      return { ok: false, rejected, error: errObj, output: { error: errObj.message, errorCode: errObj.code }, durationMs };
+      const toolName = channel === 'mcp' && !descriptor ? 'unknown' : rawToolName;
+      const error: NonNullable<ToolDispatchOutcome['error']> = channel === 'mcp' ? { ...toolFailure(errObj.code, undefined, errObj.message), toolName } : errObj;
+      recordToolAudit(ctx.store, { channel, toolName, correlationId: error.correlationId, ok: false, rejected, durationMs, errorCode: errObj.code });
+      return { ok: false, rejected, error, output: { error: error.message, errorCode: error.code }, durationMs };
     };
     if (!decision.allowed) {
       return failOutcome({ code: decision.code ?? 'POLICY_VIOLATION', message: decision.reason ?? 'Tool call rejected by policy.', toolName: rawToolName }, true);
     }
     try {
       const normalizedArgs = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? (rawArgs as Record<string, unknown>) : {};
+      if (channel === 'mcp') {
+        const path = trimString(normalizedArgs.projectPath);
+        if (path) trustedProject(path, ctx);
+        if (trimString(normalizedArgs.gerberPath)) trustedPath(String(normalizedArgs.gerberPath), ctx);
+        if (trimString(normalizedArgs.policyPath)) trustedPath(String(normalizedArgs.policyPath), ctx);
+        for (const key of ['scanId', 'baselineScanId']) {
+          const id = trimString(normalizedArgs[key]);
+          if (id) trustedScan(id, ctx, key === 'scanId' ? path : undefined);
+        }
+      }
       const res = await descriptor!.executionHandler(normalizedArgs, { ...ctx, channel });
       const durationMs = Date.now() - t0;
       recordToolAudit(ctx.store, { channel, toolName: rawToolName, ok: true, rejected: false, durationMs, scanId: res.scanId, planId: res.planId, summary: res.auditSummary });

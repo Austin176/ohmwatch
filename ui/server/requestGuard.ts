@@ -45,11 +45,51 @@ export function checkSessionToken(
   return 'Missing or invalid session token';
 }
 
+export function getAllowedViewerParentOrigins(port: number): string[] {
+  return [
+    `http://127.0.0.1:${port}`,
+    `http://localhost:${port}`,
+    'http://localhost:5173',
+    'http://127.0.0.1:5173',
+    'tauri://localhost',
+    'http://tauri.localhost',
+    'https://tauri.localhost',
+  ];
+}
+
+export function resolveViewerParentOrigin(requested: string | null | undefined, port: number): string {
+  const allowed = new Set(getAllowedViewerParentOrigins(port));
+  const candidate = requested?.trim() ?? '';
+  if (candidate && allowed.has(candidate)) return candidate;
+  return `http://127.0.0.1:${port}`;
+}
+
+export function getBoundedLru<K, V>(map: Map<K, V>, key: K): V | undefined {
+  if (!map.has(key)) return undefined;
+  const val = map.get(key)!;
+  map.delete(key);
+  map.set(key, val);
+  return val;
+}
+
+export function setBoundedLru<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): K[] {
+  const limit = Math.max(1, Math.floor(maxEntries));
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  const evicted: K[] = [];
+  while (map.size > limit) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+    evicted.push(oldest);
+  }
+  return evicted;
+}
+
 /** The local server is privileged. Do not expose it to arbitrary websites or DNS rebinding. */
 export function checkLocalRequest(headers: IncomingHttpHeaders, port: number, method?: string): string | null {
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
-  const origins = new Set([...Array.from(hosts, (host) => `http://${host}`),
-    'http://localhost:5173', 'http://127.0.0.1:5173', 'tauri://localhost', 'http://tauri.localhost', 'https://tauri.localhost']);
+  const origins = new Set(getAllowedViewerParentOrigins(port));
   if (!headers.host || !hosts.has(headers.host.toLowerCase())) return 'Untrusted Host';
   if (headers.origin && !origins.has(headers.origin)) return 'Untrusted Origin';
   if (!headers.origin && headers['sec-fetch-site'] === 'cross-site') return 'Cross-site request blocked';

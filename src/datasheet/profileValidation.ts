@@ -139,6 +139,10 @@ export function validateProjectDatasheetProfile(
   if (raw.lcscIds !== undefined && (!Array.isArray(raw.lcscIds) || !raw.lcscIds.every(isStr))) {
     return fail('lcscIds must be an array of non-empty strings');
   }
+  if (raw.manufacturer !== undefined && !isStr(raw.manufacturer)) return fail('invalid manufacturer');
+  if (raw.packageVariants !== undefined && (!Array.isArray(raw.packageVariants) || !raw.packageVariants.every(isStr))) {
+    return fail('packageVariants must contain non-empty strings');
+  }
   if (raw.epConnection !== undefined && (typeof raw.epConnection !== 'string' || !VALID_EP.has(raw.epConnection))) {
     return fail(`invalid epConnection "${String(raw.epConnection)}"`);
   }
@@ -165,6 +169,8 @@ export function validateProjectDatasheetProfile(
         try { new RegExp(r.mustNotConnectToNetRegex, 'i'); } catch { return fail(`pinRules entry has invalid mustNotConnectToNetRegex "${r.mustNotConnectToNetRegex}"`); }
       }
       if (r.severity !== undefined && (typeof r.severity !== 'string' || !VALID_SEV.has(r.severity))) return fail(`pinRules entry has invalid severity "${String(r.severity)}"`);
+      if (r.pinNumber !== undefined && !isStr(r.pinNumber)) return fail('invalid pinNumber');
+      if (r.supplyPinName !== undefined && !isStr(r.supplyPinName)) return fail('invalid supplyPinName');
       if (r.whenSupplyAboveV !== undefined && !isFin(r.whenSupplyAboveV)) return fail('pinRules entry has invalid whenSupplyAboveV');
       if (r.forbidExternalIcSupply !== undefined && typeof r.forbidExternalIcSupply !== 'boolean') return fail('pinRules entry has invalid forbidExternalIcSupply');
       if (r.requireLowEsrCeramicCap !== undefined && typeof r.requireLowEsrCeramicCap !== 'boolean') return fail('pinRules entry has invalid requireLowEsrCeramicCap');

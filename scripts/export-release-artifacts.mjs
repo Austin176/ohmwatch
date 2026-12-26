@@ -16,10 +16,29 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { BUILTIN_DATASHEET_PROFILES } from '../src/datasheet/builtinProfiles.ts';
+import { ALL_MCP_TOOL_DEFINITIONS } from '../src/mcp/ext.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const REPO_ROOT = resolve(__dirname, '..');
+
+export function escapePowerShellSingleQuoted(value) {
+  return String(value).replace(/'/g, "''");
+}
+
+export function buildCompressArchiveCommand(sourceDir, destinationZip) {
+  const escapedSource = escapePowerShellSingleQuoted(sourceDir);
+  const escapedDest = escapePowerShellSingleQuoted(destinationZip);
+  return `Compress-Archive -Path '${escapedSource}\\*' -DestinationPath '${escapedDest}' -CompressionLevel Optimal -Force`;
+}
+
+export function getReleaseCapabilityCounts() {
+  return {
+    builtinChipCount: BUILTIN_DATASHEET_PROFILES.length,
+    mcpToolCount: ALL_MCP_TOOL_DEFINITIONS.length,
+  };
+}
 
 function sha256File(filePath) {
   const hash = createHash('sha256');
@@ -191,7 +210,7 @@ function main() {
       [
         '-NoProfile',
         '-Command',
-        `Compress-Archive -Path '${appDir}\\*' -DestinationPath '${portableDest}' -CompressionLevel Optimal -Force`,
+        buildCompressArchiveCommand(appDir, portableDest),
       ],
       { stdio: 'inherit' },
     );
@@ -250,6 +269,7 @@ function main() {
   ].join('\n');
   writeFileSync(join(winDir, 'AV_SUBMISSION_CHECKLIST.md'), avChecklist, 'utf8');
 
+  const { builtinChipCount, mcpToolCount } = getReleaseCapabilityCounts();
   const releaseNotesPath = join(versionDir, 'RELEASE_NOTES.md');
   const notes = [
     `# OhmWatch v${version} Release Notes`,
@@ -260,7 +280,7 @@ function main() {
     `- **Signed**: \`${allSigned}\``,
     '',
     '## Highlights',
-    '- Three-stage hardware engineering review (**SCH -> PCB -> Gerber/CAM**) plus cross-stage **SYNC** (`SCH<->PCB`, `PCB<->GBR`) with **83 built-in verified IC family profiles** and **18 read-only/plan MCP tools** (including `ohmwatch_investigation_brief`).',
+    `- Three-stage hardware engineering review (**SCH -> PCB -> Gerber/CAM**) plus cross-stage **SYNC** (\`SCH<->PCB\`, \`PCB<->GBR\`) with **${builtinChipCount} built-in verified IC family profiles** and **${mcpToolCount} read-only/plan MCP tools** (including \`ohmwatch_investigation_brief\`).`,
     '- Track 1 & Track 2 upgrades: `DFM-DUPLICATE-DESIGNATOR`, `ELEC-BJT-OPEN-EMITTER`, CAN/RS-485 termination checks, dual-supply `VIO` rail scoping, `InvestigationPacket` guided prompts, dual-model AI cross-review, and controlled web search.',
     '- Security & reliability hardening: per-launch `X-OhmWatch-Token` session auth, Windows elevated-ACL hardening fix, Tauri dynamic loopback CSP & port fallback, and Batch 2 blind benchmark validation.',
     '',
@@ -283,4 +303,6 @@ function main() {
   console.log('RELEASE_EXPORT_OK', JSON.stringify({ versionDir, winDir, cleanBuild, signed: allSigned, artifacts }));
 }
 
-main();
+if (process.argv[1] && resolve(process.argv[1]) === __filename) {
+  main();
+}

@@ -1,3 +1,5 @@
+import { toolFailure } from '../mcp/toolFailure.ts';
+import { validFields } from './frames.ts';
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { ReviewStage } from '../analyzer/ruleContract.ts';
 import {
@@ -12,7 +14,7 @@ import { MCP_TOOL_DEFINITIONS, type McpToolDefinition } from '../agent/toolRegis
 import type { ToolDispatchOutcome, ToolJsonSchema, ToolJsonSchemaProperty } from '../agent/types.ts';
 import { renderRevisionDiffMarkdown } from '../diff/markdown.ts';
 import { diffRevisionTargets } from '../diff/revisionDiff.ts';
-import { resolveTrustedProjectPath } from '../security/pathGuard.ts';
+import { trustedPath, trustedProject, trustedScan } from './access.ts';
 import {
   createNotAvailableResult,
   getBatch2ReadonlyAdapters,
@@ -194,16 +196,6 @@ export interface Batch2McpDispatchContext extends McpReadonlyAdapterContext {
   readonly batch2Adapters?: Partial<Batch2ReadonlyAdapters>;
 }
 
-function guardOptionalPath(inputPath: string | undefined, allowedRoots?: readonly string[]): string | undefined {
-  if (!inputPath) return undefined;
-  const trimmed = inputPath.trim();
-  if (!trimmed) return undefined;
-  if (allowedRoots && allowedRoots.length > 0) {
-    return resolveTrustedProjectPath(trimmed, { allowedRoots: [...allowedRoots] }).realPath;
-  }
-  return trimmed;
-}
-
 function resolveScanOrProjectTarget(
   args: Record<string, unknown>,
   ctx: Batch2McpDispatchContext,
@@ -214,11 +206,7 @@ function resolveScanOrProjectTarget(
   if (!scanId && !explicitProjectPath) {
     throw new Error(`Invalid argument for ${toolName}: provide at least one of "scanId" or "projectPath".`);
   }
-  let projectPath = explicitProjectPath ? guardOptionalPath(explicitProjectPath, ctx.allowedRoots) : undefined;
-  if (scanId && !projectPath) {
-    const scan = ctx.store.getScan(scanId);
-    if (scan) projectPath = scan.projectPath;
-  }
+  const projectPath = scanId ? trustedScan(scanId, ctx, explicitProjectPath).projectPath : trustedProject(explicitProjectPath!, ctx);
   return { ...(scanId ? { scanId } : {}), ...(projectPath ? { projectPath } : {}) };
 }
 
@@ -236,9 +224,11 @@ export async function dispatchBatch2McpTool(
     rejected: boolean,
   ): ToolDispatchOutcome => {
     const durationMs = Date.now() - t0;
+    const error = toolFailure(code, undefined, message);
+    const toolName = def ? rawToolName : 'unknown';
     recordToolAudit(ctx.store, {
       channel: 'mcp',
-      toolName: rawToolName,
+      toolName, correlationId: error.correlationId,
       ok: false,
       rejected,
       durationMs,
@@ -247,8 +237,8 @@ export async function dispatchBatch2McpTool(
     return {
       ok: false,
       rejected,
-      error: { code, message, toolName: rawToolName },
-      output: { error: message, errorCode: code },
+      error: { ...error, toolName },
+      output: { error: error.message, errorCode: code, correlationId: error.correlationId },
       durationMs,
     };
   };
@@ -257,6 +247,7 @@ export async function dispatchBatch2McpTool(
     return failOutcome('FORBIDDEN_TOOL', `FORBIDDEN_OR_UNKNOWN_TOOL: "${rawToolName}" is not a registered Batch 2 MCP tool.`, true);
   }
 
+  if (!validFields(rawArgs)) return failOutcome('INVALID_ARGUMENTS', 'Tool arguments exceed field or nesting limits.', true);
   const schemaCheck = validateArgsAgainstSchema(rawArgs, def.inputSchema, rawToolName);
   if (!schemaCheck.allowed) {
     return failOutcome(schemaCheck.code ?? 'INVALID_ARGUMENTS', schemaCheck.reason ?? 'Invalid arguments.', true);
@@ -281,10 +272,10 @@ export async function dispatchBatch2McpTool(
 
     if (rawToolName === 'ohmwatch_diff_revisions') {
       const req: DiffRevisionsRequest = {
-        basePath: guardOptionalPath(String(args.basePath), ctx.allowedRoots)!,
-        headPath: guardOptionalPath(String(args.headPath), ctx.allowedRoots)!,
+        basePath: trustedProject(String(args.basePath), ctx),
+        headPath: trustedProject(String(args.headPath), ctx),
         offline: args.offline !== false,
-        policyPath: guardOptionalPath(trimString(args.policyPath), ctx.allowedRoots),
+        policyPath: trimString(args.policyPath) ? trustedPath(String(args.policyPath), ctx) : undefined,
         stages: Array.isArray(args.stages) ? (args.stages as ReviewStage[]) : undefined,
         includeMarkdown: args.includeMarkdown === true,
       };

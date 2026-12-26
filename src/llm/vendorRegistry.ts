@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 export type VendorRegion = 'cn' | 'global' | 'local' | 'custom';
-export type VendorProtocol = 'openai-compatible' | 'anthropic' | 'gemini' | 'azure';
+export type VendorProtocol = 'openai-compatible' | 'anthropic' | 'gemini' | 'azure' | 'openai-responses';
 
 export interface LlmVendorPreset {
   readonly id: string;
@@ -130,6 +130,13 @@ export const LLM_VENDOR_PRESETS: readonly LlmVendorPreset[] = Object.freeze([
     requiresKey: true,
     supportsModelDiscovery: true,
     note: '天翼 AI 星辰 OpenAI 兼容端点',
+  }),
+  Object.freeze({
+    id: 'openai-responses',
+    vendor: 'OpenAI', label: 'OpenAI Responses', region: 'global',
+    protocol: 'openai-responses', baseUrl: 'https://api.openai.com/v1',
+    defaultModel: 'gpt-5', apiKeyEnv: 'OPENAI_API_KEY',
+    requiresKey: true, supportsModelDiscovery: true, note: 'Responses SSE',
   }),
   Object.freeze({
     id: 'anthropic',

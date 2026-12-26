@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { withFileLock } from './stateFiles.ts';
 import { spawnSync } from 'node:child_process';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
   appendFileSync, chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync,
-  readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync,
+  readdirSync, readFileSync, readSync, fstatSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { homedir, hostname, userInfo } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path';
@@ -183,7 +184,9 @@ function redactAuditValue(value: unknown): unknown {
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = /token|secret|apikey|api_key|x-api-key|password|authorization/i.test(k) ? '[REDACTED]' : redactAuditValue(v);
+      const count = /^(?:maxOutputTokens|inputTokens|outputTokens|reasoningTokens|completionTokens|inputTokenCount|outputTokenCount)$/.test(k)
+        && (v === null || (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0));
+      out[k] = !count && /token|secret|apikey|api_key|x-api-key|password|authorization/i.test(k) ? '[REDACTED]' : redactAuditValue(v);
     }
     return out;
   }
@@ -373,35 +376,47 @@ export function hardenPathPermissions(targetPath: string, isDir: boolean): { app
 
   const cacheKey = `${isDir ? 'D' : 'F'}:${targetPath.toLowerCase()}`;
   if (hardenedWindowsDirs.has(cacheKey)) return { applied: true, mechanism: 'windows-icacls-user-system-only' };
-  const sid = getWindowsCurrentUserSid();
-  if (!sid) return { applied: false, mechanism: 'windows-sid-unavailable', detail: 'unable to resolve Windows current user SID via whoami' };
-  const perms = isDir ? '(OI)(CI)F' : '(F)';
-  const applyRes = spawnSync(
-    'icacls',
-    [
-      targetPath,
-      '/inheritance:r',
-      '/remove', '*S-1-5-32-544',
-      '/remove', '*S-1-5-32-545',
-      '/remove', '*S-1-5-11',
-      '/remove', '*S-1-1-0',
-      '/remove', '*S-1-3-0',
-      '/grant:r', `*${sid}:${perms}`,
-      '/grant:r', `*S-1-5-18:${perms}`,
-    ],
-    { encoding: 'utf-8', timeout: 10_000 },
-  );
-  if (applyRes.status !== 0) {
-    return { applied: false, mechanism: 'windows-icacls-failed', detail: (applyRes.stderr || applyRes.stdout || `icacls exited with status ${String(applyRes.status)}`).trim() };
-  }
-  const queryRes = spawnSync('icacls', [targetPath], { encoding: 'utf-8', timeout: 10_000 });
-  if (queryRes.status !== 0 || !queryRes.stdout) {
-    return { applied: false, mechanism: 'windows-acl-verification-failed', detail: (queryRes.stderr || `icacls verification exited with status ${String(queryRes.status)}`).trim() };
-  }
-  const verified = verifyWindowsAclOutput(targetPath, queryRes.stdout, resolveTrustedLocalOperator().actorId);
-  if (!verified.ok) return { applied: false, mechanism: 'windows-acl-verification-failed', detail: verified.reason };
-  hardenedWindowsDirs.add(cacheKey);
-  return { applied: true, mechanism: 'windows-icacls-user-system-only' };
+  const check = () => {
+    const result = spawnSync('icacls', [targetPath], { encoding: 'utf-8', timeout: 10_000 });
+    if (result.status !== 0 || !result.stdout) return false;
+    if (!verifyWindowsAclOutput(targetPath, result.stdout, resolveTrustedLocalOperator().actorId).ok) return false;
+    const grants = result.stdout.split(/\r?\n/).filter(line => line.includes(':('));
+    return grants.length === 2 && grants.some(line => /\\SYSTEM:/i.test(line)) &&
+      grants.every(line => line.trimEnd().endsWith(isDir ? ':(OI)(CI)(F)' : ':(F)'));
+  };
+  const success = () => {
+    hardenedWindowsDirs.add(cacheKey);
+    return { applied: true, mechanism: 'windows-icacls-user-system-only' };
+  };
+  if (check()) return success();
+  const parent = isDir ? targetPath : dirname(targetPath);
+  const lockRoot = existsSync(join(parent, 'locks')) ? parent : dirname(parent);
+  return withFileLock(join(lockRoot, 'locks', 'acl-harden.lock'), () => {
+    if (check()) return success();
+    const sid = getWindowsCurrentUserSid();
+    if (!sid) return { applied: false, mechanism: 'windows-sid-unavailable', detail: 'unable to resolve Windows current user SID via whoami' };
+    const perms = isDir ? '(OI)(CI)F' : '(F)';
+    const applyRes = spawnSync(
+      'icacls',
+      [
+        targetPath,
+        '/inheritance:r',
+        '/remove', '*S-1-5-32-544',
+        '/remove', '*S-1-5-32-545',
+        '/remove', '*S-1-5-11',
+        '/remove', '*S-1-1-0',
+        '/remove', '*S-1-3-0',
+        '/grant:r', `*${sid}:${perms}`,
+        '/grant:r', `*S-1-5-18:${perms}`,
+      ],
+      { encoding: 'utf-8', timeout: 10_000 },
+    );
+    if (applyRes.status !== 0) {
+      return { applied: false, mechanism: 'windows-icacls-failed', detail: (applyRes.stderr || applyRes.stdout || `icacls exited with status ${String(applyRes.status)}`).trim() };
+    }
+    if (!check()) return { applied: false, mechanism: 'windows-acl-verification-failed', detail: 'ACL did not match user and SYSTEM full access' };
+    return success();
+  });
 }
 
 export function assertPathPermissionsHardened(targetPath: string, isDir: boolean, label: string): { applied: true; mechanism: string } {
@@ -435,6 +450,24 @@ export interface WorkflowStoreOptions {
   enforceAllowedRoots?: boolean;
 }
 
+function auditTail(path: string): string {
+  const fd = openSync(path, 'r');
+  try {
+    let offset = fstatSync(fd).size;
+    const chunks: Buffer[] = [];
+    while (offset > 0) {
+      const chunk = Buffer.alloc(Math.min(4096, offset));
+      offset -= chunk.length;
+      if (readSync(fd, chunk, 0, chunk.length, offset) !== chunk.length) throw new Error('Incomplete audit read');
+      chunks.unshift(chunk);
+      // Ignore the terminating newline. Decode only after joining split UTF-8 characters.
+      if (chunk.lastIndexOf(10, chunks.length === 1 ? chunk.length - 2 : chunk.length - 1) >= 0 && chunk.length > 1) break;
+    }
+    const tail = Buffer.concat(chunks).toString('utf8').trimEnd();
+    return tail.slice(tail.lastIndexOf('\n') + 1);
+  } finally { closeSync(fd); }
+}
+
 export class WorkflowStore {
   readonly stateDir: string;
   readonly scansDir: string;
@@ -446,9 +479,6 @@ export class WorkflowStore {
   readonly runsDir: string;
   readonly locksDir: string;
   readonly auditLogPath: string;
-  private lastAuditSeq = 0;
-  private lastAuditHash = 'GENESIS';
-  private auditChainInitialized = false;
 
   constructor(stateDir?: string, options?: WorkflowStoreOptions) {
     const raw = typeof stateDir === 'string' && stateDir.trim()
@@ -714,33 +744,26 @@ export class WorkflowStore {
     return out;
   }
 
-  private ensureAuditChainState(): void {
-    if (this.auditChainInitialized) return;
-    this.auditChainInitialized = true;
-    if (!existsSync(this.auditLogPath)) return;
-    try {
-      const lines = readFileSync(this.auditLogPath, 'utf-8').trim().split(/\r?\n/).filter(Boolean);
-      if (lines.length === 0) return;
-      const last = JSON.parse(lines[lines.length - 1]) as { auditSeq?: number; auditHash?: string };
-      if (typeof last.auditSeq === 'number' && Number.isInteger(last.auditSeq) && typeof last.auditHash === 'string') {
-        this.lastAuditSeq = last.auditSeq;
-        this.lastAuditHash = last.auditHash;
-      } else {
-        this.lastAuditSeq = lines.length;
-        this.lastAuditHash = createHash('sha256').update(lines[lines.length - 1], 'utf-8').digest('hex');
-      }
-    } catch { /* leave defaults */ }
-  }
-
   appendAudit(event: Record<string, unknown>): void {
-    this.ensureAuditChainState();
-    const base = redactAuditValue({ ts: new Date().toISOString(), ...event }) as Record<string, unknown>;
-    const auditSeq = this.lastAuditSeq + 1;
-    const payload = { ...base, auditSeq, prevAuditHash: this.lastAuditHash };
-    const auditHash = createHash('sha256').update(canonicalJson(payload), 'utf-8').digest('hex');
-    appendFileSync(this.auditLogPath, JSON.stringify({ ...payload, auditHash }) + '\n', { encoding: 'utf-8', mode: 0o600 });
-    this.lastAuditSeq = auditSeq;
-    this.lastAuditHash = auditHash;
+    withFileLock(join(this.locksDir, 'audit.lock'), () => {
+      let auditSeq = 1;
+      let prevAuditHash = 'GENESIS';
+      if (existsSync(this.auditLogPath)) {
+        const tail = auditTail(this.auditLogPath);
+        if (tail) {
+          const last = JSON.parse(tail);
+          auditSeq = Number.isSafeInteger(last.auditSeq) ? last.auditSeq + 1 : readFileSync(this.auditLogPath, 'utf8').trimEnd().split('\n').length + 1;
+          prevAuditHash = last.auditHash ?? createHash('sha256').update(tail).digest('hex');
+        }
+      }
+      const base = redactAuditValue({ ts: new Date().toISOString(), ...event }) as Record<string, unknown>;
+      if (typeof base.providerId === 'string' && base.providerId.startsWith('openai-compatible:custom:')) {
+        base.providerId = 'openai-compatible:custom';
+      }
+      const payload = { ...base, auditSeq, prevAuditHash };
+      const auditHash = createHash('sha256').update(canonicalJson(payload), 'utf-8').digest('hex');
+      appendFileSync(this.auditLogPath, JSON.stringify({ ...payload, auditHash }) + '\n', { encoding: 'utf-8', mode: 0o600, flush: true });
+    });
   }
 
   verifyAuditLogIntegrity(): { ok: boolean; entryCount: number; error?: string } {

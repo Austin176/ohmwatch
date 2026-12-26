@@ -188,7 +188,7 @@ test('MCP toolkit: ohmwatch_query_circuit covers all read-only query types witho
     assert.equal(scans, 1);
 
     const ctx = {
-      store,
+      store, allowedRoots: [projDir],
       snapshotProvider: async () => {
         throw new Error('query_circuit must NEVER rescan');
       },
@@ -296,7 +296,7 @@ test('MCP toolkit: datasheet gaps, draft validation, and policy tool work end-to
       allowedRoots: [projDir],
       snapshotProvider: async () => makeRichSnapshot(),
     });
-    const ctx = { store };
+    const ctx = { store, allowedRoots: [projDir] };
 
     const gapsRes = await dispatchMcpTool('ohmwatch_datasheet_gaps', { scanId: scan.scanId }, ctx);
     assert.equal(gapsRes.ok, true);
@@ -441,7 +441,7 @@ test('MCP toolkit: ohmwatch_verify_candidates verifies flyback risk, rejects spe
           },
         ],
       },
-      { store },
+      { store, allowedRoots: [projDir] },
     );
 
     assert.equal(res.ok, true);
@@ -480,7 +480,7 @@ test('MCP toolkit: ohmwatch_locate and ohmwatch_export_visual delegate via injec
       'ohmwatch_locate',
       { designator: 'U1', scanId: scan.scanId },
       {
-        store,
+        store, allowedRoots: [projDir],
         locateComponentFn: async ({ designator, projectPath }) => {
           assert.equal(designator, 'U1');
           assert.equal(projectPath, scan.projectPath);
@@ -644,7 +644,7 @@ test('MCP hardening: query_circuit sub-args, prompt injection block, standalone 
       allowedRoots: [projDir],
       snapshotProvider: async () => makeRichSnapshot(),
     });
-    const ctx = { store };
+    const ctx = { store, allowedRoots: [projDir, gbrDir] };
 
     for (const bad of [
       { scanId: scan.scanId, queryType: 'component' },

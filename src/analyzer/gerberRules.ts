@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import { physicalDrillFiles, type ClassifiedGerberFile, type GerberPackageSummary } from '../gerber/gerberImporter.ts';
-import { hasGeometryGaps, type ExcellonDrillHit, type GerberBBoxMm, type GerberFlash, type GerberRegion, type GerberSegment, type ParsedGerberLayer } from '../gerber/gerberParser.ts';
+import { geometryCount, hasGeometryGaps, type ExcellonDrillHit, type GerberBBoxMm, type GerberFlash, type GerberRegion, type GerberSegment, type ParsedGerberLayer } from '../gerber/gerberParser.ts';
 import { resolveEffectiveFabLimits, resolveFabProcessProfile, type EffectiveFabLimits, type FabProcessConditions, type FabProcessProfile } from '../gerber/processProfile.ts';
-import { SpatialGrid2D, pointToSegmentDist, segmentCoordsDist, segmentsIntersect } from './geometry2d.ts';
+import { GeometryBudgetError, SpatialGrid2D, pointToSegmentDist, segmentCoordsDist, segmentsIntersect } from './geometry2d.ts';
 import type { CheckConclusion } from './ruleContract.ts';
 import type { AuditFinding, Severity } from './types.ts';
 
@@ -306,6 +306,19 @@ function pourContact(s: ProjectSnapshot, cf: ClassifiedGerberFile, h: ExcellonDr
 }
 
 export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleExecutionOptions): GerberRuleExecutionResult {
+  try {
+    return evaluateGerber(snapshot, options);
+  } catch (err) {
+    if (!(err instanceof GeometryBudgetError)) throw err;
+    return { findings: [], unknownRules: new Set(ALL_GERBER_RULE_IDS), naRules: new Set(), blockedReason: err.message };
+  }
+}
+
+function evaluateGerber(snapshot: ProjectSnapshot, options?: GerberRuleExecutionOptions): GerberRuleExecutionResult {
+  let remainingWork = 25_000_000;
+  const charge = (cost: number) => {
+    if ((remainingWork -= cost) < 0) throw new GeometryBudgetError('CAM geometry budget exceeded');
+  };
   const findings: AuditFinding[] = [];
   const unknownRules = new Set<string>();
   const naRules = new Set<string>();
@@ -350,6 +363,10 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
         undefined, { gerberLayers: [f.relativePath] });
     }
     const parsed = f.gerber ?? f.excellon;
+    if (parsed && !geometryCount(parsed) && f.role !== 'other') {
+      unknownRules.add('GBR-PARSE-INTEGRITY');
+      unknownRules.add('GBR-LAYER-COMPLETENESS');
+    }
     const unsup = parsed?.unsupportedFeatures ?? [];
     if (unsup.length > 0) {
       push('GBR-PARSE-INTEGRITY', 'UNKNOWN', 'medium', `制造文件几何证据不完整（${f.relativePath}）`,
@@ -380,7 +397,13 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
     : undefined;
 
   // 2. GBR-LAYER-COMPLETENESS
-  const ambiguousLayers = pkg.files.some(f => f.ambiguousRole);
+  const ambiguousLayers = pkg.files.some(f => f.ambiguousRole || (f.role === 'other' && /\.gm1$/i.test(f.relativePath)));
+  const emptyCopper = pkg.files.some(f => f.role.startsWith('copper_') && (!f.gerber ||
+    !(f.gerber.segments.some(s => s.widthMm > 0) || f.gerber.flashes.length || f.gerber.regions.length)));
+  if (emptyCopper) {
+    for (const id of ['GBR-LAYER-COMPLETENESS', 'GBR-COPPER-TRACE-WIDTH', 'GBR-COPPER-CLEARANCE',
+      'GBR-COPPER-TO-EDGE', 'GBR-DRILL-ALIGNMENT', 'GBR-DRILL-ANNULAR-RING']) unknownRules.add(id);
+  }
   if (ambiguousLayers) unknownRules.add('GBR-LAYER-COMPLETENESS');
   const byRole = new Map<string, ClassifiedGerberFile[]>();
   for (const f of pkg.files) {
@@ -391,7 +414,7 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
     arr.push(f);
   }
   const copperFiles = pkg.files.filter(f => !f.ambiguousRole && f.role.startsWith('copper_'));
-  const incompleteOuterCopper = ambiguousLayers || copperFiles.some(f => f.role !== 'copper_inner' &&
+  const incompleteOuterCopper = ambiguousLayers || emptyCopper || copperFiles.some(f => f.role !== 'copper_inner' &&
     (!f.gerber || hasGeometryGaps(f.gerber) || f.gerber.hasNegativePolarity));
   if (copperFiles.length === 0 && !ambiguousLayers) {
     push('GBR-LAYER-COMPLETENESS', 'FAIL', 'critical', '缺少铜箔层（Copper Layer）', '制造包中未识别到任何 Top/Bottom/Inner 铜箔层，无法进行制板加工。', '确认已导出全部铜箔层并包含 Gerber X2 %TF.FileFunction% 属性或标准后缀 (.gtl/.gbl)。');
@@ -419,7 +442,8 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
   const drillFiles = physicalDrillFiles(pkg, viaHits);
   const trustedDrills = drillFiles.filter(f => !hasGeometryGaps(f.excellon!));
   const incompleteDrills = trustedDrills.length !== drillFiles.length;
-  if (copperFiles.length >= 2 && drillFiles.length === 0) {
+  if (incompleteDrills || !drillFiles.length) unknownRules.add('GBR-LAYER-COMPLETENESS');
+  if (copperFiles.length >= 2 && trustedDrills.length === 0) {
     push('GBR-LAYER-COMPLETENESS', 'RISK', 'high', '多层板制造包缺少 Excellon 钻孔文件',
       `检测到 ${copperFiles.length} 层铜箔但未发现任何 Excellon 钻孔文件 (.drl/.xln)，双面/多层互连过孔与插件孔无法加工。`,
       '导出 PTH/NPTH Excellon 钻孔文件并随 Gerber 一同提交。');
@@ -428,7 +452,7 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
   // 3. GBR-BOARD-OUTLINE-INVALID
   const profileFiles = byRole.get('profile') ?? [];
   let outlineSegments: GerberSegment[] = [], outlineBBox: GerberBBoxMm | null = null, outlineValid = false;
-  if ((ambiguousLayers && !profileFiles.length) || profileFiles.some(f => !f.gerber || hasGeometryGaps(f.gerber))) {
+  if (profileFiles.length > 1 || (ambiguousLayers && !profileFiles.length) || profileFiles.some(f => !f.gerber || hasGeometryGaps(f.gerber))) {
     unknownRules.add('GBR-BOARD-OUTLINE-INVALID');
   } else if (!profileFiles.length) {
     push('GBR-BOARD-OUTLINE-INVALID', 'FAIL', 'critical', '缺少板框外形层（Board Outline / Profile）', '未检测到 Profile / Edge.Cuts / .gko / .gm1 板框文件，板厂无法确定 CNC 锣边外形。', '导出闭合的板框层（推荐附带 X2 %TF.FileFunction,Profile,NP*% 属性）。');
@@ -473,7 +497,7 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
   const flashLayer = new Map<GerberFlash, ClassifiedGerberFile>();
   let maxFlashR = 0.5;
   for (const cf of copperFiles) {
-    if (cf.gerber && !hasGeometryGaps(cf.gerber)) {
+    if (cf.gerber && !hasGeometryGaps(cf.gerber) && !cf.gerber.hasNegativePolarity) {
       for (const fl of cf.gerber.flashes) {
         if (fl.polarity === 'dark') { copperFlashes.push(fl); flashLayer.set(fl, cf); const r = flashEffectiveRadius(fl); if (r > maxFlashR) maxFlashR = r; }
       }
@@ -486,8 +510,10 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
   }
 
   // 4. GBR-DRILL-ALIGNMENT
+  if (trustedDrills.some(f => f.excellon!.hits.some(h => h.plated)) && !copperFlashes.length)
+    unknownRules.add('GBR-DRILL-ALIGNMENT');
   if (incompleteDrills || (drillFiles.length && incompleteOuterCopper)) unknownRules.add('GBR-DRILL-ALIGNMENT');
-  if (drillFiles.length === 0) naRules.add('GBR-DRILL-ALIGNMENT');
+  if (drillFiles.length === 0) unknownRules.add('GBR-DRILL-ALIGNMENT');
   else if (!outlineBBox) unknownRules.add('GBR-DRILL-ALIGNMENT');
   else {
     let oobCnt = 0, pthTot = 0, pthMiss = 0;
@@ -495,6 +521,7 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
     for (const df of trustedDrills) {
       const exc = df.excellon!;
       for (const h of exc.hits) {
+        charge(outlineSegments.length);
         const outBox = h.xMm < outlineBBox.minX - 0.1 || h.xMm > outlineBBox.maxX + 0.1 || h.yMm < outlineBBox.minY - 0.1 || h.yMm > outlineBBox.maxY + 0.1;
         if (outBox || (outlineValid && outlineSegments.length >= 3 && !pointInClosedOutline(h.xMm, h.yMm, outlineSegments, 0.1))) {
           oobCnt++; if (!firstOob) firstOob = { file: df.relativePath, x: h.xMm, y: h.yMm, tool: h.toolCode };
@@ -542,6 +569,10 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
     unknownRules.add('GBR-COPPER-CLEARANCE');
     unknownRules.add('GBR-COPPER-TO-EDGE');
   }
+  if (!copperFiles.some(f => f.gerber?.segments.some(s => s.polarity === 'dark' && s.widthMm > 0)))
+    unknownRules.add('GBR-COPPER-TRACE-WIDTH');
+  if (!copperFiles.some(f => f.gerber && f.gerber.segments.length + f.gerber.flashes.length + f.gerber.regions.length >= 2))
+    unknownRules.add('GBR-COPPER-CLEARANCE');
   const islands = new Map<GerberSegment | GerberFlash, number>();
   const copperSegGrids: Array<{ cf: ClassifiedGerberFile; segs: GerberSegment[]; grid: SpatialGrid2D }> = [];
   if (copperFiles.length === 0) {
@@ -565,6 +596,7 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
           `${reason}。反白/减法图形会改变真实铜间距与残铜宽度，当前确定性矢量间距引擎不自动放行为 PASS，需 CAM 布尔运算复核。`,
           '建议使用正片极性（%LPD*%）重新导出 Gerber，或在板厂 CAM 工具中复核负片清除区域的真实线宽与间距。', ['Copper(LPC)'],
           { gerberLayers: [cf.relativePath] });
+        if (layer.hasNegativePolarity) continue;
       }
 
       const darkSegs = layer.segments.filter((s) => s.polarity === 'dark');
@@ -631,11 +663,13 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
             if (a.maxX + padMargin < b.minX || b.maxX + padMargin < a.minX || a.maxY + padMargin < b.minY || b.maxY + padMargin < a.minY) return;
             const ra = findRoot(i), rb = findRoot(j);
             if (ra === rb) return;
+            charge((a.kind === 2 ? a.ir.edges.length : 1) * (b.kind === 2 ? b.ir.edges.length : 1));
             const gap = copperPrimPairGap(a, b);
             // A small positive gap is still an etched gap, never a connection.
             if (gap <= TOUCH_EPS) {
               parent[ra] = rb;
             } else if (gap < spacingLimit - EPS) {
+              if (nearPairs.length >= 250_000) throw new GeometryBudgetError('CAM pair budget exceeded');
               nearPairs.push([i, j, gap]);
             }
           });
@@ -683,7 +717,7 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
   }
 
   // 7. GBR-DRILL-ANNULAR-RING
-  if (drillFiles.length === 0) naRules.add('GBR-DRILL-ANNULAR-RING');
+  if (drillFiles.length === 0) unknownRules.add('GBR-DRILL-ANNULAR-RING');
   else {
     let smallHoleCnt = 0, minHoleMm = Infinity, smallHoleLoc = '';
     let smallHoleMeta: { gerberLayers: string[]; pcbRegion: { x: number; y: number; layer: string } } | undefined;
@@ -731,6 +765,7 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
             const width = annulus(h, pad);
             if (width < ring) { ring = width; worstFace = cf.relativePath; }
           }
+          if (!Number.isFinite(ring) && (via || component || !copperFlashes.length)) unknownRules.add('GBR-DRILL-ANNULAR-RING');
           if (ring < required - EPS) {
             smallRingCnt++;
             if (ring < minRingMm) {
@@ -851,9 +886,37 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
     for (const cf of copperFiles) {
       const layer = cf.gerber;
       if (!layer || hasGeometryGaps(layer) || layer.hasNegativePolarity) unknownRules.add('GBR-COPPER-TO-EDGE');
-      if (!layer || !layer.unit || layer.untrustedCoordinates || layer.errors.length) continue;
+      if (!layer || hasGeometryGaps(layer) || layer.hasNegativePolarity || layer.untrustedCoordinates) continue;
+      const checkInside = (x: number, y: number) => {
+        charge(outlineSegments.length);
+        if (!pointInClosedOutline(x, y, outlineSegments, 0)) {
+          edgeCnt++; minEdge = 0;
+          worstEdge = cf.relativePath + ' outside profile @ ' + fmtCoord(x, y);
+          worstEdgeMeta = { gerberLayers: [cf.relativePath], pcbRegion: { x, y, layer: cf.relativePath } };
+        }
+      };
+      for (const region of layer.regions) {
+        if (region.polarity !== 'dark') continue;
+        if (region.points.length < 3) { unknownRules.add('GBR-COPPER-TO-EDGE'); continue; }
+        const ir = indexRegion(region);
+        checkInside(region.points[0].xMm, region.points[0].yMm);
+        // A slot fully surrounded by copper has no boundary crossing.
+        outlineGrid.query(ir.minX - edgeMargin, ir.minY - edgeMargin, ir.maxX + edgeMargin, ir.maxY + edgeMargin, oi => {
+          charge(ir.edges.length * 3);
+          const os = outlineSegments[oi];
+          const gap = segmentToRegionGap(os, ir);
+          if (gap >= effectiveLimits.minCopperToEdgeMm - EPS) return;
+          edgeCnt++;
+          if (gap < minEdge) {
+            minEdge = gap;
+            worstEdge = cf.relativePath + ' region @ ' + fmtCoord(os.x1Mm, os.y1Mm);
+            worstEdgeMeta = { gerberLayers: [cf.relativePath], pcbRegion: { x: os.x1Mm, y: os.y1Mm, layer: cf.relativePath } };
+          }
+        });
+      }
       for (const s of layer.segments) {
         if (s.polarity !== 'dark') continue;
+        checkInside(s.x1Mm, s.y1Mm);
         const pad = s.widthMm / 2 + edgeMargin;
         outlineGrid.query(Math.min(s.x1Mm, s.x2Mm) - pad, Math.min(s.y1Mm, s.y2Mm) - pad, Math.max(s.x1Mm, s.x2Mm) + pad, Math.max(s.y1Mm, s.y2Mm) + pad, (oi) => {
           const gap = segmentToSegmentDist(s, outlineSegments[oi]) - s.widthMm / 2;
@@ -862,6 +925,7 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
       }
       for (const fl of layer.flashes) {
         if (fl.polarity !== 'dark') continue;
+        checkInside(fl.xMm, fl.yMm);
         const r = flashEffectiveRadius(fl), pad = r + edgeMargin;
         outlineGrid.query(fl.xMm - pad, fl.yMm - pad, fl.xMm + pad, fl.yMm + pad, (oi) => {
           const os = outlineSegments[oi];
@@ -882,7 +946,8 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
     { side: 'Top', mask: byRole.get('soldermask_top')?.[0], silk: byRole.get('silkscreen_top')?.[0] },
     { side: 'Bottom', mask: byRole.get('soldermask_bottom')?.[0], silk: byRole.get('silkscreen_bottom')?.[0] },
   ];
-  if (!smPairs.some((p) => p.mask?.gerber || p.silk?.gerber)) naRules.add('GBR-SOLDERMASK-SILKSCREEN');
+  if (ambiguousLayers) unknownRules.add('GBR-SOLDERMASK-SILKSCREEN');
+  else if (!smPairs.some((p) => p.mask?.gerber || p.silk?.gerber)) naRules.add('GBR-SOLDERMASK-SILKSCREEN');
   else {
     for (const pair of smPairs) {
       const maskLayer = pair.mask?.gerber, silkLayer = pair.silk?.gerber;

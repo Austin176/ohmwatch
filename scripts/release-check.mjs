@@ -19,9 +19,13 @@ const checks = [
   ['Cargo lock', read('ui/src-tauri/Cargo.lock').match(/name = "ohmwatch-desktop"\r?\nversion = "([^"]+)"/)?.[1]],
   ['CLI', read('src/index.ts').match(/TOOL_VERSION = '([^']+)'/)?.[1]],
   ['API', read('ui/server/index.ts').match(/const APP_VERSION = '([^']+)'/)?.[1]],
+  ['UI workbenchStorage', read('ui/src/lib/workbenchStorage.ts').match(/WORKBENCH_APP_VERSION = '([^']+)'/)?.[1]],
   ['Learned knowledge', read('src/policy/learnedKnowledge.ts').match(/ohmwatchVersion:\s*'([^']+)'/)?.[1]],
 ];
 for (const [label, value] of checks) if (value !== version) throw new Error(`${label}: expected ${version}, got ${value}`);
+if (!read('ui/src/App.tsx').includes('useState<string>(WORKBENCH_APP_VERSION)')) {
+  throw new Error('UI App.tsx must initialize appVersion from WORKBENCH_APP_VERSION');
+}
 if (json('package-lock.json').packages[''].license !== pkg.license) throw new Error('Root license metadata mismatch');
 console.log(`Release metadata verified: ${version} (${pkg.license})`);
 if (process.argv.includes('--versions-only')) process.exit(0);

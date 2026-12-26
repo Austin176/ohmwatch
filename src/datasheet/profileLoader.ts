@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { canonicalizeManufacturer, normalizePackageToken, packageTokensIn } from './deviceIdentity.ts';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ProjectComponent } from '../collector/lcedaCollector.ts';
@@ -120,33 +121,32 @@ function getProfilePartNumberRegex(profile: DatasheetConstraintProfile): RegExp 
   return regex;
 }
 
-const profileMatchCache = new WeakMap<
-  DatasheetConstraintProfile[],
-  { len: number; first?: DatasheetConstraintProfile; last?: DatasheetConstraintProfile; byKey: Map<string, DatasheetConstraintProfile | null> }
->();
-
 export function matchDatasheetProfile(
   comp: ProjectComponent,
   profiles: DatasheetConstraintProfile[] = BUILTIN_DATASHEET_PROFILES,
 ): DatasheetConstraintProfile | undefined {
-  let cache = profileMatchCache.get(profiles);
-  const first = profiles[0];
-  const last = profiles[profiles.length - 1];
-  if (!cache || cache.len !== profiles.length || cache.first !== first || cache.last !== last) {
-    cache = { len: profiles.length, first, last, byKey: new Map() };
-    profileMatchCache.set(profiles, cache);
-  }
-  const key = `${comp.lcscId ?? ''}\0${comp.partNumber}\0${comp.displayName}`;
-  const hit = cache.byKey.get(key);
-  if (hit !== undefined) return hit ?? undefined;
-
-  // P3-34: Do not match bare-IC profiles against assembled breakout modules unless profileId ends with '-MOD'.
-  const isModuleText = /[-_ ]module\b|模块/i.test(`${comp.partNumber} ${comp.displayName}`);
-  const found = profiles.find((p) => {
-    if (isModuleText && !p.profileId.endsWith('-MOD')) return false;
-    if (comp.lcscId && p.lcscIds?.includes(comp.lcscId)) return true;
-    return getProfilePartNumberRegex(p).test(comp.partNumber);
+  // Cache only expressions by source. Profiles and instance metadata can change in place.
+  const mpn = comp.partNumber.trim();
+  const id = comp.lcscId?.trim().toUpperCase();
+  const isModule = /[-_ ]module\b|模块/i.test(mpn + ' ' + comp.displayName);
+  const exact = id ? profiles.filter(p => p.lcscIds?.includes(id)) : [];
+  const hasMpn = mpn && !/^(unknown|n\/a|-)$/i.test(mpn);
+  const named = hasMpn ? profiles.filter(p => getProfilePartNumberRegex(p).exec(mpn)?.index === 0) : [];
+  if (!exact.length && !named.length) return;
+  const packages = [comp.footprint, comp.libraryFootprint].flatMap(fp => {
+    if (!fp) return [];
+    const tokens = packageTokensIn(fp);
+    return tokens.length ? tokens : fp === comp.footprint ? [normalizePackageToken(fp)] : [];
   });
-  cache.byKey.set(key, found ?? null);
-  return found;
+  const maker = canonicalizeManufacturer(comp.manufacturer?.replace(/[（(][\u3400-\u9fff]+[）)]$/, ''));
+  const candidates = (exact.length ? exact : named).filter(p => {
+    if (isModule && !p.profileId.endsWith('-MOD')) return false;
+    if (exact.length && hasMpn && !named.includes(p)) return false;
+    if (maker && p.manufacturer && maker !== canonicalizeManufacturer(p.manufacturer)) return false;
+    const variants = p.packageVariants?.map(normalizePackageToken);
+    return !variants?.length || packages.every(pkg => variants.includes(pkg));
+  });
+  // Preserve approval order within one profile, never break conflicting ID ties by order.
+  if (exact.length && new Set(candidates.map(p => p.profileId)).size > 1) return;
+  return candidates[0];
 }

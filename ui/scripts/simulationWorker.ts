@@ -28,9 +28,10 @@ export function probeResult(job: Pick<SimulationJob, 'probe' | 'mode' | 'netlist
   return { samples: n, value: y[n - 1], unit, end: x[n - 1] };
 }
 
-async function run({ components, pcbPads }: Pick<ProjectSnapshot, 'components' | 'pcbPads'>) {
+async function run(snapshot: Pick<ProjectSnapshot, 'components' | 'pcbPads' | 'schDocumentState' | 'uncertainPinKeys' | 'uncertainDesignators'>) {
+  const { components, pcbPads } = snapshot;
   const send = (message: PreflightMessage) => parentPort!.postMessage(message);
-  const graph = buildUniversalGraph(components, pcbPads);
+  const graph = buildUniversalGraph(components, pcbPads, snapshot);
   const plan = planSimulation(graph);
   const metrics = coverage(graph, plan, [], 0);
   const items = graph.emptyPads ?? [];

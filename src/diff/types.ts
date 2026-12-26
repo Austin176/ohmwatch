@@ -15,6 +15,7 @@ export interface RevisionSideSummary {
   capturedAt?: string;
   offline: boolean;
   snapshotAvailable: boolean;
+  externalTables?: import('../collector/externalTables.ts').ExternalTables;
   hasPcb: boolean;
   componentCount: number;
   netCount: number;
@@ -64,6 +65,7 @@ export interface ComponentModification {
 }
 
 export interface PinRewiringChange {
+  uniqueId?: string;
   designator: string;
   pinNumber: string;
   pinName: string;
@@ -87,6 +89,7 @@ export interface NetModification {
 }
 
 export interface PcbPlacementChange {
+  uniqueId?: string;
   designator: string;
   kind: 'added' | 'removed' | 'moved' | 'layer_changed' | 'rotated' | 'footprint_changed';
   before?: { xMil: number; yMil: number; layer: number; rotationDeg?: number; footprint?: string };

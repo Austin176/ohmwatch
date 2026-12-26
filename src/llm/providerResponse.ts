@@ -14,14 +14,35 @@ export interface LlmGenerateRequest {
   readonly systemPrompt: string;
   readonly userPrompt: string;
   readonly timeoutMs: number;
+  readonly remainingReviewMs?: number;
+  readonly retryOutputLimit?: number;
   readonly maxOutputTokens: number;
   readonly maxOutputBytes: number;
   readonly abortSignal?: AbortSignal;
+  readonly rejectedOptions?: ReadonlySet<string>;
+  readonly onCompatibilityRetry?: (status: number, option: string, latencyMs: number) => void;
+  readonly maxPhysicalAttempts?: number;
   readonly omitResponseFormat?: boolean;
   readonly responseSchema: Readonly<Record<string, unknown>>;
 }
 
-export interface LlmGenerateResponse {
+// Only vendor-confirmed, directional mappings may go here. No inferred
+// snapshots from dates, namespaces, case changes or deployment names.
+const confirmedSnapshots = new Map<string, readonly string[]>();
+export function modelIdentity(providerId: string, requestedModel: string, echo?: string) {
+  const echoedModel = echo?.trim() || null;
+  const confirmed = echoedModel && confirmedSnapshots.get(JSON.stringify([providerId, requestedModel]))?.includes(echoedModel);
+  return {
+    requestedModel, echoedModel, actualSnapshot: confirmed ? echoedModel : null,
+    modelEchoMatches: Boolean(echoedModel && (requestedModel === echoedModel || confirmed)),
+  };
+}
+
+type ModelIdentity = Partial<ReturnType<typeof modelIdentity>>;
+
+export interface LlmGenerateResponse extends ModelIdentity {
+  readonly reasoningChars?: number;
+  readonly modelEchoed?: boolean;
   readonly requestId: string;
   readonly providerId: string;
   readonly model: string;
@@ -32,11 +53,14 @@ export interface LlmGenerateResponse {
   readonly responseHash: string;
   readonly toolCallsPresent?: boolean;
   readonly functionCallPresent?: boolean;
+  readonly streamed?: boolean;
+  readonly attempts?: number;
 }
 
 export interface LlmProviderCapabilities {
   readonly providerType: 'openai-compatible' | NativeProtocol | 'mock';
   readonly endpoint: string;
+  readonly cacheKey?: string;
   readonly model: string;
   readonly apiProtocolVersion: string;
   readonly structuredOutputMode: 'json_object' | 'json_schema';
@@ -58,7 +82,8 @@ export interface LLMProvider {
   getCapabilities(): LlmProviderCapabilities;
 }
 
-export interface UntrustedAiOutputRecord {
+export interface UntrustedAiOutputRecord extends ModelIdentity {
+  readonly modelEchoed?: boolean;
   readonly runId: string;
   readonly requestId: string;
   readonly providerId: string;
@@ -78,8 +103,8 @@ export interface UntrustedAiOutputRecord {
   readonly createdAt: string;
 }
 
-export function createUntrustedAiOutputRecord(params: {
-  runId: string; requestId: string; providerId: string; model: string; promptVersion: string;
+export function createUntrustedAiOutputRecord(params: ModelIdentity & {
+  runId: string; requestId: string; providerId: string; model: string; modelEchoed?: boolean; promptVersion: string;
   payload: LlmStructuredPayload; usage: LlmTokenUsage; latencyMs: number;
   requestHash: string; responseHash: string; untrustedInputInjectionDetected: boolean; createdAt?: string;
 }): UntrustedAiOutputRecord {

@@ -2,20 +2,8 @@
 import type { GraphModule, UniversalGraph } from './universalGraph.ts';
 import type { SimulationJob } from './universalSimulation.ts';
 import { deck } from './spice.ts';
-export type Pad = {
-  pcbDesignator?: string;
-  uniqueId?: string;
-  designator: string;
-  pinNumber: string;
-  net: string;
-  layer: number;
-  xMil: number;
-  yMil: number;
-  padWidthMil?: number;
-  padHeightMil?: number;
-  drillMil?: number;
-  estimatedSize?: boolean;
-};
+import type { Pad } from '../../../src/application/simulationTypes.ts';
+export type { Pad } from '../../../src/application/simulationTypes.ts';
 const kind = 'Ground pad contact';
 export function groundContacts(g: UniversalGraph, pads: readonly Pad[]) {
   if (!pads.length) return;

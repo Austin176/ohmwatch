@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import type { GerberPackageSummary } from '../gerber/gerberImporter.ts';
 import type { CircuitContext } from '../analyzer/circuitContext.ts';
 import { isResistor, isTwoPinDiode } from '../analyzer/componentClassifiers.ts';
 import { GROUND_NET_RE, POSITIVE_POWER_PIN_RE } from '../analyzer/netParsers.ts';
@@ -8,8 +9,24 @@ import { matchDatasheetProfile } from '../datasheet/profileLoader.ts';
 import type { DatasheetConstraintProfile } from '../datasheet/types.ts';
 import type { AiCandidateFinding, AiFindingVerificationStatus, AiReviewStage, VerifiedAiFinding } from './reviewTypes.ts';
 
-const normalizeDes = (d: string): string => d.replace(/\[.*\]$/, '').trim().toUpperCase();
+const normalizeDes = (d: string): string => d.trim().toUpperCase();
 const LOCAL_PATH_OR_CROSS_PROJECT_RE = /(?:[a-zA-Z]:\\|\\\\[^\\\s]+\\|\/(?:Users|home|etc|var|tmp)\/|\.\.[/\\])/;
+
+export function gerberSegments(snapshot: ProjectSnapshot) {
+  const g = snapshot.gerberData;
+  const pkg = g?.packageData as GerberPackageSummary | undefined;
+  if (!g?.parsed || !pkg?.parsed || !Array.isArray(pkg.files)) return [];
+  return pkg.files.flatMap(file => {
+    const layer = file.gerber;
+    if (!layer || layer.untrustedCoordinates || layer.hasNegativePolarity || layer.errors.length ||
+        !g.files.some(f => f.path === file.relativePath && f.sha256 === file.sha256)) return [];
+    return layer.segments.slice(0, 64).flatMap((s, i) => {
+      if (s.polarity !== 'dark' || s.isArc || !(s.widthMm > 0) || ![s.x1Mm,s.y1Mm,s.x2Mm,s.y2Mm].every(Number.isFinite)) return [];
+      return [{ id: file.relativePath + '#' + i, path: file.relativePath, widthMm: s.widthMm,
+        endpointsMm: [s.x1Mm, s.y1Mm, s.x2Mm, s.y2Mm], totalSegments: layer.segments.length }];
+    });
+  });
+}
 
 function verifyInductiveFlybackAbsence(snapshot: ProjectSnapshot, citedComps: ProjectComponent[]): { verified: boolean; refuted: boolean; detail: string } {
   const inductiveComp = citedComps.find((c) =>
@@ -82,7 +99,10 @@ function verifyPartialPowerBackfeed(
 
 function checkSpecCounterEvidence(candidate: AiCandidateFinding, matchedComps: ProjectComponent[], trustedProfiles?: DatasheetConstraintProfile[]): string | null {
   const claim = candidate.claimedSpecValue;
-  if (!claim || !trustedProfiles?.length) return null;
+  if (candidate.invalidSpecClaim) return 'INVALID_SPEC_CLAIM';
+  if (!claim) return /(?:abs(?:olute)?[ _-]?max|operating[ _-]?(?:min|max)|绝对最大|工作电压上限)[^。;]{0,36}\d+(?:\.\d+)?\s*[mμ]?V\b/i.test(candidate.evidence)
+    ? 'UNBOUND_NUMERIC_SPEC' : null;
+  if (!trustedProfiles?.length) return 'UNVERIFIED_SPEC_CLAIM';
   const targetDes = normalizeDes(claim.designator);
   for (const comp of matchedComps) {
     if (normalizeDes(comp.designator) !== targetDes) continue;
@@ -91,11 +111,13 @@ function checkSpecCounterEvidence(candidate: AiCandidateFinding, matchedComps: P
     if (!profile || !vc) continue;
     const verifiedMap = { abs_max_v: vc.absoluteMaximum?.max, operating_v_max: vc.operatingRange?.max, operating_v_min: vc.operatingRange?.min };
     const verified = verifiedMap[claim.parameter];
-    if (typeof verified === 'number' && Math.abs(claim.valueV - verified) > 0.25) {
+    if (typeof verified !== 'number') continue;
+    if (Math.abs(claim.valueV - verified) > Number.EPSILON * Math.max(1, Math.abs(verified))) {
       return `SPEC_PARAMETER_CONTRADICTS_VERIFIED_DATASHEET:${comp.designator}.${claim.parameter} claimed=${claim.valueV}V verified=${verified}V (${profile.profileId})`;
     }
+    return null;
   }
-  return null;
+  return 'UNMATCHED_SPEC_TARGET';
 }
 
 function findDeterministicDuplicate(candidate: AiCandidateFinding, deterministicFindings?: AuditFinding[]): AuditFinding | undefined {
@@ -105,8 +127,10 @@ function findDeterministicDuplicate(candidate: AiCandidateFinding, deterministic
   const cNets = key(candidate.nets ?? [], (n) => n.trim().toUpperCase());
   if (!cDes && !cNets) return undefined;
   return deterministicFindings.find((df) =>
-    (candidate.ruleId && df.ruleId === candidate.ruleId) ||
-    Boolean(cDes && cDes === key(df.designators, normalizeDes) && cNets && cNets === key(df.nets, (n) => n.trim().toUpperCase()) && df.category === candidate.category),
+    (!candidate.boardId || !df.boardId || candidate.boardId === df.boardId) &&
+    cDes === key(df.designators, normalizeDes) && cNets === key(df.nets, n => n.trim().toUpperCase()) &&
+    (candidate.ruleId ? df.ruleId === candidate.ruleId : df.category === candidate.category && df.title === candidate.title) &&
+    (!candidate.triggerCondition || df.evidence.includes(candidate.triggerCondition)),
   );
 }
 
@@ -128,12 +152,13 @@ export function verifyAiCandidateFinding(params: {
 
   const rejectionReasons: string[] = [];
   const verificationBasis: string[] = [];
+  if (candidate.boardId && candidate.boardId !== snapshot.boardId) rejectionReasons.push('BOARD_MISMATCH');
   if (!candidate.title?.trim() || !candidate.evidence?.trim()) rejectionReasons.push('MISSING_TITLE_OR_EVIDENCE');
   const combinedText = `${candidate.title ?? ''} ${candidate.evidence ?? ''} ${candidate.discoveryReason ?? ''}`;
   if (LOCAL_PATH_OR_CROSS_PROJECT_RE.test(combinedText)) rejectionReasons.push('CROSS_PROJECT_OR_LOCAL_PATH_REFERENCE');
 
   const dupDet = findDeterministicDuplicate(candidate, existingDeterministicFindings);
-  if (dupDet) return makeResult('REJECTED', [`DUPLICATE_OF_DETERMINISTIC(${dupDet.ruleId})`], [`DUPLICATE_OF_DETERMINISTIC_FINDING:${dupDet.ruleId}`]);
+  if (dupDet) rejectionReasons.push(`DUPLICATE_OF_DETERMINISTIC_FINDING:${dupDet.ruleId}`);
 
   if (stage === 'GBR') {
     const g = snapshot.gerberData;
@@ -149,8 +174,14 @@ export function verifyAiCandidateFinding(params: {
       }
     }
     if (rejectionReasons.length > 0) return makeResult('REJECTED', ['FAILED_GERBER_GROUNDING'], rejectionReasons);
-    verificationBasis.push(`GROUNDED_IN_GERBER(${(candidate.gerberLayers ?? []).join(', ') || candidate.pcbRegion})`);
-    return makeResult(candidate.objectiveCheckKind === 'gerber_manufacturing_recheck' && Boolean(snapshot.gerberData) ? 'SUPPORTED_RISK' : 'HYPOTHESIS', verificationBasis);
+    const segment = gerberSegments(snapshot).find(s => candidate.gerberLayers?.includes(s.path) &&
+      candidate.objectIds?.length === 1 && candidate.objectIds[0] === s.id && candidate.pcbRegion === s.id);
+    if (segment && candidate.objectiveCheckKind === 'gerber_manufacturing_recheck' &&
+        candidate.endpointsMm?.length === 4 && candidate.endpointsMm.every((n,i) => segment.endpointsMm[i] === n) &&
+        candidate.widthMm === segment.widthMm) {
+      return makeResult('SUPPORTED_RISK', [`LOCAL_SEGMENT:${segment.id}, width=${segment.widthMm}mm; fabrication limits unverified`]);
+    }
+    return makeResult('HYPOTHESIS', ['UNVERIFIED_GERBER_GEOMETRY']);
   }
 
   const pcbOnlyGrounded = stage === 'PCB' && !(candidate.designators?.length) && Boolean(candidate.pcbRegion?.trim()) && Boolean(candidate.nets?.length);
@@ -217,6 +248,13 @@ export function verifyAiCandidateFinding(params: {
   const explicitPins = (candidate.pins ?? []).map((ref) => ({ ref, pins: resolvePins(ref.trim()) }));
   for (const { ref, pins } of explicitPins) if (pins.length !== 1) rejectionReasons.push(`HALLUCINATED_OR_AMBIGUOUS_PIN:${ref}`);
 
+  // A finding may also cite neighbouring pins. Every named net must still
+  // be represented by a cited pin when explicit pin evidence is supplied.
+  if (explicitPins.length) for (const net of candidate.nets) {
+    if (allNetNames.has(net) && !explicitPins.some(({ pins }) => pins.length === 1 && pins[0].net === net)) {
+      rejectionReasons.push('PIN_NET_MISMATCH:' + net);
+    }
+  }
   const specMismatch = checkSpecCounterEvidence(candidate, matchedComps, trustedProfiles);
   if (specMismatch) rejectionReasons.push(specMismatch);
   if (rejectionReasons.length > 0) return makeResult('REJECTED', ['FAILED_REAL_CIRCUIT_GROUNDING'], rejectionReasons);
@@ -237,15 +275,21 @@ export function verifyAiCandidateFinding(params: {
     if (citedPins.length && !hasOpenPin) { objectivelyRefuted = true; verificationBasis.push('REFUTED: the explicitly cited pins are actually connected in netlist.'); }
     else if (hasOpenPin) { objectivelyVerified = true; verificationBasis.push('OPEN_PIN_IN_NETLIST: required function and applicable operating state must be verified from device constraints.'); }
   } else if (candidate.objectiveCheckKind === 'pcb_geometry_recheck' && stage === 'PCB') {
-    const targetNets = new Set((candidate.nets ?? []).map((n) => n.trim().toUpperCase()));
-    const vias = (snapshot.pcbVias ?? []).filter((v) => targetNets.has((v.net ?? '').trim().toUpperCase()));
-    const traces = (snapshot.pcbTraceSegments ?? []).filter((t) => targetNets.has((t.net ?? '').trim().toUpperCase()));
-    if (/single\s+via|单过孔|单颗过孔/i.test(combinedText) && vias.length >= 2) {
-      objectivelyRefuted = true;
-      verificationBasis.push(`REFUTED_BY_PCB_GEOMETRY: found ${vias.length} parallel vias on cited net(s).`);
-    } else if (vias.length > 0 || traces.length > 0 || (snapshot.pcbPads?.length ?? 0) > 0) {
-      objectivelyVerified = true;
-      verificationBasis.push(`PCB_GEOMETRY_GROUNDED: matched ${traces.length} traces, ${vias.length} vias on cited net(s).`);
+    const ids = new Set(candidate.objectIds);
+    const traces = (snapshot.pcbTraceSegments ?? []).filter(t => t.id && ids.has(t.id) &&
+      t.layer === candidate.layer && candidate.nets.includes(t.net));
+    const vias = (snapshot.pcbVias ?? []).filter(v => traces.some(t => t.net === v.net && v.layers?.includes(t.layer) &&
+      ((v.xMil === t.x1Mil && v.yMil === t.y1Mil) || (v.xMil === t.x2Mil && v.yMil === t.y2Mil))));
+    const anchor = vias.find(v => v.id && ids.has(v.id));
+    if (anchor && candidate.pcbRegion === anchor.id && traces.length && traces.every(t => t.net === anchor.net) &&
+        [...ids].every(id => traces.some(t => t.id === id) || vias.some(v => v.id === id))) {
+      const parallel = vias.filter(v => v !== anchor && v.layers?.join() === anchor.layers?.join() &&
+        traces.some(t => ((anchor.xMil === t.x1Mil && anchor.yMil === t.y1Mil && v.xMil === t.x2Mil && v.yMil === t.y2Mil) ||
+          (anchor.xMil === t.x2Mil && anchor.yMil === t.y2Mil && v.xMil === t.x1Mil && v.yMil === t.y1Mil)) &&
+          Math.hypot(t.x2Mil - t.x1Mil, t.y2Mil - t.y1Mil) <= 3 * Math.max(v.diameterMil, anchor.diameterMil)));
+      objectivelyRefuted = /single\s+via|单过孔|单颗过孔/i.test(combinedText) && parallel.length > 0;
+      objectivelyVerified = !objectivelyRefuted;
+      verificationBasis.push(`${objectivelyRefuted ? 'REFUTED_BY_PCB_GEOMETRY' : 'PCB_GEOMETRY_GROUNDED'}: layer ${candidate.layer}, via ${anchor.id}, local neighbours ${parallel.length}`);
     }
   }
 

@@ -35,6 +35,7 @@ export async function extractDatasheetFactsWithAiAssistance(params: {
   runId: string;
   identity: OpenDeviceIdentity;
   rawDocumentText: string;
+  pdfIndex?: Parameters<typeof verifyExtractedDeviceFacts>[0]['pdfIndex'];
   documentSha256: string;
   source: KnowledgeSourceId;
   sourceUrl?: string;
@@ -42,22 +43,26 @@ export async function extractDatasheetFactsWithAiAssistance(params: {
 }): Promise<AiDatasheetUnderstandingResult> {
   if (!params.gateway.isEnabled()) return emptyResult(false, ['AI review disabled; skipped AI-assisted datasheet deep understanding.']);
 
-  const excerpt = params.rawDocumentText.slice(0, 14_000);
+  const excerpt = (params.pdfIndex?.pages.map((page, i) => '[page ' + (i + 1) + ']\n' + page).join('\n') ?? params.rawDocumentText).slice(0, 14_000);
   const warnings: string[] = [];
   if (INJECTION_OR_CODE_RE.test(excerpt)) {
     warnings.push('EXTERNAL_DATASHEET_INJECTION_DETECTED: external document contains prompt-injection or executable-code patterns; treated strictly as untrusted data and never executed.');
   }
 
   try {
+    const input = {
+      targetIdentity: { manufacturer: params.identity.manufacturer, fullMpn: params.identity.fullMpn, packageName: params.identity.packageName, lcscId: params.identity.lcscId },
+      capabilities: params.capabilities ?? [], datasheetExcerpt: excerpt,
+    };
+    while (!params.gateway.fitsInputBudget(input, 'DYNAMIC_DATASHEET_DEEP_EXTRACT')) {
+      const end = input.datasheetExcerpt.lastIndexOf('\n', Math.floor(input.datasheetExcerpt.length * 0.8));
+      if (end <= 0) return emptyResult(false, [...warnings, 'No complete source line fits the gateway input budget.']);
+      input.datasheetExcerpt = input.datasheetExcerpt.slice(0, end);
+    }
+    if (input.datasheetExcerpt.length < excerpt.length) warnings.push('Partial excerpt due to gateway input budget.');
     const res = await params.gateway.invoke({
-      runId: params.runId,
-      taskLabel: 'DYNAMIC_DATASHEET_DEEP_EXTRACT',
-      untrustedData: {
-        targetIdentity: { manufacturer: params.identity.manufacturer, fullMpn: params.identity.fullMpn, packageName: params.identity.packageName, lcscId: params.identity.lcscId },
-        capabilities: params.capabilities ?? [],
-        datasheetExcerpt: excerpt,
-      },
-      maxOutputTokens: 1500,
+      runId: params.runId, taskLabel: 'DYNAMIC_DATASHEET_DEEP_EXTRACT', untrustedData: input,
+      maxOutputTokens: Math.min(1500, params.gateway.getBudget().maxOutputTokens),
     });
     if (!res.executed || !res.output) return emptyResult(false, ['Gateway did not execute AI datasheet extraction.']);
 
@@ -82,6 +87,7 @@ export async function extractDatasheetFactsWithAiAssistance(params: {
       if (!isValidVal) continue;
 
       extractedFacts.push({
+        ...(typeof obj.page === 'number' && Number.isSafeInteger(obj.page) && obj.page > 0 && { page: obj.page }),
         factKey, value: val as ExtractedDeviceFact['value'], parameterType, sourceQuote,
         sectionRef: String(obj.sectionRef ?? 'Datasheet Excerpt').trim(),
         ...(typeof obj.unit === 'string' && obj.unit.trim() ? { unit: obj.unit.trim() } : {}),
@@ -97,7 +103,7 @@ export async function extractDatasheetFactsWithAiAssistance(params: {
       targetMpn: params.identity.fullMpn, basePartNumber: params.identity.basePartNumber, targetManufacturer: params.identity.manufacturer,
     });
     const verification = verifyExtractedDeviceFacts({
-      identity: params.identity,
+      identity: params.identity, pdfIndex: params.pdfIndex,
       extraction: {
         extractorVersion: `${DATASHEET_EXTRACTOR_VERSION}+ai-assist`, documentSha256: params.documentSha256,
         applicability, facts: extractedFacts, unparsedReasons: {}, errataHighlights: [],

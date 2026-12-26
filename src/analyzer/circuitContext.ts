@@ -236,7 +236,7 @@ export function buildCircuitContext(
       if (cur.ohms !== bestOhms.get(cur.net)) continue;
       for (const comp of netToComponents.get(cur.net) ?? []) {
         peers.push({ comp, viaNet: cur.net, viaSeriesOhms: cur.ohms });
-        if (comp.pins.length !== 2 || comp.addIntoBom === false) continue;
+        if (comp.pins.length !== 2 || !isPopulated(comp)) continue;
         let stepOhms: number | null = null;
         if (isPopulatedResistor(comp)) {
           const r = parseResistanceOhms(comp);

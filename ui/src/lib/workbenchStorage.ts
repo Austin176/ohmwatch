@@ -303,6 +303,8 @@ export function buildMarkdownReport(scan: ScanRecord, presetName: string): strin
     `- **板型策略**: \`${presetName}\``,
     `- **源工程 SHA-256（只读校验）**: \`${scan.sourceHash}\``,
     `- **扫描时间**: ${scan.createdAt}`,
+    `- DRC 执行 ${scan.snapshot?.nativeDrcExecuted ?? 'UNKNOWN'} · SCH ${scan.snapshot?.schDrcItems?.length ?? 'UNKNOWN'} · PCB ${scan.snapshot?.pcbDrcState ?? 'UNKNOWN'} / ${scan.snapshot?.pcbDrcItems?.length ?? 'UNKNOWN'}`,
+    ...(scan.coverage?.waivedFindings ?? []).map(w => `- 豁免 ${w.ruleId ?? w.findingKey ?? 'UNKNOWN'} · ${w.waiver?.target ?? 'UNKNOWN'} · ${w.waiver?.reason ?? 'UNKNOWN'}`),
     `- **审查状态**: ${reviewStatusLabel(scan)}`,
     `- **采集缺口**: ${scan.reviewStatus?.collectionIssues.join(', ') || (scan.reviewStatus ? '无已知缺口' : '未知')}`,
     `- **证据缺口**: ${scan.reviewStatus?.evidenceGaps.join(', ') || (scan.reviewStatus ? '无已知缺口' : '未知')}；豁免 ${scan.reviewStatus?.waivedCount ?? '未知'} 项`,
@@ -335,6 +337,8 @@ export function buildMarkdownReport(scan: ScanRecord, presetName: string): strin
  * Thin adapter delegating offline single-file interactive HTML report generation
  * to the shared pure-TS renderer in `src/report/interactiveHtml.ts`.
  */
+export const WORKBENCH_APP_VERSION = '1.2.0';
+
 export function buildInteractiveHtmlReport(scan: ScanRecord, presetName: string): string {
   const counts = { critical: 0, high: 0, medium: 0, low: 0 };
   const mappedFindings: AuditFinding[] = scan.findings.map((f) => {
@@ -401,16 +405,12 @@ export function buildInteractiveHtmlReport(scan: ScanRecord, presetName: string)
           unknownCapRated: [],
           passedFindingKeys: scan.coverage?.passedFindingKeys,
           engineeringResults: scan.coverage?.engineeringResults as AuditCoverage['engineeringResults'],
-          waivedFindings: (scan.coverage?.waivedFindings ?? []).map((w) => ({
-            findingKey: w.findingKey,
-            evidenceHash: w.evidenceHash,
-            ruleId: '',
-            title: '',
-            designators: [],
-            nets: [],
-            waiver: { ruleId: '', target: '', reason: '' },
-          })),
-          missingOperatingConditions: scan.missingOperatingConditions,
+          waivedFindings: (scan.coverage?.waivedFindings ?? []).map(w => ({
+          ...w, ruleId: w.ruleId ?? 'UNKNOWN', title: w.title ?? 'UNKNOWN',
+          designators: w.designators ?? [], nets: w.nets ?? [],
+          waiver: w.waiver ?? { ruleId: w.ruleId ?? 'UNKNOWN', target: 'UNKNOWN', reason: 'UNKNOWN' },
+        })),
+        missingOperatingConditions: scan.missingOperatingConditions,
           stageSummaries,
           provenance: scan.provenance
             ? {
@@ -428,7 +428,7 @@ export function buildInteractiveHtmlReport(scan: ScanRecord, presetName: string)
 
   const reportData: ScanReportData = {
     tool: 'OhmWatch',
-    version: '1.2.0',
+    version: WORKBENCH_APP_VERSION,
     mode: 'offline-readonly',
     ...(scan.simulationPreflight ? { simulationPreflight: scan.simulationPreflight } : {}),
     project: {
@@ -440,11 +440,13 @@ export function buildInteractiveHtmlReport(scan: ScanRecord, presetName: string)
       formatValidationProblems: 0,
       componentCount: scan.snapshot?.components?.length ?? 0,
       netCount: scan.snapshot?.nets?.length ?? 0,
-      nativeDrcExecuted: false,
-      schDrcPassed: false,
-      schDrcItemCount: 0,
+      nativeDrcExecuted: scan.snapshot?.nativeDrcExecuted ?? false,
+      schDrcPassed: scan.snapshot?.schDrcPassed ?? false,
+      schDrcStrictPassed: scan.snapshot?.schDrcStrictPassed,
+      schDrcDegraded: scan.snapshot?.schDrcDegraded,
+      schDrcItemCount: scan.snapshot?.schDrcItems?.length ?? 0,
       pcbDrcState: scan.snapshot?.pcbDrcState || 'NOT_RUN',
-      pcbDrcCount: 0,
+      pcbDrcCount: scan.snapshot?.pcbDrcItems?.length ?? 0,
     },
     semanticModel: null,
     coverage,

@@ -99,27 +99,74 @@ export function redactReportSecrets(
   return out;
 }
 
-export function redactLocalPaths(input: string): string {
+const PATH_TOKEN = String.raw`(?:[^\s"'<>|,\]{});，。；：\\/:]+|\([A-Za-z0-9._-]+\))`;
+const PATH_DIR_SEG = String.raw`(?:(?![^\s\\/]+\.[A-Za-z0-9]{1,8} )${PATH_TOKEN}(?: ${PATH_TOKEN}){0,4})`;
+const PATH_LEAF = String.raw`(?:[^\s"'<>|,\]{});，。；：\\/:]+(?: [^\s"'<>|,\]{});，。；：\\/:]+){0,4}\.[A-Za-z][A-Za-z0-9]{0,7}|[^\s"'<>|,\]{});，。；：\\/:]+)`;
+const POSIX_ROOTS = String.raw`Users|home|root|etc|var|tmp|opt|mnt|srv|app|private|workspace|workspaces|project|projects|data`;
+
+const QUOTED_PATH_RE = new RegExp(
+  String.raw`(["'\x60])(file:\/\/\/[^"'\x60\r\n<>]+|[A-Za-z]:[\\/][^"'\x60\r\n<>|]+|\\\\[A-Za-z0-9._-]+\\[^"'\x60\r\n<>|]+|\/(?:${POSIX_ROOTS})\/[^"'\x60\r\n<>|]+)\1`,
+  'gi',
+);
+const FILE_URI_RE = new RegExp(
+  String.raw`file:\/\/\/(?:[A-Za-z]:[\\/])?(?:${PATH_DIR_SEG}[\\/])*${PATH_LEAF}`,
+  'gi',
+);
+const WIN_DRIVE_PATH_RE = new RegExp(
+  String.raw`(?:^|[\s"'(=:,\[{（【])([A-Za-z]:[\\/](?:${PATH_DIR_SEG}[\\/])*${PATH_LEAF})`,
+  'g',
+);
+const WIN_UNC_PATH_RE = new RegExp(
+  String.raw`(?:^|[\s"'(=:,\[{（【])(\\\\[A-Za-z0-9._-]+\\(?:${PATH_DIR_SEG}\\)*${PATH_LEAF})`,
+  'g',
+);
+const POSIX_PATH_RE = new RegExp(
+  String.raw`(?:^|[\s"'(=:,\[{（【])(\/(?:${POSIX_ROOTS})\/(?:${PATH_DIR_SEG}\/)*${PATH_LEAF})`,
+  'g',
+);
+const PATH_TAIL_RE_SRC = String.raw`(?:[\\/](?:${PATH_DIR_SEG}[\\/])*${PATH_LEAF}|[\\/])?`;
+
+export function redactLocalPaths(
+  input: string,
+  knownPaths?: ReadonlyArray<string | undefined>,
+): string {
   if (!input) return '';
+  let out = input;
+  if (knownPaths && knownPaths.length > 0) {
+    const variants = new Set<string>();
+    for (const raw of knownPaths) {
+      if (typeof raw !== 'string') continue;
+      const trimmed = raw.trim().replace(/[\\/]+$/, '');
+      if (trimmed.length < 3) continue;
+      variants.add(trimmed);
+      if (trimmed.includes('\\')) variants.add(trimmed.replace(/\\/g, '/'));
+      if (trimmed.includes('/')) variants.add(trimmed.replace(/\//g, '\\'));
+    }
+    const sorted = Array.from(variants).sort((a, b) => b.length - a.length);
+    for (const prefix of sorted) {
+      const flags = /^[A-Za-z]:|^\\\\/.test(prefix) ? 'gi' : 'g';
+      const re = new RegExp(`${escapeRegExp(prefix)}${PATH_TAIL_RE_SRC}`, flags);
+      out = out.replace(re, '[REDACTED_PATH]');
+    }
+  }
   const replaceCaptured = (match: string, captured: string) => match.replace(captured, '[REDACTED_PATH]');
-  return input
-    .replace(/file:\/\/\/[^\s"'<>);]+/gi, '[REDACTED_PATH]')
-    .replace(/(?:^|[\s"'(=:,\[{])([A-Za-z]:[\\/][^\s"'<>|,\]{});]+)/g, replaceCaptured)
-    .replace(/(?:^|[\s"'(=:,\[{])(\\\\[A-Za-z0-9._-]+\\[^\s"'<>|,\]{});]+)/g, replaceCaptured)
-    .replace(
-      /(?:^|[\s"'(=:,\[{])(\/(?:Users|home|root|etc|var|tmp|opt|mnt|srv|app|private|workspace|workspaces|project|projects|data)\/[^\s"'<>|,\]{});]+)/g,
-      replaceCaptured,
-    );
+  return out
+    .replace(QUOTED_PATH_RE, '$1[REDACTED_PATH]$1')
+    .replace(FILE_URI_RE, '[REDACTED_PATH]')
+    .replace(WIN_DRIVE_PATH_RE, replaceCaptured)
+    .replace(WIN_UNC_PATH_RE, replaceCaptured)
+    .replace(POSIX_PATH_RE, replaceCaptured);
 }
 
 export function sanitizeText(
   input: unknown,
   knownSecrets?: ReadonlyArray<string | undefined>,
+  knownPaths?: ReadonlyArray<string | undefined>,
 ): string {
   if (input === null || input === undefined) return '';
   const raw = typeof input === 'string' ? input : String(input);
   if (!raw) return '';
-  return redactLocalPaths(redactReportSecrets(raw, knownSecrets));
+  return redactLocalPaths(redactReportSecrets(raw, knownSecrets), knownPaths);
 }
 
 export function extractSafeBasename(
@@ -151,11 +198,12 @@ export function extractSafeBasename(
 export function sanitizeStringArray(
   items: ReadonlyArray<unknown> | undefined | null,
   knownSecrets?: ReadonlyArray<string | undefined>,
+  knownPaths?: ReadonlyArray<string | undefined>,
 ): string[] {
   if (!Array.isArray(items)) return [];
   const out: string[] = [];
   for (const item of items) {
-    const s = sanitizeText(item, knownSecrets).trim();
+    const s = sanitizeText(item, knownSecrets, knownPaths).trim();
     if (s) out.push(s);
   }
   return out;
@@ -175,11 +223,12 @@ export function sanitizeRecordRecursive<T>(
   value: T,
   knownSecrets?: ReadonlyArray<string | undefined>,
   maxDepth = 8,
+  knownPaths?: ReadonlyArray<string | undefined>,
 ): T {
   const seen = new WeakSet<object>();
   const walk = (node: unknown, depth: number): unknown => {
     if (node === null || node === undefined) return node;
-    if (typeof node === 'string') return sanitizeText(node, knownSecrets);
+    if (typeof node === 'string') return sanitizeText(node, knownSecrets, knownPaths);
     if (typeof node === 'number' || typeof node === 'boolean') return node;
     if (depth >= maxDepth) return undefined;
     if (Array.isArray(node)) {

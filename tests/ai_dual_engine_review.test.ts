@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -104,7 +104,7 @@ function makeMockAdaptersFor2N7002K(): {
   datasheetUrl: DeviceKnowledgeSourceAdapter;
 } {
   const mosfetDoc = [
-    '2N7002K N-Channel Enhancement Mode MOSFET - Diodes Incorporated Rev 3.0',
+    '2N7002K SOT-23 N-Channel Enhancement Mode MOSFET - Diodes Incorporated Rev 3.0',
     'Absolute Maximum Ratings',
     'Drain-Source Voltage VDSS 60V',
     'Gate-Source Voltage VGSS ±20V',
@@ -250,20 +250,22 @@ test('A/B/C Value Comparison: AI independently discovers & grounds rule-outside 
             { tool: 'query_local_subcircuit', args: { designator: 'K1', hops: 1 } },
             { tool: 'query_pin_and_net', args: { net: 'RELAY_DRV' } },
           ],
-          findings: [],
+          findings: [{ title: 'Relay lead', designators: ['K1'], nets: ['5V'], evidence: 'Coil clamp needs verification' }],
         });
       }
+      assert.match(req.userPrompt, /untrustedPriorCandidates/);
+      assert.match(req.userPrompt, /Coil clamp needs verification/);
       return makeGatewayEnvelope('Found un保护ed inductive relay coil K1', {
         toolRequests: [],
         findings: [
           {
-            id: 'ai_flyback_1',
+            id: 'prior-1', toolCallIds: ['tool-2', 'unknown'],
             ruleId: 'AI-INDUCTIVE-NO-FLYBACK',
             category: 'electrical',
             severity: 'high',
             title: '继电器线圈 K1 缺少续流二极管，Q1 关断瞬间存在反电动势击穿风险',
             designators: ['K1', 'Q1'],
-            pins: ['K1.COIL2', 'Q1.D'],
+            pins: ['K1.COIL1', 'K1.COIL2', 'Q1.D'],
             nets: ['5V', 'RELAY_DRV'],
             discoveryReason: '感性负载 K1 由低边 MOSFET Q1 直接关断，回路无续流/钳位路径。',
             triggerCondition: 'Q1 从导通切换至关断瞬间（di/dt < 0）。',
@@ -299,6 +301,7 @@ test('A/B/C Value Comparison: AI independently discovers & grounds rule-outside 
     });
 
     assert.equal(resC.telemetry.aiExecuted, true);
+    assert.ok(!resC.warnings.some(w => w.includes('PENDING_PRIOR_REVIEW')));
     assert.equal(resC.telemetry.aiCacheHit, false);
     assert.ok(resC.telemetry.totalTokensUsed > 0);
     // AI called real read-only tools!
@@ -311,6 +314,7 @@ test('A/B/C Value Comparison: AI independently discovers & grounds rule-outside 
     // Topology is real, but switching transient and alternative protection are not proven.
     assert.equal(resC.aiVerifiedFindings.length, 0);
     assert.equal(resC.aiSupportedRisks.length, 1);
+    assert.deepEqual(resC.aiSupportedRisks[0].toolEvidenceUsed, ['tool-2']);
     assert.equal(resC.aiSupportedRisks[0].ruleId, 'AI-INDUCTIVE-NO-FLYBACK');
 
     // Second run with identical inputs hits AI cache with 0 LLM calls!
@@ -327,6 +331,28 @@ test('A/B/C Value Comparison: AI independently discovers & grounds rule-outside 
     assert.equal(resC2.telemetry.aiCacheHit, true);
     assert.equal(scripted.callCount(), callsBefore);
     assert.equal(resC2.aiSupportedRisks.length, 1);
+
+    const file = join(aiCacheDir, readdirSync(aiCacheDir).find(name => name.endsWith('.json'))!);
+    const original = JSON.parse(readFileSync(file, 'utf8'));
+    for (const change of [{validatorVersion: 'obsolete'}, {savedAt: new Date(0).toISOString()},
+      {reviewCoverage: {...original.reviewCoverage, stages: {}}}, {aiFindings: [{}]}, {crossReviewNotes: []}]) {
+      const {digest, ...record} = {...original, ...change};
+      writeFileSync(file, JSON.stringify({...record, digest:createHash('sha256').update(JSON.stringify(record)).digest('hex')}));
+      const before = scripted.callCount();
+      const fresh = await runDualEngineHardwareReview(faultyRelaySnap, {
+        mode: 'deep', enableAiReview: true, provider: scripted.provider, modelIdForCache: 'test-model-v1',
+        dynamicCacheDir: join(tmpDir, 'dyn-c'), aiCacheDir, adapters,
+      });
+      assert.equal(fresh.telemetry.aiCacheHit, false);
+      assert.ok(scripted.callCount() > before);
+    }
+    const factoryCache = join(tmpDir, 'factory-cache');
+    const factory = await runDualEngineHardwareReview(faultyRelaySnap, {
+      mode: 'deep', enableAiReview: true, provider: () => scripted.provider, modelIdForCache: 'test-model-v1',
+      dynamicCacheDir: join(tmpDir, 'dyn-c'), aiCacheDir: factoryCache, adapters,
+    });
+    assert.equal(factory.telemetry.aiComplete, true);
+    assert.equal(readdirSync(factoryCache).some(name => name.endsWith('.json')), false);
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -469,15 +495,16 @@ test('Hypothesis Rejection & Legal Circuit Protection: refutes false flyback cla
 
 test('AI Dynamic Datasheet Deep Understanding: verifies verbatim quotes, quarantines typ-only and hallucinated facts', async () => {
   const rawDoc = [
-    'TPS7A0233PDBVR Nanopower LDO - Texas Instruments Rev B',
+    'TPS7A0233PDBVR SOT-23-5 Nanopower LDO - Texas Instruments Rev B',
     'Recommended Operating Conditions',
     'Input Voltage Range VIN 1.5V to 6.0V (Note 1)',
     'Electrical Characteristics',
     'Dropout Voltage typ 180mV at IOUT = 200mA',
+    '(1) VIN is measured relative to GND.',
   ].join('\n');
   const sha = createHash('sha256').update(rawDoc, 'utf-8').digest('hex');
   const identity = resolveOpenDeviceIdentity({
-    inputs: [{ source: 'manufacturer_mpn', manufacturer: 'Texas Instruments', fullMpn: 'TPS7A0233PDBVR' }],
+    inputs: [{ source: 'manufacturer_mpn', manufacturer: 'Texas Instruments', fullMpn: 'TPS7A0233PDBVR', packageName: 'SOT-23-5' }],
   });
 
   const scripted = makeScriptedProvider(() =>
@@ -634,7 +661,7 @@ test('Read-Only Hardware Toolset, Provider Failure Safe Degradation, and Debug F
 test('AI review does not cache a round that still requests tools', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'ow-partial-ai-'));
   try {
-    const snap = buildSnap('partial-review', []);
+    const snap = buildSnap('partial-review', [{ uniqueId: 'r', designator: 'R1', partNumber: '10k', displayName: '10k', pins: [{ name: '1', number: '1', net: '5V' }, { name: '2', number: '2', net: 'GND' }] }]);
     const scripted = makeScriptedProvider(req => req.systemPrompt.includes('functional blocks')
       ? makeGatewayEnvelope('empty board', {boardPurpose:'empty', modules:[], operatingStates:[]})
       : makeGatewayEnvelope('more evidence needed', {toolRequests:[{tool:'query_pin_and_net',args:{net:'5V'}}],findings:[]}));
@@ -751,4 +778,59 @@ test('AI_CROSS_REVIEW_AUDIT payload includes citedComponents matching determinis
     assert.ok(crossPayload && Array.isArray((crossPayload as { citedComponents?: unknown[] }).citedComponents));
     assert.ok(((crossPayload as { citedComponents: Array<{ designator: string }> }).citedComponents).some((c) => c.designator === 'R1'));
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('PDF assistance uses the default gateway cap and requires a trusted physical page', async () => {
+  const quote = 'Input Voltage Range VIN 1.5V to 6.0V';
+  const rawDocumentText = ['TPS7A0233PDBVR SOT-23-5 Nanopower LDO - Texas Instruments Rev B', 'Recommended Operating Conditions', quote].join('\n');
+  const identity = resolveOpenDeviceIdentity({ inputs: [{ source: 'manufacturer_mpn', manufacturer: 'Texas Instruments', fullMpn: 'TPS7A0233PDBVR', packageName: 'SOT-23-5' }] });
+  const documentSha256 = createHash('sha256').update(rawDocumentText).digest('hex');
+  for (const page of [2, 1, undefined]) {
+    const { provider } = makeScriptedProvider(req => {
+      assert.equal(req.maxOutputTokens, 1024);
+      return makeGatewayEnvelope('Facts', { candidateFacts: [{ factKey: 'operating_voltage_range', value: { min: 1.5, max: 6 },
+        unit: 'V', parameterType: 'range', page, sourceQuote: quote }] });
+    });
+    const gateway = new ControlledLLMGateway({ enableAiReview: true, provider, store: new WorkflowStore(mkdtempSync(join(tmpdir(), 'ow-page-'))) });
+    const result = await extractDatasheetFactsWithAiAssistance({ gateway, runId: 'page', identity, rawDocumentText,
+      documentSha256, source: 'user_local_pdf', pdfIndex: { documentSha256, pages: ['', rawDocumentText] } });
+    assert.equal(result.executed, true);
+    assert.equal(result.verification?.verifiedFacts.length, page === 2 ? 1 : 0, JSON.stringify(result.verification?.pendingFacts));
+  }
+});
+
+const baseCandidate = {
+  id: 'fixture', category: 'electrical' as const, severity: 'medium' as const, discoveryReason: 'test', triggerCondition: '',
+  knownFacts: [], missingFacts: [], legalAlternatives: [], impact: '', recommendedVerification: '', optionalFixes: [],
+};
+
+test('two remote same-net vias do not refute a local single-via claim', () => {
+  const snapshot = buildSnap('local-vias', []);
+  const via = { id: 'v1', net: 'PWR', xMil: 0, yMil: 0, diameterMil: 20, holeDiameterMil: 10, layers: [1,2] };
+  snapshot.pcbVias = [via, { ...via, id: 'v2', xMil: 1000 }];
+  snapshot.pcbTraceSegments = [{ id: 't', net: 'PWR', layer: 1, x1Mil: 0, x2Mil: 30, y1Mil: 0, y2Mil: 0, widthMil: 10 }];
+  const candidate = { ...baseCandidate, stage: 'PCB', designators: [], nets: ['PWR'], title: 'Single via', evidence: 'Single via at v1',
+    objectiveCheckKind: 'pcb_geometry_recheck', layer: 1, pcbRegion: 'v1', objectIds: ['v1', 't'] } as Parameters<typeof verifyAiCandidateFinding>[0]['candidate'];
+  const check = () => verifyAiCandidateFinding({ candidate, snapshot }).verificationStatus;
+  assert.equal(check(), 'SUPPORTED_RISK');
+  snapshot.pcbVias[1].xMil = 30;
+  assert.equal(check(), 'REJECTED');
+  candidate.objectIds = [];
+  assert.equal(check(), 'HYPOTHESIS');
+});
+
+test('a rule on a different instance cannot suppress a finding', () => {
+  const snapshot = buildSnap('instances', [{ designator: 'U1', uniqueId: 'u1', displayName: 'IC', partNumber: 'IC', pins: [] }]);
+  const candidate = { ...baseCandidate, ruleId: 'same', designators: ['U1'], nets: [], title: 'Fault', evidence: 'U1 condition' } as Parameters<typeof verifyAiCandidateFinding>[0]['candidate'];
+  const existingDeterministicFindings = [{ category: 'electrical', severity: 'medium', title: 'Fault', evidence: 'U2 condition', suggestion: 'Check', autoFixable: false, ruleId: 'same', designators: ['U2'], nets: [] }] as Parameters<typeof verifyAiCandidateFinding>[0]['existingDeterministicFindings'];
+  assert.equal(verifyAiCandidateFinding({ candidate, snapshot, existingDeterministicFindings }).verificationStatus, 'HYPOTHESIS');
+});
+
+test('missing requested stages remain UNKNOWN even without deterministic targets', async () => {
+  const scripted = makeScriptedProvider(() => assert.fail());
+  const result = await runDualEngineHardwareReview(buildSnap('missing', []), { mode: 'deep', enableAiReview: true,
+    aiStages: ['PCB','GBR'], provider: scripted.provider, aiCacheDir: mkdtempSync(join(tmpdir(),'ow-coverage-')), sourceOptions: { offlineOnly: true } });
+  assert.equal(result.telemetry.aiComplete, false);
+  assert.equal(result.reviewCoverage?.stages.GBR?.reason, 'MISSING_STAGE_EVIDENCE');
+  assert.equal(scripted.callCount(), 0);
 });

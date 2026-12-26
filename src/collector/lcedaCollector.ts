@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createScratchDir, cleanupScratchDir } from '../security/workspace.ts';
+import { writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { invokeCode, LCEDA_BARRIER_GUARD_SOURCE } from '../cli/lceda.ts';
@@ -124,12 +125,14 @@ export interface PcbSilkscreenPath {
 }
 export interface GerberFileEntry { path: string; layerRole: string; sha256: string; format: 'rs274x' | 'excellon' | 'unknown' }
 export interface GerberDataSummary {
+  externalTables?: import('../collector/externalTables.ts').ExternalTables;
   sourceDir?: string; files: GerberFileEntry[]; parsed: boolean; unsupportedReason?: string; packageData?: unknown; fabProfileId?: string;
 }
 export interface SnapshotSourceProvenance {
   format: 'eprj3' | 'epro' | 'epro2' | 'live' | 'gerber'; sourcePath?: string; sourceHash?: string; trusted: boolean;
 }
 export interface ProjectSnapshot {
+  externalTables?: import('../collector/externalTables.ts').ExternalTables;
   boardId?: string;
   pcbUuid?: string;
   schematicPageIds?: string[];
@@ -150,6 +153,7 @@ export interface ProjectSnapshot {
   pcbComponents?: PcbComponentPlacement[]; pcbBoardOutlineMil?: { minX: number; minY: number; maxX: number; maxY: number };
   pcbOutlinePaths?: PcbVectorPath[]; pcbSilkscreenPaths?: PcbSilkscreenPath[];
   offlineCoverageWarnings?: string[];
+  malformedRecordCount?: number;
   uncertainDesignators?: string[];
   uncertainPinKeys?: string[];
   schRouting?: SchRoutingSummary; gerberData?: GerberDataSummary; sourceProvenance?: SnapshotSourceProvenance;
@@ -178,6 +182,7 @@ export function combineBoardSnapshots(boards: ProjectSnapshot[]): ProjectSnapsho
     pcbRoundCutouts: boards.flatMap(b => b.pcbRoundCutouts ?? []), pcbDrillIssues: boards.flatMap(b => b.pcbDrillIssues ?? []),
     pcbPads: boards.flatMap(b => b.pcbPads ?? []), pcbTraceSegments: boards.flatMap(b => b.pcbTraceSegments ?? []),
     pcbComponents: boards.flatMap(b => b.pcbComponents ?? []), pcbVias: boards.flatMap(b => b.pcbVias ?? []),
+    malformedRecordCount: boards.reduce((sum,b) => sum + (b.malformedRecordCount ?? 0), 0),
     offlineCoverageWarnings: boards.flatMap(b => b.offlineCoverageWarnings ?? []),
     coverage: {boardsTotal: boards.length, boardsScanned: sum('boardsScanned'), pagesTotal: sum('pagesTotal'), pagesScanned: sum('pagesScanned')},
   };
@@ -667,7 +672,7 @@ export function buildLcedaCollectorScript(waitForReady = false): string {
 }
 
 export async function collectProjectSnapshot(sessionId: string, options?: { waitForReady?: boolean }): Promise<ProjectSnapshot> {
-  const scriptDir = mkdtempSync(join(tmpdir(), 'ohmwatch-collect-'));
+  const scriptDir = createScratchDir(join(tmpdir(), 'ohmwatch-collect-'));
   try {
     const scriptFile = join(scriptDir, 'collect.js');
     writeFileSync(scriptFile, buildLcedaCollectorScript(options?.waitForReady ?? false), 'utf-8');
@@ -680,6 +685,6 @@ export async function collectProjectSnapshot(sessionId: string, options?: { wait
     const enriched = (Array.isArray(result) ? result : [result]).map((board) => enrichMigratedSnapshot(board));
     return Array.isArray(result) ? combineBoardSnapshots(enriched) : enriched[0]!;
   } finally {
-    rmSync(scriptDir, { recursive: true, force: true });
+    cleanupScratchDir(scriptDir);
   }
 }

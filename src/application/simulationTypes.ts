@@ -1,0 +1,61 @@
+export type Pad = {
+  pcbDesignator?: string;
+  uniqueId?: string;
+  designator: string;
+  pinNumber: string;
+  net: string;
+  layer: number;
+  xMil: number;
+  yMil: number;
+  padWidthMil?: number;
+  padHeightMil?: number;
+  drillMil?: number;
+  estimatedSize?: boolean;
+};
+export type RegulatorStep = {
+  result: 'MATCHED' | 'UNKNOWN' | 'SHORT_TO_GROUND' | 'OPEN';
+  reason: string;
+  candidates: { ref: string; pin: string; net: string; node: string }[];
+};
+export type GraphModule = {
+  regulatorTrace?: Record<'sw' | 'inductor' | 'feedback' | 'inputCap' | 'outputCap' | 'output', RegulatorStep>;
+  id: string;
+  type: string;
+  refs: string[];
+  inputs: string[];
+  outputs: string[];
+  biasNodes?: string[];
+  ground?: string;
+  evidence: string[];
+  confidence: number;
+  missing: string[];
+  parameters: Record<string, number>;
+  dependencies: string[];
+  nets: string[];
+  simulatable: boolean;
+  controls: string[];
+  shared: string[];
+  feedback: boolean;
+};
+export type Analysis = 'op' | 'tran' | 'ac' | 'dc';
+export type SimulationJob = {
+  diagnostic?: boolean;
+  scenario?: string;
+  step?: { start: number; release: number };
+  moduleId: string;
+  mode: Analysis;
+  netlist: string;
+  refs: string[];
+  nodes: Record<string, string>;
+  devices: Record<string, string>;
+  assumption: string;
+  probe: string;
+};
+export type SkippedJob = { moduleId: string; reason: string; kind?: 'rejected'; code?: string };
+export type EmptyPad = Pad & {
+  padIndex: number;
+  reason: 'MAPPING_MISSING_OR_AMBIGUOUS' | 'SCHEMATIC_NC' | 'PCB_EMPTY';
+  schematicPin?: string;
+  schematicNet?: string;
+  noConnect?: boolean;
+};

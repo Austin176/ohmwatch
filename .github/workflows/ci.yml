@@ -31,6 +31,7 @@ jobs:
       - name: Install locked dependencies (core and UI test imports)
         run: |
           npm ci
+          npm pack --dry-run
           npm ci --prefix ui
 
       - name: Verify release metadata
@@ -58,3 +59,13 @@ jobs:
 
       - name: Build desktop server assets
         run: npm run build:server --prefix ui
+
+      - name: Check Tauri Rust crate (when Cargo is installed on Windows)
+        if: matrix.os == 'windows-latest' && matrix.node == '22'
+        shell: pwsh
+        run: |
+          if (Get-Command cargo -ErrorAction SilentlyContinue) {
+            cargo check --manifest-path ui/src-tauri/Cargo.toml --locked
+          } else {
+            Write-Host "cargo not installed on runner; skipping optional Rust check."
+          }

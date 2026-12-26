@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { createScratchDir, cleanupScratchDir } from '../security/workspace.ts';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { closeSession, invokeCode, openProjectSession, toPosixPath } from '../cli/lceda.ts';
@@ -49,7 +50,7 @@ export async function exportProjectSchematicPngs(
   const width = clampInt(options.width, 2000, 800, 3200);
   const maxPages = clampInt(options.maxPages, 6, 1, 12);
   const isArchive = isSupportedArchivePath(options.projectPath);
-  const scriptDir = mkdtempSync(join(tmpdir(), 'ohmwatch-visual-script-'));
+  const scriptDir = createScratchDir(join(tmpdir(), 'ohmwatch-visual-script-'));
 
   let ownedContainerDir: string | undefined;
   let isolatedEprj3File: string;
@@ -191,7 +192,7 @@ return { pngExports };
       exportedPngPaths,
     };
   } finally {
-    rmSync(scriptDir, { recursive: true, force: true });
+    cleanupScratchDir(scriptDir);
     if (ownedContainerDir) cleanupOwnedTempDir(ownedContainerDir);
   }
 }

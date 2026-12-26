@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { getVendorPreset, type VendorProtocol } from '../../../src/llm/vendorRegistry.ts';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Check, Globe, KeyRound, Loader2, RefreshCw, Search, Wrench, X, Zap } from 'lucide-react';
 import { apiUrl } from '../lib/api.ts';
 import { useI18n } from '../lib/i18n.tsx';
@@ -17,7 +18,7 @@ interface CatalogModel {
 interface CatalogProvider {
   id: string;
   name: string;
-  protocol: 'openai-compatible' | 'gemini' | 'anthropic';
+  protocol: VendorProtocol;
   baseUrl: string;
   envKey: string;
   models: CatalogModel[];
@@ -49,24 +50,38 @@ export function ModelSettingsModal({
     error?: string;
   } | null>(null);
 
+  const requestEpoch = useRef(0);
+  const requestController = useRef<AbortController | null>(null);
+  useEffect(() => {
+    setTestingConn(false);
+    return () => {
+      requestEpoch.current++;
+      requestController.current?.abort();
+    };
+  }, [open, draft]);
+
   const handleTestConnection = async () => {
+    const epoch = ++requestEpoch.current;
+    requestController.current?.abort();
+    const controller = requestController.current = new AbortController();
     setTestingConn(true);
     setTestResult(null);
     try {
       const resp = await fetch(apiUrl('/api/model/test'), {
-        method: 'POST',
+        signal: controller.signal, method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ modelConfig: draft }),
       });
       const data = await resp.json();
-      setTestResult(data);
+      if (epoch === requestEpoch.current) setTestResult(data);
     } catch (err) {
+      if (epoch !== requestEpoch.current) return;
       setTestResult({
         ok: false,
         error: err instanceof Error ? err.message : String(err),
       });
     } finally {
-      setTestingConn(false);
+      if (epoch === requestEpoch.current) setTestingConn(false);
     }
   };
 
@@ -86,7 +101,8 @@ export function ModelSettingsModal({
 
   useEffect(() => {
     if (open) {
-      setDraft(config);
+      setDraft({ ...config, provider: getVendorPreset(config.provider)?.id ?? config.provider,
+        crossReviewProvider: getVendorPreset(config.crossReviewProvider)?.id ?? config.crossReviewProvider });
       setTestResult(null);
       if (providers.length === 0) void loadCatalog(false);
     }
@@ -119,8 +135,8 @@ export function ModelSettingsModal({
   const selectProvider = (p: CatalogProvider) => {
     setDraft((prev) => ({
       ...prev,
-      provider: p.id,
-      protocol: p.protocol,
+      provider: p.id, apiKey: p.id === prev.provider ? prev.apiKey : '',
+      protocol: p.protocol, reasoningEffort: undefined, thinkingBudget: undefined, includeThoughts: undefined,
       baseUrl: p.baseUrl,
       envKey: p.envKey,
       model: p.models[0]?.id ?? prev.model,
@@ -238,6 +254,28 @@ export function ModelSettingsModal({
                   onChange={(e) => setDraft({ ...draft, baseUrl: e.target.value })}
                   className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)] focus:bg-[var(--surface-card-solid)]"
                 />
+              </div>
+              <div className="col-span-2 flex flex-wrap items-center gap-3 text-[var(--text-secondary)]">
+                <label>{t('协议', 'Protocol')} <select className="rounded-lg border bg-[var(--surface-card-solid)] p-1" value={draft.protocol}
+                  onChange={e => {
+                    const protocol = e.target.value as VendorProtocol;
+                    const preset = providers.find(p => p.protocol === protocol);
+                    if (draft.provider !== 'custom' && preset) selectProvider(preset);
+                    else setDraft({ ...draft, protocol, reasoningEffort: undefined, thinkingBudget: undefined, includeThoughts: undefined });
+                  }}>
+                  {['openai-compatible','openai-responses','anthropic','gemini','azure'].map(p => <option key={p}>{p}</option>)}
+                </select></label>
+                {draft.protocol === 'anthropic' ?
+                  <label>{t('思考预算', 'Thinking budget')} <input type="number" min={1024} max={64000} className="w-24 rounded-lg border bg-[var(--surface-card-solid)] p-1"
+                    value={draft.thinkingBudget ?? ''} placeholder={t('默认','Default')}
+                    onChange={e => setDraft({ ...draft, thinkingBudget: e.target.value ? Number(e.target.value) : undefined })} /></label> :
+                  <label>{t('推理力度', 'Reasoning effort')} <select className="rounded-lg border bg-[var(--surface-card-solid)] p-1"
+                    value={draft.reasoningEffort ?? ''} onChange={e => setDraft({ ...draft, reasoningEffort: e.target.value || undefined, includeThoughts: undefined })}>
+                    <option value="">{t('默认','Default')}</option>
+                    {['minimal','low','medium','high','xhigh'].filter(v => draft.protocol !== 'gemini' || v !== 'minimal').map(v => <option key={v}>{v}</option>)}
+                  </select></label>}
+                {draft.protocol === 'gemini' && draft.reasoningEffort && <label><input type="checkbox" checked={draft.includeThoughts ?? false}
+                  onChange={e => setDraft({ ...draft, includeThoughts: e.target.checked })} /> {t('请求思考摘要','Include thoughts')}</label>}
               </div>
               <div className="col-span-2 mt-1 space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">

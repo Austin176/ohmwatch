@@ -30,6 +30,8 @@ export interface ComponentDatasheetCoveragePolicy {
 }
 
 export interface PinDatasheetRule {
+  pinNumber?: string;
+  supplyPinName?: string;
   pinNameRegex: string;
   mustNotFloat?: boolean;
   mustNotConnectToNetRegex?: string;

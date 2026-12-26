@@ -299,7 +299,7 @@ test('Unified 401/402/403/429 Chinese circuit-breaker diagnostics, zero retries 
   assert.equal(b402.snapshot(9_999_999).open, false);
 
   // 2. OpenAI-compatible provider inside ControlledLLMGateway (maxRetries=2):
-  //    402 MUST execute ZERO retries (1 total attempt), 401/403 ZERO retries (1 total attempt), 429 retries boundedly
+  //    402 MUST execute ZERO retries (1 total attempt), 401/403 ZERO retries (1 total attempt), 429 Retry-After consumes the whole review budget
   const stateDir = mkdtempSync(join(tmpdir(), 'ohmwatch-llm-cb-'));
   try {
     const store = new WorkflowStore(stateDir);
@@ -308,7 +308,7 @@ test('Unified 401/402/403/429 Chinese circuit-breaker diagnostics, zero retries 
       [402, 'LLM_PAYMENT_REQUIRED', 1, /账户余额不足（HTTP 402）/],
       [401, 'LLM_AUTH_FAILED', 1, /鉴权失败（HTTP 401）/],
       [403, 'LLM_AUTH_FAILED', 1, /无访问权限（HTTP 403）/],
-      [429, 'LLM_RATE_LIMITED', 3, /触发限流或配额上限（HTTP 429）/],
+      [429, 'LLM_RATE_LIMITED', 1, /触发限流或配额上限（HTTP 429）/],
     ] as const) {
       let attempts = 0;
       const provider = new OpenAiCompatibleLlmProvider(

@@ -58,11 +58,14 @@ export type GraphPart = GraphSource & {
   id: string;
   kind: string;
   si?: number;
+  valueSource?: string;
   nodes: string[];
   fitted: boolean;
   units: GraphSource[];
   endpoints: Endpoint[];
   issues: string[];
+  inputConflicts?: string[];
+  pinReviews?: string[];
   adjacentModule?: string;
 };
 export type GraphNet = {
@@ -76,38 +79,15 @@ export type GraphNet = {
   sources: string[];
   loads: string[];
 };
-type RegulatorStep = {
-  result: 'MATCHED' | 'UNKNOWN' | 'SHORT_TO_GROUND' | 'OPEN';
-  reason: string;
-  candidates: { ref: string; pin: string; net: string; node: string }[];
-};
-export type GraphModule = {
-  regulatorTrace?: Record<'sw' | 'inductor' | 'feedback' | 'inputCap' | 'outputCap' | 'output', RegulatorStep>;
-  id: string;
-  type: string;
-  refs: string[];
-  inputs: string[];
-  outputs: string[];
-  biasNodes?: string[];
-  ground?: string;
-  evidence: string[];
-  confidence: number;
-  missing: string[];
-  parameters: Record<string, number>;
-  dependencies: string[];
-  nets: string[];
-  simulatable: boolean;
-  controls: string[];
-  shared: string[];
-  feedback: boolean;
-};
+import type { GraphModule, RegulatorStep } from '../../../src/application/simulationTypes.ts';
+export type { GraphModule } from '../../../src/application/simulationTypes.ts';
 export type UniversalGraph = {
   parts: GraphPart[];
   nets: GraphNet[];
   modules: GraphModule[];
   unclassified: string[];
   pcbEvidence?: ReturnType<typeof pinEvidence>;
-  emptyPads?: ReturnType<typeof emptyPadEvidence>;
+  emptyPads?: import('../../../src/application/simulationTypes.ts').EmptyPad[];
 };
 const profiles = BUILTIN_DATASHEET_PROFILES.map((profile) => ({
   profile,
@@ -158,8 +138,10 @@ function identify(p: GraphSource) {
           : /电阻|resistor|\bRES\b/i.test(text) || /(?:Ω|Ω|欧姆?|ohms?|\d[Rr]\d*|^\d+(\.\d+)?[kK]\d*)(?=$|[\s/±])/i.test(v)
             ? 'R'
             : p.footprint?.match(/^([RCL])[_-]?\d/i)?.[1]?.toUpperCase());
-    if (kind === 'R' || kind === 'C' || kind === 'L')
-      return { kind, si: parsePassiveValue(kind, v)?.si };
+    if (kind === 'R' || kind === 'C' || kind === 'L') {
+      const parsed = parsePassiveValue(kind, p.value?.trim() || label);
+      return { kind, si: parsed?.si, valueSource: parsed && (p.value?.trim() ? 'value' : 'displayName') + ':' + parsed.source };
+    }
   }
   return { kind: 'Unknown' };
 }
@@ -251,7 +233,11 @@ function emptyPadEvidence(parts: GraphPart[], pads: readonly Pad[], ref: ReturnT
   });
 }
 
-export function buildUniversalGraph(input: GraphSource[],pads:readonly Pad[]=[]): UniversalGraph {
+export function buildUniversalGraph(input: GraphSource[], pads: readonly Pad[] = [], scope: {
+  schDocumentState?: string; uncertainPinKeys?: string[]; uncertainDesignators?: string[];
+} = {}): UniversalGraph {
+  const uncertain = new Set(scope.uncertainPinKeys?.map(k => k.trim().toUpperCase()));
+  const uncertainParts = new Set(scope.uncertainDesignators?.map(k => k.trim().toUpperCase()));
   const physicalRef = physicalRefs(input);
   const units = new Map<string, GraphSource[]>(),
     netMap = new Map<string, GraphNet>();
@@ -274,12 +260,22 @@ export function buildUniversalGraph(input: GraphSource[],pads:readonly Pad[]=[])
   const parts: GraphPart[] = [];
   for (const [id, group] of units) {
     const p = group[0],
-      issues: string[] = [],
+      issues: string[] = [], inputConflicts: string[] = [], pinReviews: string[] = [],
       byNumber = new Map<string, Endpoint>();
     const endpoints: Endpoint[] = [];
     for (const key of ['footprint', 'libraryFootprint'] as const)
       if (unique(group.map(u => u[key]?.trim() ?? '')).length > 1) issues.push('UNKNOWN 多单元封装冲突');
     for (const u of group) {
+      const ref = u.designator.trim().toUpperCase();
+      if (scope.schDocumentState === 'unknown') inputConflicts.push('UNKNOWN 原理图文档状态不确定');
+      if (uncertainParts.has(ref) && !u.uncertainPinsOnly) inputConflicts.push('UNKNOWN 原理图实例不确定 ' + ref);
+      const kind = ref.match(/^([RCL])(?:\d|_)/)?.[1];
+      const desc = [u.description, u.partClass, u.displayName].join(' ');
+      if (kind && u.pins?.length === 2 && (/二极管|三极管|\b(?:diode|transistor|mosfet|led)\b/i.test(desc) ||
+          (kind !== 'R' && /电阻|\bresistor\b/i.test(desc)) ||
+          (kind !== 'C' && /电容|\bcapacitor\b/i.test(desc)) ||
+          (kind !== 'L' && /电感|\binductor\b/i.test(desc))))
+        inputConflicts.push('UNKNOWN 位号与器件类型冲突 ' + ref);
       const seenNumbers = new Set<string>();
       if (u.partNumber !== p.partNumber || u.value !== p.value || u.fitted !== p.fitted)
         issues.push('多单元属性冲突');
@@ -293,10 +289,12 @@ export function buildUniversalGraph(input: GraphSource[],pads:readonly Pad[]=[])
               ? JSON.stringify([p.boardId, pin.scope, pin.netId, key])
               : key;
         const number = pin.number?.trim() ?? '';
+        if (uncertain.has(ref + '.' + number.toUpperCase())) inputConflicts.push('UNKNOWN 原理图引脚不确定 ' + ref + '.' + number);
+        if (!pin.noConnect && /^(NC|N\/C)$/.test(r) && node) pinReviews.push('UNKNOWN NC 名称脚已接网，需核对手册 ' + number + ' ' + key);
         const old = byNumber.get(number);
         if (!number) issues.push('缺少物理脚号');
         const mapped = padNets.get(JSON.stringify([physicalRef(p), number]));
-        if (pin.noConnect && key?.trim() && !/^N\/?C$/i.test(key)) issues.push('UNKNOWN 显式 NC 与原理图网络冲突 ' + number);
+        if (pin.noConnect && key?.trim() && !/^N\/?C$/i.test(key)) inputConflicts.push('UNKNOWN 显式 NC 与原理图网络冲突 ' + number);
         if (!mapped && node && physicalRef(p) !== p.designator && padRefs.has(p.designator))
           issues.push('UNKNOWN 重位号缺少实例焊盘映射 ' + number);
         if (mapped && (mapped.size !== 1 || !mapped.has(pin.net) || !node))
@@ -332,6 +330,7 @@ export function buildUniversalGraph(input: GraphSource[],pads:readonly Pad[]=[])
     for (const ep of endpoints)
       if ((ep.role === 'AGND' || ep.role === 'PGND') && sharedReturns.has(ep.node)) ep.role = 'GND';
     const pins = endpoints.map((e) => ({ ...e, net: e.node }));
+    issues.push(...inputConflicts);
     const fitted =
       !issues.length &&
       p.fitted !== false &&
@@ -350,6 +349,8 @@ export function buildUniversalGraph(input: GraphSource[],pads:readonly Pad[]=[])
       nodes: branch.map((e) => e.node),
       fitted,
       issues: unique(issues),
+      ...(pinReviews.length ? { pinReviews: unique(pinReviews) } : {}),
+      ...(inputConflicts.length ? { inputConflicts: unique(inputConflicts) } : {}),
     };
     parts.push(part);
     for (const ep of endpoints) {

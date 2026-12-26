@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createScratchDir, cleanupScratchDir } from '../security/workspace.ts';
+import { zipEntries, readZipEntry, MAX_EPRU_ENTRY_BYTES } from './epro2Schema.ts';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { closeSession, invokeCode, openProjectSession, toPosixPath, validateSourceFile } from '../cli/lceda.ts';
@@ -22,14 +23,13 @@ export const isSupportedArchivePath = (p: string): boolean => isEproArchivePath(
 function findNestedProjectTarget(rootDir: string, maxDepth = 4): string | null {
   const projectDirs: string[] = [], archiveFiles: string[] = [];
   const walk = (dir: string, depth: number): void => {
-    if (depth > maxDepth) return;
-    let entries;
-    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    if (depth > maxDepth) throw new Error('PROJECT_DEPTH_UNKNOWN: ' + dir);
+    const entries = readdirSync(dir, { withFileTypes: true });
     const manifests = entries.filter((e) => e.isFile() && e.name.toLowerCase().endsWith('.eprj3')).map((e) => e.name).sort();
     if (manifests.length > 1) {
       throw new Error(`Ambiguous nested project directory (${dir}): found multiple .eprj3 files (${manifests.join(', ')}). Please select one project directory explicitly.`);
     }
-    if (manifests.length === 1) { projectDirs.push(dir); return; }
+    if (manifests.length === 1) projectDirs.push(dir);
     for (const e of entries) {
       if (e.name === '__MACOSX' || e.name === 'node_modules' || e.name.startsWith('.ohmwatch')) continue;
       if (e.isFile() && isEproArchivePath(e.name)) archiveFiles.push(join(dir, e.name));
@@ -40,22 +40,31 @@ function findNestedProjectTarget(rootDir: string, maxDepth = 4): string | null {
   };
   walk(rootDir, 0);
   if (projectDirs.length > 1) throw new Error(`Ambiguous nested project selection (${rootDir}): found multiple project directories (${projectDirs.sort().join(', ')}). Please pass the intended project directory explicitly.`);
+  if (projectDirs.length && archiveFiles.length) throw new Error('Ambiguous nested project and archive selection');
   if (projectDirs.length === 1) return projectDirs[0]!;
   if (archiveFiles.length > 1) throw new Error(`Ambiguous nested archive selection (${rootDir}): found multiple .epro/.epro2 files (${archiveFiles.sort().join(', ')}). Please pass the intended archive explicitly.`);
   return archiveFiles[0] ?? null;
 }
 
 function extractZipSafely(zipFile: string, outDir: string): void {
-  mkdirSync(outDir, { recursive: true });
-  if (process.platform === 'win32') {
-    try { execFileSync('tar', ['-xf', zipFile, '-C', outDir], { stdio: 'ignore', timeout: 45_000, windowsHide: true }); return; }
-    catch {
-      execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', `Expand-Archive -LiteralPath '${zipFile.replace(/'/g, "''")}' -DestinationPath '${outDir.replace(/'/g, "''")}' -Force`], { stdio: 'ignore', timeout: 60_000, windowsHide: true });
-      return;
-    }
+  const buffer = readFileSync(zipFile);
+  const entries = zipEntries(buffer);
+  let remaining = MAX_EPRO_ARCHIVE_BYTES;
+  for (const entry of entries) {
+    if (entry.name.split('/').some(part => /[:<>\"|?*]|[. ]$|^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(part)))
+      throw new Error('EPRO2_UNSAFE_PATH');
+    if (entry.uncompressedSize > MAX_EPRU_ENTRY_BYTES || entry.uncompressedSize > remaining)
+      throw new Error('EPRO2_EXPANDED_LIMIT');
+    remaining -= entry.uncompressedSize;
   }
-  try { execFileSync('unzip', ['-qq', '-o', zipFile, '-d', outDir], { stdio: 'ignore', timeout: 45_000 }); }
-  catch { execFileSync('tar', ['-xf', zipFile, '-C', outDir], { stdio: 'ignore', timeout: 45_000 }); }
+  // readZipEntry caps inflation at the declared length and verifies exact output.
+  for (const entry of entries) {
+    if (entry.name.endsWith('/')) continue;
+    const target = join(outDir, entry.name);
+    const data = readZipEntry(buffer, entry);
+    mkdirSync(dirname(target), {recursive: true});
+    writeFileSync(target, data, {flag: 'wx'});
+  }
 }
 
 export function resolveEproArchiveTarget(
@@ -170,7 +179,7 @@ export async function collectSnapshotFromProject(
       throw new Error(`Security error [ARCHIVE_TOO_LARGE]: zip archive (${st.size} bytes) must be between 1 and ${MAX_EPRO_ARCHIVE_BYTES} bytes.`);
     }
     const zipHashBefore = computeFileHash(absZip);
-    const container = mkdtempSync(join(tmpdir(), 'ohmwatch-zip-extract-'));
+    const container = createScratchDir(join(tmpdir(), 'ohmwatch-zip-extract-'));
     try {
       const extractDir = join(container, 'extracted');
       extractZipSafely(absZip, extractDir);
@@ -182,7 +191,7 @@ export async function collectSnapshotFromProject(
         throw new Error('Security error [SOURCE_MODIFIED_DURING_SCAN]: source .zip changed during scan.');
       }
       return { ...res, sourceFile: absZip, sourceHash: zipHashBefore, projectRootDir: dirname(absZip) };
-    } finally { rmSync(container, { recursive: true, force: true }); }
+    } finally { cleanupScratchDir(container); }
   }
 
   if (!isEproArchivePath(inputPath)) {
@@ -243,10 +252,11 @@ export async function collectSnapshotFromProject(
           ...(board.boardId && !board.pcbPads?.length ? { pcbPads: source.pcbPads } : {}),
           schDrcDegraded: Boolean(board.schDrcDegraded || warnings.length),
           offlineCoverageWarnings: source.offlineCoverageWarnings,
+          malformedRecordCount: source.malformedRecordCount,
           coverage: {
             boardsTotal: board.coverage?.boardsTotal ?? 0, boardsScanned: board.coverage?.boardsScanned ?? 0,
             pagesTotal: Math.max(board.coverage?.pagesTotal ?? 0, source.coverage?.pagesTotal ?? 0),
-            pagesScanned: Math.max(board.coverage?.pagesScanned ?? 0, source.coverage?.pagesScanned ?? 0),
+            pagesScanned: source.schDocumentState === 'unknown' ? 0 : Math.max(board.coverage?.pagesScanned ?? 0, source.coverage?.pagesScanned ?? 0),
           },
           schRouting: {
             totalWireSegments: Math.max(board.schRouting?.totalWireSegments ?? 0, source.schRouting?.totalWireSegments ?? 0),
