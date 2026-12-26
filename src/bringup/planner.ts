@@ -15,6 +15,7 @@ import {
 } from '../analyzer/componentClassifiers.ts';
 import {
   I2C_NET_RE,
+  isUsbCPort,
   POSITIVE_POWER_PIN_RE,
   isPositivePowerRailNet,
   parseResistanceOhms,
@@ -714,7 +715,10 @@ function buildBoardPlan(
     return { keys, rules: Array.from(rules) };
   };
 
-  const hasUsbcCcMissingFinding = boardFindings.some((f) => f.ruleId === 'PROTO-USBC-CC-PULLDOWN');
+  const usbPorts = components.filter(c => isUsbCPort(toClassifierComp(c)));
+  const ccFindings = boardFindings.filter(f => f.ruleId === 'PROTO-USBC-CC-PULLDOWN');
+  const ccFault = (c: BringupSnapshotComponent) => ccFindings.some(f =>
+    (f.conclusion === 'FAIL' || f.conclusion === 'RISK') && f.designators.includes(c.designator));
 
   // 4. Build BringupRailSummary list
   const rails: BringupRailSummary[] = orderedRails.map((net, idx) => {
@@ -750,11 +754,11 @@ function buildBoardPlan(
       (resolved.nominalV !== null && resolved.nominalV <= 1.2) ||
       (resolved.nominalV === null && LOW_RES_CORE_RAIL_RE.test(net));
 
-    const isVbus = /vbus|vusb/i.test(net) || Boolean(powerOnRailMap.get(net)?.vbusBlocked);
-    const vbusCcWarning =
-      isVbus && (hasUsbcCcMissingFinding || powerOnRailMap.get(net)?.vbusBlocked)
-        ? '检测到 USB-C 缺少 5.1kΩ CC 下拉电阻（PROTO-USBC-CC-PULLDOWN），标准 C-to-C 供电口可能拒绝输出 5V，建议先补焊 CC 下拉或使用 A-to-C 线缆限流验证。'
-        : undefined;
+    const affectedPorts = usbPorts.filter(c => ccFault(c) &&
+      c.pins?.some(p => /^vbus/i.test(p.name.trim()) && p.net.trim() === net)).map(c => c.designator);
+    const vbusCcWarning = affectedPorts.length || powerOnRailMap.get(net)?.vbusBlocked
+      ? (affectedPorts.join(' / ') || net) + ' 的 USB-C 端接存在风险，先核实该口 CC、角色和独立供电路径。'
+      : undefined;
 
     return {
       net,
@@ -1135,42 +1139,40 @@ function buildBoardPlan(
   }
 
   // 2.4 USB / USB-C
-  const usbCcNets = Array.from(boardNetNames).filter((n) => USB_CC_NET_RE.test(n)).sort();
-  const usbDataNets = Array.from(boardNetNames).filter((n) => USB_DATA_NET_RE.test(n)).sort();
-  if (usbCcNets.length > 0 || usbDataNets.length > 0) {
-    const primaryUsbNet = usbCcNets[0] ?? usbDataNets[0];
+  // Keep connector evidence separate, including on boards sharing VBUS.
+  // Retain the net-only checklist when no receptacle is identified.
+  for (const port of usbPorts.length ? usbPorts : [undefined]) {
+    const portPins = port?.pins ?? [];
+    const names = new Set(port ? portPins.filter(p => /^(?:cc[12]|d[pmn]\d*|d[+-])$/i.test(p.name.trim()))
+      .map(p => p.net.trim()).filter(Boolean) : Array.from(boardNetNames).filter(n => USB_CC_NET_RE.test(n) || USB_DATA_NET_RE.test(n)));
+    const usbNets = [...names].sort((a,b) => Number(USB_CC_NET_RE.test(b)) - Number(USB_CC_NET_RE.test(a)) || a.localeCompare(b));
+    const primaryUsbNet = usbNets[0] || portPins.find(p => /^vbus/i.test(p.name) && p.net)?.net;
+    if (!primaryUsbNet) continue;
     const padResult = rankProbePadsForNet(primaryUsbNet, boardSnap, { index: padIndex, maxCandidates: 3 });
-    const usbPeers = Array.from(
-      new Set(
-        [...usbCcNets, ...usbDataNets].flatMap((n) => (netToComps.get(n) ?? []).map((c) => c.designator)),
-      ),
-    );
+    const usbPeers = port ? [port.designator] : Array.from(
+      new Set(usbNets.flatMap(n => (netToComps.get(n) ?? []).map(c => c.designator))));
     const rel = findRelated(primaryUsbNet, usbPeers);
+    const fault = port && ccFault(port);
+    const uncertain = port && ccFindings.some(f => f.conclusion === 'UNKNOWN' && f.designators.includes(port.designator));
+    const checkCc = port ? portPins.some(p => /^cc[12]$/i.test(p.name)) : usbNets.some(n => USB_CC_NET_RE.test(n));
     items.push({
-      id: `${boardId}::s2::usb::${slugifyId(primaryUsbNet)}`,
+      id: boardId + '::s2::usb::' + slugifyId(port?.designator ?? primaryUsbNet),
       boardId,
       stage: 2,
       order: s2Order++,
       kind: 'usb_check',
-      title: `USB 接口 (${[...usbCcNets, ...usbDataNets].slice(0, 4).join(' / ')}) 核对`,
-      subtitle:
-        usbCcNets.length > 0
-          ? '核对 USB-C CC1/CC2 独立 5.1kΩ 对地电阻与 D+/D- 极性及无短路'
-          : '核对 USB D+/D- 差分线无反接、无对地短路且可枚举',
+      title: 'USB 接口 ' + (port?.designator ?? '') + ' (' + usbNets.slice(0, 4).join(' / ') + ') 核对',
+      subtitle: checkCc ? '核实此端口角色、独立 CC 路径和数据脚极性' : '核对 USB D+/D- 极性及短路',
       net: primaryUsbNet,
       referenceNet: grounds.primaryGnd,
       designators: usbPeers.slice(0, 12),
       targetStatus: 'UNSPECIFIED',
-      targetSummary:
-        usbCcNets.length > 0
-          ? '断电测 CC1/CC2 对地约 5.1kΩ；上电后 D+/D- 通信与枚举正常（人工复核）'
-          : 'D+/D- 无对地短路且主机枚举正常（人工复核）',
+      targetSummary: fault ? '断电核实该受电口 CC1、CC2 是否各经独立 5.1kΩ 接地'
+        : checkCc ? '按端口角色和控制器手册确认 CC 接法，复核适用的数据通路' : '核实数据脚无反接或对地短路',
       thresholds: { unit: 'check', toleranceBasis: 'USB 静态/枚举核对' },
-      cautionNotes: [
-        hasUsbcCcMissingFinding
-          ? '静态审查已命中 PROTO-USBC-CC-PULLDOWN，请优先检查 CC1/CC2 是否各有独立 5.1kΩ 下拉。'
-          : '注意核对 Type-C CC1 与 CC2 不可短接共用单颗下拉电阻。',
-      ],
+      cautionNotes: [uncertain ? 'CC 证据不足，先核实端口角色、脚映射及装配，暂不改动端接。'
+        : fault ? 'PROTO-USBC-CC-PULLDOWN 仅涉及本端口，请先复核共网和错值。'
+        : '请按实际端口用途确认控制器配置与枚举要求。'],
       coordinateStatus: padResult.coordinateStatus,
       recommendedPads: padResult.candidates,
       bestPad: padResult.bestPad,

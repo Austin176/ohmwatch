@@ -17,6 +17,7 @@ import {
 } from './componentClassifiers.ts';
 import {
   GROUND_NET_RE,
+  isUsbCPort,
   POSITIVE_POWER_PIN_RE,
   isPositivePowerRailNet,
   parseResistanceOhms,
@@ -488,7 +489,7 @@ function classifyFindingPhaseAndEdge(finding: AuditFinding): {
     return {
       phase: 0,
       edgeKind: 'fault_startup',
-      pathologySummary: 'USB-C 缺少 5.1kΩ CC 下拉电阻，标准 PD/Type-C 主机无法识别受电端而拒绝输出 5V。',
+      pathologySummary: '该 USB-C 端口 CC 端接异常，可能影响受电识别。仅对无其他已知来源的对应 VBUS 按未握手建模。',
     };
   }
   if (id === 'ELEC-IC-UNCONNECTED-POWER') {
@@ -629,8 +630,21 @@ export function buildPowerOnSimulation(
   const effectivePolicy = buildEffectivePolicy(policy, railVoltageOverrides);
   const circuitCtx = buildCircuitContext(snapshot, trustedProfiles, effectivePolicy);
 
-  const hasMissingCcFinding = findings.some((f) => f.ruleId === 'PROTO-USBC-CC-PULLDOWN');
-  const vbusBlockedByMissingCc = hasMissingCcFinding && !forceVbusSupply;
+  // A CC fault belongs to a connector, not to every rail containing "VBUS".
+  const blockedUsbPorts = new Set<ProjectComponent>();
+  const vbusPorts = new Map<string, Set<ProjectComponent>>();
+  for (const c of snapshot.components) {
+    if (!isUsbCPort(c)) continue;
+    if (findings.some(f => f.ruleId === 'PROTO-USBC-CC-PULLDOWN' && f.conclusion === 'FAIL' &&
+        (!f.boardId || f.boardId === snapshot.boardId) && f.designators.includes(formatCompLabel(c)) &&
+        (!f.componentIds?.length || f.componentIds.includes(c.uniqueId)))) blockedUsbPorts.add(c);
+    for (const p of c.pins) {
+      const net = p.net.trim();
+      if (!net || !/^vbus/i.test(p.name.trim())) continue;
+      if (!vbusPorts.has(net)) vbusPorts.set(net, new Set());
+      vbusPorts.get(net)!.add(c);
+    }
+  }
 
   const profileByDes = new Map<string, DatasheetConstraintProfile>();
   const compByUpperDes = new Map<string, ProjectComponent>();
@@ -710,7 +724,9 @@ export function buildPowerOnSimulation(
   }
 
   // Filter electrical/power-on relevant findings (exclude pure PCB/DFM/Gerber/SYNC rules)
-  const powerOnFindings = findings.filter((f) => !NON_POWER_DFM_RULE_RE.test(f.ruleId));
+  const powerOnFindings = findings.filter(f => !NON_POWER_DFM_RULE_RE.test(f.ruleId) &&
+    (!(f.ruleId === 'PROTO-USBC-CC-PULLDOWN' || f.ruleId === 'PROTO-USB-DP-DM-ERROR') ||
+      ((f.conclusion === 'FAIL' || f.conclusion === 'RISK') && (!f.boardId || f.boardId === snapshot.boardId))));
 
   const findingsByCompDes = new Map<string, AuditFinding[]>();
   for (const f of powerOnFindings) {
@@ -899,8 +915,10 @@ export function buildPowerOnSimulation(
   for (const net of sortedRailNets) {
     const spec = circuitCtx.resolveNetVoltageSpec(net);
     const hasOverride = railVoltageOverrides[net] !== undefined;
-    const isBlockedVbus = vbusBlockedByMissingCc && VBUS_NET_RE.test(net);
     const isDerived = regulatedOutNets.has(net) || bridgeDownstreamNets.has(net);
+    const ports = vbusPorts.get(net);
+    const isBlockedVbus = !forceVbusSupply && !hasOverride && !isDerived && !!ports &&
+      [...ports].every(c => blockedUsbPorts.has(c));
     const role: PowerOnRailNode['role'] =
       spec === null
         ? 'unknown'
@@ -1108,7 +1126,7 @@ export function buildPowerOnSimulation(
           phase: 0,
           severity: rail.vbusBlocked ? 'high' : 'ok',
           label: rail.voltageV !== null ? `${rail.voltageV}V` : railNet,
-          mechanism: rail.vbusBlocked ? 'USB-C 缺少 CC 下拉电阻，默认未握手输出' : `${node.designator} 输入供电至 ${railNet}`,
+          mechanism: rail.vbusBlocked ? '该 USB-C 端口 CC 端接异常，按未握手建模' : `${node.designator} 输入供电至 ${railNet}`,
         });
       }
     } else if (node.category === 'bridge') {
@@ -1618,7 +1636,7 @@ export function buildPowerOnSimulation(
       highCount,
       mediumCount,
       unknownRailCount,
-      vbusBlockedByMissingCc,
+      vbusBlockedByMissingCc: [...railsByNet.values()].some(r => r.vbusBlocked),
     },
     conditions: {
       ambientTempC,

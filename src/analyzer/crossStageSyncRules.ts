@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollector.ts';
-import { GERBER_PARSER_VERSION } from '../gerber/gerberParser.ts';
+import { GERBER_PARSER_VERSION, hasGeometryGaps } from '../gerber/gerberParser.ts';
 import { incompletePcbGeometry } from './pcbCopperGeometry.ts';
 import { indexRegion, pointInRegion } from './gerberRules.ts';
 import { physicalDrillFiles, type GerberPackageSummary } from '../gerber/gerberImporter.ts';
@@ -504,15 +504,17 @@ export function runCrossStageSyncRules(
   // Part 2: PCB <-> GBR Consistency
   let verifiedGraphicsMatch: boolean | null = null;
   if (!hasPcb || !hasGbr || !gbrPkg) {
-    naRules.add('SYNC-PCB-GBR-LAYERS');
-    naRules.add('SYNC-PCB-GBR-DRILLS');
-    naRules.add('SYNC-PCB-GBR-COPPER-MASK');
+    const blocked = hasPcb && gbrPkg ? unknownRules : naRules;
+    blocked.add('SYNC-PCB-GBR-LAYERS');
+    blocked.add('SYNC-PCB-GBR-DRILLS');
+    blocked.add('SYNC-PCB-GBR-COPPER-MASK');
   } else {
     verifiedGraphicsMatch = true;
     const pcbLayerSet = new Set((snapshot.pcbTraceSegments ?? []).map((s) => s.layer));
     const pcbLayerCount = snapshot.pcbStackup?.layerCount ?? (pcbLayerSet.size > 0 ? Math.max(2, pcbLayerSet.size) : undefined);
 
-    if (!pcbLayerCount) {
+    const ambiguousLayers = gbrPkg.files.some(f => f.ambiguousRole);
+    if (!pcbLayerCount || ambiguousLayers) {
       unknownRules.add('SYNC-PCB-GBR-LAYERS');
     } else if (pcbLayerCount !== gbrPkg.copperLayerCount) {
       verifiedGraphicsMatch = false;
@@ -535,11 +537,15 @@ export function runCrossStageSyncRules(
     }
 
     const gbrDrills: Pt2D[] = [];
+    const incompleteDrills: string[] = [];
     for (const f of physicalDrillFiles(gbrPkg)) {
       const exc = f.excellon!;
-      if (exc.errors?.length || exc.unsupportedFeatures?.length) unknownRules.add('SYNC-PCB-GBR-DRILLS');
+      if (hasGeometryGaps(exc)) {
+        incompleteDrills.push(`${f.relativePath} (${exc.errors?.[0] ?? exc.unsupportedFeatures?.[0] ?? '缺少单位'})`);
+        continue;
+      }
       for (const h of exc.hits) gbrDrills.push({ x: h.xMm, y: h.yMm, diam: h.diameterMm, plated: h.plated,
-        explicitNpth: !exc.plated && (exc.platedSource === 'type_comment' || exc.platedSource === 'x2_attribute') });
+        explicitNpth: !exc.plated && (exc.platedSource === 'type_comment' || exc.platedSource === 'x2_attribute' || exc.platedSource === 'gbrjob') });
       for (const s of exc.slots) gbrDrills.push({
         x: (s.x1Mm + s.x2Mm) / 2, y: (s.y1Mm + s.y2Mm) / 2, diam: s.widthMm, plated: s.plated,
         slotLength: s.lengthMm, slotAngle: Math.atan2(s.y2Mm - s.y1Mm, s.x2Mm - s.x1Mm),
@@ -547,7 +553,13 @@ export function runCrossStageSyncRules(
     }
 
     let alignedTransform: RigidTransform | undefined;
-    if (partial.drills) {
+    // Partial geometry cannot prove absence, or provide a reliable transform
+    // for the independent pad/mask comparison below.
+    if (incompleteDrills.length) {
+      unknownRules.add('SYNC-PCB-GBR-DRILLS');
+      pushFinding('SYNC-PCB-GBR-DRILLS', 'UNKNOWN', 'medium', '钻孔制造数据不完整，无法核实孔位与数量',
+        incompleteDrills.slice(0, 5).join('；'), '核实钻孔单位、格式、镀层与未支持的加工指令，重新导出后再比对。');
+    } else if (partial.drills) {
       unknownRules.add('SYNC-PCB-GBR-DRILLS');
     } else if (pcbDrills.length === 0 && gbrDrills.length === 0) {
       naRules.add('SYNC-PCB-GBR-DRILLS');
@@ -605,17 +617,20 @@ export function runCrossStageSyncRules(
     const gbrCuPads: Pt2D[] = [];
     const gbrMaskPads: Pt2D[] = [];
     const uncertainMaskSides = new Set<string>();
+    let incompleteCopper = ambiguousLayers;
     const maskRegions: { side: string; geometry: ReturnType<typeof indexRegion> }[] = [];
     for (const f of gbrPkg.files) {
       if (!f.gerber) continue;
       if (f.role === 'copper_top' || f.role === 'copper_bottom') {
+        if (hasGeometryGaps(f.gerber) || f.gerber.hasNegativePolarity) { incompleteCopper = true; continue; }
         const side = f.role === 'copper_bottom' ? 'bottom' : 'top';
         for (const fl of f.gerber.flashes) if (fl.polarity === 'dark') gbrCuPads.push({ x: fl.xMm, y: fl.yMm, layerSide: side, netName: fl.netName });
       } else if (f.role === 'soldermask_top' || f.role === 'soldermask_bottom') {
         const side = f.role === 'soldermask_bottom' ? 'bottom' : 'top';
-        if (f.gerber.hasNegativePolarity || f.gerber.unsupportedFeatures?.length || f.gerber.errors?.length) {
+        if (f.gerber.hasNegativePolarity || hasGeometryGaps(f.gerber)) {
           unknownRules.add('SYNC-PCB-GBR-COPPER-MASK');
           uncertainMaskSides.add(side);
+          continue;
         }
         for (const reg of f.gerber.regions) {
           if (reg.polarity === 'dark' && reg.points.length >= 3) maskRegions.push({ side, geometry: indexRegion(reg) });
@@ -624,7 +639,7 @@ export function runCrossStageSyncRules(
       }
     }
 
-    if (partial.pads || pcbPadPts.length === 0 || gbrCuPads.length === 0) {
+    if (partial.pads || incompleteCopper || pcbPadPts.length === 0 || gbrCuPads.length === 0) {
       unknownRules.add('SYNC-PCB-GBR-COPPER-MASK');
     } else {
       const padAlign = alignedTransform
@@ -640,7 +655,7 @@ export function runCrossStageSyncRules(
           '重新从当前 PCB 导出全部铜箔与阻焊层，避免将旧版 Gerber 送厂打板。');
       }
 
-      if (!gbrMaskPads.length && !maskRegions.length) unknownRules.add('SYNC-PCB-GBR-COPPER-MASK');
+      if (!gbrMaskPads.length && !maskRegions.length && !uncertainMaskSides.size) unknownRules.add('SYNC-PCB-GBR-COPPER-MASK');
       else {
         const maskTol = PAD_TOL_MM + 0.05;
         const maskTolSq = maskTol * maskTol;

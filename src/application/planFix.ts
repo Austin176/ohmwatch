@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { configuredI2cNets, i2cLimits, isActiveI2cPath, maxI2cBusCapPf } from '../analyzer/i2cPullups.ts';
-import { EXPOSED_PAD_PIN_RE, isGroundNet, isPositivePowerRailNet, parseVoltageFromNetName } from '../analyzer/netParsers.ts';
+import { EXPOSED_PAD_PIN_RE, inspectUsbCc, isUsbCPort, isGroundNet, isPositivePowerRailNet, parseVoltageFromNetName } from '../analyzer/netParsers.ts';
 import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import { loadProjectDatasheetProfilesWithTrust, matchDatasheetProfile } from '../datasheet/specs.ts';
 import type { FixOperation, FixOperationKind } from '../fixer/operations.ts';
@@ -172,13 +172,23 @@ export async function executePlanFix(options: ExecutePlanFixOptions): Promise<Fi
         const pin = comp.pins.find((p) => /^V3$/i.test(p.name) && !p.net);
         if (pin && addPinPassive(comp, pin, 'cap_100n', 'V3', f.findingId, 'CH340 5V 供电下 V3 内部 3.3V LDO 经 100nF 退耦至 GND')) coveredFindingIds.add(f.findingId);
       } else if (f.ruleId === 'PROTO-USBC-CC-PULLDOWN') {
-        let added = 0;
-        for (const pin of comp.pins.filter((p) => /^CC[12]$/i.test(p.name))) {
-          const existingNet = pin.net?.trim() || undefined;
-          if (existingNet && scan.snapshot.components.some((o) => /^R\d+/i.test(o.designator.trim()) && o.pins.some((op) => op.net === existingNet) && o.pins.some((op) => op.net && isGroundNet(op.net)))) continue;
-          if (addPinPassive(comp, pin, 'res_5k1', sanitizeNetSegment(pin.name), f.findingId, `USB Type-C Sink ${pin.name} 独立经 5.1kΩ 下拉至 GND（USB-C Rd 规范）`, existingNet)) added++;
+        if (f.conclusion !== 'FAIL' || f.reviewStatus !== 'CONFIRMED' || !comp.uniqueId ||
+            (f.boardId && f.boardId !== scan.snapshot.boardId) || (f.componentIds?.length && !f.componentIds.includes(comp.uniqueId)) ||
+            !f.designators.includes(comp.designator) || !isUsbCPort(comp) ||
+            scan.snapshot.components.filter(o => o.uniqueId === comp.uniqueId).length !== 1) continue;
+        // Re-check the actual snapshot. No parallel patch on shared, occupied,
+        // uncertain or wrong-value branches, even when reading legacy findings.
+        const check = inspectUsbCc(comp, scan.snapshot, effectivePolicy.rules.usbcRoleOverride);
+        if (!check.canAddRd) continue;
+        const missing = check.endpoints.filter(e => e.status === 'missing');
+        if (!missing.length || missing.some(e => !f.nets.includes(e.net || comp.designator + '.' + e.pin.name))) continue;
+        if (missing.some(e => e.net && scan.snapshot.nets.some(n => n.name === e.net &&
+          n.pins.some(p => p.uniqueId !== comp.uniqueId || p.pinNumber !== e.pin.number)))) continue;
+        for (const { pin, net } of missing) {
+          if (addPinPassive(comp, pin, 'res_5k1', sanitizeNetSegment(pin.name), f.findingId,
+            'USB Type-C Sink ' + pin.name + ' 独立经 5.1kΩ 下拉至 GND（USB-C Rd 规范）', net || undefined))
+            coveredFindingIds.add(f.findingId);
         }
-        if (added > 0) coveredFindingIds.add(f.findingId);
       }
     }
   }

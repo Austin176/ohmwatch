@@ -1,13 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { OpenDeviceIdentity } from './deviceIdentity.ts';
-import type { DatasheetExtractionResult, DeviceFactKey, ExtractedDeviceFact, PdfCitation, PdfPageIndex } from './datasheetExtractor.ts';
+import { createHash } from 'node:crypto';
+import { canReuseFactsAcrossSuffix, normalizePackageToken, packageTokensIn, type OpenDeviceIdentity } from './deviceIdentity.ts';
+import {
+  digitalPinNames, extractStructuredFactsFromText, namesTolerantPins, negatedOrExcepted,
+  type DatasheetExtractionResult, type DeviceFactKey, type DocumentApplicabilityInfo,
+  type ExtractedDeviceFact, type PdfCitation, type PdfPageEvidence,
+} from './datasheetExtractor.ts';
 import type { DeviceCapabilityModel } from './deviceModels.ts';
+import { buildDynamicKnowledgeKey } from './dynamicCache.ts';
 import type { DatasheetConstraintProfile } from './types.ts';
 
 export type FactVerificationStatus = 'verified' | 'pending_verification' | 'conflicted';
 
 export interface VerifiedDeviceFact extends ExtractedDeviceFact {
   citationStatus?: 'PASS' | 'UNKNOWN';
+  verifiedFor?: string;
   verificationStatus: FactVerificationStatus;
   verificationReasons: string[];
 }
@@ -23,7 +30,7 @@ export interface FactVerificationReport {
   compiledProfile?: DatasheetConstraintProfile;
 }
 
-export function verifyPdfCitation(index?: PdfPageIndex, citation?: Partial<PdfCitation> | null): 'PASS' | 'UNKNOWN' {
+export function verifyPdfCitation(index?: PdfPageEvidence, citation?: Partial<PdfCitation> | null): 'PASS' | 'UNKNOWN' {
   const page = citation?.page;
   const quote = citation?.sourceQuote;
   if (!index || !/^[a-f0-9]{64}$/.test(index.documentSha256) || citation?.documentSha256 !== index.documentSha256 ||
@@ -53,60 +60,160 @@ function factValuesEqual(a: ExtractedDeviceFact['value'], b: ExtractedDeviceFact
   return a === b;
 }
 
+function scopeIssues(f: ExtractedDeviceFact, identity: OpenDeviceIdentity, document: DocumentApplicabilityInfo): string[] {
+  const reasons: string[] = [];
+  const mpn = identity.fullMpn?.trim().toUpperCase() ?? '';
+  const [suffixPackage] = packageTokensIn(mpn);
+  const pkg = normalizePackageToken(identity.packageName) || suffixPackage;
+  const packages = f.applicablePackages ?? [], variants = f.applicableVariants ?? [];
+  const allPackages = document.packageTokens ?? [], allVariants = document.partVariants ?? [];
+  if (!identity.manufacturer || !document.detectedManufacturer) reasons.push('MANUFACTURER_UNCONFIRMED');
+  if (!pkg || !allPackages.includes(pkg) || (suffixPackage && suffixPackage !== pkg)) reasons.push('PACKAGE_UNCONFIRMED');
+  if (packages.length > 1 || (!packages.length && allPackages.length > 1)) reasons.push('AMBIGUOUS_PACKAGE_COLUMN');
+  if (packages.some(p => p !== pkg)) reasons.push('PACKAGE_MISMATCH');
+  for (const variant of variants.length ? variants : document.matchedPartTokens) {
+    const match = canReuseFactsAcrossSuffix({
+      sourceMpn: variant, targetMpn: mpn, constraintKind: f.factKey,
+      sourceManufacturer: document.detectedManufacturer, targetManufacturer: identity.manufacturer,
+    });
+    if (!match.allowed) reasons.push(`VARIANT_UNCONFIRMED(${match.reason})`);
+  }
+  // A package qualifier can disambiguate a shared manual only if exactly one SKU maps to that package.
+  if (!variants.length && allVariants.length > 1) {
+    const possible = allVariants.filter(code => !packageTokensIn(code).length || packageTokensIn(code).includes(pkg));
+    if (packages.length !== 1 || possible.length !== 1 || possible[0] !== mpn) reasons.push('AMBIGUOUS_VARIANT');
+  }
+  if (/[|│\t]/.test(f.sourceQuote) || (f.tableColumns && f.tableColumns.join(',') !== 'min,typ,max') ||
+      (f.sourceQuote.match(/\d+(?:\.\d+)?\s*V?\s*(?:to|~|～|-|–)\s*\d+(?:\.\d+)?\s*V\b/gi)?.length ?? 0) > 1) {
+    reasons.push('AMBIGUOUS_TABLE_COLUMNS');
+  }
+  if (f.footnoteRefs?.length && f.footnoteRefs.length !== f.footnoteTexts?.length) reasons.push('FOOTNOTE_UNRESOLVED');
+  const evidence = [f.sourceQuote, ...(f.footnoteTexts ?? []), ...(f.adjacentQualifiers ?? [])].join(' ');
+  // A profile that cannot express a precondition must never turn it into an unconditional bound.
+  const vgsTest = (f.factKey === 'mosfet_vgs_test' || f.factKey === 'mosfet_rds_on_max') &&
+    /^VGS\s*=\s*[-+]?\d+(?:\.\d+)?\s*V$/i.test(f.conditions ?? '');
+  if (/\b(?:when|if|while|provided|during|subject to|depending on|conditional|under|may|optional(?:ly)?|only in|in \w+ mode|at \d+(?:\.\d+)?\s*V)\b|仅当|条件下|取决于/i.test(evidence) ||
+      (!vgsTest && (f.conditions || /\b(?:TA|TJ|IOUT|ID|VGS|VIN|VOUT|VCC|VDD|fSW)\s*[=≤≥<>]/i.test(evidence)))) {
+    reasons.push('CONDITION_NOT_ENFORCEABLE');
+  }
+  return reasons;
+}
+
+function semanticIssues(f: ExtractedDeviceFact): string[] {
+  const reasons: string[] = [];
+  if (f.negativeOrException || [f.sourceQuote, f.conditions ?? '', ...(f.footnoteTexts ?? [])].some(negatedOrExcepted)) {
+    reasons.push('NEGATION_OR_EXCEPTION');
+  }
+  if (f.factKey.startsWith('digital_io_') && !f.pinNames?.length) reasons.push('PIN_SCOPE_UNCONFIRMED');
+  if (f.factKey === 'digital_io_five_volt_tolerant' && !namesTolerantPins(f.sourceQuote)) {
+    reasons.push('AMBIGUOUS_PIN_SCOPE');
+  }
+  if (f.factKey === 'exposed_pad_connection') {
+    // An EP mention elsewhere in the row cannot establish the subject of a connection.
+    const claim = f.sourceQuote.replace(/\b(?:exposed\s+(?:thermal\s+)?pad|thermal\s+pad|EP)\b/gi, '#');
+    const direct = f.value === 'GND'
+      ? /\bconnect\s+(?:the\s+)?#\s+to\s+(?:GND|ground|VSS)\b|#\s+(?:(?:must|shall|should)\s+be\s+|is\s+)?connected\s+to\s+(?:GND|ground|VSS)\b/i
+      : /\bleave\s+(?:the\s+)?#\s+(?:floating|unconnected)\b|#\s+(?:(?:must|shall|should)\s+be\s+|is\s+)?(?:left\s+)?(?:floating|unconnected)\b/i;
+    if (!direct.test(claim)) reasons.push('PAD_CONNECTION_UNCONFIRMED');
+  }
+  if ((f.factKey === 'operating_voltage_range' || f.factKey === 'absolute_maximum_voltage') &&
+      (digitalPinNames(f.sourceQuote).length || /\b(?:pins?|balls?|signals?|I\/?O|VDD\w+|VCC\w+|AVDD|DVDD|VBAT|VIO)\b/i.test(f.sourceQuote))) {
+    reasons.push('PIN_SPECIFIC_VOLTAGE_NOT_GLOBAL');
+  }
+  if (f.parameterType === 'typ') reasons.push('TYPICAL_VALUE_NOT_GUARANTEED_BOUND');
+  return reasons;
+}
+
+const rowKey = (f: ExtractedDeviceFact) => `${f.page}:${f.factKey}:${f.sourceQuote}`;
+
 /** Objective, evidence-grounded fact-level verifier. Never trusts ungrounded claims or promotes `typ` to guaranteed bounds. */
 export function verifyExtractedDeviceFacts(params: {
   identity: OpenDeviceIdentity;
   extraction: DatasheetExtractionResult;
-  pdfIndex?: PdfPageIndex;
+  pdfIndex?: PdfPageEvidence;
   capabilities?: DeviceCapabilityModel[];
 }): FactVerificationReport {
-  const { identity, extraction } = params;
+  const { identity, extraction, pdfIndex } = params;
   const verifiedFacts: VerifiedDeviceFact[] = [];
   const pendingFacts: VerifiedDeviceFact[] = [];
   const conflictedFacts: VerifiedDeviceFact[] = [];
   const conflicts: string[] = [...identity.conflicts];
 
   const identityEligible = identity.eligibleForMandatoryRules && Boolean(identity.fullMpn) && identity.conflicts.length === 0;
-  const documentApplicable = extraction.applicability.isApplicableToTarget;
-  const validDocHash = /^[a-f0-9]{64}$/i.test(extraction.documentSha256);
-
-  const byKey = new Map<DeviceFactKey, ExtractedDeviceFact[]>();
-  for (const f of extraction.facts) {
-    if (!f.sourceQuote?.trim() || f.documentSha256 !== extraction.documentSha256 ||
-        ((params.pdfIndex || f.page !== undefined) && verifyPdfCitation(params.pdfIndex, f) !== 'PASS')) {
-      pendingFacts.push({ ...f, citationStatus: 'UNKNOWN', verificationStatus: 'pending_verification',
-        verificationReasons: ['DOCUMENT_CITATION_UNVERIFIED'] });
+  const verifiedFor = buildDynamicKnowledgeKey({ ...identity, fullMpn: identity.fullMpn ?? '' });
+  // Reconstruct whole rows from the trusted index. A substring alone could omit "not", a package or a footnote.
+  const indexed = pdfIndex && extraction.facts.length ? extractStructuredFactsFromText({
+    text: '', pdfIndex, documentSha256: pdfIndex.documentSha256, source: extraction.facts[0].source,
+    targetMpn: identity.fullMpn, targetManufacturer: identity.manufacturer,
+    requestedFactKeys: [...new Set(extraction.facts.map(f => f.factKey))],
+  }) : undefined;
+  const rows = new Map<string, ExtractedDeviceFact | null>();
+  for (const row of indexed?.facts ?? []) rows.set(rowKey(row), rows.has(rowKey(row)) ? null : row);
+  const document = indexed?.applicability ?? extraction.applicability;
+  const documentApplicable = document.isApplicableToTarget && extraction.applicability.isApplicableToTarget;
+  const validDocHash = /^[a-f0-9]{64}$/.test(extraction.documentSha256) &&
+    extraction.applicability.documentSha256 === extraction.documentSha256;
+  // Older text-only callers provide a digest of the text itself, never a PDF digest.
+  const textDigestMatches = !pdfIndex && createHash('sha256').update(extraction.rawText).digest('hex') === extraction.documentSha256;
+  const byKey = new Map<DeviceFactKey, VerifiedDeviceFact[]>();
+  const denied = (indexed?.facts ?? []).filter(row => row.negativeOrException &&
+    (row.factKey === 'digital_io_five_volt_tolerant' || row.factKey === 'exposed_pad_connection') &&
+    !scopeIssues(row, identity, document).some(s => /PACKAGE|VARIANT/.test(s)));
+  for (const candidate of extraction.facts) {
+    const textOnly = extraction.mimeType === 'text/html' || (textDigestMatches &&
+      (extraction.mimeType === 'text/plain' || (!extraction.mimeType && candidate.source !== 'user_local_pdf')));
+    const isPdf = !textOnly || Boolean(pdfIndex || candidate.page !== undefined || /\.pdf(?:$|[?#])/i.test(candidate.sourceUrl ?? ''));
+    const citationStatus = isPdf ? verifyPdfCitation(pdfIndex, candidate) : undefined;
+    const row = rows.get(rowKey(candidate));
+    const reasons: string[] = [];
+    if (!identityEligible) reasons.push(`IDENTITY_NOT_CONFIRMED(confidence=${identity.matchConfidence}, conflicts=${identity.conflicts.length})`);
+    if (!validDocHash || candidate.documentSha256 !== extraction.documentSha256 ||
+        (pdfIndex && pdfIndex.documentSha256 !== extraction.documentSha256)) reasons.push('DOCUMENT_SHA256_MISMATCH');
+    if (!documentApplicable) reasons.push(`DOCUMENT_APPLICABILITY_UNCONFIRMED(${document.applicabilityReason})`);
+    if (isPdf) {
+      if (citationStatus !== 'PASS') reasons.push(pdfIndex ? 'DOCUMENT_CITATION_UNVERIFIED' : 'PDF_INDEX_UNAVAILABLE');
+      else if (!row || JSON.stringify(row.value) !== JSON.stringify(candidate.value) || row.parameterType !== candidate.parameterType ||
+          row.unit !== candidate.unit || row.conditions !== candidate.conditions) reasons.push('PDF_ROW_OR_VALUE_UNCONFIRMED');
+      if (row) {
+        reasons.push(...scopeIssues(row, identity, document));
+        if (candidate.applicableVariants?.some(v => v.toUpperCase() !== identity.fullMpn?.toUpperCase())) reasons.push('VARIANT_MISMATCH');
+        if (candidate.applicablePackages?.some(p => !row.applicablePackages?.includes(p))) reasons.push('PACKAGE_MISMATCH');
+        if (candidate.pinNames?.some(pin => !row.pinNames?.includes(pin))) reasons.push('PIN_SCOPE_MISMATCH');
+        if (!row.negativeOrException && denied.some(d => d.factKey === row.factKey &&
+          (!d.pinNames?.length || d.pinNames.some(p => row.pinNames?.includes(p))))) reasons.push('CONTRADICTORY_NEGATION_OR_EXCEPTION');
+      }
+    }
+    const f = row ? { ...row, source: candidate.source, sourceUrl: candidate.sourceUrl } : candidate;
+    if (!f.sourceQuote || !(isPdf ? extraction.rawText.includes(f.sourceQuote) : quoteAppearsInDocument(f.sourceQuote, extraction.rawText))) {
+      reasons.push('SOURCE_QUOTE_NOT_FOUND_IN_RAW_DOCUMENT');
+    }
+    if (!numericValuesMatchQuote(f)) reasons.push('NUMERIC_VALUE_MISMATCH_WITH_SOURCE_QUOTE');
+    reasons.push(...semanticIssues(f));
+    if (reasons.length) {
+      pendingFacts.push({ ...candidate, citationStatus, verificationStatus: 'pending_verification', verificationReasons: reasons });
       continue;
     }
     const arr = byKey.get(f.factKey) ?? [];
-    arr.push(f);
+    arr.push({ ...f, citationStatus, verifiedFor, verificationStatus: 'verified',
+      verificationReasons: [isPdf ? 'VERIFIED_AGAINST_INDEXED_PDF_ROW' : 'VERIFIED_AGAINST_RAW_DOCUMENT_EVIDENCE'] });
     byKey.set(f.factKey, arr);
   }
 
-  for (const [factKey, group] of byKey) {
-    const distinct: ExtractedDeviceFact[] = [];
-    for (const item of group) if (!distinct.some((d) => factValuesEqual(d.value, item.value))) distinct.push(item);
-
-    const hasConflict = distinct.length > 1 &&
-      distinct.some((a, i) => distinct.slice(i + 1).some((b) => (a.conditions ?? '') === (b.conditions ?? '')));
-    if (hasConflict) {
+  for (const [factKey, eligible] of byKey) {
+    if (factKey === 'digital_io_five_volt_tolerant') {
+      verifiedFacts.push(...eligible);
+      continue;
+    }
+    const distinct: VerifiedDeviceFact[] = [];
+    for (const item of eligible) if (!distinct.some((d) => factValuesEqual(d.value, item.value))) distinct.push(item);
+    if (distinct.length > 1) {
       const msg = `DATA_CONFLICT on "${factKey}": multiple contradictory values extracted (${distinct.map((d) => JSON.stringify(d.value)).join(' vs ')})`;
       conflicts.push(msg);
-      distinct.forEach((item) => conflictedFacts.push({ ...item, verificationStatus: 'conflicted', verificationReasons: [msg] }));
+      eligible.forEach((item) => conflictedFacts.push({ ...item, verificationStatus: 'conflicted', verificationReasons: [msg] }));
       continue;
     }
 
-    const primary = distinct[0];
-    const reasons: string[] = [];
-    if (!identityEligible) reasons.push(`IDENTITY_NOT_CONFIRMED(confidence=${identity.matchConfidence}, conflicts=${identity.conflicts.length})`);
-    if (!validDocHash) reasons.push('MISSING_VALID_DOCUMENT_SHA256');
-    if (!documentApplicable) reasons.push(`DOCUMENT_APPLICABILITY_UNCONFIRMED(${extraction.applicability.applicabilityReason})`);
-    if (!quoteAppearsInDocument(primary.sourceQuote, extraction.rawText)) reasons.push('SOURCE_QUOTE_NOT_FOUND_IN_RAW_DOCUMENT');
-    if (!numericValuesMatchQuote(primary)) reasons.push('NUMERIC_VALUE_MISMATCH_WITH_SOURCE_QUOTE');
-    if (primary.parameterType === 'typ') reasons.push('TYPICAL_VALUE_NOT_GUARANTEED_BOUND');
-
-    if (reasons.length === 0) verifiedFacts.push({ ...primary, verificationStatus: 'verified', verificationReasons: ['VERIFIED_AGAINST_RAW_DOCUMENT_EVIDENCE'] });
-    else pendingFacts.push({ ...primary, verificationStatus: 'pending_verification', verificationReasons: reasons });
+    verifiedFacts.push(distinct[0]);
   }
 
   // Cross-fact physics consistency check: operatingRange.max <= absMax
@@ -125,13 +232,13 @@ export function verifyExtractedDeviceFacts(params: {
   const compiledProfile = verifiedFacts.length > 0 && identity.fullMpn
     ? compileVerifiedFactsToProfile({
         identity, verifiedFacts, documentSha256: extraction.documentSha256,
-        documentRevision: extraction.applicability.documentRevision, capabilities: params.capabilities,
+        documentRevision: document.documentRevision, capabilities: params.capabilities,
       })
     : undefined;
 
   return {
     identityEligible, documentApplicable, verifiedFacts, pendingFacts, conflictedFacts,
-    verifiedFactKeys: verifiedFacts.map((f) => f.factKey), conflicts,
+    verifiedFactKeys: [...new Set(verifiedFacts.map((f) => f.factKey))], conflicts,
     ...(compiledProfile ? { compiledProfile } : {}),
   };
 }
@@ -144,8 +251,14 @@ export function compileVerifiedFactsToProfile(params: {
   documentRevision?: string;
   capabilities?: DeviceCapabilityModel[];
 }): DatasheetConstraintProfile | undefined {
-  const { identity, verifiedFacts } = params;
-  if (!identity.fullMpn || verifiedFacts.length === 0) return undefined;
+  const { identity } = params;
+  if (!identity.eligibleForMandatoryRules || identity.conflicts.length || !identity.fullMpn) return undefined;
+  const target = buildDynamicKnowledgeKey({ ...identity, fullMpn: identity.fullMpn });
+  const verifiedFacts = params.verifiedFacts.filter(f => f.verificationStatus === 'verified' && f.verifiedFor === target &&
+    f.documentSha256 === params.documentSha256 && !semanticIssues(f).length &&
+    (f.citationStatus === undefined ? f.page === undefined
+      : f.citationStatus === 'PASS' && f.page !== undefined && Number.isSafeInteger(f.page) && f.page >= 1));
+  if (!verifiedFacts.length) return undefined;
 
   const get = (k: DeviceFactKey) => verifiedFacts.find((f) => f.factKey === k && f.verificationStatus === 'verified');
   const num = (k: DeviceFactKey) => { const f = get(k); return f && typeof f.value === 'number' ? f.value : undefined; };
@@ -193,14 +306,14 @@ export function compileVerifiedFactsToProfile(params: {
         }
       : undefined;
 
-  const fiveVTol = get('digital_io_five_volt_tolerant');
-  const digitalPinSpecs: DatasheetConstraintProfile['digitalPinSpecs'] =
-    fiveVTol?.value === true
-      ? [{ pinNameRegex: '^(?:I|IN|A|B|IO|GPIO|SDA|SCL|RX|TX|D\\d+)', fiveVoltTolerant: true, maxInputV: 5.5, sectionRef: fiveVTol.sectionRef }]
-      : undefined;
+  const digitalPinSpecs: DatasheetConstraintProfile['digitalPinSpecs'] = verifiedFacts
+    .filter(f => f.factKey === 'digital_io_five_volt_tolerant' && f.value === true)
+    .flatMap(f => digitalPinNames(f.sourceQuote).map(pin => ({
+      pinNameRegex: `^${pin.replace(/\./g, '\\.')}$`, fiveVoltTolerant: true, maxInputV: 5, sectionRef: f.sectionRef,
+    })));
 
   const hasVc = Boolean(voltageConstraints.operatingRange || voltageConstraints.absoluteMaximum);
-  if (!hasVc && !epFact && fbVrefV === undefined && !linearRegulator && !mosfetModel && !digitalPinSpecs) return undefined;
+  if (!hasVc && !epFact && fbVrefV === undefined && !linearRegulator && !mosfetModel && !digitalPinSpecs.length) return undefined;
 
   const mpn = identity.fullMpn.trim();
   const slug = mpn.toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 36);
@@ -217,9 +330,9 @@ export function compileVerifiedFactsToProfile(params: {
     ...(fbVrefV !== undefined ? { fbVrefV } : {}),
     ...(linearRegulator ? { linearRegulator } : {}),
     ...(mosfetModel ? { mosfetModel } : {}),
-    ...(digitalPinSpecs ? { digitalPinSpecs } : {}),
+    ...(digitalPinSpecs.length ? { digitalPinSpecs } : {}),
     ...(params.capabilities?.length ? { deviceCapabilities: params.capabilities } : {}),
-    verifiedFactKeys: verifiedFacts.map((f) => f.factKey),
+    verifiedFactKeys: [...new Set(verifiedFacts.map((f) => f.factKey))],
     evidenceTier: 'A_DATASHEET_ERRATA',
     verificationStatus: 'verified',
     documentSource: verifiedFacts[0]?.sourceUrl ?? verifiedFacts[0]?.source,

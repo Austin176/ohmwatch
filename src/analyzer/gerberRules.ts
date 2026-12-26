@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import { physicalDrillFiles, type ClassifiedGerberFile, type GerberPackageSummary } from '../gerber/gerberImporter.ts';
-import type { ExcellonDrillHit, GerberBBoxMm, GerberFlash, GerberRegion, GerberSegment, ParsedGerberLayer } from '../gerber/gerberParser.ts';
+import { hasGeometryGaps, type ExcellonDrillHit, type GerberBBoxMm, type GerberFlash, type GerberRegion, type GerberSegment, type ParsedGerberLayer } from '../gerber/gerberParser.ts';
 import { resolveEffectiveFabLimits, resolveFabProcessProfile, type EffectiveFabLimits, type FabProcessConditions, type FabProcessProfile } from '../gerber/processProfile.ts';
 import { SpatialGrid2D, pointToSegmentDist, segmentCoordsDist, segmentsIntersect } from './geometry2d.ts';
 import type { CheckConclusion } from './ruleContract.ts';
@@ -349,12 +349,16 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
         '检查导出的 RS-274X/Excellon 文件是否完整（包含 %FS/%MO/M02* 或 M30 结束符），重新导出完整制造文件。',
         undefined, { gerberLayers: [f.relativePath] });
     }
-    const unsup = f.gerber?.unsupportedFeatures ?? f.excellon?.unsupportedFeatures ?? [];
+    const parsed = f.gerber ?? f.excellon;
+    const unsup = parsed?.unsupportedFeatures ?? [];
     if (unsup.length > 0) {
-      push('GBR-PARSE-INTEGRITY', 'UNKNOWN', 'medium', `Gerber 高级语法超出精确几何验证范围：${f.relativePath}`,
-        `文件 ${f.relativePath} 使用了当前引擎未完全展开的高级特性：${unsup.join('；')}。受影响的几何间距/线宽检查将标记为 UNKNOWN，不视为 PASS。`,
-        '使用支持完整宏观表达式/负片/阵列展开的 CAM 工具（如 Ucamco Reference Gerber Viewer）人工复核该层。',
+      push('GBR-PARSE-INTEGRITY', 'UNKNOWN', 'medium', `制造文件几何证据不完整（${f.relativePath}）`,
+        `${f.relativePath} (${f.role}) — ${unsup.join('；')}`,
+        '核对单位、坐标格式、层别和刀具声明，使用独立 CAM 工具复核未解析的指令和图形。',
         undefined, { gerberLayers: [f.relativePath] });
+    } else if (parsed && !parsed.unit && !errs.length) {
+      push('GBR-PARSE-INTEGRITY', 'UNKNOWN', 'medium', '制造文件缺少单位声明',
+        `${f.relativePath} 缺少可核实的坐标单位。`, '请导出包含明确单位声明的制造文件。', undefined, { gerberLayers: [f.relativePath] });
     }
   }
 
@@ -376,16 +380,20 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
     : undefined;
 
   // 2. GBR-LAYER-COMPLETENESS
+  const ambiguousLayers = pkg.files.some(f => f.ambiguousRole);
+  if (ambiguousLayers) unknownRules.add('GBR-LAYER-COMPLETENESS');
   const byRole = new Map<string, ClassifiedGerberFile[]>();
   for (const f of pkg.files) {
-    if (f.role === 'other' || f.role === 'job_file') continue;
+    if (f.role === 'other' || f.role === 'job_file' || f.ambiguousRole) continue;
     const key = f.role === 'copper_inner' ? `copper_inner_${f.innerLayerIndex ?? 'x'}` : f.role;
     let arr = byRole.get(key);
     if (!arr) byRole.set(key, (arr = []));
     arr.push(f);
   }
-  const copperFiles = pkg.files.filter((f) => f.role === 'copper_top' || f.role === 'copper_bottom' || f.role === 'copper_inner');
-  if (copperFiles.length === 0) {
+  const copperFiles = pkg.files.filter(f => !f.ambiguousRole && f.role.startsWith('copper_'));
+  const incompleteOuterCopper = ambiguousLayers || copperFiles.some(f => f.role !== 'copper_inner' &&
+    (!f.gerber || hasGeometryGaps(f.gerber) || f.gerber.hasNegativePolarity));
+  if (copperFiles.length === 0 && !ambiguousLayers) {
     push('GBR-LAYER-COMPLETENESS', 'FAIL', 'critical', '缺少铜箔层（Copper Layer）', '制造包中未识别到任何 Top/Bottom/Inner 铜箔层，无法进行制板加工。', '确认已导出全部铜箔层并包含 Gerber X2 %TF.FileFunction% 属性或标准后缀 (.gtl/.gbl)。');
   }
   for (const [roleKey, list] of byRole.entries()) {
@@ -396,19 +404,21 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
         undefined, { gerberLayers: list.map((f) => f.relativePath) });
     }
   }
-  if (pkg.jobFile?.layerNumber && copperFiles.length > 0 && pkg.jobFile.layerNumber !== copperFiles.length) {
+  if (!ambiguousLayers && pkg.jobFile?.layerNumber && copperFiles.length > 0 && pkg.jobFile.layerNumber !== copperFiles.length) {
     push('GBR-LAYER-COMPLETENESS', 'FAIL', 'high', 'Gerber Job File 层数与实际铜箔层数不一致',
       `.gbrjob 声明 LayerNumber=${pkg.jobFile.layerNumber}，但实际检测到 ${copperFiles.length} 个铜箔层 (${copperFiles.map((f) => f.relativePath).join(', ')})。`,
       '核对内电层/信号层导出列表并重新生成同步的 .gbrjob 文件。');
   }
-  if (byRole.has('copper_top') && !byRole.has('soldermask_top')) {
+  if (!ambiguousLayers && byRole.has('copper_top') && !byRole.has('soldermask_top')) {
     push('GBR-LAYER-COMPLETENESS', 'RISK', 'medium', '缺少顶层阻焊层（Top Soldermask）', '存在顶层铜箔但未发现顶层阻焊文件 (.gts / Soldermask,Top)，可能导致板厂默认全裸铜或退单。', '导出顶层阻焊层并在 .gbrjob 或 X2 属性中明确标注。');
   }
-  if (byRole.has('copper_bottom') && !byRole.has('soldermask_bottom')) {
+  if (!ambiguousLayers && byRole.has('copper_bottom') && !byRole.has('soldermask_bottom')) {
     push('GBR-LAYER-COMPLETENESS', 'RISK', 'medium', '缺少底层阻焊层（Bottom Soldermask）', '存在底层铜箔但未发现底层阻焊文件 (.gbs / Soldermask,Bot)。', '导出底层阻焊层并重新打包。');
   }
   const viaHits = new Set<ExcellonDrillHit>();
   const drillFiles = physicalDrillFiles(pkg, viaHits);
+  const trustedDrills = drillFiles.filter(f => !hasGeometryGaps(f.excellon!));
+  const incompleteDrills = trustedDrills.length !== drillFiles.length;
   if (copperFiles.length >= 2 && drillFiles.length === 0) {
     push('GBR-LAYER-COMPLETENESS', 'RISK', 'high', '多层板制造包缺少 Excellon 钻孔文件',
       `检测到 ${copperFiles.length} 层铜箔但未发现任何 Excellon 钻孔文件 (.drl/.xln)，双面/多层互连过孔与插件孔无法加工。`,
@@ -418,7 +428,9 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
   // 3. GBR-BOARD-OUTLINE-INVALID
   const profileFiles = byRole.get('profile') ?? [];
   let outlineSegments: GerberSegment[] = [], outlineBBox: GerberBBoxMm | null = null, outlineValid = false;
-  if (profileFiles.length === 0 || !profileFiles[0].gerber) {
+  if ((ambiguousLayers && !profileFiles.length) || profileFiles.some(f => !f.gerber || hasGeometryGaps(f.gerber))) {
+    unknownRules.add('GBR-BOARD-OUTLINE-INVALID');
+  } else if (!profileFiles.length) {
     push('GBR-BOARD-OUTLINE-INVALID', 'FAIL', 'critical', '缺少板框外形层（Board Outline / Profile）', '未检测到 Profile / Edge.Cuts / .gko / .gm1 板框文件，板厂无法确定 CNC 锣边外形。', '导出闭合的板框层（推荐附带 X2 %TF.FileFunction,Profile,NP*% 属性）。');
   } else {
     const pf = profileFiles[0];
@@ -461,7 +473,7 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
   const flashLayer = new Map<GerberFlash, ClassifiedGerberFile>();
   let maxFlashR = 0.5;
   for (const cf of copperFiles) {
-    if (cf.gerber) {
+    if (cf.gerber && !hasGeometryGaps(cf.gerber)) {
       for (const fl of cf.gerber.flashes) {
         if (fl.polarity === 'dark') { copperFlashes.push(fl); flashLayer.set(fl, cf); const r = flashEffectiveRadius(fl); if (r > maxFlashR) maxFlashR = r; }
       }
@@ -474,19 +486,20 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
   }
 
   // 4. GBR-DRILL-ALIGNMENT
+  if (incompleteDrills || (drillFiles.length && incompleteOuterCopper)) unknownRules.add('GBR-DRILL-ALIGNMENT');
   if (drillFiles.length === 0) naRules.add('GBR-DRILL-ALIGNMENT');
   else if (!outlineBBox) unknownRules.add('GBR-DRILL-ALIGNMENT');
   else {
     let oobCnt = 0, pthTot = 0, pthMiss = 0;
     let firstOob: { file: string; x: number; y: number; tool: string } | undefined;
-    for (const df of drillFiles) {
+    for (const df of trustedDrills) {
       const exc = df.excellon!;
       for (const h of exc.hits) {
         const outBox = h.xMm < outlineBBox.minX - 0.1 || h.xMm > outlineBBox.maxX + 0.1 || h.yMm < outlineBBox.minY - 0.1 || h.yMm > outlineBBox.maxY + 0.1;
         if (outBox || (outlineValid && outlineSegments.length >= 3 && !pointInClosedOutline(h.xMm, h.yMm, outlineSegments, 0.1))) {
           oobCnt++; if (!firstOob) firstOob = { file: df.relativePath, x: h.xMm, y: h.yMm, tool: h.toolCode };
         }
-        if (h.plated && copperFlashes.length > 0) {
+        if (!incompleteOuterCopper && !incompleteDrills && h.plated && copperFlashes.length > 0) {
           pthTot++;
           let hasPad = false;
           flashGrid.query(h.xMm, h.yMm, h.xMm, h.yMm, (fi) => {
@@ -524,6 +537,11 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
   }
 
   // 5. GBR-COPPER-TRACE-WIDTH & 6. GBR-COPPER-CLEARANCE
+  if (ambiguousLayers) {
+    unknownRules.add('GBR-COPPER-TRACE-WIDTH');
+    unknownRules.add('GBR-COPPER-CLEARANCE');
+    unknownRules.add('GBR-COPPER-TO-EDGE');
+  }
   const islands = new Map<GerberSegment | GerberFlash, number>();
   const copperSegGrids: Array<{ cf: ClassifiedGerberFile; segs: GerberSegment[]; grid: SpatialGrid2D }> = [];
   if (copperFiles.length === 0) {
@@ -533,7 +551,11 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
       const layer = cf.gerber;
       if (drillFiles.length && (!layer || layer.errors.length || layer.hasNegativePolarity || layer.unsupportedFeatures.length))
         unknownRules.add('GBR-DRILL-ANNULAR-RING');
-      if (!layer || layer.errors.length > 0) { unknownRules.add('GBR-COPPER-TRACE-WIDTH'); unknownRules.add('GBR-COPPER-CLEARANCE'); continue; }
+      if (!layer || !layer.unit || layer.errors.length > 0 || layer.untrustedCoordinates) {
+        unknownRules.add('GBR-COPPER-TRACE-WIDTH');
+        unknownRules.add('GBR-COPPER-CLEARANCE');
+        continue;
+      }
       if (layer.hasNegativePolarity || layer.unsupportedFeatures.length > 0) {
         unknownRules.add('GBR-COPPER-TRACE-WIDTH');
         const reason = layer.hasNegativePolarity
@@ -670,13 +692,13 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
     let smallRingCnt = 0, minRingMm = Infinity, worstRing = '', worstRingLimit = 0;
     let worstRingMeta: { gerberLayers: string[]; pcbRegion: { x: number; y: number; layer: string } } | undefined;
     let worstHoleCuLimit = 0, conflictingFunctions = 0;
-    if (!copperFiles.length) unknownRules.add('GBR-DRILL-ANNULAR-RING');
+    if (!copperFiles.length || incompleteDrills || incompleteOuterCopper) unknownRules.add('GBR-DRILL-ANNULAR-RING');
     let holeCuCnt = 0, minHoleCu = Infinity, worstHoleCu = '';
     let worstHoleCuMeta: { gerberLayers: string[]; pcbRegion: { x: number; y: number; layer: string } } | undefined;
     let ambiguousContacts = 0, arcContacts = 0, firstContact = '', missingViaFaces = 0;
     let firstContactMeta: { gerberLayers: string[]; pcbRegion: { x: number; y: number; layer: string } } | undefined;
     const contactHoles = new Set<ExcellonDrillHit>();
-    for (const df of drillFiles) {
+    for (const df of trustedDrills) {
       const exc = df.excellon!;
       for (const h of exc.hits) {
         if (h.diameterMm < effectiveLimits.minDrillHoleMm - EPS) {
@@ -782,6 +804,12 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
           }
         }
       }
+      if (exc.slots.length && exc.platedSource === 'default_pth') {
+        push('GBR-DRILL-ANNULAR-RING', 'UNKNOWN', 'medium', '槽孔镀层未声明',
+          `${df.relativePath} 中 ${exc.slots.length} 个槽孔缺少金属化证据，无法套用 PTH 槽宽与长宽比限制。`,
+          '请核对 PTH/NPTH 钻孔分表或 .gbrjob FileFunction。', ['Slot'], { gerberLayers: [df.relativePath] });
+        continue;
+      }
       for (const s of exc.slots) {
         if (s.plated && (s.widthMm < effectiveLimits.minPlatedSlotWidthMm - EPS || s.lengthMm < s.widthMm * 2 - EPS)) {
           badSlotCnt++;
@@ -793,7 +821,7 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
       }
     }
     if (smallHoleCnt > 0) push('GBR-DRILL-ANNULAR-RING', 'FAIL', 'high', `钻孔孔径低于 ${effectiveLimits.profileName} 最小钻孔能力`, `检测到 ${smallHoleCnt} 个过小钻孔，最小孔径 ${minHoleMm.toFixed(3)}mm（${smallHoleLoc}），低于最小要求 ${effectiveLimits.minDrillHoleMm.toFixed(3)}mm。`, `增大钻孔直径至 ≥ ${effectiveLimits.minDrillHoleMm.toFixed(3)}mm。`, ['Drill'], smallHoleMeta);
-    if (badSlotCnt > 0) push('GBR-DRILL-ANNULAR-RING', 'FAIL', 'high', `金属化槽孔（G85）尺寸不符合 ${effectiveLimits.profileName} 制造能力`, `检测到 ${badSlotCnt} 个不合规槽孔（首个：${worstSlot}），要求最小金属化槽宽 ≥ ${effectiveLimits.minPlatedSlotWidthMm.toFixed(2)}mm 且槽长 ≥ 2×槽宽。`, `加宽金属化槽孔至 ≥ ${effectiveLimits.minPlatedSlotWidthMm.toFixed(2)}mm 并确保长宽比 ≥ 2:1。`, ['PlatedSlot'], worstSlotMeta);
+    if (badSlotCnt > 0) push('GBR-DRILL-ANNULAR-RING', 'FAIL', 'high', `金属化槽孔尺寸不符合 ${effectiveLimits.profileName} 制造能力`, `检测到 ${badSlotCnt} 个不合规槽孔（首个：${worstSlot}），要求最小金属化槽宽 ≥ ${effectiveLimits.minPlatedSlotWidthMm.toFixed(2)}mm 且槽长 ≥ 2×槽宽。`, `加宽金属化槽孔至 ≥ ${effectiveLimits.minPlatedSlotWidthMm.toFixed(2)}mm 并确保长宽比 ≥ 2:1。`, ['PlatedSlot'], worstSlotMeta);
     if (missingViaFaces) push('GBR-DRILL-ANNULAR-RING', 'UNKNOWN', 'high', '过孔两面孔环未完整核实',
       `${missingViaFaces} 个过孔未在两面铜层同时找到可测量的焊盘，无法确认最小孔环。`,
       '请核对钻孔层对和两面铜层图形，确认是否为盲埋孔或由填充图形构成焊环。', ['Drill↔Pad'], { gerberLayers: drillFiles.map((f) => f.relativePath) });
@@ -822,7 +850,8 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
     let worstEdgeMeta: { gerberLayers: string[]; pcbRegion: { x: number; y: number; layer: string } } | undefined;
     for (const cf of copperFiles) {
       const layer = cf.gerber;
-      if (!layer || layer.errors.length > 0) continue;
+      if (!layer || hasGeometryGaps(layer) || layer.hasNegativePolarity) unknownRules.add('GBR-COPPER-TO-EDGE');
+      if (!layer || !layer.unit || layer.untrustedCoordinates || layer.errors.length) continue;
       for (const s of layer.segments) {
         if (s.polarity !== 'dark') continue;
         const pad = s.widthMm / 2 + edgeMargin;
@@ -857,7 +886,10 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
   else {
     for (const pair of smPairs) {
       const maskLayer = pair.mask?.gerber, silkLayer = pair.silk?.gerber;
-      const openings = maskLayer && maskLayer.errors.length === 0 ? maskLayer.flashes.filter((f) => f.polarity === 'dark') : [];
+      if ((maskLayer && hasGeometryGaps(maskLayer)) || (silkLayer && hasGeometryGaps(silkLayer)))
+        unknownRules.add('GBR-SOLDERMASK-SILKSCREEN');
+      const openings = maskLayer && !maskLayer.untrustedCoordinates && maskLayer.unit && !maskLayer.errors.length
+        ? maskLayer.flashes.filter((f) => f.polarity === 'dark') : [];
       let openingGrid: SpatialGrid2D | undefined;
       if (openings.length > 0) {
         const lim = effectiveLimits.minSolderMaskBridgeMm;
@@ -886,7 +918,7 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
             `减小阻焊开窗单边扩张或选用绿色阻焊油墨，保证焊盘间阻焊桥 ≥ ${lim.toFixed(2)}mm。`, ['SoldermaskDam'], brMeta);
         }
       }
-      if (silkLayer && silkLayer.errors.length === 0) {
+      if (silkLayer && !silkLayer.untrustedCoordinates && silkLayer.unit && !silkLayer.errors.length) {
         let thinSilk = 0, minSilk = Infinity, onPad = 0, firstOnPad = '';
         let thinSilkMeta: { gerberLayers: string[]; pcbRegion: { x: number; y: number; layer: string } } | undefined;
         let onPadMeta: { gerberLayers: string[]; pcbRegion: { x: number; y: number; layer: string } } | undefined;

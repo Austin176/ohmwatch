@@ -12,7 +12,7 @@ import { resolveOpenDeviceIdentity } from '../src/datasheet/deviceIdentity.ts';
 
 const quote = 'Operating voltage 2.5 to 5.5 V';
 function samplePdf() {
-  const pages = ['RT9013-33GB Electrical characteristics and device information for the linear regulator.', '', quote];
+  const pages = ['Richtek RT9013-33GB SOT-23-5 Electrical characteristics and device information for the regulator.', '', quote];
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [4 0 R 6 0 R 8 0 R] /Count 3 >>',
@@ -59,7 +59,7 @@ test('PDF evidence is UNKNOWN for missing, altered, wrong-page or cross-document
 
 test('indexed facts cannot fall back to whole-document verification on missing or wrong pages', () => {
   const identity = resolveOpenDeviceIdentity({
-    inputs: [{ source: 'manufacturer_mpn', manufacturer: 'Richtek', fullMpn: 'RT9013-33GB' }],
+    inputs: [{ source: 'manufacturer_mpn', manufacturer: 'Richtek', fullMpn: 'RT9013-33GB', packageName: 'SOT-23-5' }],
   });
   const extraction = extractStructuredFactsFromText({ text: index.pages.join('\n'), documentSha256,
     source: 'user_local_pdf', targetMpn: 'RT9013-33GB' });
