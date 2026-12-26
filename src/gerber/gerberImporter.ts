@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createHash } from 'node:crypto';
 import { lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { basename, extname, join, relative, resolve } from 'node:path';
+import { basename, extname, join, posix, relative, resolve } from 'node:path';
 import { inflateRawSync } from 'node:zlib';
 import type { GerberDataSummary, GerberFileEntry, ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import {
-  parseExcellonFile, parseGerberFile, parseGerberJobFile,
+  hasGeometryGaps, parseExcellonFile, parseGerberFile, parseGerberJobFile,
   type ParsedExcellonFile, type ParsedGerberJobFile, type ParsedGerberLayer,
 } from './gerberParser.ts';
 
@@ -29,6 +29,7 @@ export interface ClassifiedGerberFile {
   format: 'rs274x' | 'excellon' | 'gbrjob' | 'unknown';
   role: GerberLayerRole; innerLayerIndex?: number;
   roleSource: 'x2_attribute' | 'type_comment' | 'gbrjob' | 'filename_heuristic' | 'unknown';
+  ambiguousRole?: boolean;
   gerber?: ParsedGerberLayer; excellon?: ParsedExcellonFile; jobFile?: ParsedGerberJobFile;
 }
 
@@ -241,9 +242,44 @@ const GERBER_EXTS = new Set(['.gbr', '.gtl', '.gbl', '.gts', '.gbs', '.gto', '.g
 function detectFileFormat(filePath: string, text: string): ClassifiedGerberFile['format'] {
   const ext = extname(filePath.toLowerCase());
   if (ext === '.gbrjob') return 'gbrjob';
-  if (ext === '.drl' || ext === '.xln' || ext === '.ncd' || (/^\s*M48\b/m.test(text) && /\bT\d+C[\d.]+/i.test(text))) return 'excellon';
+  if (ext === '.drl' || ext === '.xln' || ext === '.ncd' || (/^\s*M48\b/im.test(text) && /^\s*T\d+/im.test(text))) return 'excellon';
   if (GERBER_EXTS.has(ext) || /^\.g\d+$/.test(ext) || /%FS[LT][AI]|%MO(?:MM|IN)\*%|%ADD\d+/.test(text)) return 'rs274x';
   return 'unknown';
+}
+
+// A job's Path is relative to the job itself. A basename fallback must be
+// one-to-one in both directions; never let the last matching attribute win.
+function indexJobRoles(entries: RawExtractedEntry[]) {
+  const jobs = new Map<string, ParsedGerberJobFile>();
+  const byName = new Map<string, string[]>();
+  for (const entry of entries) {
+    const path = entry.relativePath.toLowerCase();
+    if (path.endsWith('.gbrjob')) {
+      jobs.set(path, parseGerberJobFile(entry.relativePath, entry.content.toString('utf-8')));
+    } else {
+      const name = posix.basename(path);
+      const paths = byName.get(name) ?? [];
+      paths.push(path);
+      byName.set(name, paths);
+    }
+  }
+  const roles = new Map<string, string>();
+  const ambiguous = new Set<string>();
+  for (const [path, job] of jobs) {
+    for (const attr of job.filesAttributes) {
+      if (!attr.fileFunction) continue;
+      const ref = attr.path.replace(/\\/g, '/').toLowerCase();
+      const local = posix.join(posix.dirname(path), ref);
+      const candidates = byName.get(posix.basename(ref)) ?? [];
+      const exact = candidates.filter(c => c === local);
+      const matches = exact.length ? exact : candidates;
+      for (const key of matches) {
+        if (matches.length !== 1 || roles.has(key)) ambiguous.add(key);
+        else roles.set(key, attr.fileFunction);
+      }
+    }
+  }
+  return { jobs, roles, ambiguous };
 }
 
 export function importGerberPackage(inputPath: string, limits = DEFAULT_GERBER_SECURITY_LIMITS): GerberPackageSummary {
@@ -269,42 +305,41 @@ export function importGerberPackage(inputPath: string, limits = DEFAULT_GERBER_S
     securityIssues.push({ code: 'CORRUPT_ARCHIVE', message: `Gerber input must be a directory or .zip file, got: "${absPath}".` });
   }
 
-  let jobFile: ParsedGerberJobFile | undefined;
-  const jobRoleMap = new Map<string, string>();
-  const jobEnt = rawEntries.find((e) => e.relativePath.toLowerCase().endsWith('.gbrjob'));
-  if (jobEnt) {
-    jobFile = parseGerberJobFile(jobEnt.relativePath, jobEnt.content.toString('utf-8'));
-    for (const attr of jobFile.filesAttributes) if (attr.fileFunction) jobRoleMap.set(basename(attr.path).toLowerCase(), attr.fileFunction);
-  }
+  const { jobs, roles, ambiguous } = indexJobRoles(rawEntries);
+  const jobFile = jobs.size === 1 ? jobs.values().next().value : undefined;
 
   const files: ClassifiedGerberFile[] = rawEntries.map((ent) => {
     const text = ent.content.toString('utf-8'), format = detectFileFormat(ent.relativePath, text);
     const base = { relativePath: ent.relativePath, sha256: sha256Hex(ent.content), byteLength: ent.content.length };
+    const key = ent.relativePath.toLowerCase();
     if (format === 'gbrjob') {
-      const jf = jobFile?.filePath === ent.relativePath ? jobFile : parseGerberJobFile(ent.relativePath, text);
-      return { ...base, format, role: 'job_file', roleSource: 'gbrjob', jobFile: jf };
+      return { ...base, format, role: 'job_file', roleSource: 'gbrjob', jobFile: jobs.get(key) };
     }
+    const jobCls = ambiguous.has(key) ? null : classifyFromX2Function(roles.get(key) ?? '');
     if (format === 'excellon') {
-      const exc = parseExcellonFile(ent.relativePath, text);
-      const jobCls = exc.platedSource === 'default_pth' ? classifyFromX2Function(jobRoleMap.get(basename(ent.relativePath).toLowerCase()) ?? '') : null;
+      const jobPlated = jobCls?.role === 'drill_pth' ? true : jobCls?.role === 'drill_npth' ? false : undefined;
+      const exc = parseExcellonFile(ent.relativePath, text, jobPlated);
+      if (ambiguous.has(key) || (jobCls && jobPlated === undefined))
+        exc.unsupportedFeatures.push(`Ambiguous or incompatible .gbrjob role for ${ent.relativePath}.`);
       return {
         ...base, format, excellon: exc,
-        role: jobCls ? jobCls.role : exc.plated ? 'drill_pth' : 'drill_npth',
-        roleSource: jobCls ? 'gbrjob' : exc.platedSource === 'x2_attribute' || exc.platedSource === 'type_comment' ? exc.platedSource : 'filename_heuristic',
+        role: exc.plated ? 'drill_pth' : 'drill_npth',
+        roleSource: exc.platedSource === 'default_pth' ? 'unknown' : exc.platedSource === 'filename' ? 'filename_heuristic' : exc.platedSource,
       };
     }
     if (format === 'rs274x') {
       const gbr = parseGerberFile(ent.relativePath, text);
       const x2Cls = gbr.x2FileFunction ? classifyFromX2Function(gbr.x2FileFunction) : null;
-      const jobCls = !x2Cls ? classifyFromX2Function(jobRoleMap.get(basename(ent.relativePath).toLowerCase()) ?? '') : null;
-      const fnCls = !x2Cls && !jobCls ? classifyFromFilename(ent.relativePath, format) : null;
-      const cls = x2Cls ?? jobCls ?? fnCls!;
+      const ambiguousRole = ambiguous.has(key) || !!(x2Cls && jobCls &&
+        (x2Cls.role !== jobCls.role || x2Cls.innerLayerIndex !== jobCls.innerLayerIndex));
+      if (ambiguousRole) gbr.unsupportedFeatures.push(`Ambiguous .gbrjob / X2 layer assignment for ${ent.relativePath}.`);
+      const cls = x2Cls ?? jobCls ?? classifyFromFilename(ent.relativePath, format);
       // Drill drawing glyphs are fully represented by the local difference.
       // Solid-only distance routines cannot certify a hollow manufacturing land.
       if (cls.role !== 'other' && gbr.flashes.some(f => f.clearOutlinesMm?.length || f.holeDiameterMm))
         gbr.unsupportedFeatures.push('Hollow manufacturing lands require subtractive clearance analysis.');
       const roleSource: ClassifiedGerberFile['roleSource'] = x2Cls ? 'x2_attribute' : jobCls ? 'gbrjob' : cls.role === 'other' ? 'unknown' : 'filename_heuristic';
-      return { ...base, format, role: cls.role, innerLayerIndex: cls.innerLayerIndex, roleSource, gerber: gbr };
+      return { ...base, format, role: cls.role, innerLayerIndex: cls.innerLayerIndex, roleSource, gerber: gbr, ambiguousRole };
     }
     return { ...base, format: 'unknown', role: 'other', roleSource: 'unknown' };
   });
@@ -319,7 +354,7 @@ export function importGerberPackage(inputPath: string, limits = DEFAULT_GERBER_S
         'RS-274X / Gerber X2 (%FSLA/%FSTA, %MOMM/%MOIN, %ADD C/R/O/P, basic %AM primitives 1/4/5/20/21/22)',
         'Linear (G01), Arc (G02/G03 G74/G75), Region (G36/G37), Polarity (%LPD/%LPC)',
         'Gerber X2 attributes (%TF.FileFunction, %TF.FilePolarity, %TA.AperFunction, %TO.N)',
-        'Gerber Job File (.gbrjob JSON) and Excellon drill/slots (METRIC/INCH, PTH/NPTH, G85)',
+        'Gerber Job File (.gbrjob JSON) and Excellon (METRIC/INCH/M71/M72, FILE_FORMAT, LZ/TZ, PTH/NPTH, G85, G00/M15/G01/M16, R repeats)',
       ],
       limitations: [
         'Standalone Gerber lacks full schematic net semantics (unless X2 %TO.N or IPC-D-356 netlist is provided).',
@@ -339,9 +374,9 @@ export function physicalDrillFiles(pkg: GerberPackageSummary, viaHits?: Set<Pars
     const view = file.excellon!;
     const parentName = file.relativePath.replace(/_via(?=\.(?:drl|xln|exc)$)/i, '');
     if (parentName === file.relativePath || !view.plated || !view.hits.length ||
-        view.slots.length || view.errors.length || view.unsupportedFeatures.length) return true;
+        view.slots.length || hasGeometryGaps(view)) return true;
     const parent = files.find(other => other.relativePath.toLowerCase() === parentName.toLowerCase())?.excellon;
-    if (!parent?.plated || parent.errors.length || parent.unsupportedFeatures.length) return true;
+    if (!parent?.plated || hasGeometryGaps(parent)) return true;
     const available = new Map(parent.hits.map(hit => [key(hit), hit]));
     if (available.size !== parent.hits.length) return true;
     const matched: typeof parent.hits = [];

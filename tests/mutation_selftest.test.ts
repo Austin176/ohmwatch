@@ -18,6 +18,13 @@ test('MiniDev schematic and power-on baseline, targeted kills and byte preservat
       (e.conclusion === 'FAIL' || e.conclusion === 'RISK')), r.name);
   }
   assert.equal(report.results.find(r => r.target === 'R99')?.simulation, 'DAMAGE_RISK');
+  assert.equal(report.namedCcDetected, true);
+  assert.deepEqual(report.usbChecks.map(c => c.name), ['namedCc', 'sharedCc', 'wrongRd', 'dp2Ground', 'dataSwap']);
+  assert.ok(report.usbChecks.every(c => c.detected));
+  assert.ok(report.usbChecks[0].evidence.some(e => e.nets.includes('USB_CC1') && e.detail.includes('USB1.CC1(A5)')));
+  for (const target of ['DP2(B6)', 'DN2(B7)']) {
+    assert.ok(report.usbChecks.at(-1)!.evidence.some(e => e.detail.includes(target)));
+  }
   assert.ok(report.ok);
   assert.deepEqual(runMutationSelfTest(), report);
   assert.deepEqual(readFileSync(boardPath), original);

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-export const GERBER_PARSER_VERSION = 'gerber-parser-1.3.0';
+export const GERBER_PARSER_VERSION = 'gerber-parser-1.4.0';
 export type GerberUnit = 'mm' | 'inch';
 export type GerberPolarity = 'dark' | 'clear';
 export interface GerberBBoxMm { minX: number; minY: number; maxX: number; maxY: number }
@@ -27,6 +27,8 @@ export interface GerberRegion {
 }
 export interface ParsedGerberLayer {
   filePath: string; format: 'rs274x' | 'unknown'; unit: GerberUnit | null;
+  unitSource?: 'MOMM' | 'MOIN' | 'G70' | 'G71';
+  untrustedCoordinates?: boolean;
   coordinateFormat?: { zeroSuppression: 'L' | 'T'; coordMode: 'A' | 'I'; xInt: number; xDec: number; yInt: number; yDec: number };
   x2FileFunction?: string; x2FilePolarity?: 'Positive' | 'Negative' | string; x2GenerationSoftware?: string;
   hasNegativePolarity: boolean; clearObjectCount: number; hasEofM02: boolean;
@@ -40,7 +42,10 @@ export interface ExcellonSlot {
 }
 export interface ParsedExcellonFile {
   filePath: string; format: 'excellon'; unit: GerberUnit | null; zeroSuppression: 'LZ' | 'TZ';
-  plated: boolean; platedSource: 'x2_attribute' | 'type_comment' | 'filename' | 'default_pth'; hasEofM30: boolean;
+  unitSource?: 'METRIC' | 'INCH' | 'M71' | 'M72';
+  coordinateFormat?: { intDigits: number; decDigits: number; source: 'FILE_FORMAT' | 'FORMAT' | 'unit' };
+  zeroSuppressionSource?: 'declaration' | 'FORMAT';
+  plated: boolean; platedSource: 'x2_attribute' | 'type_comment' | 'filename' | 'gbrjob' | 'default_pth'; hasEofM30: boolean;
   tools: Record<string, number>; hits: ExcellonDrillHit[]; slots: ExcellonSlot[];
   bbox: GerberBBoxMm | null; errors: string[]; warnings: string[]; unsupportedFeatures: string[];
 }
@@ -50,6 +55,22 @@ export interface ParsedGerberJobFile {
 }
 
 const INCH_TO_MM = 25.4;
+
+// Also protect consumers of snapshots produced before missing units were
+// promoted from a warning to an explicit unsupported feature.
+export function hasGeometryGaps(file: ParsedGerberLayer | ParsedExcellonFile): boolean {
+  return !file.unit || !!file.errors?.length || !!file.unsupportedFeatures?.length;
+}
+
+function unsupportedRecorder(file: ParsedGerberLayer | ParsedExcellonFile) {
+  const seen = new Set<string>();
+  return (message: string) => {
+    const short = message.slice(0, 240);
+    if (seen.has(short) || seen.size >= 100) return;
+    seen.add(short);
+    file.unsupportedFeatures.push(short);
+  };
+}
 
 function updateBBox(bbox: GerberBBoxMm | null, x: number, y: number, padX = 0, padY = 0): GerberBBoxMm {
   if (!Number.isFinite(x) || !Number.isFinite(y)) return bbox ?? { minX: 0, minY: 0, maxX: 0, maxY: 0 };
@@ -64,7 +85,8 @@ function parseCoord(raw: string, intDigits: number, decDigits: number, trailingZ
   const digits = raw.replace(/^[+-]/, '');
   if (!/^\d+$/.test(digits)) return Number.NaN;
   const total = intDigits + decDigits;
-  const padded = trailingZero ? digits.padEnd(total, '0') : digits.padStart(total, '0');
+  if (digits.length > total || total > 15) return Number.NaN;
+  const padded = trailingZero ? digits.padEnd(total, '0') : digits;
   return sign * (Number.parseInt(padded, 10) / Math.pow(10, decDigits)) * unitScaleMm;
 }
 
@@ -90,7 +112,7 @@ function regularPolygon(d: number, count: number, degrees: number): Outline {
 function evaluateMacroDimensions(macro: MacroDefinition, params: number[], unitScaleMm: number): {
   widthMm: number; heightMm: number; cornerRadiusMm?: number; outlineMm?: Outline; clearOutlinesMm?: Outline[]; unsupported?: string;
 } {
-  const fail = (unsupported: string, w = 0.25, h = 0.25) => ({ widthMm: w, heightMm: h, unsupported });
+  const fail = (unsupported: string) => ({ widthMm: 0, heightMm: 0, unsupported });
   if (macro.hasUnsupportedSyntax) return fail(macro.unsupportedReason ?? `Complex macro ${macro.name}`);
   const blocks = macro.body.split('*').map((b) => b.trim()).filter((b) => b.length > 0 && !b.startsWith('0 '));
   if (blocks.join('*').replace(/\s/g, '') === roundRectBody) {
@@ -223,7 +245,21 @@ export function parseGerberFile(filePath: string, content: string): ParsedGerber
   let interpMode: 'linear' | 'cw' | 'ccw' = 'linear', multiQuadrant = false, inRegion = false;
   let regionPoints: Array<{ xMm: number; yMm: number }> = [], curX = 0, curY = 0;
   let lastOp: 'D01' | 'D02' | 'D03' = 'D02';
-  const recordUnsupported = (msg: string) => { if (!result.unsupportedFeatures.includes(msg)) result.unsupportedFeatures.push(msg); };
+  const unsupported = unsupportedRecorder(result);
+  const recordUnsupported = (message: string) => {
+    result.untrustedCoordinates = true;
+    unsupported(message);
+  };
+  const declareUnit = (source: NonNullable<ParsedGerberLayer['unitSource']>) => {
+    const unit = source === 'MOMM' || source === 'G71' ? 'mm' : 'inch';
+    if (result.unit && result.unit !== unit) {
+      recordUnsupported(`Conflicting Gerber units: ${result.unitSource} and ${source}.`);
+      return;
+    }
+    result.unit = unit;
+    result.unitSource ??= source;
+    unitScaleMm = unit === 'mm' ? 1 : INCH_TO_MM;
+  };
 
   for (const tok of tokens) {
     if (tok.kind === 'ext') {
@@ -238,21 +274,28 @@ export function parseGerberFile(filePath: string, content: string): ParsedGerber
         continue;
       }
       for (const stmt of rawExt.split('*').map((s) => s.trim()).filter(Boolean)) {
-        if (stmt === 'MOMM') { result.unit = 'mm'; unitScaleMm = 1; }
-        else if (stmt === 'MOIN') { result.unit = 'inch'; unitScaleMm = INCH_TO_MM; }
+        if (stmt === 'MOMM' || stmt === 'MOIN') declareUnit(stmt);
         else if (stmt.startsWith('FS')) {
           const m = /^FS([LT])([AI])X(\d)(\d)Y(\d)(\d)$/.exec(stmt);
-          if (!m) result.errors.push(`Unsupported or malformed format specification: %${stmt}*%`);
+          if (!m) recordUnsupported(`Unsupported or malformed format specification: %${stmt}*%`);
           else {
+            const prior = result.coordinateFormat;
+            if (prior && stmt !== `FS${prior.zeroSuppression}${prior.coordMode}X${prior.xInt}${prior.xDec}Y${prior.yInt}${prior.yDec}`) {
+              recordUnsupported(`Conflicting Gerber coordinate format: ${stmt}.`);
+              continue;
+            }
             result.coordinateFormat = { zeroSuppression: m[1] as 'L' | 'T', coordMode: m[2] as 'A' | 'I', xInt: +m[3], xDec: +m[4], yInt: +m[5], yDec: +m[6] };
             if (m[2] === 'I') recordUnsupported('Incremental coordinate mode (%FS.I%) is not supported for exact geometry checks.');
           }
         } else if (stmt === 'LPD') polarity = 'dark';
         else if (stmt === 'LPC') { polarity = 'clear'; result.hasNegativePolarity = true; }
-        else if (stmt.startsWith('SR') && stmt !== 'SR') recordUnsupported(`Step-and-repeat (%${stmt}*%) is not expanded for geometry verification.`);
-        else if (stmt.startsWith('AB') && stmt !== 'AB') recordUnsupported(`Aperture block (%${stmt}*%) is not expanded for geometry verification.`);
-        else if (stmt.startsWith('TF.FileFunction,')) result.x2FileFunction = stmt.slice(16).trim();
-        else if (stmt.startsWith('TF.FilePolarity,')) {
+        else if (stmt.startsWith('SR')) recordUnsupported(`Step-and-repeat (%${stmt}*%) is not expanded for geometry verification.`);
+        else if (stmt.startsWith('AB')) recordUnsupported(`Aperture block (%${stmt}*%) is not expanded for geometry verification.`);
+        else if (stmt.startsWith('TF.FileFunction,')) {
+          const fn = stmt.slice(16).trim();
+          if (result.x2FileFunction && result.x2FileFunction !== fn) recordUnsupported(`Conflicting TF.FileFunction: ${fn}.`);
+          else result.x2FileFunction = fn;
+        } else if (stmt.startsWith('TF.FilePolarity,')) {
           result.x2FilePolarity = stmt.slice(16).trim();
           if (result.x2FilePolarity.toLowerCase() === 'negative') result.hasNegativePolarity = true;
         } else if (stmt.startsWith('TF.GenerationSoftware,')) result.x2GenerationSoftware = stmt.slice(22).trim();
@@ -261,10 +304,11 @@ export function parseGerberFile(filePath: string, content: string): ParsedGerber
         else if (stmt === 'TD' || stmt === 'TD.AperFunction') { currentAperFunction = undefined; if (stmt === 'TD') currentNetName = undefined; }
         else if (stmt === 'TD.N') currentNetName = undefined;
         else if (stmt.startsWith('ADD')) {
+          if (!result.unit) recordUnsupported('Gerber aperture defined before units.');
           const m = /^ADD(\d+)([A-Za-z_.$][A-Za-z0-9_.$]*)(?:,(.+))?$/.exec(stmt);
           if (!m) { result.errors.push(`Malformed aperture definition: %${stmt}*%`); continue; }
           const code = Number.parseInt(m[1], 10), typeName = m[2];
-          const params = (m[3] ?? '').split('X').filter(Boolean).map(Number.parseFloat);
+          const params = m[3] ? m[3].split('X').map(v => /^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(v) ? Number(v) : NaN) : [];
           if (params.some((v) => !Number.isFinite(v))) { result.errors.push(`Invalid numeric aperture parameter in %${stmt}*%`); continue; }
           const sc = (i: number) => params[i] !== undefined ? params[i]! * unitScaleMm : undefined;
           if (typeName === 'C' && params.length >= 1) {
@@ -278,11 +322,13 @@ export function parseGerberFile(filePath: string, content: string): ParsedGerber
               outlineMm: regularPolygon(d, count, params[2] ?? 0), holeDiameterMm: sc(3), aperFunction: currentAperFunction };
           } else {
             const macro = macros.get(typeName);
-            const ev = macro ? evaluateMacroDimensions(macro, params, unitScaleMm) : { widthMm: 0.25, heightMm: 0.25, unsupported: `Undefined aperture macro "${typeName}" referenced by D${code}.` };
-            if (ev.unsupported) recordUnsupported(ev.unsupported);
+            const ev = macro ? evaluateMacroDimensions(macro, params, unitScaleMm) : { widthMm: 0, heightMm: 0, unsupported: `Undefined aperture macro "${typeName}" referenced by D${code}.` };
+            // Missing aperture geometry does not invalidate positions or
+            // widths of independent primitives drawn with other apertures.
+            if (ev.unsupported) unsupported(ev.unsupported);
             result.apertures[code] = { code, shape: 'macro', widthMm: ev.widthMm, heightMm: ev.heightMm, cornerRadiusMm: ev.cornerRadiusMm, outlineMm: ev.outlineMm, clearOutlinesMm: ev.clearOutlinesMm, macroName: typeName, aperFunction: currentAperFunction };
           }
-        }
+        } else if (!/^(?:TF|TA|TO|TD)\./.test(stmt)) recordUnsupported(`Unsupported Gerber directive %${stmt}*%.`);
       }
       continue;
     }
@@ -290,8 +336,8 @@ export function parseGerberFile(filePath: string, content: string): ParsedGerber
     const cmd = tok.text;
     if (cmd.startsWith('G04')) continue;
     if (cmd === 'M02' || cmd === 'M00') { result.hasEofM02 = true; break; }
-    if (cmd === 'G70') { result.unit = 'inch'; unitScaleMm = INCH_TO_MM; continue; }
-    if (cmd === 'G71') { result.unit = 'mm'; unitScaleMm = 1; continue; }
+    if (cmd === 'G70' || cmd === 'G71') { declareUnit(cmd); continue; }
+    if (cmd === 'G90') continue;
     if (cmd === 'G36') { inRegion = true; regionPoints = []; continue; }
     if (cmd === 'G37') {
       if (inRegion && regionPoints.length >= 3) {
@@ -321,20 +367,31 @@ export function parseGerberFile(filePath: string, content: string): ParsedGerber
       continue;
     }
 
-    const xm = /X([+-]?\d+)/.exec(rest), ym = /Y([+-]?\d+)/.exec(rest);
-    const im = /I([+-]?\d+)/.exec(rest), jm = /J([+-]?\d+)/.exec(rest), dm = /D0?([123])$/.exec(rest);
-    if (!xm && !ym && !im && !jm && !dm) continue;
-
-    const fmt = result.coordinateFormat ?? { zeroSuppression: 'L' as const, coordMode: 'A' as const, xInt: 3, xDec: 4, yInt: 3, yDec: 4 };
+    // Consume the entire block. A prefix match on X1.2345 used to silently
+    // produce X1, including when the offending field was an arc offset.
+    const fields = /^(?:X([+-]?\d+))?(?:Y([+-]?\d+))?(?:I([+-]?\d+))?(?:J([+-]?\d+))?(?:D0?([123]))?$/.exec(rest);
+    if (!fields) {
+      recordUnsupported(`Invalid Gerber coordinate or unsupported command "${cmd}".`);
+      continue;
+    }
+    const [, x, y, i, j, d] = fields;
+    const fmt = result.coordinateFormat;
+    if (!fmt || !result.unit) { recordUnsupported('Gerber coordinates precede format or units.'); continue; }
     const tz = fmt.zeroSuppression === 'T';
-    const nextX = xm ? parseCoord(xm[1], fmt.xInt, fmt.xDec, tz, unitScaleMm) : curX;
-    const nextY = ym ? parseCoord(ym[1], fmt.yInt, fmt.yDec, tz, unitScaleMm) : curY;
-    const iOff = im ? parseCoord(im[1], fmt.xInt, fmt.xDec, tz, unitScaleMm) : 0;
-    const jOff = jm ? parseCoord(jm[1], fmt.yInt, fmt.yDec, tz, unitScaleMm) : 0;
-    if (!Number.isFinite(nextX) || !Number.isFinite(nextY)) { result.errors.push(`Invalid coordinate in block "${cmd}".`); continue; }
+    const nextX = x ? parseCoord(x, fmt.xInt, fmt.xDec, tz, unitScaleMm) : curX;
+    const nextY = y ? parseCoord(y, fmt.yInt, fmt.yDec, tz, unitScaleMm) : curY;
+    const iOff = i ? parseCoord(i, fmt.xInt, fmt.xDec, tz, unitScaleMm) : 0;
+    const jOff = j ? parseCoord(j, fmt.yInt, fmt.yDec, tz, unitScaleMm) : 0;
+    if (![nextX, nextY, iOff, jOff].every(Number.isFinite)) { recordUnsupported(`Invalid coordinate in block "${cmd}".`); continue; }
 
-    const op: 'D01' | 'D02' | 'D03' = dm ? (`D0${dm[1]}` as 'D01' | 'D02' | 'D03') : lastOp;
+    const op: 'D01' | 'D02' | 'D03' = d ? (`D0${d}` as 'D01' | 'D02' | 'D03') : lastOp;
     lastOp = op;
+    const ap = currentAperture !== null ? result.apertures[currentAperture] : undefined;
+    if ((op === 'D03' || (op === 'D01' && !inRegion)) && (!ap || (ap.shape === 'macro' && !ap.widthMm))) {
+      if (!ap) recordUnsupported(`Undefined aperture D${currentAperture} in ${cmd}.`);
+      // Preserve modal position, never invent a circular land for an unknown macro.
+      curX = nextX; curY = nextY; continue;
+    }
     if (op === 'D02') {
       curX = nextX; curY = nextY;
       if (inRegion) {
@@ -347,7 +404,6 @@ export function parseGerberFile(filePath: string, content: string): ParsedGerber
         if (interpMode === 'linear') regionPoints.push({ xMm: nextX, yMm: nextY });
         else { result.arcCount++; for (const pt of discretizeArc(curX, curY, nextX, nextY, iOff, jOff, interpMode === 'cw', multiQuadrant)) regionPoints.push({ xMm: pt.x, yMm: pt.y }); }
       } else {
-        const ap = currentAperture !== null ? result.apertures[currentAperture] : undefined;
         const widthMm = ap ? Math.min(ap.widthMm, ap.heightMm) : 0, apCode = currentAperture ?? -1, half = widthMm / 2;
         const pts = interpMode === 'linear' ? [{ x: nextX, y: nextY }] : (result.arcCount++, discretizeArc(curX, curY, nextX, nextY, iOff, jOff, interpMode === 'cw', multiQuadrant));
         let px = curX, py = curY;
@@ -360,7 +416,6 @@ export function parseGerberFile(filePath: string, content: string): ParsedGerber
       }
       curX = nextX; curY = nextY;
     } else {
-      const ap = currentAperture !== null ? result.apertures[currentAperture] : undefined;
       if (ap?.holeDiameterMm != null && (!(ap.holeDiameterMm > 0) || ap.holeDiameterMm >= Math.min(ap.widthMm, ap.heightMm)))
         recordUnsupported('Invalid flash aperture hole.');
       const w = ap?.widthMm ?? 0, h = ap?.heightMm ?? 0;
@@ -372,89 +427,203 @@ export function parseGerberFile(filePath: string, content: string): ParsedGerber
   }
 
   if (inRegion) result.errors.push('Unclosed G36 region at end of Gerber file (missing G37*).');
-  if (!result.coordinateFormat) result.errors.push('Missing %FS...*% format specification (legacy RS-274D or corrupt Gerber).');
-  if (!result.unit) result.errors.push('Missing %MOMM*%/ %MOIN*% unit specification.');
+  if (!result.coordinateFormat) recordUnsupported('Missing %FS...*% format specification (legacy RS-274D or corrupt Gerber).');
+  if (!result.unit) recordUnsupported('Missing Gerber unit specification (%MOMM*% / %MOIN*% / G70 / G71).');
   if (!result.hasEofM02) result.errors.push('Missing M02* end-of-file marker (Gerber file may be truncated).');
   return result;
 }
 
-function parseExcellonCoord(raw: string, unit: GerberUnit, zeroSuppression: 'LZ' | 'TZ'): number {
-  const scale = unit === 'inch' ? INCH_TO_MM : 1;
-  if (raw.includes('.')) return Number.parseFloat(raw) * scale;
-  return parseCoord(raw, unit === 'inch' ? 2 : 3, unit === 'inch' ? 4 : 3, zeroSuppression === 'TZ', scale);
-}
+type DrillFormat = NonNullable<ParsedExcellonFile['coordinateFormat']>;
+type DrillPoint = { x: number; y: number };
+const MAX_REPEAT_HITS = 10_000;
 
-export function parseExcellonFile(filePath: string, content: string): ParsedExcellonFile {
-  const lowerPath = filePath.toLowerCase();
-  const isNpth = /npth|non[-_]?plated/.test(lowerPath), isPth = !isNpth && /pth|plated/.test(lowerPath);
-  const result: ParsedExcellonFile = {
-    filePath, format: 'excellon', unit: null, zeroSuppression: 'LZ',
-    plated: !isNpth, platedSource: isNpth || isPth ? 'filename' : 'default_pth',
-    hasEofM30: false, tools: {}, hits: [], slots: [], bbox: null, errors: [], warnings: [], unsupportedFeatures: [],
+// The tool table and all the points must use the same unit and plating
+// evidence, even if M71/M72 or a file attribute follows the tool definitions.
+function readDrillProgram(result: ParsedExcellonFile, content: string, jobPlated: boolean | undefined, unsupported: (msg: string) => void) {
+  const commands: string[] = [];
+  const plating = new Map<ParsedExcellonFile['platedSource'], boolean>();
+  const declarePlating = (source: ParsedExcellonFile['platedSource'], value: boolean) => {
+    for (const [prior, plated] of plating) {
+      if (plated !== value) unsupported(`Conflicting Excellon plating: ${prior}=${plated ? 'PTH' : 'NPTH'}, ${source}=${value ? 'PTH' : 'NPTH'}.`);
+    }
+    plating.set(source, value);
   };
-  if (!content.trim()) { result.errors.push('Excellon drill file is empty.'); return result; }
+  const name = result.filePath.split(/[\\/]/).at(-1)!;
+  if (/npth|non[-_ ]?plated/i.test(name)) declarePlating('filename', false);
+  else if (/(?:^|[-_. ])(?:pth|plated)(?:[-_. ]|$)/i.test(name)) declarePlating('filename', true);
+  if (jobPlated !== undefined) declarePlating('gbrjob', jobPlated);
 
-  let currentTool: string | null = null, curX = 0, curY = 0;
-  for (const rawLine of content.split(/\r?\n/)) {
-    const line = rawLine.trim();
+  const declareFormat = (intDigits: number, decDigits: number, source: DrillFormat['source']) => {
+    const f = result.coordinateFormat;
+    if (intDigits < 1 || decDigits < 1 || intDigits + decDigits > 15) {
+      unsupported(`Invalid Excellon coordinate format ${intDigits}:${decDigits} (${source}).`);
+    } else if (f && (f.intDigits !== intDigits || f.decDigits !== decDigits)) {
+      unsupported(`Conflicting Excellon formats: ${f.source} ${f.intDigits}:${f.decDigits}, ${source} ${intDigits}:${decDigits}.`);
+    } else if (!f || source === 'FILE_FORMAT') result.coordinateFormat = { intDigits, decDigits, source };
+  };
+  const declareZeros = (mode: 'LZ' | 'TZ', source: 'declaration' | 'FORMAT') => {
+    if (result.zeroSuppressionSource && result.zeroSuppression !== mode) unsupported('Conflicting Excellon zero modes LZ and TZ.');
+    else { result.zeroSuppression = mode; result.zeroSuppressionSource = source; }
+  };
+  let commentUnit: GerberUnit | undefined;
+  for (const raw of content.split(/\r\n?|\n/)) {
+    const line = raw.trim().toUpperCase();
     if (!line) continue;
     if (line.startsWith(';')) {
-      const type = /^;\s*TYPE\s*=\s*(NON_PLATED|PLATED)\s*$/i.exec(line);
-      const x2 = /TF\.FileFunction,\s*(NonPlated|Plated)\b/i.exec(line);
-      if (type || x2) {
-        const plated = (type ?? x2)![1].toUpperCase() === 'PLATED';
-        if (result.plated !== plated && (result.platedSource === 'x2_attribute' || result.platedSource === 'type_comment' ||
-            result.hits.length || result.slots.length)) {
-          result.unsupportedFeatures.push('Conflicting Excellon plating declarations');
-        } else {
-          result.plated = plated;
-          result.platedSource = x2 ? 'x2_attribute' : 'type_comment';
+      const type = /^;\s*TYPE\s*=\s*(NON[-_ ]?PLATED|PLATED|NPTH|PTH)\b/.exec(line);
+      const x2 = /TF\.FILEFUNCTION,\s*(NONPLATED|PLATED)\b/.exec(line);
+      if (type) declarePlating('type_comment', !type[1].startsWith('N'));
+      if (x2) declarePlating('x2_attribute', x2[1] === 'PLATED');
+      const ff = /^;\s*FILE_FORMAT\s*=\s*(\d+)\s*[:.]\s*(\d+)\s*$/.exec(line);
+      if (ff) declareFormat(+ff[1], +ff[2], 'FILE_FORMAT');
+      else if (/^;\s*FILE_FORMAT\b/.test(line)) unsupported(`Invalid Excellon FILE_FORMAT: ${line}.`);
+      const fmt = /^;\s*FORMAT\s*=\s*\{\s*(\d+|-):(\d+|-)\s*\/\s*(\w+)\s*\/\s*(METRIC|MM|INCH)\s*\/\s*([^}]+)\}/.exec(line);
+      if (fmt) {
+        if (fmt[1] !== '-' && fmt[2] !== '-') declareFormat(+fmt[1], +fmt[2], 'FORMAT');
+        if (fmt[3] !== 'ABSOLUTE') unsupported(`Unsupported Excellon mode ${fmt[3]}.`);
+        commentUnit = fmt[4] === 'INCH' ? 'inch' : 'mm';
+        if (fmt[5].includes('SUPPRESS LEADING')) declareZeros('TZ', 'FORMAT');
+        if (fmt[5].includes('SUPPRESS TRAILING')) declareZeros('LZ', 'FORMAT');
+      }
+      continue;
+    }
+    const cmd = line.split(';', 1)[0].replace(/\s/g, '');
+    if (cmd === 'M30' || cmd === 'M00') { result.hasEofM30 = true; break; }
+    if (['M48', 'M95', '%', 'FMAT,2', 'G90', 'ICI,OFF'].includes(cmd)) continue;
+    const [source, ...options] = cmd.split(',');
+    if (source === 'METRIC' || source === 'INCH' || source === 'M71' || source === 'M72') {
+      const unit = source === 'METRIC' || source === 'M71' ? 'mm' : 'inch';
+      if (result.unit && result.unit !== unit) unsupported(`Conflicting Excellon units: ${result.unitSource} and ${source}.`);
+      else { result.unit = unit; result.unitSource ??= source; }
+      for (const option of options) {
+        if (option === 'TZ' || option === 'LZ') declareZeros(option, 'declaration');
+        else {
+          const mask = /^(0+)\.(0+)$/.exec(option);
+          const digits = /^(\d)[:.](\d)$/.exec(option);
+          if (mask) declareFormat(mask[1].length, mask[2].length, 'unit');
+          else if (digits) declareFormat(+digits[1], +digits[2], 'unit');
+          else unsupported(`Unsupported Excellon unit option ${cmd}.`);
         }
       }
       continue;
     }
-    if (line === 'M30' || line === 'M00') { result.hasEofM30 = true; break; }
-    if (line.startsWith('METRIC') || line.startsWith('INCH')) {
-      result.unit = line.startsWith('METRIC') ? 'mm' : 'inch';
-      if (line.includes('TZ')) result.zeroSuppression = 'TZ';
-      else if (line.includes('LZ')) result.zeroSuppression = 'LZ';
-      continue;
-    }
-    if (line === 'M71' || line === 'M72') { result.unit = line === 'M71' ? 'mm' : 'inch'; continue; }
-
-    const toolDef = /^(T\d+).*C([+-]?\d*\.?\d+)/i.exec(line);
-    if (toolDef) {
-      const code = `T${Number.parseInt(toolDef[1].slice(1), 10)}`, rawDiam = Number.parseFloat(toolDef[2]);
-      if (Number.isFinite(rawDiam) && rawDiam > 0) result.tools[code] = rawDiam * ((result.unit ?? 'mm') === 'inch' ? INCH_TO_MM : 1);
-      else result.errors.push(`Invalid drill tool diameter in "${line}".`);
-      continue;
-    }
-    const toolSel = /^(T\d+)$/i.exec(line);
-    if (toolSel) { const n = Number.parseInt(toolSel[1].slice(1), 10); currentTool = n === 0 ? null : `T${n}`; continue; }
-
-    const slotMatch = /^X([+-]?[\d.]+)Y([+-]?[\d.]+)G85X([+-]?[\d.]+)Y([+-]?[\d.]+)$/i.exec(line);
-    if (slotMatch) {
-      const u = result.unit ?? 'mm', diam = currentTool ? result.tools[currentTool] : undefined;
-      if (!diam) { result.errors.push(`Slot command "${line}" has no active drill tool.`); continue; }
-      const [x1, y1, x2, y2] = [1, 2, 3, 4].map((i) => parseExcellonCoord(slotMatch[i]!, u, result.zeroSuppression)) as [number, number, number, number];
-      result.slots.push({ x1Mm: x1, y1Mm: y1, x2Mm: x2, y2Mm: y2, widthMm: diam, lengthMm: Math.hypot(x2 - x1, y2 - y1) + diam, toolCode: currentTool!, plated: result.plated });
-      result.bbox = updateBBox(updateBBox(result.bbox, x1, y1, diam / 2, diam / 2), x2, y2, diam / 2, diam / 2);
-      curX = x2; curY = y2; continue;
-    }
-    if (/^[XY][+-]?[\d.]+/i.test(line)) {
-      const u = result.unit ?? 'mm', xm = /X([+-]?[\d.]+)/i.exec(line), ym = /Y([+-]?[\d.]+)/i.exec(line);
-      const x = xm ? parseExcellonCoord(xm[1], u, result.zeroSuppression) : curX;
-      const y = ym ? parseExcellonCoord(ym[1], u, result.zeroSuppression) : curY;
-      if (!Number.isFinite(x) || !Number.isFinite(y)) { result.errors.push(`Invalid Excellon coordinate in "${line}".`); continue; }
-      const diam = currentTool ? result.tools[currentTool] : undefined;
-      if (!diam) { result.errors.push(`Drill hit "${line}" has no active tool defined.`); continue; }
-      result.hits.push({ xMm: x, yMm: y, diameterMm: diam, toolCode: currentTool!, plated: result.plated });
-      result.bbox = updateBBox(result.bbox, x, y, diam / 2, diam / 2);
-      curX = x; curY = y;
-    }
+    if (cmd === 'LZ' || cmd === 'TZ') { declareZeros(cmd, 'declaration'); continue; }
+    commands.push(cmd);
   }
-  if (!result.unit) result.warnings.push('Excellon file did not explicitly declare METRIC or INCH; defaulted to mm.');
+  for (const source of ['x2_attribute', 'type_comment', 'gbrjob', 'filename'] as const) {
+    const plated = plating.get(source);
+    if (plated !== undefined) { result.platedSource = source; result.plated = plated; break; }
+  }
+  if (!result.unit) unsupported('Missing Excellon unit declaration (METRIC/INCH/M71/M72).');
+  else if (commentUnit && result.unit !== commentUnit) unsupported('Excellon FORMAT unit contradicts the unit declaration.');
   if (!result.hasEofM30) result.errors.push('Missing M30 end-of-file marker in Excellon drill file (may be truncated).');
+  return commands;
+}
+
+export function parseExcellonFile(filePath: string, content: string, jobPlated?: boolean): ParsedExcellonFile {
+  const result: ParsedExcellonFile = {
+    filePath, format: 'excellon', unit: null, zeroSuppression: 'LZ', plated: true, platedSource: 'default_pth',
+    hasEofM30: false, tools: {}, hits: [], slots: [], bbox: null, errors: [], warnings: [], unsupportedFeatures: [],
+  };
+  if (!content.trim()) { result.errors.push('Excellon drill file is empty.'); return result; }
+  const unsupported = unsupportedRecorder(result);
+  const commands = readDrillProgram(result, content, jobPlated, unsupported);
+  if (!result.unit) return result;
+  const scale = result.unit === 'inch' ? INCH_TO_MM : 1;
+  const coordinate = (raw: string): number => {
+    if (raw.includes('.')) return /^[+-]?(?:\d+\.\d*|\.\d+)$/.test(raw) ? Number(raw) * scale : NaN;
+    const fmt = result.coordinateFormat;
+    if (!fmt) { unsupported('Missing Excellon format for fixed-point coordinates.'); return NaN; }
+    if (!result.zeroSuppressionSource && raw.replace(/^[+-]/, '').length < fmt.intDigits + fmt.decDigits && Number(raw)) {
+      unsupported('Missing Excellon LZ/TZ for shortened fixed-point coordinates.');
+      return NaN;
+    }
+    // Excellon LZ retains leading zeros (pad on the right). FS L does the opposite.
+    return parseCoord(raw, fmt.intDigits, fmt.decDigits, result.zeroSuppression === 'LZ', scale);
+  };
+  const point = (text: string, start: DrillPoint): DrillPoint | undefined => {
+    const m = /^(?:X([+-]?[\d.]+))?(?:Y([+-]?[\d.]+))?$/.exec(text);
+    if (m && text) {
+      const x = m[1] ? coordinate(m[1]) : start.x, y = m[2] ? coordinate(m[2]) : start.y;
+      if (Number.isFinite(x) && Number.isFinite(y)) return { x, y };
+    }
+    unsupported(`Invalid Excellon coordinate "${text}".`);
+    return undefined;
+  };
+  let tool = '', position = { x: 0, y: 0 }, canRepeat = false, routing = false, repeated = 0;
+  const hit = (p: DrillPoint, diameterMm: number) => {
+    result.hits.push({ xMm: p.x, yMm: p.y, diameterMm, toolCode: tool, plated: result.plated });
+    result.bbox = updateBBox(result.bbox, p.x, p.y, diameterMm / 2, diameterMm / 2);
+    position = p;
+    canRepeat = true;
+  };
+  const slot = (from: DrillPoint, to: DrillPoint, widthMm: number) => {
+    const lengthMm = Math.hypot(to.x - from.x, to.y - from.y) + widthMm;
+    result.slots.push({ x1Mm: from.x, y1Mm: from.y, x2Mm: to.x, y2Mm: to.y, widthMm, lengthMm, toolCode: tool, plated: result.plated });
+    for (const p of [from, to]) result.bbox = updateBBox(result.bbox, p.x, p.y, widthMm / 2, widthMm / 2);
+    position = to;
+  };
+
+  for (let i = 0; i < commands.length; i++) {
+    const line = commands[i];
+    const wasHit = canRepeat;
+    canRepeat = false;
+    const def = /^T(\d+)(?:[FS]\d+\.?\d*)*C(\d+\.?\d*|\.\d+)(?:[FS]\d+\.?\d*)*$/.exec(line);
+    if (def) {
+      const code = `T${+def[1]}`, diameter = Number(def[2]) * scale;
+      if (!(diameter > 0 && Number.isFinite(diameter))) result.errors.push(`Invalid drill tool diameter in "${line}".`);
+      else if (result.tools[code] && result.tools[code] !== diameter) unsupported(`Conflicting diameters for ${code}.`);
+      else result.tools[code] = diameter;
+      continue;
+    }
+    const select = /^T(\d+)$/.exec(line);
+    if (select) { tool = +select[1] ? `T${+select[1]}` : ''; continue; }
+    if (line === 'G05' || line === 'G5') { routing = false; continue; }
+    const diameter = result.tools[tool];
+    if (!diameter) { unsupported(`Excellon command "${line}" has no defined active tool.`); continue; }
+
+    // Commit only a complete, single straight tool-down cut. In particular,
+    // a rapid move is never a drill hit and M16 does not restore drill mode.
+    if (/^G0?0[XY]/.test(line)) {
+      routing = true;
+      const cut = /^G0?1([XY].*)$/.exec(commands[i + 2] ?? '');
+      if (commands[i + 1] !== 'M15' || !cut || commands[i + 3] !== 'M16') {
+        unsupported(`Unsupported or incomplete Excellon route at "${line}" (expected M15, G01, M16).`);
+        continue;
+      }
+      const from = point(line.replace(/^G0?0/, ''), position);
+      const to = from && point(cut[1], from);
+      if (from && to) slot(from, to, diameter);
+      i += 3;
+      continue;
+    }
+    if (routing) { unsupported(`Unsupported routing command "${line}".`); continue; }
+    const g85 = /^([XY].*?)G85([XY].*)$/.exec(line);
+    if (g85) {
+      const from = point(g85[1], position);
+      const to = from && point(g85[2], from);
+      if (from && to) slot(from, to, diameter);
+      continue;
+    }
+    const repeat = /^R(\d+)([XY].*)$/.exec(line);
+    if (repeat) {
+      const count = Number(repeat[1]);
+      if (!wasHit || !count || repeated + count > MAX_REPEAT_HITS) {
+        unsupported(`Unsupported Excellon repeat "${line}": requires a preceding hit and at most ${MAX_REPEAT_HITS} additional hits per file.`);
+        continue;
+      }
+      const delta = point(repeat[2], { x: 0, y: 0 });
+      if (!delta) continue;
+      const origin = position;
+      repeated += count;
+      for (let n = 1; n <= count; n++) hit({ x: origin.x + n * delta.x, y: origin.y + n * delta.y }, diameter);
+      continue;
+    }
+    if (/^[XY]/.test(line)) {
+      const p = point(line, position);
+      if (p) hit(p, diameter);
+    } else unsupported(`Unsupported Excellon command "${line}".`);
+  }
   return result;
 }
 

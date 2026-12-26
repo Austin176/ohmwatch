@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollector.ts';
-import { isCapacitor, isResistor } from './componentClassifiers.ts';
+import { isCapacitor, isConnectorPlacement, isPopulated, isResistor } from './componentClassifiers.ts';
 
 import { GROUND_NET_RE } from '../netClass.ts';
 export { GROUND_NET_RE, isGroundNet } from '../netClass.ts';
@@ -256,32 +256,106 @@ export type UsbCRole = 'sink' | 'source' | 'drp' | 'controller_managed' | 'unkno
 
 export const BIDIR_DRP_POWER_IC_RE = /\b(?:ip53\d+|ip55\d+|sw61\d+|sw62\d+|sw35\d+|sc88\d+|bq257\d+|tps257\d+|tps6598\d)\w*/i;
 
+type UsbPin = ProjectComponent['pins'][number];
+type CcStatus = 'rd' | 'missing' | 'wrong' | 'shared' | 'unknown' | 'managed' | 'rp';
+const CONTROLLER_RE = /fusb30[12]|ch22[14]|ip2721|tusb32[01]|husb23[89]|ucpd|stusb|tps257|tps6598/i;
+
+export function isUsbCPort(c: ProjectComponent): boolean {
+  return /type[-_ ]?c|usb[-_ ]?c/i.test([c.designator, c.partNumber, c.displayName, c.footprint].join(' ')) &&
+    isConnectorPlacement(c.designator, c.footprint ?? '', c) &&
+    !CONTROLLER_RE.test(c.partNumber) && !BIDIR_DRP_POWER_IC_RE.test(c.partNumber);
+}
+
+export function usbPinUncertain(snapshot: ProjectSnapshot, c: ProjectComponent, pin: UsbPin): boolean {
+  const ref = c.designator.trim().toUpperCase(), number = pin.number.trim().toUpperCase();
+  return snapshot.netlistSource === 'canvas_fallback' || pin.noConnect === true || !number || !ref || ref.includes('?') ||
+    c.pins.filter(p => p.number.trim().toUpperCase() === number).length !== 1 ||
+    snapshot.components.some(o => o !== c && (o.designator.trim().toUpperCase() === ref || (!!c.uniqueId && o.uniqueId === c.uniqueId))) ||
+    !!snapshot.uncertainDesignators?.some(d => d.toUpperCase() === ref) ||
+    !!snapshot.uncertainPinKeys?.some(k => k.toUpperCase() === ref + '.' + number);
+}
+
+// A named singleton is still open. Never use another channel, port or BOM-only
+// exclusion as evidence that the physical pull-down is fitted.
+export function inspectUsbCc(c: ProjectComponent, snapshot: ProjectSnapshot, override: 'auto' | 'source' | 'sink' | 'drp' = 'auto') {
+  const pins = c.pins.filter(p => /^cc[12]$/i.test(p.name.trim()) || /^[AB]5$/i.test(p.number.trim()))
+    .sort((a, b) => a.name.localeCompare(b.name) || a.number.localeCompare(b.number));
+  const text = [c.designator, c.partNumber, c.displayName, c.description].join(' ').replace(/_/g, ' ');
+  const source = override === 'source' || /\b(source|dfp|host)\b/i.test(text);
+  const sink = override === 'sink' || /\b(sink|ufp)\b/i.test(text);
+  const drp = override === 'drp' || /\bdrp\b/i.test(text);
+  const shared = !!pins[0]?.net.trim() && pins[0].net.trim() === pins[1]?.net.trim();
+  const groundPins = c.pins.filter(p => /^gnd\d*$/i.test(p.name.trim()) && p.net);
+  const grounds = new Set(groundPins.map(p => p.net.trim()));
+  const controllerIds = new Set<ProjectComponent>();
+  const endpoints = pins.map(pin => {
+    const net = pin.net.trim();
+    const peers = net ? snapshot.components.filter(o => o !== c && o.pins.some(p => p.net.trim() === net)) : [];
+    const result = (status: CcStatus, reason: string) => ({ pin, net, status, reason });
+    if (!net) return result('missing', '未连接');
+    if (c.pins.some(p => !pins.includes(p) && p.net.trim() === net && usbPinUncertain(snapshot, c, p)))
+      return result('unknown', '同网脚映射待核实');
+    if (GROUND_NET_RE.test(net) || isPositivePowerRailNet(net)) return result('wrong', '直接连接电源或地');
+    if (c.pins.some(p => !pins.includes(p) && p.net.trim() === net))
+      return result('unknown', '与本端口其他功能脚同网');
+    if (peers.some(o => !isPopulated(o) || o.pins.some(p => (p.net.trim() === net || isResistor(o)) && usbPinUncertain(snapshot, o, p))))
+      return result('unknown', '端接装配或脚映射待核实');
+    if (shared) {
+      const refs = peers.filter(isResistor).map(o => o.designator).sort();
+      return result('shared', '两脚共网' + (refs.length ? '，共用 ' + refs.join('/') : ''));
+    }
+    if (!peers.length) return result('missing', '仅此脚有网名，未见端接');
+    const controllers = peers.filter(o => (CONTROLLER_RE.test(o.partNumber) || BIDIR_DRP_POWER_IC_RE.test(o.partNumber)) &&
+      o.pins.some(p => p.net.trim() === net && /^(?:UCPD\d*[_-]?)?CC[_-]?[12]?$/i.test(p.name.trim())));
+    const terminations = peers.filter(o => !isCapacitor(o) && !/^tp\d+$/i.test(o.designator) && !/esd|tvs/i.test(o.partNumber));
+    if (controllers.length === 1 && terminations.length === 1 && terminations[0] === controllers[0]) {
+      controllerIds.add(controllers[0]);
+      return result('managed', controllers[0].partNumber);
+    }
+    const r = terminations[0];
+    if (terminations.length !== 1 || !isResistor(r) || r.pins.length !== 2)
+      return result('unknown', '非单一无源支路或未知控制器');
+    const other = r.pins.find(p => p.net.trim() !== net)?.net.trim();
+    if (other && pins.some(p => p.net.trim() === other))
+      return result('shared', r.designator + ' 跨接两个 CC 脚，未独立接地');
+    if (other && isPositivePowerRailNet(other)) return result('rp', r.designator + ' → ' + other);
+    if (!other || !GROUND_NET_RE.test(other) || (grounds.size && !grounds.has(other)))
+      return result('unknown', r.designator + ' 回路未证实');
+    const ohms = parseResistanceOhms(r);
+    if (ohms === null) return result('unknown', r.designator + ' 阻值不明');
+    // Passive sink, no current-advertisement detection assumed (ST UM2191 table 3).
+    return result(ohms >= 4080 && ohms <= 6120 ? 'rd' : 'wrong', r.designator + ' ' + ohms + 'Ω → ' + other);
+  });
+  const has = (s: CcStatus) => endpoints.some(e => e.status === s);
+  const mapped = pins.length === 2 && ['CC1', 'CC2'].every(name => pins.some(p => p.name.trim().toUpperCase() === name)) &&
+    pins.every(p => !usbPinUncertain(snapshot, c, p) &&
+      (!/^[AB]5$/i.test(p.number.trim()) || p.number.trim().toUpperCase() === (p.name.trim().toUpperCase() === 'CC1' ? 'A5' : 'B5'))) &&
+    !groundPins.some(p => usbPinUncertain(snapshot, c, p));
+  const vbus = c.pins.filter(p => /^vbus/i.test(p.name.trim()) && p.net);
+  const down = has('rd') || has('wrong');
+  const conflict = ((source || has('rp')) && (sink || down)) || (drp && (source || sink || down)) ||
+    controllerIds.size > 1;
+  let role: UsbCRole = 'unknown';
+  if (mapped && isPopulated(c) && !conflict && !has('unknown')) {
+    if (has('managed')) {
+      if (endpoints.every(e => e.status === 'managed'))
+        role = [...controllerIds].some(o => BIDIR_DRP_POWER_IC_RE.test(o.partNumber)) ? 'drp' : 'controller_managed';
+    } else if (drp) role = 'drp';
+    else if (source || has('rp')) role = 'source';
+    else if (sink || down) role = 'sink';
+    // A shared VBUS alone cannot identify the CC controller for this port.
+    else if (snapshot.components.some(o => o !== c && isPopulated(o) && BIDIR_DRP_POWER_IC_RE.test(o.partNumber) &&
+      o.pins.some(p => /^vbus/i.test(p.name) && vbus.some(v => v.net === p.net)))) role = 'unknown';
+    else if (vbus.length && vbus.every(p => parseVoltageFromNetName(p.net) === 5 && !usbPinUncertain(snapshot, c, p))) role = 'sink';
+  }
+  const reason = !mapped ? 'CC 脚映射不完整或有歧义' : conflict ? '供电角色与端接证据冲突' : '端口角色、装配或端接待核实';
+  const canAddRd = role === 'sink' && (sink || has('rd')) && !shared &&
+    endpoints.every(e => e.status === 'missing' || e.status === 'rd') && grounds.size === 1 && grounds.has('GND');
+  return { role, endpoints, reason, canAddRd };
+}
+
 export function inferUsbCRole(usbComp: ProjectComponent, snapshot: ProjectSnapshot): UsbCRole {
-  const labelText = `${usbComp.designator} ${usbComp.partNumber} ${usbComp.displayName} ${usbComp.description ?? ''}`;
-  if (/\b(source|dfp|host)\b/i.test(labelText)) return 'source';
-  if (/\bdrp\b/i.test(labelText)) return 'drp';
-  const ccNets = usbComp.pins.filter((p) => /^cc[12]$/i.test(p.name)).map((p) => p.net).filter(Boolean);
-  for (const netName of ccNets) {
-    for (const other of snapshot.components) {
-      if (other === usbComp || !other.pins.some((p) => p.net === netName)) continue;
-      if (BIDIR_DRP_POWER_IC_RE.test(`${other.partNumber} ${other.displayName}`)) return 'drp';
-      if (/(fusb302|ch224|ip2721|tusb320|husb238|ucpd|stusb)/i.test(other.partNumber)) return 'controller_managed';
-      if (isResistor(other)) {
-        const otherEnd = other.pins.find((p) => p.net && p.net !== netName)?.net;
-        if (otherEnd && isPositivePowerRailNet(otherEnd)) return 'source';
-        if (otherEnd && GROUND_NET_RE.test(otherEnd.trim())) return 'sink';
-      }
-    }
-  }
-  const vbusNets = usbComp.pins.filter((p) => /^vbus/i.test(p.name)).map((p) => p.net).filter(Boolean);
-  for (const netName of vbusNets) {
-    for (const other of snapshot.components) {
-      if (other === usbComp || !other.pins.some((p) => p.net === netName)) continue;
-      if (BIDIR_DRP_POWER_IC_RE.test(`${other.partNumber} ${other.displayName}`)) return 'drp';
-    }
-  }
-  const vbusPin = usbComp.pins.find((p) => /^vbus$/i.test(p.name) && p.net);
-  return vbusPin && parseVoltageFromNetName(vbusPin.net) === 5.0 ? 'sink' : 'unknown';
+  return inspectUsbCc(usbComp, snapshot).role;
 }
 
 const SAMSUNG_CL_V: Record<string, number> = { R: 4, Q: 6.3, P: 10, O: 16, A: 25, L: 35, B: 50, C: 100, D: 200, E: 250, G: 500, H: 630, I: 1000, J: 2000, K: 3000 };

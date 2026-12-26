@@ -103,19 +103,19 @@ export function lookupDynamicKnowledgeEntry(params: {
   lcscId?: string;
   cacheDir?: string;
   nowMs?: number;
+  expectedExtractorVersion?: string;
   expectedDocumentSha256?: string;
   expectedDatasheetRevision?: string;
 }): { entry?: DynamicKnowledgeEntry; hit: boolean; staleReason?: string } {
   const cache = loadCacheFile(params.cacheDir);
   let entry: DynamicKnowledgeEntry | undefined = cache.entries[buildDynamicKnowledgeKey(params)];
-  if (!entry) {
-    const upperMpn = params.fullMpn.trim().toUpperCase();
-    const canonMfr = canonicalizeManufacturer(params.manufacturer);
-    const upperLcsc = params.lcscId?.trim().toUpperCase();
-    entry = Object.values(cache.entries).find((e) =>
-      (upperLcsc && e.lcscId?.toUpperCase() === upperLcsc) ||
-      (e.fullMpn.trim().toUpperCase() === upperMpn && (!canonMfr || !e.canonicalManufacturer || e.canonicalManufacturer === canonMfr)),
-    );
+  if (!entry && !params.manufacturer) {
+    // A catalog match cannot override a different ordering suffix or package.
+    const matches = Object.values(cache.entries).filter(e =>
+      e.fullMpn.trim().toUpperCase() === params.fullMpn.trim().toUpperCase() &&
+      normalizePackageToken(e.packageName) === normalizePackageToken(params.packageName) &&
+      (!params.lcscId || e.lcscId?.toUpperCase() === params.lcscId.trim().toUpperCase()));
+    if (matches.length === 1) entry = matches[0];
   }
   if (!entry) return { hit: false };
   const freshness = isDynamicEntryFresh(entry, params);
@@ -179,11 +179,12 @@ export function clearDynamicKnowledgeCache(options?: { cacheDir?: string; mpnFil
   return { removedCount };
 }
 
-export function markDynamicKnowledgeForRevalidation(options?: { cacheDir?: string; mpnFilter?: string }): { markedCount: number } {
+export function markDynamicKnowledgeForRevalidation(options?: { cacheDir?: string; mpnFilter?: string; cacheKey?: string }): { markedCount: number } {
   const cache = loadCacheFile(options?.cacheDir);
   const target = options?.mpnFilter?.trim().toUpperCase();
   let markedCount = 0;
   for (const entry of Object.values(cache.entries)) {
+    if (options?.cacheKey && entry.cacheKey !== options.cacheKey) continue;
     if (!target || entry.fullMpn.trim().toUpperCase() === target) {
       entry.trustTier = 'expired';
       markedCount++;

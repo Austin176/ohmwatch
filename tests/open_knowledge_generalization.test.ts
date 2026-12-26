@@ -9,6 +9,7 @@ import test from 'node:test';
 import { BUILTIN_DATASHEET_PROFILES } from '../src/datasheet/builtinProfiles.ts';
 import type { ProjectComponent, ProjectSnapshot } from '../src/collector/lcedaCollector.ts';
 import {
+  DATASHEET_EXTRACTOR_VERSION,
   extractStructuredFactsFromText,
 } from '../src/datasheet/datasheetExtractor.ts';
 import {
@@ -493,7 +494,7 @@ test('[Tests 7, 8 - Niche domestic IC & User local PDF] Offline local datasheet 
 test('[Tests 9, 10, 11, 12 - Fixed Datasheet] Table parsing, footnotes, typ-vs-max discipline, conflict detection, and partial fact execution', () => {
   // Tests 9 & 10: Multi-column table + footnotes + typ-only dropout NOT promoted to verified max!
   const tableDoc = [
-    'RT9013-33GB 500mA LDO Regulator - Richtek Rev 05',
+    'RT9013-33GB SOT-23-5 500mA LDO Regulator - Richtek Rev 05',
     'Recommended Operating Conditions',
     'Parameter             MIN   TYP   MAX   Unit',
     'Supply Voltage VIN    2.2   —     5.5   V (1)',
@@ -505,10 +506,11 @@ test('[Tests 9, 10, 11, 12 - Fixed Datasheet] Table parsing, footnotes, typ-vs-m
   ].join('\n');
 
   const identity = resolveOpenDeviceIdentity({
-    inputs: [{ source: 'manufacturer_mpn', manufacturer: 'Richtek', fullMpn: 'RT9013-33GB' }],
+    inputs: [{ source: 'manufacturer_mpn', manufacturer: 'Richtek', fullMpn: 'RT9013-33GB', packageName: 'SOT-23-5' }],
   });
+  const pdfIndex = { documentSha256: sha256Text(tableDoc), pages: [tableDoc] };
   const extraction = extractStructuredFactsFromText({
-    text: tableDoc,
+    text: tableDoc, pdfIndex,
     documentSha256: sha256Text(tableDoc),
     source: 'user_local_pdf',
     targetMpn: 'RT9013-33GB',
@@ -526,7 +528,7 @@ test('[Tests 9, 10, 11, 12 - Fixed Datasheet] Table parsing, footnotes, typ-vs-m
   assert.ok(dropFact);
   assert.equal(dropFact.parameterType, 'typ');
 
-  const verification = verifyExtractedDeviceFacts({ identity, extraction });
+  const verification = verifyExtractedDeviceFacts({ identity, extraction, pdfIndex });
   assert.ok(verification.verifiedFactKeys.includes('operating_voltage_range'));
   // typ dropout stays pending_verification (NEVER promoted to guaranteed bound!)
   assert.ok(
@@ -540,19 +542,20 @@ test('[Tests 9, 10, 11, 12 - Fixed Datasheet] Table parsing, footnotes, typ-vs-m
 
   // Test 11: Contradictory datasheet values -> conflicted!
   const conflictDoc = [
-    'RT9013-33GB Richtek',
+    'RT9013-33GB Richtek SOT-23-5',
     'Recommended Operating Conditions',
     'Input Voltage Range VIN 2.2V to 5.5V',
     'Input Voltage Range VIN 3.0V to 12.0V',
   ].join('\n');
+  const conflictIndex = { documentSha256: sha256Text(conflictDoc), pages: [conflictDoc] };
   const conflictExt = extractStructuredFactsFromText({
-    text: conflictDoc,
+    text: conflictDoc, pdfIndex: conflictIndex,
     documentSha256: sha256Text(conflictDoc),
     source: 'user_local_pdf',
     targetMpn: 'RT9013-33GB',
     basePartNumber: 'RT9013',
   });
-  const conflictVer = verifyExtractedDeviceFacts({ identity, extraction: conflictExt });
+  const conflictVer = verifyExtractedDeviceFacts({ identity, extraction: conflictExt, pdfIndex: conflictIndex });
   assert.ok(conflictVer.conflictedFacts.some((f) => f.factKey === 'operating_voltage_range'));
   assert.equal(conflictVer.verifiedFactKeys.includes('operating_voltage_range'), false);
 });
@@ -628,7 +631,7 @@ test('[Tests 13, 14, 15 - Failures & Cache] Unreachable URL, CLI failure gracefu
         packageName: 'SOT-23-5',
         datasheetRevision: 'Rev A',
         documentSha256: sha1,
-        extractorVersion: 'phase3-open-extractor-v1',
+        extractorVersion: DATASHEET_EXTRACTOR_VERSION,
         trustTier: 'local_dynamic_verified',
         source: 'official_datasheet_url',
         conflicts: [],
@@ -646,7 +649,7 @@ test('[Tests 13, 14, 15 - Failures & Cache] Unreachable URL, CLI failure gracefu
         fullMpn: 'TPS7A0233PDBVR',
         packageName: 'SOT-23-5',
         documentSha256: sha2,
-        extractorVersion: 'phase3-open-extractor-v1',
+        extractorVersion: DATASHEET_EXTRACTOR_VERSION,
         trustTier: 'pending_verification',
         source: 'official_datasheet_url',
         conflicts: [],

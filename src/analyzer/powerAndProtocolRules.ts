@@ -25,6 +25,9 @@ import {
   POSITIVE_POWER_PIN_RE,
   extractCapacitorRatedVoltage,
   inferUsbCRole,
+  inspectUsbCc,
+  isUsbCPort,
+  usbPinUncertain,
   isPositivePowerRailNet,
   parseCapacitanceUf,
   parsePotentialFromNetName,
@@ -180,26 +183,26 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
     if (des && !des.includes('?') && !ambiguousDesignators.has(des) && !compByDes.has(des)) compByDes.set(des, c);
     const label = formatCompLabel(c);
 
-    // Rule 1: PROTO-USBC-CC-PULLDOWN
-    if (/type[-_ ]?c|usbc/i.test(`${c.designator} ${c.partNumber}`)) {
-      const role = usbcRoleOverride === 'auto' ? inferUsbCRole(c, snapshot) : usbcRoleOverride === 'drp' ? 'controller_managed' : usbcRoleOverride;
-      if (role !== 'controller_managed' && role !== 'source' && role !== 'drp') {
-        const ccPins = c.pins.filter((p) => /^cc[12]$/i.test(p.name));
-        if (ccPins.length) ctx.evaluated?.add('PROTO-USBC-CC-PULLDOWN');
-        const openCc = ccPins.filter((p) => !p.net);
-        if (ccPins.length > 0 && openCc.length > 0) {
-          const isSink = role === 'sink';
+    // Only an identified receptacle can own a CC termination requirement.
+    if (isUsbCPort(c)) {
+      const { role, endpoints, reason } = inspectUsbCc(c, snapshot, usbcRoleOverride);
+      if (role === 'sink' || role === 'unknown') {
+        const unknown = role === 'unknown';
+        const affected = endpoints.filter(e => unknown || e.status !== 'rd');
+        if (!unknown) ctx.evaluated?.add('PROTO-USBC-CC-PULLDOWN');
+        if (unknown || affected.length) {
+          const detail = affected.map(e => label + '.' + e.pin.name + '(' + e.pin.number + ') [' +
+            (e.net || '开路') + '] ' + e.reason).join('，');
           findings.push({
-            ruleId: 'PROTO-USBC-CC-PULLDOWN', category: 'protocol', severity: isSink ? 'high' : 'medium',
-            title: isSink ? 'Type-C 受电端 (Sink) CC 引脚未连接 5.1kΩ 下拉电阻' : 'Type-C CC 引脚悬空且端口角色待确认（需人工复核 Sink/Source/DRP）',
-            designators: [label], componentIds: COMP_IDS(c), nets: openCc.map((p) => `${label}.${p.name}`),
-            evidence: isSink
-              ? `检测到 Type-C 受电端口 ${label} 的 ${openCc.map((p) => p.name).join(', ')} 引脚悬空，C-to-C 线缆供电时无法触发上游 5V 输出。`
-              : `检测到 Type-C 连接器 ${label} 的 ${openCc.map((p) => p.name).join(', ')} 悬空，但端口角色（Sink/Source/DRP）未能从网络拓扑唯一确认。`,
-            suggestion: isSink
-              ? '若确认为纯 5V 受电端 (Sink/UFP)，请在 CC1 与 CC2 各自独立串联 5.1kΩ (Rd) 电阻至 GND（禁止两脚共用单颗电阻）。'
-              : '请先人工确认端口角色：Sink 接独立 5.1kΩ 下拉至 GND；Source/DRP 请接入对应 Rp 或 PD/CC 协议控制器。',
-            autoFixable: false, reviewStatus: isSink ? 'CONFIRMED' : 'REVIEW_REQUIRED',
+            ruleId: 'PROTO-USBC-CC-PULLDOWN', category: 'protocol', severity: unknown ? 'low' : 'high',
+            conclusion: unknown ? 'UNKNOWN' : 'FAIL',
+            title: unknown ? 'USB-C ' + label + ' ' + reason : 'USB-C ' + label + ' 受电端缺少有效的独立 CC 下拉',
+            designators: [label], componentIds: COMP_IDS(c),
+            nets: [...new Set(affected.map(e => e.net || label + '.' + e.pin.name))],
+            evidence: (unknown ? reason : 'Sink 端接异常') + '。' + (detail || label + ' 未识别到 CC1/CC2。'),
+            suggestion: unknown ? '请核实原生网表、端口角色、控制器和实装状态，暂不改动端接。'
+              : '核实受电端 CC1 与 CC2 分别通过独立 5.1kΩ Rd 接地，先排除共网、错值和已有控制器。',
+            autoFixable: false, reviewStatus: unknown ? 'REVIEW_REQUIRED' : 'CONFIRMED',
           });
         }
       }
@@ -718,39 +721,53 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
       }
     }
 
-    // Rule 13: PROTO-USB-DP-DM-ERROR
-    if (!ESD_ARRAY_RE.test(`${c.partNumber} ${c.displayName}`)) {
-      const dpPin = c.pins.find((p) => p.net && USB_DP_PIN_RE.test(p.name.trim()));
-      const dmPin = c.pins.find((p) => p.net && USB_DM_PIN_RE.test(p.name.trim()));
-      if (dpPin?.net && dmPin?.net) ctx.evaluated?.add('PROTO-USB-DP-DM-ERROR');
-      if (dpPin?.net && dmPin?.net && dpPin.net === dmPin.net) {
-        findings.push({
-          ruleId: 'PROTO-USB-DP-DM-ERROR', category: 'protocol', severity: 'critical',
-          title: `USB 差分线 D+ 与 D- 被短接到同一网络（${dpPin.net}）`, designators: [label], componentIds: COMP_IDS(c), nets: [dpPin.net],
-          evidence: `器件 ${label} 的 USB ${dpPin.name} 与 ${dmPin.name} 同时接入同一网络 ${dpPin.net}，USB 通信完全失效。`,
-          suggestion: '请将 D+ 与 D- 拆分为独立差分网络并保持等长布线。', autoFixable: false, reviewStatus: 'CONFIRMED',
-        });
-      }
-      for (const [role, pin] of [['DP', dpPin], ['DM', dmPin]] as const) {
-        if (!pin?.net) continue;
-        if (GROUND_NET_RE.test(pin.net.trim()) || isPositivePowerRailNet(pin.net) || resolveVoltage(pin.net) !== null) {
+    // Check every physical contact. A6/B6 and A7/B7 are distinct even
+    // when their logical names or nets coincide on a reversible connector.
+    if (!ESD_ARRAY_RE.test(c.partNumber + ' ' + c.displayName)) {
+      const port = isUsbCPort(c);
+      const roles = new Set<string>();
+      for (const pin of c.pins) {
+        const name = pin.name.trim(), number = pin.number.trim().toUpperCase(), net = pin.net.trim();
+        const physical = port && /^[AB][67]$/.test(number) ? (number.endsWith('6') ? 'DP' : 'DM') : undefined;
+        const named = USB_DP_PIN_RE.test(name) ? 'DP' :
+          USB_DM_PIN_RE.test(name) || (port && /^DN[12]?$/i.test(name)) ? 'DM' : undefined;
+        const role = named ?? physical;
+        if (!role || (!net && pin.noConnect)) continue;
+        const endpoint = label + '.' + (name || role) + '(' + number + ')';
+        const contradictory = physical && named !== physical && name && name.toUpperCase() !== number;
+        if (usbPinUncertain(snapshot, c, pin) || !isPopulated(c) || contradictory) {
           findings.push({
-            ruleId: 'PROTO-USB-DP-DM-ERROR', category: 'protocol', severity: 'critical',
-            title: `USB 数据引脚 ${label}.${pin.name} 误接电源或地（${pin.net}）`, designators: [label], componentIds: COMP_IDS(c), nets: [pin.net],
-            evidence: `器件 ${label} 的 USB 差分数据脚 ${pin.name} 直接连接到了 ${pin.net}，将导致 USB 总线短路或枚举失败。`,
-            suggestion: '请核查原理图连线，将 D+/D- 连接至对应的 USB 数据网络。', autoFixable: false, reviewStatus: 'CONFIRMED',
+            ruleId: 'PROTO-USB-DP-DM-ERROR', category: 'protocol', severity: 'low', conclusion: 'UNKNOWN',
+            title: 'USB 数据脚映射或装配状态待确认', designators: [label], componentIds: COMP_IDS(c), nets: net ? [net] : [],
+            evidence: endpoint + ' → ' + net + ' 的脚号、极性或实装信息不确定。', suggestion: '请核查物理脚号和原生网表。',
+            autoFixable: false, reviewStatus: 'REVIEW_REQUIRED',
           });
           continue;
         }
-        let entry = usbNetRoles.get(pin.net);
-        if (!entry) usbNetRoles.set(pin.net, (entry = { dps: [], dms: [] }));
-        (role === 'DP' ? entry.dps : entry.dms).push(`${label}.${pin.name}`);
+        if (!net) continue;
+        roles.add(role);
+        if (GROUND_NET_RE.test(net) || isPositivePowerRailNet(net) || resolveVoltage(net) !== null) {
+          findings.push({
+            ruleId: 'PROTO-USB-DP-DM-ERROR', category: 'protocol', severity: 'critical',
+            title: 'USB 数据引脚 ' + endpoint + ' 误接电源或地（' + net + '）',
+            designators: [label], componentIds: COMP_IDS(c), nets: [net],
+            evidence: endpoint + ' 直接连接到了 ' + net + '，可能导致 USB 短路或枚举失败。',
+            suggestion: '请核查该端点的 D+/D- 网络。', autoFixable: false, reviewStatus: 'CONFIRMED',
+          });
+          continue;
+        }
+        let entry = usbNetRoles.get(net);
+        if (!entry) usbNetRoles.set(net, (entry = { dps: [], dms: [] }));
+        (role === 'DP' ? entry.dps : entry.dms).push(endpoint);
       }
+      if (roles.size === 2) ctx.evaluated?.add('PROTO-USB-DP-DM-ERROR');
     }
   }
 
-  for (const [netName, roles] of usbNetRoles.entries()) {
+  for (const [netName, roles] of [...usbNetRoles].sort(([a], [b]) => a.localeCompare(b))) {
     if (roles.dps.length > 0 && roles.dms.length > 0) {
+      roles.dps.sort();
+      roles.dms.sort();
       findings.push({
         ruleId: 'PROTO-USB-DP-DM-ERROR', category: 'protocol', severity: 'critical',
         title: `USB D+ 与 D- 极性反接（网络 ${netName}）`,
