@@ -2,7 +2,8 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { closeSession, LcedaInvokeError } from '../cli/lceda.ts';
+import { closeSession, LcedaInvokeError, listSessions } from '../cli/lceda.ts';
+import { assertEditorIdle, prepareGuardedWrite } from '../fixer/writeGuard.ts';
 import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import {
   executeLcedaSchematicOperations, SchematicApplyTimeoutError,
@@ -35,6 +36,7 @@ export interface ExecuteApplyFixOptions {
   planId: string; store?: WorkflowStore; allowedRoots?: string[]; workspaceRootDir?: string; now?: Date;
   exportEpro2?: boolean; exportPng?: boolean; gerberPath?: string; executor?: DesignatorExecutor;
   snapshotProvider?: (rootDir: string) => Promise<ProjectSnapshot>;
+  listSessionsFn?: typeof listSessions;
 }
 
 export async function executeApplyFix(options: ExecuteApplyFixOptions): Promise<RunRecord> {
@@ -47,11 +49,14 @@ export async function executeApplyFix(options: ExecuteApplyFixOptions): Promise<
   if (now.getTime() > Date.parse(plan.expiresAt)) throw new Error(`Security error [PLAN_EXPIRED]: plan ${plan.planId} expired at ${plan.expiresAt}.`);
   const sourceCheck = verifyDirectoryUnchanged(plan.projectPath, plan.sourceHash);
   if (!sourceCheck.unchanged) {
-    throw new Error(`Security error [SOURCE_CHANGED]: source project hash changed since planning (${plan.sourceHash.slice(0, 12)} -> ${sourceCheck.currentHash.slice(0, 12)}).`);
+    throw new Error(`Security error [SOURCE_CHANGED]: source project hash changed since planning (${plan.sourceHash.slice(0, 12)} -> ${sourceCheck.currentHash.slice(0, 12)})。请保存并关闭工程，重新扫描并审批。`);
   }
   const beforeScan = store.getScan(plan.baselineScanId);
   if (!beforeScan) throw new Error(`Baseline scan record not found: ${plan.baselineScanId}`);
 
+  // An injected offline executor has no native editor. Native writes always probe the CLI.
+  const probe = options.listSessionsFn ?? (options.executor && options.executor !== defaultLcedaDesignatorExecutor ? undefined : listSessions);
+  if (probe) await assertEditorIdle(probe);
   const approval = consumeApprovalAtomic(store, {
     planId: plan.planId, expectedPlanHash: plan.planHash, expectedSourceHash: plan.sourceHash, now,
   });
@@ -64,6 +69,8 @@ export async function executeApplyFix(options: ExecuteApplyFixOptions): Promise<
   store.saveRun(run);
 
   let isolatedContainerDir: string | undefined;
+  let guard: ReturnType<typeof prepareGuardedWrite> | undefined;
+  let rollbackHash: string | undefined;
   try {
     saveState('APPLYING');
     const isolated = createIsolatedProjectCopy(plan.projectPath, {
@@ -74,37 +81,47 @@ export async function executeApplyFix(options: ExecuteApplyFixOptions): Promise<
     store.saveRun(run);
 
     const exportOutputDir = options.exportEpro2 || options.exportPng ? join(isolated.containerDir, 'exports') : undefined;
+    guard = prepareGuardedWrite(isolated, plan.projectPath);
+    if (probe) await assertEditorIdle(probe);
+    guard.assertReady();
     const execRes = await (options.executor ?? defaultLcedaDesignatorExecutor)({
-      eprj3File: isolated.eprj3File, operations: plan.operations,
+      eprj3File: guard.eprj3File, operations: plan.operations,
       ...(options.exportEpro2 ? { exportEpro2: true } : {}), ...(options.exportPng ? { exportPng: true } : {}),
       ...(exportOutputDir ? { exportOutputDir } : {}),
     });
     run.appliedOperationIds = execRes.appliedIds;
+    const applied = new Set(execRes.appliedIds);
+    if (applied.size !== plan.operations.length || applied.size !== execRes.appliedIds.length || plan.operations.some(op => !applied.has(op.id)))
+      throw new Error('[WRITE_SCOPE] 实际执行项与审批清单不一致，请核对修复计划。');
+    const writtenHash = await guard.reconcile();
     saveState('VERIFYING');
 
     const verifyStageRoot = mkdtempSync(join(tmpdir(), 'ohmwatch-verify-stage-'));
     let verifyResult;
     try {
       verifyResult = await executeVerify({
-        plan, beforeScan, repairedProjectDir: isolated.rootDir, store,
+        plan, beforeScan, repairedProjectDir: guard.rootDir, store,
         allowedRoots: options.allowedRoots, stagingBaseDir: verifyStageRoot, gerberPath: options.gerberPath,
         snapshotProvider: options.snapshotProvider,
       });
     } finally { rmSync(verifyStageRoot, { recursive: true, force: true }); }
+    guard.assertPublishable(writtenHash);
     run.verifyResult = verifyResult;
 
     if (verifyResult.status === 'PASS') {
-      run.state = 'SUCCEEDED'; run.publishedOutputDir = isolated.rootDir;
+      run.state = 'SUCCEEDED'; run.publishedOutputDir = guard.rootDir;
       if (execRes.exportedEpro2Path) run.exportedEpro2Path = execRes.exportedEpro2Path;
       if (execRes.exportedPngPaths?.length) run.exportedPngPaths = execRes.exportedPngPaths;
     } else {
       run.state = verifyResult.status === 'INCOMPLETE' ? 'VERIFY_INCOMPLETE' : 'FAILED';
       run.publishedOutputDir = undefined;
+      rollbackHash = guard.rollback();
       cleanupOwnedTempDir(isolatedContainerDir, options.workspaceRootDir);
     }
     saveState();
     store.appendAudit({
       event: 'RUN_FINISHED', runId: run.runId, planId: run.planId, actorId: run.actorId,
+      backupHash: guard.backupHash, writtenHash, rollbackHash,
       state: run.state, verifyStatus: verifyResult.status, publishedOutputDir: run.publishedOutputDir ?? null,
     });
     return run;
@@ -116,13 +133,20 @@ export async function executeApplyFix(options: ExecuteApplyFixOptions): Promise<
       run.errorMessage = `注入脚本超时。${sessionId ? `会话 ${sessionId} 与` : ''}隔离目录 ${isolatedContainerDir ?? '(unknown)'} 已保留，脚本可能仍在运行；请运行 \`ohmwatch cleanup\` 回收后再重试。`;
       run.orphanedSessionId = sessionId; run.orphanedContainerDir = isolatedContainerDir;
     } else {
-      if (isolatedContainerDir) cleanupOwnedTempDir(isolatedContainerDir, options.workspaceRootDir);
       run.state = 'ROLLED_BACK'; run.publishedOutputDir = undefined; run.errorCode = 'EXECUTION_FAILED';
       run.errorMessage = err instanceof Error ? err.message : String(err);
+      try {
+        if (guard && !rollbackHash) rollbackHash = guard.rollback();
+        if (isolatedContainerDir) cleanupOwnedTempDir(isolatedContainerDir, options.workspaceRootDir);
+      } catch (failure) {
+        run.state = 'FAILED'; run.errorCode = 'ROLLBACK_FAILED';
+        run.errorMessage += `；回滚或清理失败，请保留并检查 ${isolatedContainerDir}：${String(failure)}`;
+      }
     }
     saveState();
     store.appendAudit({
-      event: run.state === 'TIMED_OUT' ? 'RUN_TIMED_OUT' : 'RUN_ROLLED_BACK',
+      event: run.state === 'TIMED_OUT' ? 'RUN_TIMED_OUT' : run.state === 'FAILED' ? 'RUN_FAILED' : 'RUN_ROLLED_BACK',
+      backupHash: guard?.backupHash, rollbackHash,
       runId: run.runId, planId: run.planId, actorId: run.actorId, state: run.state,
       errorCode: run.errorCode, errorMessage: run.errorMessage,
       orphanedSessionId: run.orphanedSessionId ?? null, orphanedContainerDir: run.orphanedContainerDir ?? null,
