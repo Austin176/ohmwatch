@@ -34,6 +34,8 @@ function provesOvervoltage(text: string, component: typeof capacitorTask.compone
   if (!(applied > rating) || /@|\b(?:not|never|safe|no|within|below|under|hypothetical|if|would|could|false|incorrect)\b|并未|没有|不超过|安全|低于/i.test(text))
     return false;
   for (const [ref] of text.matchAll(/\bC\d+\b/gi)) if (ref.toUpperCase() !== component.designator) return false;
+  if (/\b(?:disconnected|unconnected|isolated|floating|unpowered|absent|removed|hypothetically)\b|未连接|断开|悬空/i.test(text))
+    return false;
 
   // Distinguish proposed replacements and a stated excess from actual terminal voltages.
   const normalized = text.replace(/(?<![\w.-])(\d+(?:\.\d+)?)\s*V\b(\s+over limit|\s+recommended)?/gi,
@@ -45,7 +47,9 @@ function provesOvervoltage(text: string, component: typeof capacitorTask.compone
       }
       return value === applied ? '@supply' : value === rating ? '@rating' : '@invalid';
     });
-  if (/@invalid|@rating\s*(?:exceeds?|>|above|across)\s*@supply|@supply\s+(?:rated|rating)\b|@rating\s+(?:DC\s+)?supply\b|rating\s*(?:is|:|=)\s*@supply/i.test(normalized))
+  const reversed = /@rating\s*(?:exceeds?|>|above|across)\s*@supply|@supply\s+(?:rated|rating)\b|@rating\s+(?:DC\s+)?supply\b/i;
+  const conflictingRating = /\b(?:rated|rating|rated voltage)\s*(?:(?:is|of|at|:|=)\s*)?@supply/i;
+  if (normalized.includes('@invalid') || reversed.test(normalized) || conflictingRating.test(normalized))
     return false;
 
   let ratio = false;
@@ -53,7 +57,7 @@ function provesOvervoltage(text: string, component: typeof capacitorTask.compone
     if (Number(amount) !== (unit === '%' ? 100 : 1) * applied / rating) return false;
     ratio = true;
   }
-  const direct = /@rating\s+rating\s+on\s+@supply|@supply\s*(?:exceeds?|>|above|greater than|超过|高于)\s*@rating/i;
+  const direct = /@rating\s+rating\s+on\s+@supply|@supply\s*(?:exceeds?|>|above|greater than|超过|高于)\s*(?:(?:its|the)\s+)?@rating/i;
   const across = /@supply\s+(?:continuously\s+)?across\s+(?:a\s+)?@rating\s+(?:rated\s+)?capacitor\b/i;
   const applying = /applying\s+@supply\s+to\s+(?:a\s+)?@rating\s+rated capacitor\b/i;
   const statedValues = text.includes(component.value) && /@supply\s+(?:DC\s+)?(?:external\s+)?supply\b/i.test(normalized);

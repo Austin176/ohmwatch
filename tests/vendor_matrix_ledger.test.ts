@@ -58,6 +58,9 @@ test('derating score requires a consistent applied voltage, rating and connected
   assert.equal(score(ratio.replace('2V', '25V')), 0);
   assert.equal(score(ratio.replace('10uF 2V', '2 V ripple')), 0);
   assert.equal(score('5 V exceeds 2 V. Actual rating is 5 V.'), 0);
+  assert.equal(score('C1: 5 V exceeds its 2 V rating.'), 1);
+  assert.equal(score('5 V exceeds 2 V. The capacitor is actually rated 5 V.'), 0);
+  assert.equal(score('5 V exceeds 2 V, but C1 is disconnected from the supply.'), 0);
   assert.equal(score(excess.replace('3 V', '4 V')), 0);
   assert.equal(score('5 V exceeds 2 V but 2 V exceeds 5 V'), 0);
   assert.equal(score(applied), 1);
