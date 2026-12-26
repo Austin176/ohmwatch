@@ -31,6 +31,7 @@ import { diffRevisionTargets } from './diff/revisionDiff.ts';
 import { ALL_FIX_OPERATION_KINDS, formatOperationSummary, isFixOperationKind, type FixOperationKind } from './fixer/operations.ts';
 import { isSupportedPassivePackage, type PassivePackage } from './fixer/passiveCatalog.ts';
 import { createStandaloneGerberSnapshot, importGerberPackage, toGerberDataSummary } from './gerber/gerberImporter.ts';
+import { reasoningBudgetFor } from './llm/modelPolicy.ts';
 import { ControlledLLMGateway, createLlmProviderFromEnv, runControlledSemanticReview } from './llm/provider.ts';
 import { startMcpStdioServer } from './mcp/server.ts';
 import {
@@ -251,7 +252,8 @@ async function cmdScan(args: string[]): Promise<void> {
     maxConcurrentExternalRequests, localDatasheets, ...(stages ? { stages } : {}), ...(fabProfileId ? { fabProfileId } : {}),
   };
   const allowExternalUpload = args.includes('--allow-external-upload') || process.env.OHMWATCH_ALLOW_EXTERNAL_UPLOAD === '1' || process.env.OHMWATCH_ALLOW_EXTERNAL_UPLOAD === 'true';
-  const cliAiBudget = { timeoutMs: 120_000, totalReviewMs: 360_000, maxOutputTokens: 8192 };
+  const cliAiBudget = reasoningBudgetFor(process.env.OHMWATCH_LLM_MODEL) ?? reasoningBudgetFor(crossReviewModel)
+    ?? { timeoutMs: 120_000, totalReviewMs: 360_000, maxOutputTokens: 8192 };
   const multiBoard = Boolean(snapshot.boards?.length);
   const aiScopeWarning = multiBoard && (enableAi || includeAiBrief) ? 'AI 拓扑复核和线索包需要单板网表。本次仅执行分板规则审查。' : null;
   if (aiScopeWarning && !asJson) console.warn(aiScopeWarning);
@@ -579,7 +581,9 @@ async function cmdLlm(args: string[]): Promise<void> {
   }
   if (subcmd === 'smoke') {
     assertKnownFlags(rest, [], ['--enable-ai-review', '--json']);
-    const result = await new ControlledLLMGateway({ enableAiReview: rest.includes('--enable-ai-review'), provider: () => createLlmProviderFromEnv(), store: new WorkflowStore() }).invoke({
+    const budget = reasoningBudgetFor(process.env.OHMWATCH_LLM_MODEL);
+    const result = await new ControlledLLMGateway({ enableAiReview: rest.includes('--enable-ai-review'),
+      provider: () => createLlmProviderFromEnv(process.env, undefined, budget), store: new WorkflowStore(), budget }).invoke({
       runId: `llmsmoke_${Date.now().toString(36)}`, taskLabel: 'Phase 4.3.1 Controlled LLM Provider Smoke Test',
       untrustedData: { probe: 'ohmwatch-phase4.3.1-smoke', instruction: 'Return minimal JSON confirming connectivity.' },
     });
@@ -594,7 +598,8 @@ async function cmdLlm(args: string[]): Promise<void> {
     const { realPath: trusted } = resolveTrustedProjectPath(requireArg(rest, '--project', '参数错误：llm review 必须提供 --project <dir_or_eprj3>。').trim());
     const store = new WorkflowStore(undefined, { projectPath: trusted }), loaded = await collectSnapshotFromProject(trusted);
     const { findings: deterministicFindings } = runDeterministicAuditWithCoverage(loaded.snapshot, { projectRootDir: loaded.projectRootDir });
-    const review = await runControlledSemanticReview({ enableAiReview: rest.includes('--enable-ai-review'), snapshot: loaded.snapshot, deterministicFindings, store });
+    const review = await runControlledSemanticReview({ enableAiReview: rest.includes('--enable-ai-review'),
+      snapshot: loaded.snapshot, deterministicFindings, store, budget: reasoningBudgetFor(process.env.OHMWATCH_LLM_MODEL) });
     if (outPath) writeFileEnsuringDir(outPath, JSON.stringify(review, null, 2));
     if (rest.includes('--json')) { printJson(review); return; }
     const pr = review.projection;

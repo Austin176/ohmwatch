@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createHash } from 'node:crypto';
+import { chatTokenLimit } from '../modelPolicy.ts';
 import { assertResolvedEndpointNotPrivate, nativeBase, DEFAULT_LLM_REQUEST_BUDGET,
   type NativeProtocol, type OpenAiCompatibleProviderConfig } from '../providerConfig.ts';
 import { LlmGatewayError, createHttpStatusLlmError, parseRetryAfterSeconds } from '../providerErrors.ts';
@@ -64,9 +65,13 @@ function decode(protocol: NativeProtocol, text: string) {
   const [stop, length] = protocol === 'azure' ? ['stop', 'length'] : gemini ? ['STOP', 'MAX_TOKENS'] : ['end_turn', 'max_tokens'];
   const finishReason: LlmGenerateResponse['finishReason'] = reason === stop ? 'stop' : reason === length ? 'length' : 'unknown';
   if (!content.trim() && finishReason !== 'length') invalid();
+  const reasoningTokens = gemini ? tokens(usage.thoughtsTokenCount) : undefined;
+  const visibleTokens = gemini ? tokens(usage.candidatesTokenCount) : undefined;
   return { content, finishReason, usage: {
+    ...(reasoningTokens !== undefined && { reasoningTokens }),
     inputTokens: tokens(gemini ? usage.promptTokenCount : protocol === 'azure' ? usage.prompt_tokens : usage.input_tokens),
-    outputTokens: tokens(gemini ? usage.candidatesTokenCount : protocol === 'azure' ? usage.completion_tokens : usage.output_tokens),
+    outputTokens: gemini ? (visibleTokens === undefined ? undefined : visibleTokens + (reasoningTokens ?? 0))
+      : tokens(protocol === 'azure' ? usage.completion_tokens : usage.output_tokens),
   } };
 }
 
@@ -77,7 +82,7 @@ function payload(protocol: NativeProtocol, model: string, request: LlmGenerateRe
   if (protocol === 'gemini') return { systemInstruction: { parts: [{ text: systemPrompt }] },
     contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
     generationConfig: { maxOutputTokens: limit, responseMimeType: 'application/json' } };
-  return { max_tokens: limit, response_format: { type: 'json_object' },
+  return { ...chatTokenLimit(model, limit), response_format: { type: 'json_object' },
     messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: userPrompt }] };
 }
 
@@ -198,9 +203,6 @@ export async function fetchNativeModelsBody(
   nativeBase(params.protocol, params.baseUrl);
   const usesDefaultFetch = params.fetchFn === undefined;
   const fetchFn = params.fetchFn ?? globalThis.fetch;
-  if (usesDefaultFetch || params.dnsLookupFn !== undefined) {
-    await assertResolvedEndpointNotPrivate(params.url, params.dnsLookupFn);
-  }
   if (params.abortSignal?.aborted) {
     throw new LlmGatewayError('LLM_ABORTED', '模型列表发现请求已取消。', { retryable: false, ...errBase });
   }
@@ -223,6 +225,10 @@ export async function fetchNativeModelsBody(
   }, params.timeoutMs);
 
   try {
+    if (usesDefaultFetch || params.dnsLookupFn !== undefined) {
+      await assertResolvedEndpointNotPrivate(params.url, params.dnsLookupFn, controller.signal);
+      controller.signal.throwIfAborted();
+    }
     const response = await fetchFn(params.url.href, {
       method: 'GET',
       redirect: 'manual',

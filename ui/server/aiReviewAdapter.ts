@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createHash } from 'node:crypto';
-import { nativeDefaults, nativeProtocol } from '../../src/llm/providerConfig.ts';
+import { createOpenAiCompatibleProvider } from '../../src/llm/providerFactory.ts';
+import { nativeDefaults, nativeProtocol, resolveLlmConfigFromEnv } from '../../src/llm/providerConfig.ts';
 import { generateText } from 'ai';
+import { resolveAdaptiveAiReviewBudget } from '../../src/llm/modelPolicy.ts';
+import { getVendorPreset } from '../../src/llm/vendorRegistry.ts';
 import type { DualEngineReviewResult } from '../../src/ai/dualEngineReview.ts';
 import type { LLMProvider, LlmGenerateRequest, LlmGenerateResponse } from '../../src/llm/providerResponse.ts';
+
+export { resolveAdaptiveAiReviewBudget };
 
 export type AiSdkLanguageModel = Parameters<typeof generateText>[0]['model'];
 
@@ -15,24 +20,6 @@ export interface AiSdkProviderParams {
   timeoutMs?: number;
   maxOutputTokens?: number;
   generateTextFn?: typeof generateText;
-}
-
-const REASONING_OR_FLAGSHIP_MODEL_RE =
-  /reasoner|thinking|\br1\b|\bo[134]\b|qwen3\.[5-9]|deepseek-v4|glm-[45]|gemini-2\.5|gemini-3|claude-(?:sonnet|opus)-4|xing4/i;
-
-export function resolveAdaptiveAiReviewBudget(meta: {
-  providerId: string;
-  modelId: string;
-}): { timeoutMs: number; totalReviewMs: number; maxOutputTokens: number } {
-  const pid = meta.providerId.trim().toLowerCase();
-  const mid = meta.modelId.trim();
-  if (REASONING_OR_FLAGSHIP_MODEL_RE.test(mid)) {
-    return { timeoutMs: 120_000, totalReviewMs: 360_000, maxOutputTokens: 8192 };
-  }
-  if (pid === 'ollama') {
-    return { timeoutMs: 120_000, totalReviewMs: 360_000, maxOutputTokens: 6144 };
-  }
-  return { timeoutMs: 60_000, totalReviewMs: 180_000, maxOutputTokens: 6144 };
 }
 
 function mapFinishReason(raw: unknown): LlmGenerateResponse['finishReason'] {
@@ -84,7 +71,7 @@ export function createAiSdkControlledProvider(params: AiSdkProviderParams): LLMP
     },
     async generate(request: LlmGenerateRequest): Promise<LlmGenerateResponse> {
       const started = Date.now();
-      const timeoutSignal = AbortSignal.timeout(request.timeoutMs);
+      const timeoutSignal = AbortSignal.timeout(Math.min(request.timeoutMs, capTimeoutMs));
       const abortSignal = request.abortSignal
         ? AbortSignal.any([timeoutSignal, request.abortSignal])
         : timeoutSignal;
@@ -93,7 +80,8 @@ export function createAiSdkControlledProvider(params: AiSdkProviderParams): LLMP
         model: params.model,
         system: request.systemPrompt,
         prompt: request.userPrompt,
-        maxOutputTokens: request.maxOutputTokens,
+        maxOutputTokens: Math.min(request.maxOutputTokens, capMaxOutputTokens),
+        maxRetries: 0,
         abortSignal,
       });
 
@@ -126,12 +114,33 @@ export function resolveReviewProviderMeta(
   const native = nativeProtocol(cfg.provider) ?? nativeProtocol(cfg.protocol);
   const providerId = cfg.provider?.trim().toLowerCase() || native || 'deepseek';
   const defaults = native && nativeDefaults[native];
-  const modelId = cfg.model?.trim() || (native === 'azure' && process.env.AZURE_OPENAI_DEPLOYMENT) || (defaults?.model ?? 'deepseek-flash');
+  const preset = getVendorPreset(providerId);
+  const modelId = cfg.model?.trim() || (native === 'azure' && process.env.AZURE_OPENAI_DEPLOYMENT) || (defaults?.model ?? preset?.defaultModel ?? '');
   const defaultBase = native === 'azure' ? process.env.AZURE_OPENAI_ENDPOINT || ''
     : defaults?.endpoint ?? (providerId === 'ollama' ? 'http://127.0.0.1:11434/v1'
-      : fallbackCatalog.find(p => p.id === providerId)?.baseUrl || 'https://api.deepseek.com/v1');
+      : fallbackCatalog.find(p => p.id === providerId)?.baseUrl || preset?.baseUrl || '');
   const endpoint = cfg.baseUrl?.trim() || defaultBase;
   return { providerId, modelId, endpoint };
+}
+
+/** Review and connection checks use identical validation, credentials and wire protocol. */
+export function createReviewProvider(
+  cfg: { provider: string; protocol?: string; apiKey?: string; enableWebSearch?: boolean },
+  meta: ReturnType<typeof resolveReviewProviderMeta>,
+  budget: { timeoutMs: number; maxOutputTokens: number },
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  const provider = nativeProtocol(cfg.provider) ?? nativeProtocol(cfg.protocol) ?? meta.providerId;
+  // A client-supplied envKey must never be used to look up arbitrary process secrets.
+  const config = resolveLlmConfigFromEnv({
+    ...env,
+    OHMWATCH_LLM_PROVIDER: provider,
+    OHMWATCH_LLM_API_KEY: cfg.apiKey?.trim() || undefined,
+    OHMWATCH_LLM_MODEL: meta.modelId,
+    OHMWATCH_LLM_ENDPOINT: meta.endpoint,
+    OHMWATCH_LLM_ENABLE_WEB_SEARCH: cfg.enableWebSearch ? '1' : '0',
+  });
+  return createOpenAiCompatibleProvider({ ...config, ...budget });
 }
 
 export function mapDualEngineFindingsForUi(

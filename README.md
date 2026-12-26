@@ -374,6 +374,36 @@ Ships 5 built-in presets (`mcu-mainboard`, `sensor-breakout`, `power-industrial`
 | **Bounded Dual-Engine AI Stress Test** | `ext-02-usbhub` (clean baseline: 4 AI hypotheses 100% rejected by deterministic verifier, `0` FP leaks), `ext-01-mppt-charger` (`U6 ILIM OPEN` surfaced as `SUPPORTED_RISK`), `esp32-h2-zigbee.epro2` (61 components, `18,669` tokens, `$0.011418`, `35.0s`) | [`docs/RELEASE_ACCEPTANCE.md`](docs/RELEASE_ACCEPTANCE.md) |
 | **Historical 6-Board P2-3 Archive (`v0.7.0`)** | `100.0%` actionable precision (`19 TP / 0 FP`), `100.0%` errata recall (`8 / 8`), `27.73s` avg scan latency, `$0.00` API cost (archived separately as historical sample-specific evidence) | [`benchmarks/external/P2_EXTERNAL_BENCHMARK_SUMMARY.md`](benchmarks/external/P2_EXTERNAL_BENCHMARK_SUMMARY.md) |
 
+### Live AI review on a public board (2026-12-26)
+
+Only Qwen used Alibaba Cloud DashScope directly (**阿里云百炼官方直连**, 197 listed IDs). All seven other models used the same custom HTTPS Chat Completions relay (**经同一自定义 HTTPS 兼容中转路由**, 437 listed IDs). We tested one requested ID per brand, including the specified Flash variants. The IDs are request labels. The relay does not establish official model identity or tier, and we did not verify its upstream routes against each vendor directly. In particular, the catalog listed several Gemini 4 aliases without a Pro designation.
+
+All runs used capacitor v2 and the same [MiniDev Rev1 schematic](showcase/stm32f103-minidev/STM32F103_MiniDev_Rev1.epro2) with 27 components and 23 nets. Only the four deterministic failures [addressed in Rev2](showcase/stm32f103-minidev/DESIGN_AND_AUDIT_WALKTHROUGH.md) count toward matches (LED1, U1, U2, U3). Four additional risks are excluded.
+
+| Route | Brand and requested ID | Capacitor v2 | Board JSON by run | Independent matches | Grounded | Board time · tokens in / out or limitation |
+|---|---|---|---|---|---|---|
+| Direct | Alibaba Cloud · `qwen4-max` | 1/1 · 10.51 s | PASS 3/3 | 3/4 · LED1, U1, U2 | 5/6 | 122.15 s · 14,606 / 11,322 |
+| Relay | OpenAI · `gpt-6.3-astra` | 1/1 · 46.72 s | PASS 3/3 | 2/4 · U2, U3 | 2/2 | 51.65 s · 24,096 / 2,493 |
+| Relay | xAI · `grok-4.6` | 1/1 · 92.74 s | PASS 3/3 | 4/4 · LED1, U1, U2, U3 | 6/6 | 242.35 s · 15,826 / 19,379 |
+| Relay | Anthropic · `claude-opus-5-5` | 1/3 | UNKNOWN 2/3 | — | — | HTTP 502 on round 2, then two capacitor 502s |
+| Relay | Google · `gemini-4-neon` | 2/2 | UNKNOWN 0/1 → UNKNOWN 0/1 | — | — | Output limit |
+| Relay | DeepSeek · `deepseek-v4.1-flash` | 1/1 · 13.30 s | UNKNOWN 1/3 | — | — | Output limit |
+| Relay | Moonshot · `kimi-k3.2-flash` | 2/2 | UNKNOWN 2/2 → PASS 3/3 | 3/4 · LED1, U1, U2 | 5/5 | 60.70 s · 12,764 / 6,191 |
+| Relay | MiniMax · `minimax-m4` | 2/2 | UNKNOWN 2/3 → UNKNOWN 0/1 | — | — | Interrupted first run, then HTTP 524 |
+
+Capacitor fractions show `liveVerified=true` (1 TP, 0 FP, 0 FN) over completed benchmark attempts, including failed requests in the denominator. Each board fraction counts schema-valid replies over requests sent in one run. A dash means no board request or no complete result to score. We capped each model at three runs. The first MiniMax run has no final record, so it is excluded from both fractions. The first Claude run had a failed second call. Rechecking the saved replies by request ID confirmed two valid replies including the cross-review.
+
+Only complete reviews with two independent rounds and one cross-review qualify. Each complete run produced eight cross-review notes, excluded from independent matches. Grounded counts check component, pin and net references. GPT omitted C7 from its U3 evidence, and one Qwen crystal finding referenced U1 pins without listing U1. Results describe one self-designed board and route availability at test time. They cannot establish a platform ranking or guarantee circuit safety.
+
+We retained the original GPT and Qwen v2 runs. Their request formats are unchanged. In v1 both flagged the unspecified supply (1 TP, 1 FP) and requested tools in the last independent round, leaving board reviews `UNKNOWN`. Version 2 specifies an external regulated supply and load and closes tools in the final round. Kimi K3.2 Flash requested no tools on its first run, so only one independent round ran. Both replies were valid, but the board result remained `UNKNOWN` for that run.
+
+To reproduce, set `OHMWATCH_LLM_PROVIDER` and `OHMWATCH_LLM_MODEL` in a separate process for each route. Use `qwen` with `DASHSCOPE_API_KEY`, or `custom` with `OHMWATCH_LLM_API_KEY`, an HTTPS `OHMWATCH_LLM_ENDPOINT` including its version path, and the exact `OHMWATCH_LLM_TRUSTED_HOSTS` entry. Keep credentials outside the repository. The second command authorizes paid requests and transmission of the public fixture's projected facts. Each run checks the model list first and makes at most four generation requests, with no retries or web search.
+
+```bash
+node scripts/run-vendor-matrix.mts --mock --json
+node scripts/run-vendor-matrix.mts --configured --live --allow-paid --minidev --allow-external-upload --json
+```
+
 ---
 
 ## Controlled Safe Repair Loop

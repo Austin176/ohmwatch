@@ -1,0 +1,313 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { randomUUID } from 'node:crypto';
+import { createLlmProviderFromEnv } from '../src/llm/providerFactory.ts';
+import { resolveLlmConfigFromEnv, validateStrictLlmEndpoint } from '../src/llm/providerConfig.ts';
+import { listModels } from '../src/llm/modelDiscovery.ts';
+import { reasoningBudgetFor } from '../src/llm/modelPolicy.ts';
+import { runConfiguredMatrix } from '../src/benchmark/flagshipMatrix.ts';
+import { scoreFindings, runVendorMatrix, validateLedger } from '../src/benchmark/vendorMatrixRunner.ts';
+import { createReviewProvider, resolveReviewProviderMeta, resolveAdaptiveAiReviewBudget } from '../ui/server/aiReviewAdapter.ts';
+import { LLM_RESPONSE_JSON_SCHEMA, validateLlmStructuredPayload } from '../src/llm/schemas/llmResponseSchema.ts';
+
+const envelope = JSON.stringify({ schemaVersion: '1.0', status: 'OK', summary: 'ok', content: '{"findings":[]}' });
+const request = { requestId: 'check', systemPrompt: 'JSON', userPrompt: 'inspect',
+  timeoutMs: 500, maxOutputTokens: 4096, maxOutputBytes: 65536, responseSchema: LLM_RESPONSE_JSON_SCHEMA };
+
+async function capture(provider: string, model: string, message: object = { content: envelope }) {
+  let body: Record<string, unknown> = {};
+  const adapter = createLlmProviderFromEnv({ OHMWATCH_LLM_PROVIDER: provider,
+    OHMWATCH_LLM_MODEL: model, OHMWATCH_LLM_API_KEY: randomUUID() }, {
+    fetchFn: async (_, init) => {
+      body = JSON.parse(String(init?.body));
+      return Response.json({ choices: [{ finish_reason: 'stop', message }] });
+    },
+  }, { maxOutputTokens: 4096 });
+  return { response: await adapter.generate(request), body, mode: adapter.getCapabilities().structuredOutputMode };
+}
+
+test('configured endpoints cannot receive a different vendor credential or carry URL parameters', () => {
+  for (const suffix of ['?q=x', '#anchor']) {
+    assert.throws(() => validateStrictLlmEndpoint('https://api.openai.com/v1' + suffix), /base URL/);
+  }
+  assert.throws(() => resolveLlmConfigFromEnv({ OHMWATCH_LLM_PROVIDER: 'qwen',
+    DASHSCOPE_API_KEY: randomUUID(), OHMWATCH_LLM_ENDPOINT: 'https://api.openai.com/v1' }),
+  { code: 'LLM_AUTH_FAILED' });
+  assert.throws(() => resolveLlmConfigFromEnv({ OHMWATCH_LLM_PROVIDER: 'qwen',
+    DASHSCOPE_API_KEY: randomUUID(), OHMWATCH_LLM_ENDPOINT: 'https://relay.example.com/v1',
+    OHMWATCH_LLM_TRUSTED_HOSTS: 'relay.example.com' }), { code: 'LLM_AUTH_FAILED' });
+});
+
+test('reasoning Chat uses the combined completion budget without sampling options', async () => {
+  for (const id of ['gpt-5', 'gpt-6.3-astra', 'o3', 'o4-mini', 'openai/gpt-5.2']) {
+    const { body } = await capture('openai', id);
+    assert.equal(body.max_completion_tokens, 4096);
+    for (const key of ['max_tokens', 'temperature', 'top_p']) assert.ok(!(key in body));
+  }
+  assert.equal((await capture('openai', 'gpt-4o-mini')).body.max_tokens, 4096);
+});
+
+test('Kimi, Qwen and mixed reasoning avoid contradictory sampling or thinking defaults', async () => {
+  for (const [vendor, id] of [['moonshot', 'kimi-k2.5'], ['moonshot', 'kimi-k3.1-pro'],
+    ['qwen', 'qwen3.8-max'], ['deepseek', 'deepseek-reasoner'], ['zhipu', 'glm-5.4']]) {
+    const { body } = await capture(vendor, id);
+    assert.ok(!('temperature' in body));
+    assert.equal(body.max_tokens, 4096);
+    assert.equal(resolveAdaptiveAiReviewBudget({ providerId: vendor, modelId: id }).timeoutMs, 180000);
+  }
+  assert.equal((await capture('deepseek', 'deepseek-v4-pro')).body.thinking, undefined);
+});
+
+test('Kimi K3.1 Pro constrains the four-field envelope without changing other Chat formats', async () => {
+  const { body, mode } = await capture('moonshot', 'kimi-k3.1-pro');
+  assert.equal(mode, 'json_schema');
+  assert.deepEqual(body.response_format, {
+    type: 'json_schema', json_schema: { name: 'ohmwatch_response', strict: true, schema: LLM_RESPONSE_JSON_SCHEMA },
+  });
+  for (const [vendor, model] of [['moonshot', 'kimi-k2.5'], ['openai', 'gpt-6.3-astra'], ['qwen', 'qwen4-max']]) {
+    assert.deepEqual((await capture(vendor, model)).body.response_format, { type: 'json_object' });
+  }
+});
+
+test('only final text parts reach validation, no refusals, tool parts or reasoning-only replies', async () => {
+  const { response } = await capture('openai', 'gpt-5', { reasoning_content: 'hidden',
+    content: [{ type: 'text', text: envelope.slice(0, 5) }, { type: 'text', text: envelope.slice(5) }] });
+  assert.equal(response.content, envelope);
+  assert.equal(validateLlmStructuredPayload('<think>hidden</think>' + response.content).status, 'OK');
+  for (const message of [{ reasoning_content: envelope }, { refusal: 'blocked', content: envelope },
+    { content: [{ type: 'tool_call', text: envelope }] }]) {
+    await assert.rejects(capture('openai', 'gpt-5', message), { code: 'LLM_RESPONSE_INVALID' });
+  }
+});
+
+test('the client may select a model but may not change credential origins or read other environment entries', () => {
+  const cfg = { provider: 'alibaba', envKey: 'OTHER' };
+  const meta = resolveReviewProviderMeta(cfg, []);
+  assert.equal(meta.modelId, 'qwen-plus');
+  const budget = resolveAdaptiveAiReviewBudget(meta);
+  assert.throws(() => createReviewProvider(cfg, meta, budget, { OTHER: randomUUID() }), { code: 'LLM_AUTH_FAILED' });
+  assert.throws(() => createReviewProvider(cfg, { ...meta, endpoint: 'https://127.0.0.1/v1' },
+    budget, { DASHSCOPE_API_KEY: randomUUID() }), { code: 'LLM_CONFIG_INVALID' });
+  const adapter = createReviewProvider(cfg, meta, budget, { DASHSCOPE_API_KEY: randomUUID() });
+  assert.equal(adapter.getCapabilities().endpoint, 'https://dashscope.aliyuncs.com/compatible-mode/v1');
+});
+
+test('a slow DNS response consumes the generation deadline before transport', async () => {
+  let called = false;
+  const provider = createLlmProviderFromEnv({ OHMWATCH_LLM_PROVIDER: 'qwen', DASHSCOPE_API_KEY: randomUUID() }, {
+    dnsLookupFn: () => new Promise(() => {}),
+    fetchFn: async () => { called = true; throw new Error('network disabled'); },
+  });
+  await assert.rejects(provider.generate({ ...request, timeoutMs: 100 }), { code: 'LLM_TIMEOUT' });
+  assert.equal(called, false);
+});
+
+test('discovery deadlines cover stalled DNS for Chat and native APIs without sending a request', { timeout: 5000 }, async () => {
+  for (const providerId of ['qwen', 'anthropic', 'gemini']) {
+    let calls = 0;
+    const options = {
+      providerId, apiKey: randomUUID(), timeoutMs: 100,
+      dnsLookupFn: () => new Promise<never>(() => {}),
+      fetchFn: async () => { calls++; return Response.json({ data: [] }); },
+    };
+    assert.equal((await listModels(options)).errorCode, 'LLM_TIMEOUT');
+    const abort = new AbortController();
+    const pending = listModels({ ...options, abortSignal: abort.signal });
+    abort.abort();
+    assert.equal((await pending).errorCode, 'LLM_ABORTED');
+    assert.equal(calls, 0);
+  }
+});
+
+test('Gemini thought usage counts against the output ceiling and thought text is excluded', async () => {
+  const provider = createLlmProviderFromEnv({ OHMWATCH_LLM_PROVIDER: 'gemini', GEMINI_API_KEY: randomUUID() }, {
+    dnsLookupFn: async () => [{ address: '93.184.216.34' }],
+    fetchFn: async () => Response.json({
+      candidates: [{ finishReason: 'STOP', content: { parts: [{ thought: true, text: 'hidden' }, { text: envelope }] } }],
+      usageMetadata: { promptTokenCount: 16, candidatesTokenCount: 62, thoughtsTokenCount: 40 },
+    }),
+  });
+  const result = await provider.generate(request);
+  assert.equal(result.content, envelope);
+  assert.deepEqual(result.usage, { inputTokens: 16, outputTokens: 102, reasoningTokens: 40 });
+});
+
+test('legacy and configured ledgers cannot accept a wrong voltage or a zero-hit live score', async () => {
+  const invalid = { category: 'derating', designators: ['C1'], nets: ['+5V'], evidence: '12V versus 25V' };
+  assert.equal(scoreFindings(JSON.stringify({ findings: [invalid] })).tp, 0);
+  const ledger = await runVendorMatrix();
+  ledger.mode = 'live';
+  ledger.liveVerified = true;
+  for (const row of ledger.rows) Object.assign(row, { breakerChecks: [] });
+  Object.assign(ledger.rows[0], { score: scoreFindings('{"findings":[]}') });
+  assert.throws(() => validateLedger(ledger), /Invalid score/);
+});
+
+const configured = { live: true, allowPaid: true };
+const qwen = { OHMWATCH_LLM_MODEL: 'qwen4-max', OHMWATCH_LLM_PROVIDER: 'qwen', DASHSCOPE_API_KEY: randomUUID() };
+const dnsLookupFn = async () => [{ address: '93.184.216.34' }];
+
+test('no paid request before both consents and model discovery, no upload without a separate opt-in', async () => {
+  let requests = 0;
+  const offline = { dnsLookupFn, fetchFn: async () => { requests++; return Response.json({ data: [] }); } };
+  for (const flags of [{}, { live: true }, { allowPaid: true }, { ...configured, minidev: true },
+    { ...configured, allowExternalUpload: true }]) {
+    await assert.rejects(runConfiguredMatrix(flags, qwen, offline));
+  }
+  assert.equal(requests, 0);
+  const result = await runConfiguredMatrix(configured, qwen, offline);
+  assert.equal(requests, 1);
+  assert.equal(result.liveVerified, false);
+  assert.equal(result.status, 'UNKNOWN');
+});
+
+test('configured matrix runs the public board, scores independent evidence and never promotes a mock to live', async () => {
+  let requests = 0;
+  const response = (data: object) => Response.json({ choices: [{ finish_reason: 'stop', message: {
+    content: JSON.stringify({ ...JSON.parse(envelope), content: JSON.stringify(data) }),
+  } }], usage: { prompt_tokens: 12, completion_tokens: 18, completion_tokens_details: { reasoning_tokens: 2 } } });
+  const result = await runConfiguredMatrix({ ...configured, minidev: true, allowExternalUpload: true }, qwen, {
+    dnsLookupFn, fetchFn: async (_, init) => {
+      requests++;
+      if (init?.method === 'GET') return Response.json({ data: [{ id: 'qwen4-max' }] });
+      const body = JSON.parse(String(init?.body));
+      assert.equal(body.thinking_budget, 2048);
+      assert.equal(body.max_tokens, 8192);
+      assert.ok(!('enable_search' in body));
+      if (requests === 2) {
+        assert.match(body.messages[1].content, /External regulated 5 V DC supply/);
+        return response({ findings: [
+          { category: 'derating', designators: ['C1'], nets: ['+5V'], evidence: '5.0V exceeds 2.0V' },
+        ] });
+      }
+      const line = body.messages[1].content.split('\n').find((s: string) => s.startsWith('{"untrustedData":'));
+      const data = JSON.parse(JSON.parse(line).untrustedData);
+      if (requests === 3) {
+        assert.ok(data.availableReadOnlyTools.length > 0);
+        return response({ toolRequests: [{ tool: 'query_component', args: { designator: 'U1' } }], findings: [] });
+      }
+      if (requests === 4) {
+        assert.deepEqual(data.availableReadOnlyTools, []);
+        assert.equal(data.toolResultsFromPreviousRound.length, 1);
+        return response({ toolRequests: [], findings: [
+          { stage: 'SCH', title: 'BOOT0 floats', evidence: 'BOOT0 (#44) open', designators: ['U1'], pins: ['U1.44'], nets: [] },
+          { stage: 'SCH', title: 'Floating V3', evidence: 'V3 open', designators: ['U2'], pins: ['U2.999'], nets: [] },
+        ] });
+      }
+      return response({ reviews: [
+        { ruleId: 'DS-CH340-V3-DECOUPLE', designators: ['U2'], assessment: 'confirmed', rationale: 'V3 open' },
+      ] });
+    },
+  });
+  assert.equal(requests, 5);
+  assert.equal(result.mode, 'mock');
+  assert.equal(result.liveVerified, false);
+  assert.equal(result.status, 'PASS');
+  assert.ok('boardReview' in result && result.boardReview && 'attempts' in result.boardReview);
+  assert.equal(result.boardReview.status, 'PASS');
+  assert.deepEqual(result.boardReview.matchedTargets, ['U1']);
+  assert.equal(result.boardReview.grounded, 1);
+  assert.equal(result.boardReview.attempts, 3);
+  assert.equal(result.boardReview.inputTokens, 36);
+  assert.equal(result.boardReview.reasoningTokens, 6);
+  assert.ok(!JSON.stringify(result).includes(qwen.DASHSCOPE_API_KEY));
+});
+
+async function boardSequence(rounds: Array<object | null>) {
+  let posts = 0;
+  const responses = [
+    { findings: [{ category: 'derating', designators: ['C1'], nets: ['+5V'], evidence: '5V exceeds 2V' }] },
+    ...rounds,
+    { reviews: [{ ruleId: 'DS-CH340-V3-DECOUPLE', designators: ['U2'], assessment: 'confirmed', rationale: 'V3 open' }] },
+  ];
+  const result = await runConfiguredMatrix({ ...configured, minidev: true, allowExternalUpload: true }, qwen, {
+    dnsLookupFn, fetchFn: async (_, init) => {
+      if (init?.method === 'GET') return Response.json({ data: [{ id: 'qwen4-max' }] });
+      const data = responses[posts++];
+      if (!data) return new Response(null, { status: 502 });
+      return Response.json({ choices: [{ finish_reason: 'stop', message: {
+        content: JSON.stringify({ ...JSON.parse(envelope), content: JSON.stringify(data) }),
+      } }] });
+    },
+  });
+  assert.equal(posts, responses.length);
+  assert.ok('boardReview' in result && result.boardReview && 'attempts' in result.boardReview);
+  assert.equal(result.liveVerified, false);
+  return result.boardReview;
+}
+
+test('a failed tool follow-up cannot displace a valid cross-review or promote partial findings', async () => {
+  const board = await boardSequence([
+    { toolRequests: [{ tool: 'query_component', args: { designator: 'U1' } }], findings: [
+      { stage: 'SCH', title: 'BOOT0 floats', evidence: 'BOOT0 (#44) open', designators: ['U1'], pins: ['U1.44'], nets: [] },
+    ] },
+    null,
+  ]);
+  assert.equal(board.error, 'LLM_PROVIDER_UNAVAILABLE');
+  assert.equal(board.status, 'UNKNOWN');
+  assert.equal(board.attempts, 3);
+  assert.equal(board.crossReviews, 1);
+  assert.equal(board.valid, 2);
+  assert.equal(board.matchedTargets, null);
+  assert.equal(board.inputTokens, null);
+});
+
+test('one independent answer and a cross-review do not complete the three-call board benchmark', async () => {
+  const board = await boardSequence([{ toolRequests: [], findings: [] }]);
+  assert.equal(board.valid, 2);
+  assert.equal(board.attempts, 2);
+  assert.equal(board.status, 'UNKNOWN');
+  assert.equal(board.matchedTargets, null);
+});
+
+test('reasoning budgets include latest families and leave ordinary CLI budgets intact', () => {
+  for (const id of ['qwen4-max', 'gpt-6.3-astra', 'claude-opus-5-6', 'gemini-4-carbon', 'deepseek-v4-pro']) {
+    assert.deepEqual(reasoningBudgetFor(id), { timeoutMs: 180000, totalReviewMs: 540000, maxOutputTokens: 8192 });
+  }
+  assert.equal(reasoningBudgetFor(undefined), undefined);
+  assert.equal(reasoningBudgetFor('gpt-4o-mini'), undefined);
+});
+
+test('configured discovery cannot label a custom route as a direct vendor', async () => {
+  await assert.rejects(runConfiguredMatrix(configured, {
+    ...qwen, OHMWATCH_LLM_API_KEY: randomUUID(), OHMWATCH_LLM_TRUSTED_HOSTS: 'relay.example.com',
+    OHMWATCH_LLM_ENDPOINT: 'https://relay.example.com/v1',
+  }, { dnsLookupFn, fetchFn: async () => { throw new Error('network disabled'); } }), /custom preset/);
+});
+
+test('reflected credentials and truncated completions never qualify for a verified run', async () => {
+  for (const finish of ['stop', 'length']) {
+    let requests = 0;
+    const result = await runConfiguredMatrix(configured, qwen, {
+      dnsLookupFn, fetchFn: async (_, init) => {
+        requests++;
+        if (init?.method === 'GET') return Response.json({ data: [{ id: 'qwen4-max' }] });
+        return Response.json({ choices: [{ finish_reason: finish, message: {
+          content: finish === 'stop' ? envelope.replace('"ok"', JSON.stringify(qwen.DASHSCOPE_API_KEY)) : envelope,
+        } }] });
+      },
+    });
+    assert.equal(requests, 2);
+    assert.equal(result.status, 'FAIL');
+    assert.ok('reason' in result);
+    assert.equal(result.reason, finish === 'stop' ? 'LLM_RESPONSE_INVALID' : 'LLM_OUTPUT_TOO_LARGE');
+    assert.equal(result.liveVerified, false);
+    assert.ok(!JSON.stringify(result).includes(qwen.DASHSCOPE_API_KEY));
+  }
+});
+
+test('Azure deployment IDs that identify GPT reasoning use the combined token field', async () => {
+  let captured: Record<string, unknown> = {};
+  const provider = createLlmProviderFromEnv({ OHMWATCH_LLM_PROVIDER: 'azure',
+    AZURE_OPENAI_ENDPOINT: 'https://example.openai.azure.com', AZURE_OPENAI_DEPLOYMENT: 'gpt-5',
+    AZURE_OPENAI_API_KEY: randomUUID() }, {
+    dnsLookupFn, fetchFn: async (_, init) => {
+      captured = JSON.parse(String(init?.body));
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: envelope } }] });
+    },
+  });
+  await provider.generate(request);
+  assert.equal(captured.max_completion_tokens, 1024);
+  assert.ok(!('max_tokens' in captured));
+});
