@@ -54,6 +54,8 @@ export interface DualEngineReviewResult {
   boardIntent: BoardFunctionalUnderstanding;
   investigationPacket: InvestigationPacket;
   aiFindings: VerifiedAiFinding[];
+  /** Diagnostic only. Never included in final findings or cross-review. */
+  pendingPriorGrounded?: number;
   aiVerifiedFindings: VerifiedAiFinding[];
   aiSupportedRisks: VerifiedAiFinding[];
   aiHypotheses: VerifiedAiFinding[];
@@ -369,6 +371,7 @@ export async function runDualEngineHardwareReview(
   });
 
   let aiFindings: VerifiedAiFinding[] = [];
+  let pendingPriorGrounded = 0;
   let crossReviewNotes: DeterministicCrossReviewNote[] = [];
   let aiExecuted = false;
   let aiCacheHit = false;
@@ -405,7 +408,7 @@ export async function runDualEngineHardwareReview(
     ]);
     const cacheAllowed = Boolean(provider || options!.modelIdForCache);
     const evidenceFingerprint = createHash('sha256').update(JSON.stringify({
-      trustedProfiles, findings: adaptive.findings, coverage: adaptive.coverage, intent: options!.userIntentOverride,
+      reviewVersion: 2, trustedProfiles, findings: adaptive.findings, coverage: adaptive.coverage, intent: options!.userIntentOverride,
       budget: options!.aiBudget, maxRounds: options!.maxAiRounds, maxTools: options!.maxToolCalls,
       offline: options!.sourceOptions?.offlineOnly, webSearchEnabled, aiStages: requestedAiStages,
     })).digest('hex');
@@ -493,6 +496,11 @@ export async function runDualEngineHardwareReview(
           for (let round = 0; round < maxRounds; round++) {
             toolset.setAllowDeterministicCheck(round > 0);
             const { taskLabel, untrustedData } = buildStagePayload(activeStage, round, toolResultsCollected);
+            const prior = stageCandidates.slice(0, 6).map((f, i) => ({
+              ref: 'prior-' + (i + 1), title: f.title.slice(0, 100), evidence: f.evidence.slice(0, 160),
+              designators: f.designators.slice(0, 4).map(d => d.slice(0, 32)),
+            }));
+            if (prior.length) untrustedData.untrustedPriorCandidates = prior;
             const projected = activeStage === 'SCH' ? fitSchematicReviewPayload(gateway, untrustedData, snapshot) : { data: untrustedData, limited: false };
             if (projected.limited) {
               inputLimited = true;
@@ -506,10 +514,16 @@ export async function runDualEngineHardwareReview(
                 validateContent: content => { parsed = parseReviewContent(content, activeStage); },
                 untrustedData: projected.data, maxOutputTokens: effectiveMaxOutputTokens, abortSignal: options?.signal });
             } catch (roundErr) {
+              if (stageCandidates.length) {
+                warnings.push('PENDING_PRIOR_REVIEW ' + activeStage + ' failed follow-up count=' + stageCandidates.length);
+                pendingPriorGrounded += stageCandidates.slice(0, 6).filter(candidate =>
+                  verifyAiCandidateFinding({ candidate, snapshot, stage: activeStage }).verificationStatus !== 'REJECTED').length;
+                stageCandidates = [];
+              }
               const invalidTask = roundErr instanceof LlmGatewayError && roundErr.code === 'LLM_SCHEMA_INVALID';
               if (round === 0 && !invalidTask) throw roundErr;
               stageComplete = false;
-              warnings.push(`AI 审查第 ${round + 1} 轮异常，保留已有候选：${redactLlmSecrets(roundErr instanceof Error ? roundErr.message : String(roundErr))}`);
+              warnings.push(`AI 审查第 ${round + 1} 轮异常：${redactLlmSecrets(roundErr instanceof Error ? roundErr.message : String(roundErr))}`);
               break;
             }
             if (!inv.executed || !inv.output) break;
@@ -531,7 +545,17 @@ export async function runDualEngineHardwareReview(
                 toolResultsCollected.push({ tool: toolName, args: toolArgs, result: await toolset.invoke(toolName, toolArgs) });
               }
             }
-            stageCandidates = parseAiCandidateFindings(parsed.findings);
+            const next = parseAiCandidateFindings(parsed.findings);
+            if (prior.length) {
+              const rebuttals = Array.isArray(parsed.rebuttals) ? parsed.rebuttals : [];
+              const pending = prior.filter(({ ref }) => !next.some(f => f.id === ref) &&
+                !rebuttals.some(r => r?.ref === ref && typeof r.evidence === 'string' && r.evidence.trim()));
+              const overflow = stageCandidates.length - prior.length;
+              if (pending.length || overflow) warnings.push(
+                'PENDING_PRIOR_REVIEW ' + activeStage + ' round ' + round + ': ' +
+                pending.map(p => p.ref).join(',') + ' overflow=' + overflow);
+            }
+            stageCandidates = next;
             if (requestedTools.length === 0) break;
           }
 
@@ -604,7 +628,7 @@ export async function runDualEngineHardwareReview(
         const complete = independentComplete && crossComplete && !inputLimited && adaptive.findings.length <= 20 && toolset.getCallRecords().every((r) => r.ok);
         aiComplete = complete;
         if (!complete) warnings.push('AI review incomplete or limited; deterministic results preserved. Partial AI output not cached.');
-        if (complete && cacheAllowed) saveAiCache(options?.aiCacheDir, { cacheKey, savedAt: new Date().toISOString(), aiFindings, crossReviewNotes, boardIntent });
+        if (complete && cacheAllowed && !warnings.some(w => w.startsWith('PENDING_PRIOR_REVIEW '))) saveAiCache(options?.aiCacheDir, { cacheKey, savedAt: new Date().toISOString(), aiFindings, crossReviewNotes, boardIntent });
       } catch (err) {
         warnings.push(`AI 审查通道异常已安全降级，确定性检查结果完整保留：${redactLlmSecrets(err instanceof Error ? err.message : String(err))}`);
       }
@@ -620,6 +644,7 @@ export async function runDualEngineHardwareReview(
 
   return {
     mode, deterministicFindings: adaptive.findings, coverage: adaptive.coverage, dynamicResolutions: adaptive.resolutions,
+    ...(pendingPriorGrounded > 0 && { pendingPriorGrounded }),
     boardIntent, investigationPacket, aiFindings, aiVerifiedFindings, aiSupportedRisks: byStatus('SUPPORTED_RISK'),
     aiHypotheses: byStatus('HYPOTHESIS'), aiRejectedFindings: byStatus('REJECTED'),
     crossReviewNotes, missingConditionPrompts: aggregateMissingOperatingConditions(adaptive.coverage, aiFindings),

@@ -250,14 +250,16 @@ test('A/B/C Value Comparison: AI independently discovers & grounds rule-outside 
             { tool: 'query_local_subcircuit', args: { designator: 'K1', hops: 1 } },
             { tool: 'query_pin_and_net', args: { net: 'RELAY_DRV' } },
           ],
-          findings: [],
+          findings: [{ title: 'Relay lead', designators: ['K1'], nets: ['5V'], evidence: 'Coil clamp needs verification' }],
         });
       }
+      assert.match(req.userPrompt, /untrustedPriorCandidates/);
+      assert.match(req.userPrompt, /Coil clamp needs verification/);
       return makeGatewayEnvelope('Found un保护ed inductive relay coil K1', {
         toolRequests: [],
         findings: [
           {
-            id: 'ai_flyback_1',
+            id: 'prior-1',
             ruleId: 'AI-INDUCTIVE-NO-FLYBACK',
             category: 'electrical',
             severity: 'high',
@@ -299,6 +301,7 @@ test('A/B/C Value Comparison: AI independently discovers & grounds rule-outside 
     });
 
     assert.equal(resC.telemetry.aiExecuted, true);
+    assert.ok(!resC.warnings.some(w => w.includes('PENDING_PRIOR_REVIEW')));
     assert.equal(resC.telemetry.aiCacheHit, false);
     assert.ok(resC.telemetry.totalTokensUsed > 0);
     // AI called real read-only tools!

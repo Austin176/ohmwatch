@@ -357,6 +357,7 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
       return {
         requestId: request.requestId,
         providerId: this.providerId,
+        modelEchoed: typeof wireObj!.model === 'string' && Boolean(wireObj!.model.trim()),
         model: typeof wireObj!.model === 'string' && wireObj!.model.trim() ? wireObj!.model.trim() : this.model,
         content,
         finishReason,

@@ -44,6 +44,12 @@ function validRound(record: UntrustedAiOutputRecord, cross: boolean): boolean {
   } catch { return false; }
 }
 
+// Diagnostic only. The historical targets and hit calculation stay unchanged.
+export function missingLimiterWording(text: string) {
+  return /\b(?:no|without an?) intervening resistor\b/i.test(text) &&
+    !/\b(?:series|limiting|ballast) resistor\b|\bresistor (?:is )?present\b|\bvoltage drop\b/i.test(text);
+}
+
 async function reviewMiniDev(provider: LLMProvider, budget: ReturnType<typeof resolveAdaptiveAiReviewBudget>, knownSecrets: ReadonlyArray<string>) {
   const started = Date.now();
   if (digest() !== boardHash) throw new Error('Unexpected benchmark fixture.');
@@ -75,8 +81,17 @@ async function reviewMiniDev(provider: LLMProvider, budget: ReturnType<typeof re
       ? records.reduce((n, r) => n + r.usage[field]!, 0) : null;
   // Recheck the independent candidates without duplicate suppression. Cross-review sees
   // the deterministic answers, so it cannot contribute to independent recall.
-  const grounded = result.aiFindings.filter(candidate =>
-    verifyAiCandidateFinding({ candidate, snapshot, stage: 'SCH' }).verificationStatus !== 'REJECTED');
+  const checked = result.aiFindings.map(candidate => verifyAiCandidateFinding({ candidate, snapshot, stage: 'SCH' }));
+  // Preserve the legacy partial grounding count on failed follow-ups, without scoring pending leads.
+  const pendingGrounded = result.pendingPriorGrounded ?? 0;
+  const grounded = checked.filter(f => f.verificationStatus !== 'REJECTED');
+  const evidenceRejections = checked.flatMap((f, index) => f.verificationStatus === 'REJECTED'
+    ? [{ index, reasons: (f.rejectionReasons ?? []).map(reason => reason.split(':')[0]) }] : []);
+  const wordingMisses = grounded.flatMap((f, index) => {
+    const text = [f.title, f.evidence].join(' ');
+    return missingLimiterWording(text) && !targets[0][1].test(text)
+      ? [{ groundedIndex: index, reason: 'possible-missing-limiter' }] : [];
+  });
   const hits = targets.filter(([designator, match]) => grounded.some(f =>
     f.designators.includes(designator) && match.test([f.title, f.evidence].join(' ')))).map(([id]) => id);
   const safeText = (value: string) => redactLlmSecrets(value, knownSecrets).slice(0, 1200);
@@ -92,8 +107,10 @@ async function reviewMiniDev(provider: LLMProvider, budget: ReturnType<typeof re
     components: snapshot.components.length, nets: snapshot.nets.length,
     deterministicFailures: failures.length, risks: result.deterministicFindings.filter(f => f.conclusion === 'RISK').length,
     attempts, valid, toolCalls: result.telemetry.toolCallCount, error: failedRequest?.errorCode, httpStatus: failedRequest?.httpStatus,
-    providerAttempts,
-    candidates: result.aiFindings.length, grounded: grounded.length,
+    providerAttempts, evidenceRejections, wordingMisses,
+    pendingPriorReviews: result.warnings.filter(w => w.startsWith('PENDING_PRIOR_REVIEW ')),
+    candidates: result.aiFindings.length, grounded: grounded.length + pendingGrounded,
+    finalGrounded: grounded.length, pendingGrounded,
     matchedTargets: complete ? hits : null,
     independentHitTargets: hits,
     citations: grounded.slice(0, 8).map(f => ({ title: safeText(f.title), designators: f.designators.map(safeText),
@@ -105,13 +122,14 @@ async function reviewMiniDev(provider: LLMProvider, budget: ReturnType<typeof re
 }
 
 interface MatrixOptions {
-  live?: boolean; allowPaid?: boolean; minidev?: boolean; allowExternalUpload?: boolean;
+  singleProbe?: boolean; live?: boolean; allowPaid?: boolean; minidev?: boolean; allowExternalUpload?: boolean;
 }
 
 export async function runConfiguredMatrix(options: MatrixOptions, env: NodeJS.ProcessEnv = process.env,
   offline?: Required<OpenAiCompatibleProviderDeps>) {
   if (options.live !== true || options.allowPaid !== true) throw new Error('Configured mode requires --live --allow-paid.');
   if ((options.minidev === true) !== (options.allowExternalUpload === true)) throw new Error('Pair --minidev with --allow-external-upload.');
+  if (options.singleProbe && options.minidev) throw new Error('Single probe excludes board review.');
   const preset = getVendorPreset(env.OHMWATCH_LLM_PROVIDER);
   if (!preset?.supportsModelDiscovery || !env.OHMWATCH_LLM_MODEL?.trim()) {
     throw new Error('Choose a provider with model discovery and an explicit model ID.');
@@ -123,7 +141,22 @@ export async function runConfiguredMatrix(options: MatrixOptions, env: NodeJS.Pr
   }
   if (redactLlmSecrets(model, [apiKey]) !== model) throw new Error('Unsafe model ID.');
   const budget = resolveAdaptiveAiReviewBudget({ providerId: preset.id, modelId: model });
-  const provider = createOpenAiCompatibleProvider({ ...config, ...budget, enableWebSearch: false }, offline);
+  const upstream = createOpenAiCompatibleProvider({ ...config, ...budget, enableWebSearch: false }, offline);
+  // Latch before schema/length retries. Even a later cross-review cannot issue another POST.
+  let echoFailure: 'model-echo-missing' | 'model-echo-mismatch' | undefined;
+  const provider: LLMProvider = {
+    providerId: upstream.providerId, model,
+    validateConfig: () => upstream.validateConfig(), getCapabilities: () => upstream.getCapabilities(),
+    async generate(request) {
+      if (!echoFailure) {
+        const response = await upstream.generate(request);
+        if (!response.modelEchoed) echoFailure = 'model-echo-missing';
+        else if (response.model !== model) echoFailure = 'model-echo-mismatch';
+        else return response;
+      }
+      throw new LlmGatewayError('LLM_RESPONSE_INVALID', echoFailure, { retryable: false });
+    },
+  };
   const discovery = await listModels({ providerId: preset.id, endpoint: config.endpoint, apiKey,
     allowCustomEndpoint: config.allowCustomEndpoint, trustedCustomHosts: config.trustedCustomHosts,
     maxResponseBytes: 1048576, timeoutMs: 30000, ...offline });
@@ -137,7 +170,7 @@ export async function runConfiguredMatrix(options: MatrixOptions, env: NodeJS.Pr
   if (!listed) return { ...base, liveVerified: false, status: 'UNKNOWN', reason: 'model-not-confirmed' };
   const store = new WorkflowStore(mkdtempSync(join(tmpdir(), 'ohm-cap-')));
   const gateway = new ControlledLLMGateway({ enableAiReview: true, provider, store,
-    knownSecrets: [apiKey], budget: { ...budget, maxRetries: 2 } });
+    knownSecrets: [apiKey], budget: { ...budget, maxRetries: options.singleProbe ? 0 : 2 } });
   const started = Date.now();
   try {
     const { output } = await gateway.invoke({ taskLabel: 'CIRCUIT_SEMANTIC_REVIEW',
@@ -157,10 +190,11 @@ export async function runConfiguredMatrix(options: MatrixOptions, env: NodeJS.Pr
     const boardReview = options.minidev === true ? await reviewMiniDev(provider, budget, [apiKey])
       .catch(() => ({ status: 'UNKNOWN', error: 'board-review-incomplete' } as const)) : undefined;
     const mismatch = !benchmark.modelEchoMatches || (boardReview && 'modelEchoMatches' in boardReview && boardReview.modelEchoMatches === false);
-    if (mismatch) return { ...base, liveVerified: false, status: 'UNKNOWN', reason: 'model-echo-mismatch', benchmark,
+    if (echoFailure || mismatch) return { ...base, liveVerified: false, status: 'UNKNOWN', reason: echoFailure ?? 'model-echo-mismatch', benchmark,
       boardReview: boardReview && { ...boardReview, status: 'UNKNOWN', matchedTargets: null } };
     return { ...base, liveVerified: !offline && passed, status: passed ? 'PASS' : 'FAIL', benchmark, boardReview };
   } catch (err) {
+    if (echoFailure) return { ...base, liveVerified: false, status: 'UNKNOWN', reason: echoFailure };
     let failedEvent: Record<string, unknown> | undefined;
     try {
       const eventLines = readFileSync(store.auditLogPath, 'utf8').trim().split(/\r?\n/).filter(Boolean);

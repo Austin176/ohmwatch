@@ -6,7 +6,7 @@ import { createLlmProviderFromEnv } from '../src/llm/providerFactory.ts';
 import { resolveLlmConfigFromEnv, validateStrictLlmEndpoint } from '../src/llm/providerConfig.ts';
 import { listModels } from '../src/llm/modelDiscovery.ts';
 import { reasoningBudgetFor } from '../src/llm/modelPolicy.ts';
-import { runConfiguredMatrix } from '../src/benchmark/flagshipMatrix.ts';
+import { missingLimiterWording, runConfiguredMatrix } from '../src/benchmark/flagshipMatrix.ts';
 import { scoreFindings, runVendorMatrix, validateLedger } from '../src/benchmark/vendorMatrixRunner.ts';
 import { createReviewProvider, resolveReviewProviderMeta, resolveAdaptiveAiReviewBudget } from '../ui/server/aiReviewAdapter.ts';
 import { LLM_RESPONSE_JSON_SCHEMA, validateLlmStructuredPayload } from '../src/llm/schemas/llmResponseSchema.ts';
@@ -164,7 +164,7 @@ test('no paid request before both consents and model discovery, no upload withou
 
 test('configured matrix runs the public board, scores independent evidence and never promotes a mock to live', async () => {
   let requests = 0;
-  const response = (data: object) => Response.json({ choices: [{ finish_reason: 'stop', message: {
+  const response = (data: object) => Response.json({ model: qwen.OHMWATCH_LLM_MODEL, choices: [{ finish_reason: 'stop', message: {
     content: JSON.stringify({ ...JSON.parse(envelope), content: JSON.stringify(data) }),
   } }], usage: { prompt_tokens: 12, completion_tokens: 18, completion_tokens_details: { reasoning_tokens: 2 } } });
   const result = await runConfiguredMatrix({ ...configured, minidev: true, allowExternalUpload: true }, qwen, {
@@ -208,6 +208,7 @@ test('configured matrix runs the public board, scores independent evidence and n
   assert.equal(result.boardReview.status, 'PASS');
   assert.deepEqual(result.boardReview.matchedTargets, ['U1']);
   assert.equal(result.boardReview.grounded, 1);
+  assert.deepEqual(result.boardReview.evidenceRejections[0].reasons, ['HALLUCINATED_OR_AMBIGUOUS_PIN']);
   assert.equal(result.boardReview.attempts, 3);
   assert.equal(result.boardReview.inputTokens, 36);
   assert.equal(result.boardReview.reasoningTokens, 6);
@@ -227,17 +228,17 @@ async function boardSequence(rounds: Array<object | string | null>) {
       posts++;
       const prompt = JSON.stringify(body.messages ?? []);
       if (/cross-review of deterministic findings|cross-review the deterministic findings/i.test(prompt)) {
-        return Response.json({ choices: [{ finish_reason: 'stop', message: {
+        return Response.json({ model: qwen.OHMWATCH_LLM_MODEL, choices: [{ finish_reason: 'stop', message: {
           content: JSON.stringify({ ...JSON.parse(envelope), content: JSON.stringify({
             reviews: [{ ruleId: 'DS-CH340-V3-DECOUPLE', designators: ['U2'], assessment: 'confirmed', rationale: 'V3 open' }],
           }) }),
         } }] });
       }
       const data = responses[posts - 1];
-      if (typeof data === 'string') return Response.json({ choices: [{ finish_reason: 'stop',
+      if (typeof data === 'string') return Response.json({ model: qwen.OHMWATCH_LLM_MODEL, choices: [{ finish_reason: 'stop',
         message: { content: data === 'outer' ? '{' : JSON.stringify({ ...JSON.parse(envelope), content: data }) } }] });
       if (!data) return new Response(null, { status: 502 });
-      return Response.json({ choices: [{ finish_reason: 'stop', message: {
+      return Response.json({ model: qwen.OHMWATCH_LLM_MODEL, choices: [{ finish_reason: 'stop', message: {
         content: JSON.stringify({ ...JSON.parse(envelope), content: JSON.stringify(data) }),
       } }] });
     },
@@ -256,6 +257,11 @@ test('a failed tool follow-up cannot displace a valid cross-review or promote pa
     null,
   ]);
   assert.equal(board.error, 'LLM_PROVIDER_UNAVAILABLE');
+  assert.equal(board.candidates, 0);
+  assert.equal(board.pendingPriorReviews.length, 1);
+  assert.equal(board.pendingGrounded, 1);
+  assert.equal(board.finalGrounded, 0);
+  assert.deepEqual(board.independentHitTargets, []);
   assert.equal(board.status, 'UNKNOWN');
   assert.equal(board.attempts, 3);
   assert.equal(board.providerAttempts, board.attempts + 2);
@@ -297,7 +303,7 @@ test('reflected credentials and truncated completions never qualify for a verifi
         requests++;
         if (init?.method === 'GET') return Response.json({ data: [{ id: 'qwen4-max' }] });
         if (finish === 'length') assert.equal(JSON.parse(String(init?.body)).max_tokens, requests === 2 ? 12288 : 16384);
-        return Response.json({ choices: [{ finish_reason: finish, message: {
+        return Response.json({ model: qwen.OHMWATCH_LLM_MODEL, choices: [{ finish_reason: finish, message: {
           content: finish === 'stop' ? envelope.replace('"ok"', JSON.stringify(qwen.DASHSCOPE_API_KEY)) : envelope,
         } }] });
       },
@@ -419,14 +425,65 @@ test('SSE reasoning renews idle only, keepalives do not, total remains bounded',
 });
 
 test('matrix with a different echoed model never attributes a score to the requested identity', async () => {
-  const result = await runConfiguredMatrix(configured, qwen, { dnsLookupFn, fetchFn: async (_, init) =>
-    init?.method === 'GET' ? Response.json({ data: [{ id: 'qwen4-max' }] })
+  let requests = 0;
+  const result = await runConfiguredMatrix({ ...configured, minidev: true, allowExternalUpload: true }, qwen,
+    { dnsLookupFn, fetchFn: async (_, init) =>
+    { requests++; return init?.method === 'GET' ? Response.json({ data: [{ id: 'qwen4-max' }] })
       : Response.json({ model: 'another-model', choices: [{ finish_reason: 'stop', message: {
         content: JSON.stringify({ ...JSON.parse(envelope), content: JSON.stringify({ findings: [
           { category: 'derating', designators: ['C1'], nets: ['+5V'], evidence: '5.0V exceeds 2.0V' },
         ] }) }),
-      } }] }) });
+      } }] }); } });
   assert.equal(result.liveVerified, false);
   assert.equal(result.status, 'UNKNOWN');
+  assert.equal(requests, 2);
   assert.ok('reason' in result && result.reason === 'model-echo-mismatch');
 });
+
+test('tool follow-up tracks untrusted omissions, rebuttals and rejected revisions separately', async () => {
+  const lead = groundedAnswer.findings[0];
+  const board = await boardSequence([
+    { toolRequests: [{ tool: 'query_component', args: { designator: 'U1' } }],
+      findings: [lead, { ...lead, pins: ['U1.999'] }, { ...lead, title: 'Other hypothesis' }] },
+    { toolRequests: [], findings: [{ ...lead, id: 'prior-2', pins: ['U1.999'] }],
+      rebuttals: [{ ref: 'prior-3', evidence: 'Tool shows the pin is open.' }] },
+  ]);
+  assert.equal(board.candidates, 1);
+  assert.equal(board.grounded, 0);
+  assert.deepEqual(board.independentHitTargets, []);
+  assert.deepEqual(board.pendingPriorReviews, ['PENDING_PRIOR_REVIEW SCH round 1: prior-1 overflow=0']);
+});
+
+test('wording diagnostics across loads exclude resistor and voltage-drop controls', () => {
+  for (const load of ['Panel lamp D7', 'Optocoupler input U15']) {
+    assert.ok(missingLimiterWording(load + ' has no intervening resistor'));
+    assert.ok(!missingLimiterWording(load + ' has a series limiting resistor'));
+    assert.ok(!missingLimiterWording(load + ' voltage drop with no intervening resistor'));
+    assert.ok(!missingLimiterWording(load + ' has no intervening resistor but a series resistor on return'));
+  }
+});
+
+for (const outcome of ['match', 'mismatch', 'missing', 'timeout']) {
+  test('Opus single capacitor probe stops after one generation: ' + outcome, async () => {
+    const model = 'claude-opus-5-6';
+    const env = { OHMWATCH_LLM_PROVIDER: 'anthropic', OHMWATCH_LLM_MODEL: model, OHMWATCH_LLM_API_KEY: randomUUID() };
+    const methods: string[] = [];
+    const result = await runConfiguredMatrix({ ...configured, singleProbe: true }, env, {
+      dnsLookupFn, fetchFn: async (_, init) => {
+        methods.push(String(init?.method));
+        if (init?.method === 'GET') return Response.json({ data: [{ id: model }] });
+        if (outcome === 'timeout') return new Response(null, { status: 504 });
+        const content = JSON.stringify({ findings: [
+          { category: 'derating', designators: ['C1'], nets: ['+5V'], evidence: '5V exceeds 2V' },
+        ] });
+        return Response.json({ model: outcome === 'missing' ? undefined : outcome === 'match' ? model : 'other',
+          stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify({ ...JSON.parse(envelope), content }) }] });
+      },
+    });
+    assert.deepEqual(methods, ['GET', 'POST']);
+    assert.equal(result.liveVerified, false);
+    assert.equal(result.status, outcome === 'match' ? 'PASS' : outcome === 'timeout' ? 'FAIL' : 'UNKNOWN');
+    if (outcome === 'missing' || outcome === 'mismatch') assert.ok('reason' in result && result.reason === 'model-echo-' + outcome);
+    assert.ok(!('boardReview' in result && result.boardReview));
+  });
+}

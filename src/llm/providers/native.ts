@@ -68,7 +68,8 @@ function decode(protocol: NativeProtocol, text: string) {
   if (!content.trim() && finishReason !== 'length') invalid();
   const reasoningTokens = gemini ? tokens(usage.thoughtsTokenCount) : undefined;
   const visibleTokens = gemini ? tokens(usage.candidatesTokenCount) : undefined;
-  return { content, finishReason, usage: {
+  const echoed = gemini ? wire.modelVersion : wire.model;
+  return { content, finishReason, model: typeof echoed === 'string' ? echoed : undefined, usage: {
     ...(reasoningTokens !== undefined && { reasoningTokens }),
     inputTokens: tokens(gemini ? usage.promptTokenCount : protocol === 'azure' ? usage.prompt_tokens : usage.input_tokens),
     outputTokens: gemini ? (visibleTokens === undefined ? undefined : visibleTokens + (reasoningTokens ?? 0))
@@ -256,11 +257,11 @@ export function createNativeProvider(config: OpenAiCompatibleProviderConfig, pro
         if (streamed) deadline.progress();
         if (!streamed && protocol === 'openai-responses') invalid();
         const result = streamed ? await decodeStream(protocol, response, limit, deadline.progress)
-          : { ...decode(protocol, await readBoundedResponseText(response, Math.min(limit + 16384, 262144))), model };
-        const echo = result.model ?? model;
+          : decode(protocol, await readBoundedResponseText(response, Math.min(limit + 16384, 262144)));
+        const echo = result.model?.trim() || model;
         if ([result.content, echo].some(v => v.includes(hostname) || (config.apiKey.length >= 4 && v.includes(config.apiKey)))) invalid();
         if (Buffer.byteLength(result.content) > limit) throw new LlmGatewayError('LLM_OUTPUT_TOO_LARGE', 'Native output exceeds byte budget.');
-        return { ...result, providerId, model: echo, streamed, attempts: 1, requestId: request.requestId, latencyMs: Date.now() - start,
+        return { ...result, providerId, model: echo, modelEchoed: Boolean(result.model?.trim()), streamed, attempts: 1, requestId: request.requestId, latencyMs: Date.now() - start,
           responseHash: createHash('sha256').update(result.content).digest('hex') };
       };
       try {

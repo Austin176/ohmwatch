@@ -24,6 +24,7 @@ export interface LlmGenerateRequest {
 }
 
 export interface LlmGenerateResponse {
+  readonly modelEchoed?: boolean;
   readonly requestId: string;
   readonly providerId: string;
   readonly model: string;
@@ -64,6 +65,7 @@ export interface LLMProvider {
 }
 
 export interface UntrustedAiOutputRecord {
+  readonly modelEchoed?: boolean;
   readonly runId: string;
   readonly requestId: string;
   readonly providerId: string;
@@ -84,7 +86,7 @@ export interface UntrustedAiOutputRecord {
 }
 
 export function createUntrustedAiOutputRecord(params: {
-  runId: string; requestId: string; providerId: string; model: string; promptVersion: string;
+  runId: string; requestId: string; providerId: string; model: string; modelEchoed?: boolean; promptVersion: string;
   payload: LlmStructuredPayload; usage: LlmTokenUsage; latencyMs: number;
   requestHash: string; responseHash: string; untrustedInputInjectionDetected: boolean; createdAt?: string;
 }): UntrustedAiOutputRecord {
