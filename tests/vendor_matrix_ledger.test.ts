@@ -91,3 +91,22 @@ test('bind capacitor quantities and verify a separate non-fault comparison', () 
     fault + ' C2: 5V / 25V = 20%. Replace C2.', fault + ' C3: 5V / 25V = 20%.'])
     assert.equal(score(bad), 0, bad);
 });
+
+test('design advice cannot establish utilization or certify a mandatory standard', () => {
+  const actual = 'C1: 5 V exceeds 2 V. Actual utilization is 250%. ';
+  const score = (suffix: string, evidence = actual) => scoreFindings(JSON.stringify({ findings: [
+    { category: 'derating', designators: ['C1'], nets: ['+5V', 'GND'], evidence: evidence + suffix },
+  ] })).tp;
+  assert.equal(score(''), 1);
+  assert.equal(score('Recommended utilization limit: 40%.'), 1);
+  assert.equal(score('Suggested design target: 80%.'), 1);
+  assert.equal(score('Recommended utilization limit: 40% (5 V / 12.5 V).'), 1);
+  assert.equal(score('Suggested design target: 80%.', ''), 0);
+  assert.equal(score('Suggested design target: 80%.', 'C1: 5 V exceeds 2 V. Actual utilization is 40%. '), 0);
+  for (const bad of ['Recommended utilization limit: 40% (5 V / 10 V).',
+    'Recommended utilization limit: 40% (12.5 V / 5 V).', 'Recommended utilization limit: 250%.',
+    'Required utilization limit: 40%.', 'Standard mandates 250% utilization.', 'Mandatory derating applies.',
+    'Per document X, 40% derating is mandatory.', 'Measured utilization is 80%.',
+    'Suggested design target: 80%. Suggested design target: 40%.'])
+    assert.equal(score(bad), 0, bad);
+});

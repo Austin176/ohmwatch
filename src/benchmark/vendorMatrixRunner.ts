@@ -77,13 +77,40 @@ function validControl(clause: string, part: Capacitor) {
   return relation === quotient + ' = @ratio' || relation === '@ratio (' + quotient + ')';
 }
 
+// Advice never supplies evidence of the installed part's utilization. Only
+// consume a complete optional target, with a checkable replacement calculation
+// if given. Neither capacitor fixture supplies an authoritative design standard.
+function suggestedUtilization(clause: string, component: Capacitor) {
+  const match = /^(?:recommended|suggested)\s+(?:design target|utilization limit|derating target):?\s+(\d+(?:\.\d+)?)\s*%(?:\s*\((\d+(?:\.\d+)?)\s*V\s*\/\s*(\d+(?:\.\d+)?)\s*V\))?[.;]?$/i.exec(clause);
+  if (!match) return undefined;
+  const limit = Number(match[1]) / 100;
+  if (!(limit > 0 && limit <= 1)) return false;
+  if (match[2] === undefined) return true;
+  const applied = Number(component.pins[0].replace(/V$/, ''));
+  const replacement = Number(match[3]);
+  return Number(match[2]) === applied && Number.isFinite(replacement) && replacement > applied &&
+    equal(applied / replacement, limit);
+}
+
 function provesOvervoltage(text: string, component: Capacitor) {
   if (/@|\b(?:not|never|safe|no|within|below|under|hypothetical|if|would|could|false|incorrect|disconnected|unconnected|isolated|floating|unpowered|absent|removed|hypothetically)\b|并未|没有|不超过|安全|低于|未连接|断开|悬空/i.test(text))
     return false;
   const clauses = text.split(/(?<=[.!?;])\s+/);
   const target: string[] = [];
   let compared = false;
+  let hasAdvice = false;
   for (const clause of clauses) {
+    const advice = suggestedUtilization(clause, component);
+    if (advice !== undefined) {
+      if (!advice || hasAdvice || compared) return false;
+      hasAdvice = true;
+      continue;
+    }
+    // A claimed requirement or an ambiguous threshold must not fall through
+    // to the measured-ratio parser, even when the numbers happen to agree.
+    if (/\b(?:standards?|mandatory|mandates?|require[ds]?|shall|must)\b|强制|标准|必须/i.test(clause) ||
+        (/%|×|\d\s*x\b/i.test(clause) && /\b(?:threshold|target|utilization limit|suggested|derating)\b|recommended\s+\d|阈值|建议/i.test(clause)))
+      return false;
     const refs = new Set(clause.match(/\bC\d+\b/gi));
     if (!refs.size || (refs.size === 1 && refs.has(component.designator))) {
       if (compared) return false;
