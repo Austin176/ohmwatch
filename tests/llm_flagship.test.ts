@@ -9,11 +9,11 @@ import { reasoningBudgetFor } from '../src/llm/modelPolicy.ts';
 import { runConfiguredMatrix } from '../src/benchmark/flagshipMatrix.ts';
 import { scoreFindings, runVendorMatrix, validateLedger } from '../src/benchmark/vendorMatrixRunner.ts';
 import { createReviewProvider, resolveReviewProviderMeta, resolveAdaptiveAiReviewBudget } from '../ui/server/aiReviewAdapter.ts';
-import { validateLlmStructuredPayload } from '../src/llm/schemas/llmResponseSchema.ts';
+import { LLM_RESPONSE_JSON_SCHEMA, validateLlmStructuredPayload } from '../src/llm/schemas/llmResponseSchema.ts';
 
 const envelope = JSON.stringify({ schemaVersion: '1.0', status: 'OK', summary: 'ok', content: '{"findings":[]}' });
 const request = { requestId: 'check', systemPrompt: 'JSON', userPrompt: 'inspect',
-  timeoutMs: 500, maxOutputTokens: 4096, maxOutputBytes: 65536, responseSchema: {} };
+  timeoutMs: 500, maxOutputTokens: 4096, maxOutputBytes: 65536, responseSchema: LLM_RESPONSE_JSON_SCHEMA };
 
 async function capture(provider: string, model: string, message: object = { content: envelope }) {
   let body: Record<string, unknown> = {};
@@ -24,7 +24,7 @@ async function capture(provider: string, model: string, message: object = { cont
       return Response.json({ choices: [{ finish_reason: 'stop', message }] });
     },
   }, { maxOutputTokens: 4096 });
-  return { response: await adapter.generate(request), body };
+  return { response: await adapter.generate(request), body, mode: adapter.getCapabilities().structuredOutputMode };
 }
 
 test('configured endpoints cannot receive a different vendor credential or carry URL parameters', () => {
@@ -57,6 +57,17 @@ test('Kimi, Qwen and mixed reasoning avoid contradictory sampling or thinking de
     assert.equal(resolveAdaptiveAiReviewBudget({ providerId: vendor, modelId: id }).timeoutMs, 180000);
   }
   assert.equal((await capture('deepseek', 'deepseek-v4-pro')).body.thinking, undefined);
+});
+
+test('Kimi K3.1 Pro constrains the four-field envelope without changing other Chat formats', async () => {
+  const { body, mode } = await capture('moonshot', 'kimi-k3.1-pro');
+  assert.equal(mode, 'json_schema');
+  assert.deepEqual(body.response_format, {
+    type: 'json_schema', json_schema: { name: 'ohmwatch_response', strict: true, schema: LLM_RESPONSE_JSON_SCHEMA },
+  });
+  for (const [vendor, model] of [['moonshot', 'kimi-k2.5'], ['openai', 'gpt-6.3-astra'], ['qwen', 'qwen4-max']]) {
+    assert.deepEqual((await capture(vendor, model)).body.response_format, { type: 'json_object' });
+  }
 });
 
 test('only final text parts reach validation, no refusals, tool parts or reasoning-only replies', async () => {
@@ -201,6 +212,53 @@ test('configured matrix runs the public board, scores independent evidence and n
   assert.equal(result.boardReview.inputTokens, 36);
   assert.equal(result.boardReview.reasoningTokens, 6);
   assert.ok(!JSON.stringify(result).includes(qwen.DASHSCOPE_API_KEY));
+});
+
+async function boardSequence(rounds: Array<object | null>) {
+  let posts = 0;
+  const responses = [
+    { findings: [{ category: 'derating', designators: ['C1'], nets: ['+5V'], evidence: '5V exceeds 2V' }] },
+    ...rounds,
+    { reviews: [{ ruleId: 'DS-CH340-V3-DECOUPLE', designators: ['U2'], assessment: 'confirmed', rationale: 'V3 open' }] },
+  ];
+  const result = await runConfiguredMatrix({ ...configured, minidev: true, allowExternalUpload: true }, qwen, {
+    dnsLookupFn, fetchFn: async (_, init) => {
+      if (init?.method === 'GET') return Response.json({ data: [{ id: 'qwen4-max' }] });
+      const data = responses[posts++];
+      if (!data) return new Response(null, { status: 502 });
+      return Response.json({ choices: [{ finish_reason: 'stop', message: {
+        content: JSON.stringify({ ...JSON.parse(envelope), content: JSON.stringify(data) }),
+      } }] });
+    },
+  });
+  assert.equal(posts, responses.length);
+  assert.ok('boardReview' in result && result.boardReview && 'attempts' in result.boardReview);
+  assert.equal(result.liveVerified, false);
+  return result.boardReview;
+}
+
+test('a failed tool follow-up cannot displace a valid cross-review or promote partial findings', async () => {
+  const board = await boardSequence([
+    { toolRequests: [{ tool: 'query_component', args: { designator: 'U1' } }], findings: [
+      { stage: 'SCH', title: 'BOOT0 floats', evidence: 'BOOT0 (#44) open', designators: ['U1'], pins: ['U1.44'], nets: [] },
+    ] },
+    null,
+  ]);
+  assert.equal(board.error, 'LLM_PROVIDER_UNAVAILABLE');
+  assert.equal(board.status, 'UNKNOWN');
+  assert.equal(board.attempts, 3);
+  assert.equal(board.crossReviews, 1);
+  assert.equal(board.valid, 2);
+  assert.equal(board.matchedTargets, null);
+  assert.equal(board.inputTokens, null);
+});
+
+test('one independent answer and a cross-review do not complete the three-call board benchmark', async () => {
+  const board = await boardSequence([{ toolRequests: [], findings: [] }]);
+  assert.equal(board.valid, 2);
+  assert.equal(board.attempts, 2);
+  assert.equal(board.status, 'UNKNOWN');
+  assert.equal(board.matchedTargets, null);
 });
 
 test('reasoning budgets include latest families and leave ordinary CLI budgets intact', () => {

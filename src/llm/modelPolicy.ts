@@ -22,6 +22,11 @@ export function chatTokenLimit(model: string, limit: number) {
   return openAiReasoning.test(model) ? { max_completion_tokens: limit } : { max_tokens: limit };
 }
 
+// K3.1 Pro can emit the inner task fields at the top level in plain JSON mode.
+export function chatStructuredOutputMode(model: string): 'json_schema' | 'json_object' {
+  return /^kimi-k3\.1-pro(?:-highspeed)?$/i.test(model) ? 'json_schema' : 'json_object';
+}
+
 export function chatModelOptions(host: string, model: string, limit: number, search: boolean) {
   const dashscope = host === 'dashscope.aliyuncs.com' || host === 'dashscope-intl.aliyuncs.com';
   const budgeted = dashscope && /^(?:qwen3\.[5-9]|qwen4-max)/i.test(model);

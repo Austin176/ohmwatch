@@ -66,10 +66,13 @@ async function reviewMiniDev(provider: LLMProvider, budget: ReturnType<typeof re
   if (digest() !== boardHash) throw new Error('Benchmark fixture changed.');
   const events = existsSync(store.auditLogPath)
     ? readFileSync(store.auditLogPath, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line)) : [];
-  const attempts = events.filter(e => e.event === 'LLM_REQUEST_STARTED').length;
+  const requests = events.filter(e => e.event === 'LLM_REQUEST_STARTED');
+  const attempts = requests.length;
   const records = events.filter(e => e.event === 'LLM_REQUEST_COMPLETED')
     .map(e => store.getUntrustedLlmOutput<UntrustedAiOutputRecord>(e.requestId)!);
-  const valid = records.filter((r, i) => validRound(r, i === attempts - 1 && result.crossReviewNotes.length > 0)).length;
+  // A failed independent round has a request but no record. Match the final cross-review by ID.
+  const crossRequestId = result.crossReviewNotes.length > 0 ? requests.at(-1)?.requestId : undefined;
+  const valid = records.filter(r => validRound(r, r.requestId === crossRequestId)).length;
   const sum = (field: 'inputTokens' | 'outputTokens' | 'reasoningTokens') =>
     records.length === attempts && attempts > 0 && records.every(r => r.usage[field] !== undefined)
       ? records.reduce((n, r) => n + r.usage[field]!, 0) : null;
@@ -83,14 +86,14 @@ async function reviewMiniDev(provider: LLMProvider, budget: ReturnType<typeof re
   const baseline = failures.length === targets.length && targets.every(([id]) => failures.some(f => f.designators.includes(id)));
   const complete = baseline && result.telemetry.aiExecuted && result.telemetry.aiComplete &&
     !result.telemetry.aiCacheHit && result.telemetry.externalQueryCount === 0 &&
-    attempts >= 2 && valid === attempts && result.crossReviewNotes.length > 0;
+    attempts === 3 && valid === attempts && result.crossReviewNotes.length > 0;
   return {
     fixture: 'MiniDev-Rev1-SCH', boardHash, status: complete ? 'PASS' : 'UNKNOWN',
     components: snapshot.components.length, nets: snapshot.nets.length,
     deterministicFailures: failures.length, risks: result.deterministicFindings.filter(f => f.conclusion === 'RISK').length,
     attempts, valid, toolCalls: result.telemetry.toolCallCount, error: events.find(e => e.event === 'LLM_REQUEST_FAILED')?.errorCode,
     candidates: result.aiFindings.length, grounded: grounded.length,
-    matchedTargets: baseline && result.telemetry.aiExecuted ? hits : null,
+    matchedTargets: complete ? hits : null,
     crossReviews: result.crossReviewNotes.length, durationMs, inputTokens: sum('inputTokens'),
     outputTokens: sum('outputTokens'), reasoningTokens: sum('reasoningTokens'),
     cacheHit: result.telemetry.aiCacheHit, externalLookups: result.telemetry.externalQueryCount,

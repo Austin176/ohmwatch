@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createHash } from 'node:crypto';
-import { chatModelOptions } from '../modelPolicy.ts';
+import { chatModelOptions, chatStructuredOutputMode } from '../modelPolicy.ts';
 import {
   assertResolvedEndpointNotPrivate, LLM_API_PROTOCOL_VERSION, MAX_LLM_OUTPUT_BYTES, MAX_LLM_OUTPUT_TOKENS,
   MAX_LLM_TIMEOUT_MS, localModelEndpoint, validateModelId, validateStrictLlmEndpoint, type DnsLookupFn, type OpenAiCompatibleProviderConfig,
@@ -139,7 +139,7 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
       endpoint: this.config.endpoint,
       model: this.model,
       apiProtocolVersion: LLM_API_PROTOCOL_VERSION,
-      structuredOutputMode: 'json_object',
+      structuredOutputMode: chatStructuredOutputMode(this.model),
       supportsTools: false,
       timeoutMs: this.defaultTimeoutMs,
       maxOutputTokens: this.defaultMaxOutputTokens,
@@ -167,7 +167,9 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
     const requestBody = {
       model: this.model,
       ...chatModelOptions(parsedEndpoint.hostname, this.model, maxOutputTokens, this.config.enableWebSearch === true),
-      ...(!request.omitResponseFormat && { response_format: { type: 'json_object' } }),
+      ...(!request.omitResponseFormat && { response_format: chatStructuredOutputMode(this.model) === 'json_schema'
+        ? { type: 'json_schema', json_schema: { name: 'ohmwatch_response', strict: true, schema: request.responseSchema } }
+        : { type: 'json_object' } }),
       messages: [{ role: 'system', content: request.systemPrompt }, { role: 'user', content: request.userPrompt }],
     };
 
