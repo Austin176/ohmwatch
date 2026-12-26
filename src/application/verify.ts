@@ -6,6 +6,7 @@ import { isGroundNet } from '../analyzer/netParsers.ts';
 import type { Severity } from '../analyzer/rules.ts';
 import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import { isSchematicAdditivePlan } from '../fixer/operations.ts';
+import { poseDriftRegressions } from '../fixer/poseDriftGate.ts';
 import { WorkflowStore, type FixPlan, type ScanRecord, type VerifyResult } from '../security/approval.ts';
 import { verifyDirectoryUnchanged } from '../security/integrity.ts';
 import { executeScan, findingFingerprint } from './scan.ts';
@@ -82,7 +83,7 @@ export async function executeVerify(options: ExecuteVerifyOptions): Promise<Veri
   let afterScan: ScanRecord;
   try {
     afterScan = await executeScan({
-      projectPath: repairedProjectDir, store, allowedRoots: options.allowedRoots, enforceAllowedRoots: false,
+      projectPath: repairedProjectDir, store, allowedRoots: options.allowedRoots, enforceAllowedRoots: false, forceRescan: true,
       stagingBaseDir: options.stagingBaseDir, gerberPath: options.gerberPath, snapshotProvider: options.snapshotProvider,
     });
   } catch (err) {
@@ -151,6 +152,10 @@ export async function executeVerify(options: ExecuteVerifyOptions): Promise<Veri
   }
 
   const resolved: string[] = [], improvements: string[] = [], newFindings: string[] = [], regressions: string[] = [];
+  if (afterScan.formatValidationProblems) regressions.push(`FORMAT_INVALID: 格式校验发现 ${afterScan.formatValidationProblems} 个错误。`);
+  // Offline and native collectors expose different fields and coordinate precision.
+  if (!(crossEngineBaseline && (pcbFilesByteUnchanged || arePcbFilesUnchanged(plan.projectPath, repairedProjectDir))))
+    regressions.push(...poseDriftRegressions(beforeScan.snapshot, afterScan.snapshot));
   for (const [fp, b] of beforeMap.entries()) {
     const a = afterMap.get(fp);
     if (!a) { resolved.push(fp); continue; }

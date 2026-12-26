@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "task": "capacitor-derating-v1",
+  "mode": "mock",
+  "liveVerified": false,
+  "rows": [
+    { "vendor": "deepseek", "status": "UNKNOWN" },
+    { "vendor": "qwen", "status": "UNKNOWN" },
+    { "vendor": "zhipu", "status": "UNKNOWN" },
+    { "vendor": "moonshot", "status": "UNKNOWN" },
+    { "vendor": "anthropic", "status": "UNKNOWN" },
+    { "vendor": "gemini", "status": "UNKNOWN" }
+  ]
+}

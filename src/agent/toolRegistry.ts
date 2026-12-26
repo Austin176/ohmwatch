@@ -12,7 +12,8 @@ import { buildInvestigationPacket } from '../ai/investigationPacket.ts';
 import type { AiCandidateFinding, AiReviewStage, VerifiedAiFinding } from '../ai/reviewTypes.ts';
 import { executePlanFix } from '../application/planFix.ts';
 import { executeScan, isStandaloneGerberTarget } from '../application/scan.ts';
-import { listSessions, resolveLcedaBinary } from '../cli/lceda.ts';
+import { listSessions } from '../cli/lceda.ts';
+import { executeDoctor } from '../application/doctor.ts';
 import { locateComponentInLceda } from '../cli/locate.ts';
 import { resolveEprj3Target } from '../collector/eprj3Loader.ts';
 import { collectProjectSnapshot, type ProjectComponent, type ProjectSnapshot } from '../collector/lcedaCollector.ts';
@@ -598,12 +599,11 @@ const PROJECT_PATH_PROP: ToolJsonSchemaProperty = { type: 'string', description:
 const BUILTIN_TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
   makeTool({
     name: 'doctor', exposure: 'mcp', permissions: ['read:eda_session'],
-    description: 'Check EasyEDA Pro (嘉立创EDA专业版) CLI binary path and list active editor sessions.',
+    description: 'Check Node, EasyEDA Pro and active sessions, isolated workspace, optional PDN and AI/MCP configuration.',
     inputSchema: schemaObj({}),
     executionHandler: async (_args, ctx) => {
-      const bin = (ctx.resolveLcedaBinaryFn ?? resolveLcedaBinary)();
-      const sessions = await (ctx.listSessionsFn ?? listSessions)(true);
-      return { output: { bin, activeSessions: sessions }, auditSummary: { activeSessionCount: sessions.length } };
+      const output = await executeDoctor({ bin: ctx.resolveLcedaBinaryFn?.(), listSessionsFn: ctx.listSessionsFn });
+      return { output, auditSummary: { activeSessionCount: output.sessionsKnown ? output.activeSessions.length : null } };
     },
   }),
   makeTool({

@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { placementLayer } from './lcedaCollector.ts';
 import { schematicValue } from './epro2Schema.ts';
+import {
+  extractPassiveValueFallback,
+  parseHiddenPinMap,
+  recoverHiddenPinName,
+  recoverMigratedFootprint,
+  resolveMigratedUnitPins,
+} from './migrationEnricher.ts';
 import type {
   PcbComponentPlacement,
   PcbCopperAreaSummary,
@@ -126,16 +133,23 @@ function parseV1Symbol(text: string): V1Symbol {
     if (!pin) continue;
     if (a.key === 'number' || a.key === 'pin number') pin.number = a.value;
     if (a.key === 'name' || a.key === 'pin name') pin.name = a.value;
+    if ((a.key === 'pin alias' || a.key === 'alias' || a.key === 'signal' || a.key === 'hidden pin name' || a.key === 'original pin name') &&
+        (!pin.name || pin.name === pin.number)) {
+      pin.name = a.value;
+    }
   }
   return { symbolType, pins, sections };
 }
 
-function unitPins(sym: V1Symbol, partId: string): V1SymbolPin[] {
+function unitPins(sym: V1Symbol, partId: string, designator = ''): V1SymbolPin[] {
   const pins = [...sym.pins.values()];
   if (sym.sections.length > 1) {
     // PIN[2] can be identical across units. Never expand an unresolved unit.
-    if (!partId || sym.sections.filter(id => id === partId).length !== 1) return [];
-    return pins.filter(pin => pin.partId === partId);
+    if (!partId) return [];
+    if (sym.sections.filter(id => id === partId).length === 1) {
+      return pins.filter(pin => pin.partId === partId);
+    }
+    return resolveMigratedUnitPins(pins, partId, designator) ?? [];
   }
   const index = Number(/\.(\d+)$/.exec(partId)?.[1] ?? 1);
   const matched = pins.filter(pin => pin.partIndex === index);
@@ -421,7 +435,7 @@ export function parseEpro1Archive(
       if (sym?.symbolType !== null && sym?.symbolType !== undefined && NON_COMPONENT_SYMBOL_DOCTYPES.has(sym.symbolType)) continue;
       if (!sym) missingSymbolCount++;
 
-      const selectedPins = sym ? unitPins(sym, c.partId) : [];
+      const selectedPins = sym ? unitPins(sym, c.partId, designator) : [];
       if (sym && sym.sections.length > 1 && !selectedPins.length)
         uncertainDesignators.add(designator.trim().toUpperCase());
       const pinStartIdx = solverPins.length;
@@ -470,7 +484,7 @@ export function parseEpro1Archive(
       const bomTxt = (d.get('Add into BOM') ?? c.attrs.get('Add into BOM') ?? 'yes').toLowerCase();
       const rawFp = c.attrs.get('Footprint') ?? '';
       const fpFromMap = HEX_UUID_RE.test(rawFp) ? footprints.get(rawFp)?.name : undefined;
-      const footprint =
+      const baseFootprint =
         (!HEX_UUID_RE.test(rawFp) && rawFp) ||
         d.get('Supplier Footprint') ||
         c.attrs.get('Supplier Footprint') ||
@@ -478,11 +492,16 @@ export function parseEpro1Archive(
         d.get('Footprint') ||
         fpFromMap ||
         rawFp;
-      const pins = entry.pins.map((pin, idx) => ({
-        number: pin.number || pin.name || pin.id,
-        name: pin.name || pin.number || pin.id,
-        net: solved.pinNets[entry.pinStartIdx + idx] ?? '',
-      }));
+      const { footprint, libraryFootprint } = recoverMigratedFootprint(baseFootprint, c.attrs, d, fpFromMap);
+      const hiddenPinMap = parseHiddenPinMap(c.attrs, d);
+      const pins = entry.pins.map((pin, idx) => {
+        const pinNum = pin.number || pin.name || pin.id;
+        return {
+          number: pinNum,
+          name: recoverHiddenPinName({ number: pinNum, name: pin.name }, { hiddenPinMap }),
+          net: solved.pinNets[entry.pinStartIdx + idx] ?? '',
+        };
+      });
 
       if (entry.sym && entry.sym.sections.length > 1) {
         const ref = des.trim().toUpperCase();
@@ -507,7 +526,7 @@ export function parseEpro1Archive(
       const lcsc = d.get('Supplier Part') || c.attrs.get('Supplier Part');
       const ds = d.get('Datasheet') || c.attrs.get('Datasheet');
       const name = c.attrs.get('Name');
-      const rv = d.get('Voltage Rating') || c.attrs.get('Voltage Rating') || d.get('Rated Voltage') || c.attrs.get('Rated Voltage') || d.get('Voltage - Rated') || c.attrs.get('Voltage - Rated');
+      const rv = d.get('Voltage Rating') || c.attrs.get('Voltage Rating') || d.get('Rated Voltage') || c.attrs.get('Rated Voltage') || d.get('Voltage - Rated') || c.attrs.get('Voltage - Rated') || extractPassiveValueFallback(des, pins.length, c.attrs, d).ratedVoltage;
       const description = c.attrs.get('Description') || d.get('Description');
       const mfr = d.get('Manufacturer') || c.attrs.get('Manufacturer');
       const partClass = d.get('JLCPCB Part Class') || c.attrs.get('JLCPCB Part Class');
@@ -527,6 +546,7 @@ export function parseEpro1Archive(
         ...(mfr ? { manufacturer: mfr } : {}),
         ...(lcsc && /^C\d+$/i.test(lcsc) ? { lcscId: lcsc } : {}),
         ...(footprint ? { footprint } : {}),
+        ...(libraryFootprint ? { libraryFootprint } : {}),
         ...(partClass ? { partClass } : {}),
         ...(ds && /^https?:\/\//i.test(ds) ? { datasheetUrl: ds } : {}),
         ...schematicValue(des, pins.length, c.attrs, d, name !== partNumber ? name : undefined),

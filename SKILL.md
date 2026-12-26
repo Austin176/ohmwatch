@@ -64,7 +64,7 @@ Follow this exact workflow when reviewing a board with OhmWatch MCP tools:
 - MCP server is strictly read-only / plan-only and permanently excludes `approve`, `apply`, `fix`, `shell`, and `exec`.
 - Unverified AI findings never enter auto-fix (`autoFixable: false`).
 
-## Verified MCP Tool Catalog (18 Read-Only / Plan-Only Tools)
+## Verified MCP Tool Catalog (22 Read-Only / Plan-Only Tools)
 
 Start stdio MCP server: `node src/index.ts mcp` (or print ready-to-paste config: `node src/index.ts mcp --print-config`).
 
@@ -88,6 +88,10 @@ Start stdio MCP server: `node src/index.ts mcp` (or print ready-to-paste config:
 | `ohmwatch_get_plan` | Inspect a frozen `FixPlan` and its approval status. |
 | `ohmwatch_verify` | Retrieve independent verification result for a `runId`. |
 | `ohmwatch_report` | Retrieve summary report for a persisted `runId`. |
+| `ohmwatch_diff_revisions` | Structured read-only revision diff between two `.epro2`/`.epro`/`.eprj3`/JSON reports (components, pin rewiring, nets, PCB geometry, high-risk changes, 5-way findings, waiver linkage). |
+| `ohmwatch_bom_costdown` | Read-only BOM cost-down & alternative-part analysis (pluggable Batch 2A adapter; returns structured `NOT_AVAILABLE` when unbound). |
+| `ohmwatch_whatif_preview` | Read-only in-memory what-if simulation preview without mutating project files (pluggable Batch 2A adapter; returns structured `NOT_AVAILABLE` when unbound). |
+| `ohmwatch_bringup_plan` | Read-only staged hardware bring-up checklist & safe power-on plan (pluggable Batch 2B adapter; returns structured `NOT_AVAILABLE` when unbound). |
 
 ## Quick CLI Commands
 

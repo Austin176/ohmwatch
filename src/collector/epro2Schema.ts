@@ -2,6 +2,15 @@
 import { inflateRawSync } from 'node:zlib';
 import type { ProjectComponent, ProjectNet } from './lcedaCollector.ts';
 import {
+  extractPassiveValueFallback,
+  isTemplateExpression,
+  parseHiddenPinMap,
+  recoverHiddenPinName,
+  recoverMigratedFootprint,
+  resolveAttributeTemplate,
+  resolveMigratedUnitPins,
+} from './migrationEnricher.ts';
+import {
   NET_MARKER_SYMBOL_DOCTYPES,
   NON_COMPONENT_SYMBOL_DOCTYPES,
   solvePageSchematicNets,
@@ -46,17 +55,24 @@ export function schematicValue(designator: string, pinCount: number, placement: 
   device: ReadonlyMap<string, string>, fallback?: string): Pick<ProjectComponent, 'value' | 'libraryValue'> {
   const kind = pinCount === 2 && /^([RCL])(?:\d|\?|_)/i.exec(designator)?.[1].toUpperCase();
   function read(attrs: ReadonlyMap<string, string | null>) {
-    const value = attrs.get('Value');
-    if (value && !/^=\{[^{}]+\}$/.test(value)) return value;
+    const raw = attrs.get('Value');
+    if (raw) {
+      if (!isTemplateExpression(raw)) return raw;
+      const resolved = resolveAttributeTemplate(raw, attrs, undefined, { allowDeviceFallback: false });
+      if (resolved) return resolved;
+    }
     if (kind === 'R' || kind === 'C' || kind === 'L') {
       for (const key of passiveKeys[kind]) {
         const v = attrs.get(key);
-        if (v && !/^=\{[^{}]+\}$/.test(v)) return v;
+        if (v && !isTemplateExpression(v)) return v;
       }
     }
   }
   const placed = read(placement), library = read(device);
-  const value = placed || library || fallback || placement.get('Value') || device.get('Value');
+  const migFallback = !placed && !library && !fallback
+    ? extractPassiveValueFallback(designator, pinCount, placement, device).value
+    : undefined;
+  const value = placed || library || fallback || migFallback || placement.get('Value') || device.get('Value');
   if (placed && library && placed !== library && !/\b(DNP|DNI|DNL|NO FIT)\b|不装|不贴/i.test(placed))
     return { value: placed, libraryValue: library };
   return value ? { value } : {};
@@ -229,7 +245,16 @@ export function parseEpro2SchematicRecordStream(text: string, pageOffset = 0): E
         if (dt !== null) sym.docType = dt;
       } else if (r.type === 'PIN') {
         const x = numberValue(r.body.x), y = numberValue(r.body.y);
-        if (x !== null && y !== null) sym.pins.set(r.id, { id: r.id, partId: textValue(r.body.partId), x, y, number: '', name: '' });
+        if (x !== null && y !== null) {
+          sym.pins.set(r.id, {
+            id: r.id,
+            partId: textValue(r.body.partId),
+            x,
+            y,
+            number: textValue(r.body.pinNumber ?? r.body.number),
+            name: textValue(r.body.pinName ?? r.body.name ?? r.body.signal),
+          });
+        }
       } else if (r.type === 'ATTR') {
         const parentId = textValue(r.body.parentId), key = textValue(r.body.key).toLowerCase(), value = textValue(r.body.value);
         if (parentId && key && value) sym.attrs.push({ parentId, key, value });
@@ -272,6 +297,10 @@ export function parseEpro2SchematicRecordStream(text: string, pageOffset = 0): E
       if (!pin) continue;
       if (a.key === 'pin number' || a.key === 'number') pin.number = a.value;
       if (a.key === 'pin name' || a.key === 'name') pin.name = a.value;
+      if ((a.key === 'pin alias' || a.key === 'alias' || a.key === 'signal' || a.key === 'hidden pin name' || a.key === 'original pin name') &&
+          (!pin.name || pin.name === pin.number)) {
+        pin.name = a.value;
+      }
     }
   }
 
@@ -343,7 +372,12 @@ export function parseEpro2SchematicRecordStream(text: string, pageOffset = 0): E
       const compPartId = textValue(c.body.partId);
       const partMatchedPins = compPartId ? allPins.filter((p) => p.partId === compPartId) : [];
       const multiUnit = new Set(allPins.map(pin => pin.partId).filter(Boolean)).size > 1;
-      const selectedPins = multiUnit || partMatchedPins.length ? partMatchedPins : allPins;
+      const migratedPins = multiUnit && !partMatchedPins.length && compPartId
+        ? resolveMigratedUnitPins(allPins, compPartId, designator)
+        : null;
+      const selectedPins = multiUnit || partMatchedPins.length
+        ? (partMatchedPins.length ? partMatchedPins : (migratedPins ?? []))
+        : allPins;
       if (multiUnit && !selectedPins.length) {
         uncertainDesignators.add(designator.trim().toUpperCase());
         warnings.push('EPRO2_UNIT_UNKNOWN: ' + designator);
@@ -402,31 +436,43 @@ export function parseEpro2SchematicRecordStream(text: string, pageOffset = 0): E
         partNumber;
       const bomTxt = (d.get('Add into BOM') ?? c.attrs.get('Add into BOM') ?? 'yes').toLowerCase();
       const uniqueId = c.attrs.get('Unique ID') || c.id;
-      const pins = entry.pins.map(({ pin }, idx) => ({
-        number: pin.number || pin.name || pin.id,
-        name: pin.name || pin.number || pin.id,
-        net: solved.pinNets[entry.pinStartIdx + idx] ?? '',
-        ...(noConnect.has(c.id + '-' + pin.id) ? { noConnect: true } : {}),
-        ...(solved.localWires.has(entry.pinStartIdx+idx) ? { localWire: solved.localWires.get(entry.pinStartIdx+idx) } : {}),
-      }));
+      const hiddenPinMap = parseHiddenPinMap(c.attrs, d);
+      const pins = entry.pins.map(({ pin }, idx) => {
+        const pinNum = pin.number || pin.name || pin.id;
+        return {
+          number: pinNum,
+          name: recoverHiddenPinName({ number: pinNum, name: pin.name }, { hiddenPinMap }),
+          net: solved.pinNets[entry.pinStartIdx + idx] ?? '',
+          ...(noConnect.has(c.id + '-' + pin.id) ? { noConnect: true } : {}),
+          ...(solved.localWires.has(entry.pinStartIdx+idx) ? { localWire: solved.localWires.get(entry.pinStartIdx+idx) } : {}),
+        };
+      });
       const rawCompFp = c.attrs.get('Footprint') ?? '';
       // Keep supplier package labels for part lookups. SYNC compares the actual
       // library land pattern when the component or device points to one.
       const libraryId = rawCompFp || d.get('Footprint') || '';
       const resolvedFpFromUuid = HEX_UUID_RE.test(libraryId) ? footprintNames.get(libraryId) : undefined;
-      const fp =
+      const rawFp =
         (!HEX_UUID_RE.test(rawCompFp) && rawCompFp) ||
         d.get('Supplier Footprint') ||
         d.get('Footprint Name') ||
         d.get('Footprint') ||
         resolvedFpFromUuid ||
         rawCompFp;
+      const { footprint: fp, libraryFootprint: libFp } = recoverMigratedFootprint(rawFp, c.attrs, d, resolvedFpFromUuid);
       // A library title may state a single explicit capacitance even if the
       // Value field is absent. Do not decode part numbers or ranges.
       const titleCap = pins.length === 2
         ? /^(\d+(?:\.\d+)?)\s*([pnumµμ]?)[fF]\s*(?:陶瓷|瓷片|薄膜|电解)?电容(?:直插|贴片)?$/.exec(d.get('__title')?.trim() ?? '')
         : null;
-      const rv = d.get('Voltage Rating') || d.get('Rated Voltage') || d.get('Voltage - Rated');
+      const rv =
+        c.attrs.get('Voltage Rating') ||
+        c.attrs.get('Rated Voltage') ||
+        c.attrs.get('Voltage - Rated') ||
+        d.get('Voltage Rating') ||
+        d.get('Rated Voltage') ||
+        d.get('Voltage - Rated') ||
+        extractPassiveValueFallback(designator, pins.length, c.attrs, d).ratedVoltage;
       const ds = d.get('Datasheet'), sp = d.get('Supplier Part');
       const pinOnly = entry.sym && !entry.reuseBlock && entry.pins.some((_, i) =>
         uncertainIndices.has(entry.pinStartIdx + i));
@@ -442,7 +488,7 @@ export function parseEpro2SchematicRecordStream(text: string, pageOffset = 0): E
         ...(d.get('Manufacturer') ? { manufacturer: d.get('Manufacturer') } : {}),
         ...(sp && /^C\d+$/i.test(sp) ? { lcscId: sp } : {}),
         ...(fp ? { footprint: fp } : {}),
-        ...(resolvedFpFromUuid ? { libraryFootprint: resolvedFpFromUuid } : {}),
+        ...(libFp ? { libraryFootprint: libFp } : {}),
         ...(d.get('JLCPCB Part Class') ? { partClass: d.get('JLCPCB Part Class') } : {}),
         ...(ds && /^https?:\/\//i.test(ds) ? { datasheetUrl: ds } : {}),
         ...(d.get('Voltage - Supply') ? { supplyVoltage: d.get('Voltage - Supply') } : {}),

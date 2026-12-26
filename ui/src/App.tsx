@@ -4,6 +4,7 @@ import {
   AlertOctagon,
   CheckCircle2,
   ChevronRight,
+  ClipboardCheck,
   Cpu,
   FileCode2,
   FolderOpen,
@@ -46,6 +47,9 @@ import type { FixPlanData } from './components/FixPlanModal.tsx';
 import type { ModelConfig } from './components/ModelSettingsModal.tsx';
 
 // Lazy-load secondary views, AI Copilot (880 kB agent-sdk), and modals for instant cold startup
+const BringupPlanView = lazy(() =>
+  import('./components/workspace/BringupPlanView.tsx').then((m) => ({ default: m.BringupPlanView })),
+);
 const AssistantPanel = lazy(() =>
   import('./components/AssistantPanel.tsx').then((m) => ({ default: m.AssistantPanel })),
 );
@@ -132,7 +136,7 @@ export function App() {
   const [selectedFinding, setSelectedFinding] = useState<Finding | null>(null);
   const [rightRailOpen, setRightRailOpen] = useState(true);
   const [rightRailTab, setRightRailTab] = useState<RightRailTab>('issues');
-  const [lastWorkbenchStage, setLastWorkbenchStage] = useState<'schematic' | 'pcb' | 'gerber' | 'fullflow' | 'poweron'>('schematic');
+  const [lastWorkbenchStage, setLastWorkbenchStage] = useState<'schematic' | 'pcb' | 'gerber' | 'fullflow' | 'poweron' | 'bringup'>('schematic');
   const [locateRequest, setLocateRequest] = useState<{
     designator?: string;
     net?: string;
@@ -158,7 +162,7 @@ export function App() {
   }, [copilotOpen, rightRailTab, copilotEverOpened]);
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   useEffect(() => {
-    if (activeTab === 'schematic' || activeTab === 'pcb' || activeTab === 'gerber' || activeTab === 'fullflow' || activeTab === 'poweron') {
+    if (activeTab === 'schematic' || activeTab === 'pcb' || activeTab === 'gerber' || activeTab === 'fullflow' || activeTab === 'poweron' || activeTab === 'bringup') {
       setLastWorkbenchStage(activeTab);
     }
   }, [activeTab]);
@@ -834,17 +838,40 @@ export function App() {
       ? { ...scan, simulationPreflight: bound.preflight }
       : { ...scan, simulationPreflight: undefined };
     const label = policyMode === 'auto' ? `auto (${boardProfile?.recommendedPreset ?? 'adaptive'})` : 'custom';
-    const html = buildInteractiveHtmlReport(exportScan, label);
-    const filename = `${exportScan.projectId || 'ohmwatch'}-report.html`;
+    let html = '';
+    let filename = `${exportScan.projectId || 'ohmwatch'}-report.html`;
+    try {
+      const resp = await fetch(apiUrl('/api/report'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectPath: scannedPath || exportScan.projectPath || projectPath,
+          scanId: exportScan.scanId,
+          sourceHash: exportScan.sourceHash,
+          verbose: true,
+          format: 'html',
+        }),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        if (typeof data.html === 'string' && data.html.trim()) {
+          html = data.html;
+          if (typeof data.filename === 'string' && data.filename.trim()) filename = data.filename;
+        }
+      }
+    } catch {
+      // Fallback to local report builder if server is unreachable
+    }
+    if (!html) html = buildInteractiveHtmlReport(exportScan, label);
     const res = await saveTextDocument(html, filename, 'html', 'text/html;charset=utf-8');
     if (res.cancelled) return;
     if (!res.ok) {
-      showToast(res.error || '导出网页报告失败', undefined, 'error');
+      showToast(res.error || '导出交互式离线 HTML 报告失败', undefined, 'error');
       return;
     }
     const saved = res.savedPath;
     showToast(
-      `已导出网页报告：${filename}`,
+      `已导出交互式离线 HTML 报告：${filename}`,
       saved ? { label: '在文件夹中查看', onClick: () => void handleOpenPath(saved) } : undefined,
     );
   };
@@ -1352,7 +1379,7 @@ export function App() {
     ? (activePolicy ?? customPolicy)!.waivers
     : [];
   const isWorkbenchTab = activeTab === 'schematic' || activeTab === 'pcb' || activeTab === 'gerber';
-  const isStageOrFlowTab = isWorkbenchTab || activeTab === 'fullflow' || activeTab === 'poweron' || activeTab === 'circuit';
+  const isStageOrFlowTab = isWorkbenchTab || activeTab === 'fullflow' || activeTab === 'poweron' || activeTab === 'bringup' || activeTab === 'circuit';
   const cycleTheme = () => {
     setThemePref((prev) => (prev === 'light' ? 'dark' : prev === 'dark' ? 'system' : 'light'));
   };
@@ -1566,6 +1593,7 @@ export function App() {
                 { id: 'gerber' as NavTab, label: getStageTabLabel('GBR', locale), sum: scan?.stageSummaries?.GBR, icon: FileCode2 },
                 { id: 'fullflow' as NavTab, label: getStageTabLabel('SYNC', locale), sum: scan?.stageSummaries?.SYNC, icon: GitBranch },
                 { id: 'poweron' as NavTab, label: t('虚拟上电', 'Power-On'), sum: undefined, icon: Zap },
+                { id: 'bringup' as NavTab, label: t('回板点测', 'Bring-up'), sum: undefined, icon: ClipboardCheck },
                 { id: 'circuit' as NavTab, label: t('电路仿真', 'Circuit'), sum: undefined, icon: Activity },
               ]).map((s) => {
                 const Icon = s.icon;
@@ -1583,7 +1611,7 @@ export function App() {
                   >
                     <Icon className={`h-3 w-3 ${active ? 'text-[var(--accent)]' : 'text-[var(--text-tertiary)]'}`} />
                     <span>{s.label}</span>
-                    {scan && s.id !== 'poweron' && s.id !== 'circuit' && (
+                    {scan && s.id !== 'poweron' && s.id !== 'bringup' && s.id !== 'circuit' && (
                       <StageStatePill
                         runState={s.sum?.runState}
                         conclusion={s.sum?.conclusion}
@@ -2057,6 +2085,36 @@ export function App() {
               void runScan(path,undefined,undefined,{engine:'offline',forceFullRescan:true,stageOverride:'ALL'});
             }}/>
           </div>
+
+          {activeTab === 'bringup' && (
+            <Suspense
+              fallback={
+                <div className="flex h-full items-center justify-center text-xs text-[var(--text-tertiary)]">
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin text-[var(--accent)]" />
+                  Loading Bring-up Plan...
+                </div>
+              }
+            >
+              <BringupPlanView
+                locale={locale}
+                projectPath={projectPath}
+                scan={scan}
+                scanning={scanning}
+                powerOnModel={powerOnModel}
+                activePolicy={activePolicy}
+                onLocateInEda={(des) => void handleLocateInEda(des)}
+                onJumpToFinding={(f) => {
+                  setSelectedFinding(f);
+                  setActiveTab(f.stage === 'PCB' ? 'pcb' : f.stage === 'GBR' ? 'gerber' : 'schematic');
+                }}
+                onStartScan={() => {
+                  if (projectPath.trim()) void runScan(projectPath);
+                }}
+                onImportProject={handleImportProject}
+                onNotify={(msg) => showToast(msg)}
+              />
+            </Suspense>
+          )}
 
           {activeTab === 'poweron' && (
             <PowerOnLabView

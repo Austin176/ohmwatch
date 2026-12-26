@@ -3,12 +3,22 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { invokeCode, LCEDA_BARRIER_GUARD_SOURCE } from '../cli/lceda.ts';
+import { enrichMigratedSnapshot } from './migrationEnricher.ts';
 
+export interface ResistorArrayChannel {
+  channel: string;
+  pinA: string;
+  pinB: string;
+  netA: string;
+  netB: string;
+  unitPartId?: string;
+}
 export interface ComponentPin { number: string; name: string; net: string; noConnect?: boolean }
 export interface ProjectComponent {
   /** Solver-local uncertainty only. Never grants whole-device clearance. */
   uncertainPinsOnly?: boolean;
   connectionHint?: 'pushbutton' | 'indicator';
+  resistorArrayChannels?: ResistorArrayChannel[];
   uniqueId: string; designator: string; partNumber: string; displayName: string;
   manufacturer?: string; lcscId?: string; footprint?: string; libraryFootprint?: string; partClass?: string; datasheetUrl?: string;
   supplyVoltage?: string; value?: string; libraryValue?: string; ratedVoltage?: string; description?: string; addIntoBom?: boolean;
@@ -311,7 +321,26 @@ if (!noSchematic) {
   } catch {}
 }
 
-const pickVal = (o) => String(o['Value'] || o['Resistance'] || o['Capacitance'] || o['Inductance'] || '').trim() || undefined;
+const pickVal = (o) => {
+  const resolveTpl = (raw, depth = 0) => {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    const m = /^=\{([^{}]+)\}$/.exec(s);
+    if (!m || depth >= 3) return m ? '' : s;
+    const key = m[1].trim(), lk = key.toLowerCase();
+    const direct = o[key];
+    if (direct !== undefined && String(direct).trim()) return resolveTpl(direct, depth + 1);
+    for (const [k, v] of Object.entries(o)) {
+      if (k.trim().toLowerCase() === lk && String(v || '').trim()) return resolveTpl(v, depth + 1);
+    }
+    return '';
+  };
+  for (const k of ['Value', 'Resistance', 'Capacitance', 'Inductance', 'Comment']) {
+    const v = resolveTpl(o[k]);
+    if (v) return v;
+  }
+  return String(o['Value'] || '').trim() || undefined;
+};
 const pickRv = (v0, o) => String(v0 || o['Voltage Rated'] || o['Voltage - Rated'] || o['Rated Voltage'] || '').trim() || undefined;
 if (Object.keys(mergedNetlistComponents).length > 0) {
   for (const [uid, entry] of Object.entries(mergedNetlistComponents)) {
@@ -648,7 +677,8 @@ export async function collectProjectSnapshot(sessionId: string, options?: { wait
       if (board.pcbRouting && board.pcbVias?.length === board.pcbRouting.totalVias)
         Object.assign(board.pcbRouting, summarizeViaIssues(board.pcbVias, 0.2));
     }
-    return Array.isArray(result) ? combineBoardSnapshots(result) : result;
+    const enriched = (Array.isArray(result) ? result : [result]).map((board) => enrichMigratedSnapshot(board));
+    return Array.isArray(result) ? combineBoardSnapshots(enriched) : enriched[0]!;
   } finally {
     rmSync(scriptDir, { recursive: true, force: true });
   }

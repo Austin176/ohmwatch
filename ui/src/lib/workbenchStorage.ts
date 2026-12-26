@@ -1,12 +1,7 @@
-import { renderSimulationPreflight } from '../../../src/report/markdown.ts';
-import {
-  EMPTY_PAD_GROUP_LABELS,
-  EMPTY_PAD_GROUP_ORDER,
-  formatPreflightRatio,
-  REGULATOR_STEP_LABELS,
-  REGULATOR_STEP_ORDER,
-  SIM_PREFLIGHT_BOUNDARY_NOTE,
-} from './simulationPreflightDisplay.ts';
+import { renderSimulationPreflight, type ScanReportData } from '../../../src/report/markdown.ts';
+import { renderInteractiveHtmlReport } from '../../../src/report/interactiveHtml.ts';
+import type { AuditCoverage, AuditFinding, StageExecutionSummary } from '../../../src/analyzer/types.ts';
+import type { ReviewStage } from '../../../src/analyzer/ruleContract.ts';
 import {
   DEFAULT_MODEL_CONFIG,
   type BoardPolicyModel,
@@ -14,7 +9,6 @@ import {
   type Finding,
   type ScanDiffSummary,
   type ScanRecord,
-  type SimulationPreflight,
 } from '../types/workbench.ts';
 
 const STORAGE_KEYS = {
@@ -337,268 +331,141 @@ export function buildMarkdownReport(scan: ScanRecord, presetName: string): strin
   return lines.join('\n');
 }
 
-function escapeHtml(raw: string): string {
-  return raw
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-function renderHtmlPreflightSection(preflight: SimulationPreflight): string {
-  const boardsHtml = preflight.boards
-    .map((board) => {
-      const { counts: c, coverage: v, emptyPads: pads } = board;
-      const jobsHtml = board.jobs.length
-        ? `<div class="pf-block"><div class="pf-sub">局部工况 (${board.jobs.length})</div><ul class="pf-list">${board.jobs
-            .map((j) => {
-              const val = j.result ? `${j.result.value} ${j.result.unit}` : j.reason || '';
-              return `<li><code>${escapeHtml(j.moduleId)}</code> · <code>${escapeHtml(j.mode)}</code> · <code>${escapeHtml(j.probe)}</code> · <strong>${escapeHtml(j.state)}</strong>${val ? ` · ${escapeHtml(val)}` : ''}${j.assumption ? ` <span class="pf-dim">(${escapeHtml(j.assumption)})</span>` : ''}</li>`;
-            })
-            .join('')}</ul></div>`
-        : '';
-
-      const rejSkipItems = [
-        ...board.rejected.map(
-          (item) =>
-            `<li><span class="pf-tag warn">拒绝 ${escapeHtml(item.code || '')}</span> <code>${escapeHtml(item.moduleId)}</code> · ${escapeHtml(item.reason)}</li>`,
-        ),
-        ...board.skipped.map(
-          (item) =>
-            `<li><span class="pf-tag">跳过</span> <code>${escapeHtml(item.moduleId)}</code> · ${escapeHtml(item.reason)}</li>`,
-        ),
-      ];
-      const rejSkipHtml = rejSkipItems.length
-        ? `<div class="pf-block"><div class="pf-sub">拒绝 (${board.rejected.length}) 与跳过 (${board.skipped.length})</div><ul class="pf-list">${rejSkipItems.join('')}</ul></div>`
-        : '';
-
-      const tracesHtml = board.regulatorTraces.length
-        ? `<div class="pf-block"><div class="pf-sub">开关稳压器六步追踪（拓扑证据）</div>${board.regulatorTraces
-            .map((trace) => {
-              const stepsHtml = REGULATOR_STEP_ORDER.map((key) => {
-                const step = trace.steps[key];
-                const pins = step.candidates
-                  .map((p) => `${p.ref}.${p.pin}=${p.net || p.node}`)
-                  .join(', ');
-                return `<li><strong>${escapeHtml(REGULATOR_STEP_LABELS[key].zh)}</strong>: <code>${escapeHtml(step.result)}</code>${step.reason ? ` · ${escapeHtml(step.reason)}` : ''}${pins ? ` · <code>${escapeHtml(pins)}</code>` : ''}</li>`;
-              }).join('');
-              return `<div class="pf-trace"><code>${escapeHtml(trace.moduleId)}</code> [${escapeHtml(trace.refs.join(', '))}]<ul class="pf-list">${stepsHtml}</ul></div>`;
-            })
-            .join('')}</div>`
-        : '';
-
-      const padsHtml = !pads.available
-        ? `<div class="pf-block"><div class="pf-sub">空网焊盘</div><div class="pf-dim">UNKNOWN · 未采集 PCB 焊盘（不得解读为零异常）</div></div>`
-        : `<div class="pf-block"><div class="pf-sub">空网焊盘三类归因</div><ul class="pf-list">${EMPTY_PAD_GROUP_ORDER.map((groupKey) => {
-            const label = EMPTY_PAD_GROUP_LABELS[groupKey].zh;
-            const count = pads.counts[groupKey] ?? 0;
-            const groupItems = pads.items
-              .filter((p) => p.reason === groupKey)
-              .map((p) => `${p.designator}.${p.pinNumber}${p.schematicNet ? `(${p.schematicNet})` : ''}`)
-              .join(', ');
-            return `<li><strong>${escapeHtml(label)} (${escapeHtml(groupKey)})</strong>: ${count}${groupItems ? ` · <code>${escapeHtml(groupItems)}</code>` : ''}</li>`;
-          }).join('')}</ul></div>`;
-
-      return `<details class="pf-board" open>
-  <summary><strong>${escapeHtml(board.boardId)}</strong> · ${escapeHtml(board.reason)}</summary>
-  <div class="pf-stats">
-    <span>元件分类 ${escapeHtml(formatPreflightRatio(v.classified))}</span>
-    <span>非 NC 引脚有网 ${escapeHtml(formatPreflightRatio(v.connectedPins))}</span>
-    <span>实际求解涉及元件 ${escapeHtml(formatPreflightRatio(v.solvedParts))}</span>
-    <span>工况收敛 ${escapeHtml(formatPreflightRatio(v.converged))}</span>
-    <span>成功/尝试 ${c.succeeded}/${c.attempted}</span>
-    <span>跳过 ${c.skipped}</span>
-    <span>拒绝 ${c.rejected}</span>
-    <span>执行错误 ${c.errors}</span>
-    <span>范围外 ${c.outOfScope}</span>
-    <span>未运行 ${c.unattempted}</span>
-  </div>
-  ${jobsHtml}${rejSkipHtml}${tracesHtml}${padsHtml}
-</details>`;
-    })
-    .join('\n');
-
-  return `<section class="preflight">
-  <div class="pf-head">
-    <strong>${escapeHtml(preflight.scope)}</strong>
-    <span class="pf-tag">功能: ${escapeHtml(preflight.status)}</span>
-  </div>
-  <div class="pf-note">${escapeHtml(SIM_PREFLIGHT_BOUNDARY_NOTE)} · ${escapeHtml(preflight.reason)}</div>
-  <div class="pf-dim">首版报告不内嵌直流波形图；如需交互查看直流/瞬态曲线，请在桌面端前往「电路仿真」实验室重新运行。</div>
-  ${boardsHtml}
-</section>`;
-}
-
 /**
- * Self-contained interactive offline HTML audit report (inspired by InteractiveHtmlBom):
- * zero external CDN dependencies, filterable by severity, searchable, and checkable in any browser.
+ * Thin adapter delegating offline single-file interactive HTML report generation
+ * to the shared pure-TS renderer in `src/report/interactiveHtml.ts`.
  */
 export function buildInteractiveHtmlReport(scan: ScanRecord, presetName: string): string {
-  const counts = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
-  for (const f of scan.findings) {
-    counts[f.severity] = (counts[f.severity] ?? 0) + 1;
-  }
-  const verdictText = counts.critical > 0 ? `发现 ${counts.critical} 项致命告警 · ${reviewStatusLabel(scan)}` : reviewStatusLabel(scan);
-  const verdictTone = counts.critical > 0 ? 'danger' : counts.high > 0 || scan.reviewStatus?.state !== 'NO_KNOWN_FINDINGS' ? 'warn' : 'ok';
-
-  const stageStripHtml = scan.stageSummaries
-    ? `<div class="meta" style="margin-top:6px;">分阶段结论: ${(['SCH', 'PCB', 'GBR', 'SYNC'] as const)
-        .map((st) => {
-          const s = scan.stageSummaries?.[st];
-          const cnt = s ? (s.findingsCount ?? s.findingCount ?? 0) : 0;
-          return s ? `${st}=${escapeHtml(s.runState)}:${escapeHtml(s.conclusion)}(${cnt})` : '';
-        })
-        .filter(Boolean)
-        .join(' · ')}</div>`
-    : '';
-  const provenanceHtml = scan.provenance
-    ? `<div class="meta" style="margin-top:4px;">版本追溯: 解析器 ${escapeHtml(scan.provenance.parserVersion)} · 工艺 ${escapeHtml(scan.provenance.fabProfileId ?? '未指定')} · 导出链 ${escapeHtml(scan.provenance.gerberExportTrust ?? 'not_applicable')}</div>`
-    : '';
-  const preflightHtml = scan.simulationPreflight ? renderHtmlPreflightSection(scan.simulationPreflight) : '';
-
-  const cardsHtml =
-    scan.findings.length === 0
-      ? '<div class="empty">当前 0 项告警；请核对采集和证据覆盖。</div>'
-      : scan.findings
-          .map((f, idx) => {
-            const sevLabels: Record<string, string> = {
-              critical: '致命烧板',
-              high: '高危隐患',
-              medium: '建议整改',
-              low: '优化提示',
-              info: '信息',
-            };
-            const chips = [
-              ...f.designators.map((d) => `<span class="chip dev">${escapeHtml(d)}</span>`),
-              ...f.nets.map((n) => `<span class="chip net">${escapeHtml(n)}</span>`),
-            ].join('');
-            const searchHay = escapeHtml(
-              `${f.ruleId} ${f.title} ${f.evidence ?? ''} ${f.designators.join(' ')} ${f.nets.join(' ')}`.toLowerCase(),
-            );
-            return `
-<article class="card" data-sev="${escapeHtml(f.severity)}" data-search="${searchHay}">
-  <header class="card-head">
-    <label class="chk-wrap"><input type="checkbox" onchange="toggleCard(this)" /></label>
-    <span class="badge ${escapeHtml(f.severity)}">${escapeHtml(sevLabels[f.severity] ?? f.severity)}</span>
-    <span class="title">${idx + 1}. ${escapeHtml(f.title)}</span>
-    <span class="chips">${chips}</span>
-  </header>
-  <div class="card-body">
-    ${f.evidence ? `<p class="ev">${escapeHtml(f.evidence)}</p>` : ''}
-    ${f.suggestion ? `<div class="sug"><strong>怎么改：</strong>${escapeHtml(f.suggestion)}</div>` : ''}
-    <div class="meta-row">
-      <code>${escapeHtml(f.ruleId)}</code>
-      ${f.datasheetUrl && safeExternalLink(f.datasheetUrl) ? `<a href="${escapeHtml(safeExternalLink(f.datasheetUrl)!)}" target="_blank" rel="noreferrer">查看原厂 Datasheet →</a>` : ''}
-    </div>
-  </div>
-</article>`;
-          })
-          .join('\n');
-
-  return `<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>OhmWatch 体检报告 - ${escapeHtml(scan.projectId)}</title>
-<style>
-  :root { --bg:#f5f7fb; --card:#fff; --text:#0f172a; --sub:#475569; --border:#e2e8f0; --accent:#2563eb; --danger:#dc2626; --warn:#d97706; --ok:#059669; }
-  @media (prefers-color-scheme: dark) {
-    :root { --bg:#0b1120; --card:#111827; --text:#f1f5f9; --sub:#94a3b8; --border:#1e293b; --accent:#3b82f6; }
-  }
-  * { box-sizing:border-box; }
-  body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--text); line-height:1.55; }
-  .wrap { max-width:960px; margin:24px auto; padding:0 16px; }
-  .banner { border-radius:16px; padding:18px 20px; border:1px solid var(--border); background:var(--card); margin-bottom:14px; }
-  .banner.danger { border-color:rgba(220,38,38,.35); background:rgba(220,38,38,.08); }
-  .banner.warn { border-color:rgba(217,119,6,.35); background:rgba(217,119,6,.08); }
-  .banner.ok { border-color:rgba(5,150,105,.35); background:rgba(5,150,105,.08); }
-  .verdict { font-size:18px; font-weight:700; margin-bottom:6px; }
-  .meta { font-size:12px; color:var(--sub); font-family:ui-monospace,monospace; word-break:break-all; }
-  .toolbar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; margin:14px 0; }
-  .tabs { display:flex; gap:6px; flex-wrap:wrap; }
-  .tab { border:1px solid var(--border); background:var(--card); color:var(--sub); border-radius:10px; padding:6px 12px; font-size:12px; cursor:pointer; }
-  .tab.active { background:var(--accent); color:#fff; border-color:var(--accent); font-weight:600; }
-  input[type=search] { border:1px solid var(--border); background:var(--card); color:var(--text); border-radius:10px; padding:7px 12px; font-size:12px; min-width:220px; }
-  .card { border:1px solid var(--border); background:var(--card); border-radius:14px; margin-bottom:10px; overflow:hidden; }
-  .card.done { opacity:.55; }
-  .card.done .title { text-decoration:line-through; }
-  .card-head { display:flex; align-items:center; gap:10px; padding:12px 16px; border-bottom:1px solid var(--border); flex-wrap:wrap; }
-  .badge { font-size:11px; font-weight:700; padding:2px 8px; border-radius:99px; }
-  .badge.critical { background:rgba(220,38,38,.14); color:var(--danger); }
-  .badge.high { background:rgba(217,119,6,.14); color:var(--warn); }
-  .badge.medium { background:rgba(100,116,139,.14); color:var(--text); }
-  .badge.low,.badge.info { background:rgba(37,99,235,.12); color:var(--accent); }
-  .title { font-size:14px; font-weight:600; flex:1; min-width:200px; }
-  .chips { display:flex; gap:4px; flex-wrap:wrap; }
-  .chip { font-family:ui-monospace,monospace; font-size:11px; padding:2px 7px; border-radius:6px; border:1px solid var(--border); }
-  .chip.net { color:var(--accent); }
-  .card-body { padding:12px 16px; font-size:13px; }
-  .ev { margin:0 0 8px; }
-  .sug { background:rgba(5,150,105,.09); color:var(--ok); padding:8px 12px; border-radius:10px; margin-bottom:8px; }
-  .meta-row { display:flex; justify-content:space-between; font-size:11px; color:var(--sub); }
-  .empty { text-align:center; padding:40px; border:1px solid var(--border); border-radius:14px; background:var(--card); color:var(--ok); font-weight:600; }
-  .preflight { border:1px solid var(--border); background:var(--card); border-radius:14px; padding:14px 16px; margin-bottom:14px; font-size:12.5px; }
-  .pf-head { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:4px; }
-  .pf-note { font-size:12px; color:var(--sub); margin-bottom:4px; }
-  .pf-dim { font-size:11.5px; color:var(--sub); }
-  .pf-tag { display:inline-block; font-family:ui-monospace,monospace; font-size:10.5px; font-weight:700; padding:1px 6px; border-radius:6px; border:1px solid var(--border); color:var(--sub); }
-  .pf-tag.warn { border-color:rgba(217,119,6,.35); background:rgba(217,119,6,.1); color:var(--warn); }
-  .pf-board { border:1px solid var(--border); border-radius:10px; padding:8px 10px; margin-top:10px; }
-  .pf-board summary { cursor:pointer; font-size:12.5px; }
-  .pf-stats { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; font-family:ui-monospace,monospace; font-size:11px; color:var(--sub); }
-  .pf-stats span { border:1px solid var(--border); border-radius:6px; padding:2px 6px; }
-  .pf-block { margin-top:8px; }
-  .pf-sub { font-weight:600; font-size:12px; margin-bottom:4px; }
-  .pf-list { margin:4px 0 0 18px; padding:0; }
-  .pf-list li { margin-bottom:3px; word-break:break-word; }
-  .pf-trace { margin-top:6px; }
-</style>
-</head>
-<body>
-<div class="wrap">
-  <section class="banner ${verdictTone}">
-    <div class="verdict">${escapeHtml(verdictText)}</div>
-    <div class="meta">采集缺口: ${escapeHtml(scan.reviewStatus?.collectionIssues.join(', ') || (scan.reviewStatus ? '无已知缺口' : '未知'))} · 证据缺口: ${escapeHtml(scan.reviewStatus?.evidenceGaps.join(', ') || (scan.reviewStatus ? '无已知缺口' : '未知'))} · 豁免: ${scan.reviewStatus?.waivedCount ?? '未知'}</div>
-    <div class="meta">本报告不构成打样许可或硬件安全认证。</div>
-    <div class="meta">工程: ${escapeHtml(scan.projectId)} · 策略: ${escapeHtml(presetName)} · 器件: ${scan.snapshot?.components?.length ?? 0} · 网络: ${scan.snapshot?.nets?.length ?? 0} · SHA-256: ${escapeHtml(scan.sourceHash.slice(0, 16))}</div>
-    ${stageStripHtml}
-    ${provenanceHtml}
-  </section>
-  ${preflightHtml}
-  <div class="toolbar">
-    <div class="tabs">
-      <button class="tab active" onclick="setSev('all',this)">全部 (${scan.findings.length})</button>
-      <button class="tab" onclick="setSev('critical',this)">致命 (${counts.critical})</button>
-      <button class="tab" onclick="setSev('high',this)">高危 (${counts.high})</button>
-      <button class="tab" onclick="setSev('medium',this)">建议 (${counts.medium})</button>
-      <button class="tab" onclick="setSev('low',this)">提示 (${counts.low})</button>
-    </div>
-    <input type="search" id="q" placeholder="搜索位号 / 网络 / 规则..." oninput="applyFilter()" />
-  </div>
-  <main id="list">${cardsHtml}</main>
-</div>
-<script>
-let curSev = 'all';
-function setSev(sev, btn) {
-  curSev = sev;
-  document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
-  btn.classList.add('active');
-  applyFilter();
-}
-function applyFilter() {
-  const q = (document.getElementById('q').value || '').trim().toLowerCase();
-  document.querySelectorAll('.card').forEach(el => {
-    const okSev = curSev === 'all' || el.dataset.sev === curSev;
-    const okQ = !q || (el.dataset.search || '').includes(q);
-    el.style.display = (okSev && okQ) ? '' : 'none';
+  const counts = { critical: 0, high: 0, medium: 0, low: 0 };
+  const mappedFindings: AuditFinding[] = scan.findings.map((f) => {
+    const sev: AuditFinding['severity'] =
+      f.severity === 'critical' || f.severity === 'high' || f.severity === 'medium' || f.severity === 'low'
+        ? f.severity
+        : 'low';
+    counts[sev] += 1;
+    const cat: AuditFinding['category'] =
+      f.category === 'electrical' || f.category === 'protocol' || f.category === 'derating' || f.category === 'dfm'
+        ? f.category
+        : 'electrical';
+    return {
+      boardId: f.boardId,
+      findingKey: f.findingKey,
+      evidenceHash: f.evidenceHash,
+      waiverStatus: f.waiverStatus,
+      ruleId: f.ruleId,
+      category: cat,
+      severity: sev,
+      title: f.title,
+      designators: f.designators ?? [],
+      nets: f.nets ?? [],
+      evidence: f.evidence ?? '',
+      suggestion: f.suggestion ?? '',
+      datasheetUrl: f.datasheetUrl,
+      autoFixable: Boolean(f.autoFixable),
+      stage: f.stage,
+      authority: f.authority as AuditFinding['authority'],
+      conclusion: f.conclusion,
+      pcbRegion: f.pcbRegion,
+      gerberLayers: f.gerberLayers,
+    };
   });
-}
-function toggleCard(chk) {
-  chk.closest('.card').classList.toggle('done', chk.checked);
-}
-</script>
-</body>
-</html>`;
+
+  const stageSummaries = scan.stageSummaries
+    ? (Object.fromEntries(
+        (['SCH', 'PCB', 'GBR', 'SYNC'] as const)
+          .filter((st) => Boolean(scan.stageSummaries?.[st]))
+          .map((st) => {
+            const s = scan.stageSummaries![st];
+            const mapped: StageExecutionSummary = {
+              stage: st,
+              runState: (s.runState === 'RUNNING' ? 'NOT_RUN' : s.runState) as StageExecutionSummary['runState'],
+              conclusion: s.conclusion,
+              executedRules: 0,
+              counts: { PASS: 0, FAIL: 0, RISK: 0, UNKNOWN: 0, NOT_APPLICABLE: 0 },
+              findingsCount: s.findingsCount ?? s.findingCount ?? 0,
+              coverageNote: s.coverageNote ?? s.reason,
+              releaseImpact: s.conclusion === 'FAIL' ? 'BLOCKING' : 'NONE',
+              staleReason: s.staleReason,
+              errorMessage: s.errorMessage,
+            };
+            return [st, mapped];
+          }),
+      ) as Record<ReviewStage, StageExecutionSummary>)
+    : undefined;
+
+  const coverage: AuditCoverage | undefined =
+    scan.coverage || stageSummaries || scan.provenance || scan.overallReleaseVerdict || scan.missingOperatingConditions
+      ? {
+          unknownRailNets: [],
+          unknownSupplySpecs: [],
+          unknownCapRated: [],
+          passedFindingKeys: scan.coverage?.passedFindingKeys,
+          engineeringResults: scan.coverage?.engineeringResults as AuditCoverage['engineeringResults'],
+          waivedFindings: (scan.coverage?.waivedFindings ?? []).map((w) => ({
+            findingKey: w.findingKey,
+            evidenceHash: w.evidenceHash,
+            ruleId: '',
+            title: '',
+            designators: [],
+            nets: [],
+            waiver: { ruleId: '', target: '', reason: '' },
+          })),
+          missingOperatingConditions: scan.missingOperatingConditions,
+          stageSummaries,
+          provenance: scan.provenance
+            ? {
+                parserVersion: scan.provenance.parserVersion,
+                fabProfileId: scan.provenance.fabProfileId,
+                fabProfileVersion: scan.provenance.fabProfileVersion,
+                gerberExportTrust: scan.provenance.gerberExportTrust ?? 'not_applicable',
+                verifiedGraphicsMatch: scan.provenance.verifiedGraphicsMatch ?? null,
+                provenanceNote: scan.provenance.provenanceNote ?? '',
+              }
+            : undefined,
+          overallReleaseVerdict: scan.overallReleaseVerdict,
+        }
+      : undefined;
+
+  const reportData: ScanReportData = {
+    tool: 'OhmWatch',
+    version: '1.2.0',
+    mode: 'offline-readonly',
+    ...(scan.simulationPreflight ? { simulationPreflight: scan.simulationPreflight } : {}),
+    project: {
+      name: scan.snapshot?.projectName || scan.projectId || 'OhmWatch-Project',
+      boardName: scan.snapshot?.boardName,
+      capturedAt: scan.createdAt,
+      netlistSource: scan.snapshot?.netlistSource || 'unknown',
+      schDocumentState: scan.snapshot?.schDocumentState,
+      formatValidationProblems: 0,
+      componentCount: scan.snapshot?.components?.length ?? 0,
+      netCount: scan.snapshot?.nets?.length ?? 0,
+      nativeDrcExecuted: false,
+      schDrcPassed: false,
+      schDrcItemCount: 0,
+      pcbDrcState: scan.snapshot?.pcbDrcState || 'NOT_RUN',
+      pcbDrcCount: 0,
+    },
+    semanticModel: null,
+    coverage,
+    summary: {
+      total: mappedFindings.length,
+      deterministicCount: mappedFindings.length,
+      semanticCount: 0,
+      critical: counts.critical,
+      high: counts.high,
+      medium: counts.medium,
+      low: counts.low,
+      autoFixable: mappedFindings.filter((f) => f.autoFixable).length,
+    },
+    findings: mappedFindings,
+  };
+
+  return renderInteractiveHtmlReport(reportData, {
+    snapshot: scan.snapshot ?? null,
+    presetName,
+    sourceHash: scan.sourceHash,
+    reviewStatus: scan.reviewStatus ?? null,
+    legacyReviewStatusMissing: !scan.reviewStatus,
+  });
 }
