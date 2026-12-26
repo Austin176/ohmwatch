@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { zipName } from '../security/zipName.ts';
 import { createHash } from 'node:crypto';
 import { lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, extname, join, posix, relative, resolve } from 'node:path';
@@ -108,7 +109,9 @@ export function readZipEntriesSafely(
     const commentLen = zipBuffer.readUInt16LE(offset + 32);
     const externalAttr = zipBuffer.readUInt32LE(offset + 38);
     const localOff = zipBuffer.readUInt32LE(offset + 42);
-    const rawName = zipBuffer.subarray(offset + 46, offset + 46 + nameLen).toString('utf8');
+    let rawName: string;
+    try { rawName = zipName(zipBuffer, offset, nameLen, extraLen); }
+    catch { pushIssue('CORRUPT_ARCHIVE', 'ZIP_FILENAME_ENCODING_UNKNOWN'); return {entries: [], securityIssues}; }
     offset += 46 + nameLen + extraLen + commentLen;
 
     if (rawName.endsWith('/') || rawName.startsWith('__MACOSX/')) continue;
@@ -248,37 +251,44 @@ function detectFileFormat(filePath: string, text: string): ClassifiedGerberFile[
   return 'unknown';
 }
 
-// A job's Path is relative to the job itself. A basename fallback must be
-// one-to-one in both directions; never let the last matching attribute win.
+// Resolve only relative to the job. Preserve exact case before a unique folded match.
+const folded = (path: string) => path.normalize('NFC').toLowerCase();
 function indexJobRoles(entries: RawExtractedEntry[]) {
   const jobs = new Map<string, ParsedGerberJobFile>();
-  const byName = new Map<string, string[]>();
+  const paths = new Map<string, string[]>();
   for (const entry of entries) {
-    const path = entry.relativePath.toLowerCase();
-    if (path.endsWith('.gbrjob')) {
-      jobs.set(path, parseGerberJobFile(entry.relativePath, entry.content.toString('utf-8')));
+    const path = entry.relativePath;
+    if (path.toLowerCase().endsWith('.gbrjob')) {
+      jobs.set(path, parseGerberJobFile(path, entry.content.toString('utf-8')));
     } else {
-      const name = posix.basename(path);
-      const paths = byName.get(name) ?? [];
-      paths.push(path);
-      byName.set(name, paths);
+      const key = folded(path);
+      const group = paths.get(key) ?? [];
+      group.push(path);
+      paths.set(key, group);
     }
   }
   const roles = new Map<string, ParsedGerberJobFile['filesAttributes'][number]>();
-  const ambiguous = new Set<string>();
+  const ambiguous = new Set<string>(), unresolved = new Set<string>();
   for (const [path, job] of jobs) {
     for (const attr of job.filesAttributes) {
       if (!attr.fileFunction && !attr.filePolarity) continue;
-      const ref = attr.path.replace(/\\/g, '/').toLowerCase();
+      const ref = attr.path.replace(/\\/g, '/');
+      if (/^(?:\/|[a-z]:)/i.test(ref) || ref.split('/').includes('..')) continue;
       const local = posix.join(posix.dirname(path), ref);
-      const candidates = byName.get(posix.basename(ref)) ?? [];
+      const candidates = paths.get(folded(local)) ?? [];
       const exact = candidates.filter(c => c === local);
       const matches = exact.length ? exact : candidates;
+      if (!matches.length) unresolved.add(folded(posix.basename(ref)));
       for (const key of matches) {
         if (matches.length !== 1 || roles.has(key)) ambiguous.add(key);
         else roles.set(key, attr);
       }
     }
+  }
+  // An unresolved reference cannot supply a role. Flag unbound lookalikes so
+  // filename defaults cannot certify them as matching the job either.
+  for (const [key, group] of paths) if (unresolved.has(posix.basename(key))) {
+    for (const path of group) if (!roles.has(path)) ambiguous.add(path);
   }
   return { jobs, roles, ambiguous };
 }
@@ -313,7 +323,7 @@ export function importGerberPackage(inputPath: string, limits = DEFAULT_GERBER_S
     const text = ent.content.toString('utf-8');
     const detected = detectFileFormat(ent.relativePath, text);
     const base = { relativePath: ent.relativePath, sha256: sha256Hex(ent.content), byteLength: ent.content.length };
-    const key = ent.relativePath.toLowerCase();
+    const key = ent.relativePath;
     const jobCls = ambiguous.has(key) ? null : classifyFromX2Function(roles.get(key)?.fileFunction ?? '');
     const format = detected === 'unknown' && jobCls ? (jobCls.role.startsWith('drill_') ? 'excellon' : 'rs274x') : detected;
     if (format === 'gbrjob') {
@@ -360,10 +370,10 @@ export function importGerberPackage(inputPath: string, limits = DEFAULT_GERBER_S
   const copperDirs = new Set<string>();
   for (const f of files) {
     if (!f.gerber && !f.excellon) continue;
-    const key = f.relativePath.toLowerCase();
+    const key = f.relativePath;
     if (jobs.size === 1 && roles.has(key)) continue;
     if (f.role.startsWith('copper_')) copperDirs.add(posix.dirname(key));
-    const name = posix.basename(key);
+    const name = posix.basename(key).toLowerCase();
     const stem = name.replace(/\.(?:gtl|gbl|gko|cmp|sol|gts|gbs|gto|gbo|gtp|gbp|g\d+)$/, '')
       .replace(/(?:^|[-_.])(?:[fb][._-](?:cu|mask|silks?|paste)|edge[._-]?cuts|in\d+[._-]cu)\.gbr$/, '')
       .replace(/(?:^|[-_.])(?:l\d+|(?:top|bot(?:tom)?)(?:[_-]?(?:copper|mask|silk|silkscreen|soldermask|pastemask))?(?:layer)?|(?:board)?outline(?:layer)?|profile|edge|cu|inner\d*|mask|silk)$/, '');
@@ -409,7 +419,9 @@ export function physicalDrillFiles(pkg: GerberPackageSummary, viaHits?: Set<Pars
     const parentName = file.relativePath.replace(/_via(?=\.(?:drl|xln|exc)$)/i, '');
     if (parentName === file.relativePath || !view.plated || !view.hits.length ||
         view.slots.length || hasGeometryGaps(view)) return true;
-    const parent = files.find(other => other.relativePath.toLowerCase() === parentName.toLowerCase())?.excellon;
+    const candidates = files.filter(other => folded(other.relativePath) === folded(parentName));
+    const parent = (candidates.find(other => other.relativePath === parentName) ??
+      (candidates.length === 1 ? candidates[0] : undefined))?.excellon;
     if (!parent?.plated || hasGeometryGaps(parent)) return true;
     const available = new Map(parent.hits.map(hit => [key(hit), hit]));
     if (available.size !== parent.hits.length) return true;

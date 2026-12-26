@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { parseRecordLine } from './epro2Schema.ts';
+import { parseRecordLine } from './edaRecords.ts';
 
 export interface ProjectProfile {
   boards?: Record<string, {title?: string}>;
@@ -78,8 +78,10 @@ export function partitionLegacySources(sources: BoardSource[]): Scope[] {
   const project = sources.find(e => /(^|\/)project\.json$/i.test(e.name));
   const single = [{id: 'single', name: '', sources}];
   if (!project && sources.filter(e => /\.epcb$/i.test(e.name)).length <= 1) return single;
-  const boards: Record<string, {schematic?: string; pcb?: string}> = project ? JSON.parse(project.text).boards ?? {} : {};
-  const entries = Object.entries(boards);
+  let boards: Record<string, {schematic?: string; pcb?: string}> = {};
+  try { if (project) boards = JSON.parse(project.text)?.boards ?? {}; }
+  catch { /* parseEpro1Archive reports the source and blocks coverage */ }
+  const entries = Object.entries(boards).filter(([,b]) => b && typeof b === 'object');
   if (entries.length <= 1 && sources.filter(e => /\.epcb$/i.test(e.name)).length <= 1) return single;
   const groups = entries.map(([name,b]) => ({id: b.pcb || b.schematic || name, name, sources: [] as BoardSource[]}));
   for (const source of sources) {

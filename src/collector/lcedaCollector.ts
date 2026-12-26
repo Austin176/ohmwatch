@@ -151,6 +151,7 @@ export interface ProjectSnapshot {
   pcbComponents?: PcbComponentPlacement[]; pcbBoardOutlineMil?: { minX: number; minY: number; maxX: number; maxY: number };
   pcbOutlinePaths?: PcbVectorPath[]; pcbSilkscreenPaths?: PcbSilkscreenPath[];
   offlineCoverageWarnings?: string[];
+  malformedRecordCount?: number;
   uncertainDesignators?: string[];
   uncertainPinKeys?: string[];
   schRouting?: SchRoutingSummary; gerberData?: GerberDataSummary; sourceProvenance?: SnapshotSourceProvenance;
@@ -179,6 +180,7 @@ export function combineBoardSnapshots(boards: ProjectSnapshot[]): ProjectSnapsho
     pcbRoundCutouts: boards.flatMap(b => b.pcbRoundCutouts ?? []), pcbDrillIssues: boards.flatMap(b => b.pcbDrillIssues ?? []),
     pcbPads: boards.flatMap(b => b.pcbPads ?? []), pcbTraceSegments: boards.flatMap(b => b.pcbTraceSegments ?? []),
     pcbComponents: boards.flatMap(b => b.pcbComponents ?? []), pcbVias: boards.flatMap(b => b.pcbVias ?? []),
+    malformedRecordCount: boards.reduce((sum,b) => sum + (b.malformedRecordCount ?? 0), 0),
     offlineCoverageWarnings: boards.flatMap(b => b.offlineCoverageWarnings ?? []),
     coverage: {boardsTotal: boards.length, boardsScanned: sum('boardsScanned'), pagesTotal: sum('pagesTotal'), pagesScanned: sum('pagesScanned')},
   };

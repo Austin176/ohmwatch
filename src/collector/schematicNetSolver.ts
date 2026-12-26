@@ -1,5 +1,38 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import type { ComponentPin, ProjectNet } from './lcedaCollector.ts';
+
+// One registry per board. Only qualify colliding labels, keeping unique names
+// readable and reserving every explicit name before assigning generated ones.
+export class BoardNets {
+  private groups = new Map<string, Map<string, {pins: ComponentPin[]; endpoints: ProjectNet['pins']}>>();
+
+  add(pin: ComponentPin, uniqueId: string, designator: string, scope: string) {
+    if (!pin.net) return;
+    let scopes = this.groups.get(pin.net);
+    if (!scopes) this.groups.set(pin.net, scopes = new Map());
+    let group = scopes.get(scope);
+    if (!group) scopes.set(scope, group = {pins: [], endpoints: []});
+    group.pins.push(pin);
+    group.endpoints.push({uniqueId, designator, pinNumber: pin.number, pinName: pin.name});
+  }
+
+  finish(): ProjectNet[] {
+    const used = new Set(this.groups.keys()), nets: ProjectNet[] = [];
+    for (const [label, scopes] of this.groups) for (const [scope, group] of scopes) {
+      let name = label;
+      if (scopes.size > 1 && scope !== 'global') {
+        name = label + '@' + scope;
+        while (used.has(name)) name += '_';
+        used.add(name);
+        for (const pin of group.pins) pin.net = name;
+      }
+      nets.push({name, pins: group.endpoints});
+    }
+    return nets.sort((a,b) => a.name.localeCompare(b.name));
+  }
+}
+
 export const SCHEMATIC_POINT_TOLERANCE = 2;
 export const NON_COMPONENT_SYMBOL_DOCTYPES = new Set([18, 19, 20, 21, 22, 23]);
 export const NET_MARKER_SYMBOL_DOCTYPES = new Set([18, 19]);
@@ -19,10 +52,12 @@ export interface SchematicSegment {
 export interface SchematicWireInput {
   segments: SchematicSegment[];
   netNames: Set<string>;
+  global?: boolean;
 }
 
 export interface SchematicNetMarkerInput {
   label: string;
+  global?: boolean;
   points: SchematicPoint[];
 }
 
@@ -35,6 +70,7 @@ export interface SchematicPinInput {
 
 export interface SolvedPageNets {
   pinNets: string[];
+  scopes: string[];
   // Physical fragments only. These IDs must never become global net names.
   localWires: Map<number, {page:number; wire:number; labels:string[]; count:number}>;
   uncertainPinIndices: number[];
@@ -150,6 +186,7 @@ export function solvePageSchematicNets(
     }
   }
 
+  const globalRoots = new Set<number>();
   const labelsByRoot = new Map<number, Set<string>>();
   const addLabel = (root: number, label: string) => {
     const trimmed = label.trim();
@@ -160,18 +197,23 @@ export function solvePageSchematicNets(
   };
 
   wires.forEach((w, i) => {
+    if (w.global) globalRoots.add(findRoot(i));
     for (const lbl of w.netNames) addLabel(findRoot(i), lbl);
   });
 
   for (const marker of markers) {
     for (const pt of marker.points) {
       for (let w = 0; w < wireCount; w++) {
-        if (touchesWire(pt, w)) addLabel(findRoot(w), marker.label);
+        if (touchesWire(pt, w)) {
+          addLabel(findRoot(w), marker.label);
+          if (marker.global) globalRoots.add(findRoot(w));
+        }
       }
       for (let p = 0; p < pins.length; p++) {
         const pos = pins[p]!.pos;
         if (pos && Math.hypot(pos.x - pt.x, pos.y - pt.y) <= SCHEMATIC_POINT_TOLERANCE) {
           addLabel(findRoot(wireCount + p), marker.label);
+          if (marker.global) globalRoots.add(findRoot(wireCount + p));
         }
       }
     }
@@ -189,6 +231,7 @@ export function solvePageSchematicNets(
     pinCountByRoot.set(root, (pinCountByRoot.get(root) ?? 0) + 1);
   }
 
+  const scopes = pins.map(() => 'P' + boardPageIndex);
   const pinNets: string[] = [];
   const uncertainPinIndices: number[] = [];
   for (let p = 0; p < pins.length; p++) {
@@ -204,8 +247,10 @@ export function solvePageSchematicNets(
       uncertainPinIndices.push(p);
       pinNets.push('');
     } else if (labels && labels.size === 1) {
+      if (globalRoots.has(root)) scopes[p] = 'global';
       pinNets.push([...labels][0]!);
     } else if ((!labels || labels.size === 0) && (pinCountByRoot.get(root) ?? 0) >= 2) {
+      scopes[p] = 'anonymous' + boardPageIndex;
       pinNets.push(`$N_P${boardPageIndex}_${root}`);
     } else {
       pinNets.push('');
@@ -244,7 +289,7 @@ export function solvePageSchematicNets(
 
   return {
     localWires,
-    pinNets,
+    pinNets, scopes,
     uncertainPinIndices,
     conflictingNetLabelCount: conflictingRoots.size,
     totalWireSegments,

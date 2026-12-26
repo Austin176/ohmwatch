@@ -1,12 +1,15 @@
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { collectOfflineSnapshotFromProject, parsePcbRecordStream } from '../src/collector/offlineEdaParser.ts';
+import { collectSnapshotFromProject } from '../src/collector/eproImporter.ts';
+import { importGerberPackage, readZipEntriesSafely } from '../src/gerber/gerberImporter.ts';
 import { buildUniversalGraph } from '../ui/src/lib/universalGraph.ts';
 import { planSimulation } from '../ui/src/lib/universalSimulation.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  zipEntries,
   parseEpro2SchematicArchive,
   parseEpro2SchematicRecordStream,
 } from '../src/collector/epro2Schema.ts';
@@ -409,7 +412,8 @@ test('nested legacy project retains library pins and named nets', () => {
 });
 
 test('separate streams isolate anonymous nets and retain global labels in both archive readers', () => {
-  const named = schematicRecordStream();
+  const named = schematicRecordStream() + '\n' +
+    record({ type: 'ATTR', id: 'wire-1-net-global' }, { parentId: 'wire-1', key: 'Global Net Name', value: 'VIN' });
   const anonymous = named.split('\n').filter(line => !line.includes('wire-1-net')).join('\n');
   const stream = (offset: number, text: string) => Buffer.from(text.replace('U1', 'U' + (offset + 1)).replace('U2', 'U' + (offset + 2)));
   const archive = storedZip(['a.epru', stream(0, anonymous)], ['b.epru', stream(2, anonymous)],
@@ -491,4 +495,157 @@ test('irregular pads with a shared physical number reject conflicting net record
   ].join('\n');
   assert.deepEqual(parsePcbRecordStream(stream).pads.map(p => p.net), ['', '']);
   assert.deepEqual(parsePcbRecordStream(stream.replace('"net":"b"', '"net":"a"')).pads.map(p => p.net), ['a','a']);
+});
+
+test('B08 explicit manifest stays selected, nested projects stop traversal and depth loss is visible', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ow-scope-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const sub = join(dir, 'child'), chosen = join(dir, 'b.eprj3');
+  mkdirSync(sub);
+  writeFileSync(join(dir, 'a.eprj3'), '{"name":"A"}');
+  writeFileSync(chosen, '{"name":"B"}');
+  writeFileSync(join(sub, 'c.eprj3'), '{"name":"C"}');
+  writeFileSync(join(sub, 'child.esch2'), schematicRecordStream());
+  assert.throws(() => collectOfflineSnapshotFromProject(dir), /Ambiguous/);
+  assert.equal(collectOfflineSnapshotFromProject(chosen).projectName, 'B');
+  assert.equal(collectOfflineSnapshotFromProject(chosen).components.length, 0);
+  mkdirSync(join(dir, '1/2/3/4/5/6/7/8/9'), {recursive: true});
+  assert.ok(collectOfflineSnapshotFromProject(chosen).offlineCoverageWarnings?.some(w => w.includes('DEPTH_UNKNOWN')));
+  writeFileSync(chosen, 'null');
+  assert.equal(collectOfflineSnapshotFromProject(chosen).malformedRecordCount, 1);
+});
+
+test('B09 repeated labels are page-local and cannot alias an anonymous ID', () => {
+  const named = schematicRecordStream().replace('"key":"NET","value":"VIN"', '"key":"NET","value":"DATA"');
+  const anonymous = named.split('\n').filter(line => !line.includes('wire-1-net')).join('\n');
+  const id = parseEpro2SchematicRecordStream(anonymous).nets[0]!.name;
+  const bytes = storedZip(['first.epru', Buffer.from(anonymous)], ['second.epru', Buffer.from(named.replace('DATA', id))],
+    ['third.epru', Buffer.from(named)], ['fourth.epru', Buffer.from(named)]);
+  for (const result of [parseEpro2SchematicArchive(bytes), readWrappedProject('test.epro2', bytes)]) {
+    assert.equal(result.nets.length, 4);
+    assert.equal(new Set(result.components.flatMap(c => c.pins.map(p => p.net))).size, 4);
+    assert.ok(result.nets.every(n => n.pins.length === 2));
+  }
+  const hierarchy = named + '\n' + ['1','2'].map(id => record({type:'ATTR'}, {
+    parentId:'component-' + id, key:'Reuse Block', value:'block-' + id,
+  })).join('\n');
+  const result = readWrappedProject('hier.epro2', storedZip(['sheet.epru', Buffer.from(hierarchy)]));
+  assert.equal(result.schDocumentState, 'unknown');
+  assert.equal(result.nets.length, 2);
+  assert.equal(result.coverage?.pagesScanned, 0);
+});
+
+test('B10 reused PIN id keeps each unit number, ignoring ambiguous attributes and numeric display names', () => {
+  const lines = [record({type:'DOCHEAD'}, {docType:'SYMBOL', uuid:'sym'})];
+  for (const partId of ['A','B','C']) {
+    lines.push(record({type:'PIN', id:'p'}, {partId, x:0, y:0, pinName:'3'}));
+    if (partId !== 'C') lines.push(record({type:'ATTR'}, {parentId:'p', partId, key:'Pin Number', value:partId === 'A' ? '1' : '2'}));
+  }
+  lines.push(record({type:'ATTR'}, {parentId:'p', key:'Pin Number', value:'9'}),
+    record({type:'DOCHEAD'}, {docType:'SCH_PAGE'}));
+  for (const partId of ['A','B','C']) lines.push(
+    record({type:'COMPONENT', id:partId}, {partId, x:0, y:0}),
+    record({type:'ATTR'}, {parentId:partId, key:'Symbol', value:'sym'}),
+    record({type:'ATTR'}, {parentId:partId, key:'Designator', value:'U1' + partId}));
+  const result = parseEpro2SchematicRecordStream(lines.join('\n'));
+  assert.deepEqual(result.components.map(c => c.pins[0]!.number), ['1','2','']);
+  assert.equal(result.components[2]!.pins[0]!.name, '3');
+  assert.ok(result.uncertainDesignators?.includes('U1C'));
+  assert.equal(result.nets[0]!.pins[2]!.pinNumber, '');
+  const duplicate = parseEpro2SchematicRecordStream(lines.join('\n').replaceAll(/U1[ABC]/g, 'U1').replace('"value":"2"', '"value":"1"'));
+  assert.ok(duplicate.uncertainPinKeys?.includes('U1.1'));
+});
+
+test('B11 nulls, syntax errors and broken legacy metadata count by source without granting coverage', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ow-record-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const path = join(dir, 'bad.epcb2');
+  const text = [record({type:'DOCHEAD'}, {docType:'PCB'}), 'null||{}', '{"type":"PAD"}||null', 'bad', '{"type":"DOCHEAD"}||null'].join('\n');
+  writeFileSync(path, text);
+  const result = collectOfflineSnapshotFromProject(path);
+  assert.equal(parsePcbRecordStream(text).malformedRecordCount, 4);
+  assert.equal(result.malformedRecordCount, 4);
+  assert.ok(result.offlineCoverageWarnings?.some(w => w.endsWith('bad.epcb2:5')));
+  assert.equal(result.coverage?.boardsScanned, 0);
+  assert.equal(result.pcbDrcState, 'unknown');
+  const deleted = '{"type":"LINE","ticket":2,"id":"old"}|||';
+  assert.equal(parsePcbRecordStream(deleted).malformedRecordCount, 0);
+  const old = readWrappedProject('bad.epro', storedZip(['project.json', Buffer.from('{')],
+    ['page.esch', Buffer.from('["DOCTYPE","SCH"]\nnull\n[bad')]));
+  assert.equal(old.malformedRecordCount, 3);
+  assert.equal(old.schDocumentState, 'unknown');
+  assert.equal(old.coverage?.pagesScanned, 0);
+});
+
+test('B11 mixed generations keep the only usable schematic and only usable PCB in either direction', () => {
+  const pcb = record({type:'DOCHEAD'}, {docType:'PCB'}) + '\n' + record({type:'VIA'}, {x:10, y:20});
+  const modern = readWrappedProject('mixed.epro2', storedZip(['board.epcb2', Buffer.from(pcb)],
+    ...legacyFiles().map(({name,text}): [string,Buffer] => [name,Buffer.from(text)])));
+  assert.equal(modern.components[0]?.designator, 'R10');
+  assert.equal(modern.pcbVias?.length, 1);
+  const legacy = readWrappedProject('mixed.epro2', storedZip(['sheet.esch2', Buffer.from(schematicRecordStream())],
+    ['old.epcb', Buffer.from('["LINE","t",0,"N",1,0,0,20,0,5]')]));
+  assert.equal(legacy.components.length, 2);
+  assert.equal(legacy.pcbTraceSegments?.length, 1);
+});
+
+test('B12 native ZIP rejects unsafe, over-budget and competing projects before native collection', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ow-native-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const path = join(dir, 'input.zip'), data = Buffer.from('{}');
+  const check = async (buf: Buffer, message: RegExp) => {
+    writeFileSync(path, buf);
+    await assert.rejects(collectSnapshotFromProject(path, {allowedRoots:[dir],
+      eprj3Collector: async () => { throw new Error('unexpected collection'); }}), message);
+  };
+  const zip = storedZip(['a.eprj3', data], ['b.epro2', data]);
+  await check(zip, /Ambiguous/);
+  await check(storedZip(['../a.eprj3', data]), /UNSAFE_PATH/);
+  const cd = zip.readUInt32LE(zip.length - 6);
+  zip.writeUInt32LE(0xa0000000, cd + 38);
+  await check(zip, /SYMLINK/);
+  zip.writeUInt32LE(0, cd + 38);
+  zip.writeUInt32LE(65 * 1024 ** 2, cd + 24);
+  await check(zip, /EXPANDED_LIMIT/);
+  const many = storedZip(['a',data], ['b',data], ['c',data]);
+  for (let i = 0; i < 3; i++) many.writeUInt32LE(50 * 1024 ** 2, many.readUInt32LE(many.length - 6) + 47*i + 24);
+  await check(many, /EXPANDED_LIMIT/);
+});
+
+test('B13 require trusted ZIP names, including CRC-bound Unicode paths in both readers', () => {
+  const flagged = storedZip(['??.gbr', Buffer.from('x')]);
+  flagged.writeUInt16LE(0x800, 6);
+  flagged.writeUInt16LE(0x800, flagged.readUInt32LE(flagged.length - 6) + 8);
+  assert.equal(zipEntries(flagged)[0]?.name, '??.gbr');
+  assert.equal(readZipEntriesSafely(flagged).entries[0]?.relativePath, '??.gbr');
+  const zip = storedZip(['a.gbr', Buffer.from('x')]);
+  const cd = zip.readUInt32LE(zip.length - 6);
+  zip[30] = zip[cd + 46] = 0xff;
+  assert.throws(() => zipEntries(zip), /ENCODING_UNKNOWN/);
+  assert.equal(readZipEntriesSafely(zip).securityIssues[0]?.code, 'CORRUPT_ARCHIVE');
+  const unicode = Buffer.from('??.gbr'), extra = Buffer.alloc(9);
+  extra.writeUInt16LE(0x7075); extra.writeUInt16LE(5 + unicode.length, 2);
+  extra[4] = 1; extra.writeUInt32LE(crc32(zip.subarray(30,35)), 5);
+  const length = extra.length + unicode.length;
+  zip.writeUInt16LE(length, cd + 30);
+  zip.writeUInt32LE(51 + length, zip.length - 10);
+  const valid = Buffer.concat([zip.subarray(0,-22), extra, unicode, zip.subarray(-22)]);
+  assert.equal(zipEntries(valid)[0]?.name, '??.gbr');
+  assert.equal(readZipEntriesSafely(valid).entries[0]?.relativePath, '??.gbr');
+  valid[cd + 56] ^= 1;
+  assert.throws(() => zipEntries(valid), /ENCODING_UNKNOWN/);
+});
+
+test('B13 job metadata never follows an unrelated basename, but unique relative case folding works', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ow-job-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const path = join(dir, 'job.zip');
+  const role = (ref: string) => {
+    const job = JSON.stringify({FilesAttributes:[{Path:ref,FileFunction:'Copper,L1,Top'}]});
+    writeFileSync(path, storedZip(['one/job.gbrjob',Buffer.from(job)], ['one/sub/layer.gbr',Buffer.from('M02*')]));
+    return importGerberPackage(path).files.find(f => f.relativePath.endsWith('.gbr'))?.roleSource;
+  };
+  assert.notEqual(role('layer.gbr'), 'gbrjob');
+  assert.notEqual(role('other/layer.gbr'), 'gbrjob');
+  assert.equal(role('sub/LAYER.gbr'), 'gbrjob');
 });
