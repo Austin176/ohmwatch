@@ -89,6 +89,26 @@ export function extractJsonObject(raw: string): unknown {
 }
 
 /** Strict task JSON. Do not include untrusted text in errors or correction prompts. */
+export interface CrossTarget { ref: string; ruleId: string; designators: string[] }
+
+export function checkCrossCoverage(targets: CrossTarget[], raw: unknown[]) {
+  const accepted = new Map<string, Record<string, unknown>>();
+  const key = (ids: string[]) => JSON.stringify([...ids].sort());
+  let invalid = 0;
+  for (const entry of raw) {
+    const review = entry as Record<string, unknown>;
+    if (!review || !Array.isArray(review.designators)) { invalid++; continue; }
+    const ids = key(review.designators);
+    // Older clients may omit ref only when the full tuple is unambiguous.
+    const matches = targets.filter(t => (review.ref === undefined || t.ref === review.ref) &&
+      t.ruleId === review.ruleId && key(t.designators) === ids);
+    if (matches.length !== 1 || accepted.has(matches[0].ref)) { invalid++; continue; }
+    accepted.set(matches[0].ref, { ...review, ref: matches[0].ref });
+  }
+  const missing = targets.filter(t => !accepted.has(t.ref)).map(t => t.ref);
+  return { reviews: [...accepted.values()], missing, invalid, complete: !missing.length && !invalid };
+}
+
 export function parseReviewContent(raw: string, stage: 'SCH' | 'PCB' | 'GBR' | 'cross') {
   if (Buffer.byteLength(raw) > MAX_RAW_RESPONSE_BYTES) throw new Error('Review content too large');
   const data = JSON.parse(raw);

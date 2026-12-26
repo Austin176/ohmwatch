@@ -1,3 +1,4 @@
+import { validFields } from '../mcp/frames.ts';
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { WorkflowStore } from '../security/approval.ts';
 import { createImmutableStringSetView, trimString, type ImmutableStringSetView } from './safeJson.ts';
@@ -207,6 +208,7 @@ export function evaluateToolCallPolicy(params: {
     trustedPlanFixCapability?: TrustedPlanFixCapability;
   };
 }): PolicyDecision {
+  if (params.channel === 'mcp' && !validFields(params.args)) return deny('INVALID_ARGUMENTS', 'Tool arguments exceed field or nesting limits.');
   const normalized = params.rawToolName.trim().toLowerCase();
 
   if (isLegacyDisabledFixTool(normalized)) {

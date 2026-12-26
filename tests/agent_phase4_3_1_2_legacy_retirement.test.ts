@@ -428,6 +428,7 @@ test('P4312-10: static source audit confirms zero legacy HTTP fetch in src/llm/p
 
   const srcFiles = walkTsFiles(join(REPO_ROOT, 'src'));
   const fetchCallFiles: string[] = [];
+  const pinnedClients: string[] = [];
   const supportImportFiles: string[] = [];
 
   for (const file of srcFiles) {
@@ -438,6 +439,7 @@ test('P4312-10: static source audit confirms zero legacy HTTP fetch in src/llm/p
     if (/\b(?:globalThis\.)?fetch\s*\(|\bfetchFn\s*\(/.test(codeOnly)) {
       fetchCallFiles.push(rel);
     }
+    if (/\bcheckedFetch\s*\(/.test(codeOnly)) pinnedClients.push(rel);
     if (/tests\/support|legacy-http-provider-harness/.test(codeOnly)) {
       supportImportFiles.push(rel);
     }
@@ -451,9 +453,10 @@ test('P4312-10: static source audit confirms zero legacy HTTP fetch in src/llm/p
   assert.deepEqual(supportImportFiles, [], `Production src/ must NEVER import tests/support: ${supportImportFiles.join(', ')}`);
   assert.deepEqual(
     fetchCallFiles,
-    ['src/datasheet/sourceAdapters.ts', 'src/llm/providers/native.ts', 'src/llm/providers/openaiCompatibleProvider.ts'],
-    `Authorized HTTP fetch egress in src/ must be strictly limited to datasheet/sourceAdapters.ts, llm/providers/native.ts and llm/providers/openaiCompatibleProvider.ts (found: ${fetchCallFiles.join(', ')})`,
+    ['src/datasheet/sourceAdapters.ts', 'src/llm/providers/transport.ts'],
+    `Authorized HTTP fetch egress in src/ must be strictly limited to datasheet/sourceAdapters.ts and llm/providers/transport.ts (found: ${fetchCallFiles.join(', ')})`,
   );
+  assert.deepEqual(pinnedClients, ['src/llm/providers/native.ts', 'src/llm/providers/openaiCompatibleProvider.ts', 'src/llm/providers/transport.ts']);
   const dsAdapterSrc = readFileSync(join(REPO_ROOT, 'src', 'datasheet', 'sourceAdapters.ts'), 'utf-8');
   assert.doesNotMatch(
     dsAdapterSrc,

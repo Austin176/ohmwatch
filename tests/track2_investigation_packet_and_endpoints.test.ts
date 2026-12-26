@@ -182,7 +182,7 @@ test('Track 2: runDualEngineHardwareReview routes cross-review to optional cross
                   severity: 'critical',
                   title: 'TPS5430 divider calculates 2.44V on +5V rail',
                   designators: ['U1', 'R1', 'R4'],
-                  pins: ['U1:VSENSE'],
+                  pins: ['U1:VSENSE', 'R1.1'],
                   nets: ['FB_5V', '+5V'],
                   discoveryReason: 'Computed Vref*(1+10k/10k)=2.44V',
                   triggerCondition: 'Power on',

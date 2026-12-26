@@ -171,10 +171,11 @@ function makeStage07Snapshot(gerberDir?: string): ProjectSnapshot {
       { designator: 'Q1', pinNumber: '3', net: 'RLY_DRV', layer: 1, xMil: 500, yMil: 400 },
     ],
     pcbVias: [
-      { net: '+5V', xMil: 300, yMil: 200, holeDiameterMil: 12, diameterMil: 24 },
-      { net: '+5V', xMil: 320, yMil: 200, holeDiameterMil: 12, diameterMil: 24 },
+      { id: 'v1', layers: [1,2], net: '+5V', xMil: 300, yMil: 200, holeDiameterMil: 12, diameterMil: 24 },
+      { id: 'v2', layers: [1,2], net: '+5V', xMil: 320, yMil: 200, holeDiameterMil: 12, diameterMil: 24 },
     ],
     pcbTraceSegments: [
+      { id: 'feed', net: '+5V', layer: 1, widthMil: 20, x1Mil: 300, y1Mil: 200, x2Mil: 320, y2Mil: 200 },
       { net: '+5V', layer: 1, widthMil: 20, x1Mil: 200, y1Mil: 200, x2Mil: 600, y2Mil: 200 },
       { net: 'RLY_DRV', layer: 1, widthMil: 12, x1Mil: 500, y1Mil: 400, x2Mil: 600, y2Mil: 250 },
     ],
@@ -373,7 +374,7 @@ describe('Stage 07: AI Independent Review, Dynamic Knowledge & Security Gate', (
                 title: '+5V rail uses only a single via',
                 designators: ['U1'],
                 nets: ['+5V'],
-                pcbRegion: 'U1 power feed',
+                pcbRegion: 'v1', layer: 1, objectIds: ['feed','v1','v2'],
                 discoveryReason: 'Suspected single via bottleneck',
                 triggerCondition: 'High current',
                 knownFacts: [],
@@ -427,6 +428,8 @@ describe('Stage 07: AI Independent Review, Dynamic Knowledge & Security Gate', (
       });
 
       assert.deepEqual(res.telemetry.stageReviewsExecuted, ['SCH', 'PCB', 'GBR']);
+      assert.equal(res.telemetry.aiComplete, false);
+      assert.equal(res.reviewCoverage?.cross.reason, 'INSUFFICIENT_CROSS_REVIEW_BUDGET');
       assert.equal(res.aiSupportedRisks.length, 1);
       assert.equal(res.aiSupportedRisks[0].id, 'ai_sch_flyback');
       assert.equal(res.aiSupportedRisks[0].autoFixable, false);

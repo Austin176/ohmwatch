@@ -60,7 +60,7 @@ export function parseRetryAfterSeconds(headers?: { get?(name: string): string | 
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
   const sec = Number(trimmed);
-  if (Number.isFinite(sec) && sec > 0) return sec;
+  if (Number.isFinite(sec) && sec >= 0) return sec;
   const dateMs = Date.parse(trimmed);
   if (Number.isFinite(dateMs)) {
     const delta = Math.ceil((dateMs - Date.now()) / 1000);
@@ -130,7 +130,7 @@ export function diagnoseHttpCircuitBreakerStatus(
     });
   }
   if (statusCode === 429) {
-    const waitSec = Math.min(300, Math.max(15, Number.isFinite(opts?.retryAfterSec) ? Math.round(Number(opts?.retryAfterSec)) : 30));
+    const waitSec = Number.isFinite(opts?.retryAfterSec) ? Math.max(0, Math.ceil(Number(opts?.retryAfterSec))) : 30;
     return Object.freeze({
       code: 'LLM_RATE_LIMITED',
       statusCode: 429,
@@ -157,6 +157,7 @@ export interface LlmGatewayErrorOptions {
   readonly outputChars?: number;
   readonly completionTokens?: number;
   readonly reasoningTokens?: number;
+  readonly reasoningChars?: number;
   readonly streamed?: boolean;
   readonly attempts?: number;
 }
@@ -174,6 +175,7 @@ export class LlmGatewayError extends Error {
   readonly outputChars?: number;
   readonly completionTokens?: number;
   readonly reasoningTokens?: number;
+  readonly reasoningChars?: number;
   readonly streamed?: boolean;
   readonly attempts?: number;
 
@@ -194,6 +196,7 @@ export class LlmGatewayError extends Error {
     this.reasoningTokens = options?.reasoningTokens;
     this.streamed = options?.streamed;
     this.attempts = options?.attempts;
+    this.reasoningChars = options?.reasoningChars;
   }
 }
 
@@ -222,7 +225,7 @@ export function createHttpStatusLlmError(
       requestId: opts?.requestId,
       knownSecrets: opts?.knownSecrets,
       circuitBreakerTripped: diag.circuitBreakerTripped,
-      retryAfterSec: diag.retryAfterSec,
+      retryAfterSec: statusCode === 429 ? opts?.retryAfterSec : diag.retryAfterSec, attempts: opts?.attempts,
       guidance: diag.guidanceZh,
     });
   }

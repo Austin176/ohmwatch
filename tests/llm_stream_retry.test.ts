@@ -201,3 +201,86 @@ test('401 is not retried and failure audit keeps safe HTTP and attempt metadata'
   assert.ok(!audit.includes(key));
   assert.ok(!redactLlmSecrets('credential token=abc123456789').includes('abc123456789'));
 });
+
+test('Chat rejects post-stop errors, mixed identity, conflicting terminals and non-text blocks', async () => {
+  const stop = { model: 'one', choices: [{ delta: { content: envelope }, finish_reason: 'stop' }] };
+  for (const frames of [[stop, { error: {} }], [stop, 'event: error\ndata: {}'], [stop, { model: 'two' }],
+    [stop, { choices: [{ finish_reason: 'length' }] }], [{ choices: [{ delta: { content: envelope } }] }],
+    [{ choices: [{ delta: { content: [{ type: 'thinking', text: envelope }] }, finish_reason: 'stop' }] }]]) {
+    const provider = createLlmProviderFromEnv(env, { ...deps, fetchFn: async () => sseResponse(
+      frames.map(f => (typeof f === 'string' ? f : 'data: ' + JSON.stringify(f)) + '\n\n')) });
+    await assert.rejects(provider.generate(request), { code: 'LLM_RESPONSE_INVALID' });
+  }
+});
+
+test('each compatibility send checks status and enforces physical budget', async () => {
+  for (const status of [200, 302, 503]) {
+    const bodies: Record<string, unknown>[] = [];
+    const provider = createLlmProviderFromEnv(env, { ...deps, fetchFn: async (_, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      if (bodies.length < 3) return new Response('unsupported ' + (bodies.length === 1 ? 'stream_options' : 'response_format'), { status: 400 });
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: envelope } }] }, { status });
+    } });
+    if (status === 200) assert.equal((await provider.generate(request)).attempts, 3);
+    else await assert.rejects(provider.generate(request), { statusCode: status });
+    assert.equal(bodies.length, 3);
+    assert.ok(!('stream_options' in bodies[1]) && !('response_format' in bodies[2]));
+    bodies.length = 0;
+    await assert.rejects(provider.generate({ ...request, maxPhysicalAttempts: 1 }));
+    assert.equal(bodies.length, 1);
+  }
+});
+
+test('length then timeout audits separate attempts and never persists reasoning', async () => {
+  let calls = 0;
+  const provider = createLlmProviderFromEnv(env, { ...deps, fetchFn: async () => {
+    if (calls++) throw new DOMException('timeout', 'AbortError');
+    return sseResponse(['data: {"choices":[{"finish_reason":"length","delta":{"reasoning_content":"private-thought"}}],"usage":{"completion_tokens":42}}\n\n']);
+  } });
+  const store = new WorkflowStore(mkdtempSync(join(tmpdir(), 'ow-wave2-')));
+  const gateway = new ControlledLLMGateway({ enableAiReview: true, store, provider, budget: { maxOutputTokens: 4096, maxRetryOutputTokens: 8192 } });
+  await assert.rejects(gateway.invoke({ runId: 'audit', taskLabel: 'SMOKE_TEST', untrustedData: {} }), { code: 'LLM_TIMEOUT' });
+  const log = readFileSync(store.auditLogPath, 'utf8');
+  assert.ok(!log.includes('private-thought'));
+  const event = JSON.parse(log.trim().split('\n').at(-1)!);
+  assert.equal(event.attemptDetails[0].reasoningChars, 15);
+  assert.equal(event.attemptDetails[0].maxOutputTokens, 1024);
+  assert.equal(event.maxOutputTokens, 2048);
+  assert.equal(event.firstAttemptReason, 'length');
+  assert.equal(event.finishReason, null);
+  assert.equal(event.completionTokens, null);
+});
+
+test('server cooldown exceeding the deadline is shared across gateways', async () => {
+  let calls = 0;
+  const provider = createLlmProviderFromEnv({ ...env, OHMWATCH_LLM_MODEL: 'cooldown-fixture' }, { ...deps, fetchFn: async () => {
+    calls++;
+    return new Response('', { status: 429, headers: { 'Retry-After': '900' } });
+  } });
+  for (let i = 0; i < 2; i++) {
+    const store = new WorkflowStore(mkdtempSync(join(tmpdir(), 'ow-wave2-')));
+    const gateway = new ControlledLLMGateway({ enableAiReview: true, store, provider });
+    await assert.rejects(gateway.invoke({ runId: 'limit', taskLabel: 'SMOKE_TEST', untrustedData: {} }), { code: 'LLM_RATE_LIMITED' });
+  }
+  assert.equal(calls, 1);
+});
+
+test('deployment capabilities and a final length recovery survive earlier compatibility sends', async () => {
+  const sent: Record<string, unknown>[] = [];
+  const provider = createLlmProviderFromEnv({ ...env, OHMWATCH_LLM_MODEL: 'deployment-one', OHMWATCH_LLM_DEPLOYMENT_MODEL: 'gpt-5' },
+    { ...deps, fetchFn: async (_, init) => {
+      sent.push(JSON.parse(String(init?.body)));
+      if (sent.length === 1) return new Response('unsupported stream_options', { status: 400 });
+      if (sent.length === 2) return new Response('unsupported response_format', { status: 400 });
+      return Response.json({ choices: [{ finish_reason: sent.length === 3 ? 'length' : 'stop', message: { content: envelope } }] });
+    } });
+  const store = new WorkflowStore(mkdtempSync(join(tmpdir(), 'ow-wave2-')));
+  const gateway = new ControlledLLMGateway({ enableAiReview: true, provider, store, budget: { maxRetryOutputTokens: 2048 } });
+  assert.ok((await gateway.invoke({ runId: 'recover', taskLabel: 'SMOKE_TEST', untrustedData: {} })).executed);
+  assert.deepEqual(sent.map(b => b.max_completion_tokens), [1024,1024,1024,2048]);
+  assert.ok(sent.every(b => !('temperature' in b)));
+  assert.ok(!('stream_options' in sent[3]) && !('response_format' in sent[3]));
+  const audit = JSON.parse(readFileSync(store.auditLogPath, 'utf8').trim().split('\n').at(-1)!);
+  assert.equal(audit.attemptDetails.length, 4);
+  assert.equal(audit.firstAttemptReason, 'UNSUPPORTED_OPTION');
+});

@@ -19,11 +19,15 @@ export interface LlmGenerateRequest {
   readonly maxOutputTokens: number;
   readonly maxOutputBytes: number;
   readonly abortSignal?: AbortSignal;
+  readonly rejectedOptions?: ReadonlySet<string>;
+  readonly onCompatibilityRetry?: (status: number, option: string, latencyMs: number) => void;
+  readonly maxPhysicalAttempts?: number;
   readonly omitResponseFormat?: boolean;
   readonly responseSchema: Readonly<Record<string, unknown>>;
 }
 
 export interface LlmGenerateResponse {
+  readonly reasoningChars?: number;
   readonly modelEchoed?: boolean;
   readonly requestId: string;
   readonly providerId: string;

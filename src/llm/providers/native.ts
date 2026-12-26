@@ -1,8 +1,9 @@
+import { checkedFetch } from './transport.ts';
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createHash } from 'node:crypto';
 import { readEvents, streamDeadline } from './stream.ts';
 import { chatTokenLimit, validateReasoning } from '../modelPolicy.ts';
-import { assertResolvedEndpointNotPrivate, nativeBase, providerCacheKey, DEFAULT_LLM_REQUEST_BUDGET,
+import { nativeBase, providerCacheKey, DEFAULT_LLM_REQUEST_BUDGET,
   type NativeProtocol, type OpenAiCompatibleProviderConfig } from '../providerConfig.ts';
 import { LlmGatewayError, createHttpStatusLlmError, parseRetryAfterSeconds } from '../providerErrors.ts';
 import { readBoundedResponseText, ProviderError } from '../provider.ts';
@@ -24,6 +25,20 @@ function tokens(value: unknown) {
   return value;
 }
 
+function responseText(result: Record<string, unknown>) {
+  if (!Array.isArray(result.output)) invalid();
+  return result.output.map(raw => {
+    const item = object(raw);
+    if (item.type === 'reasoning') return '';
+    if (item.type !== 'message' || (item.role && item.role !== 'assistant') || !Array.isArray(item.content)) invalid();
+    return item.content.map(rawPart => {
+      const part = object(rawPart);
+      if (part.type !== 'output_text' || typeof part.text !== 'string') invalid();
+      return part.text;
+    }).join('');
+  }).join('');
+}
+
 function decode(protocol: NativeProtocol, text: string) {
   if (text.includes('\uFFFD')) invalid();
   let wire;
@@ -33,11 +48,15 @@ function decode(protocol: NativeProtocol, text: string) {
   const usage = object((gemini ? wire.usageMetadata : wire.usage) ?? {});
   let content: string;
   let reason: unknown;
-  if (protocol === 'azure') {
+  if (protocol === 'openai-responses') {
+    if (wire.status !== 'completed' || wire.incomplete_details) invalid();
+    content = responseText(wire);
+    reason = 'end_turn';
+  } else if (protocol === 'azure') {
     if (!Array.isArray(wire.choices) || wire.choices.length !== 1) invalid();
     const choice = object(wire.choices[0]);
     const message = object(choice.message);
-    if (message.tool_calls || message.function_call || typeof message.content !== 'string') invalid();
+    if (message.refusal || message.tool_calls || message.function_call || typeof message.content !== 'string') invalid();
     content = message.content;
     reason = choice.finish_reason;
   } else {
@@ -64,9 +83,10 @@ function decode(protocol: NativeProtocol, text: string) {
     }).join('');
   }
   const [stop, length] = protocol === 'azure' ? ['stop', 'length'] : gemini ? ['STOP', 'MAX_TOKENS'] : ['end_turn', 'max_tokens'];
-  const finishReason: LlmGenerateResponse['finishReason'] = reason === stop ? 'stop' : reason === length ? 'length' : 'unknown';
+  const finishReason: LlmGenerateResponse['finishReason'] = reason === stop || (protocol === 'anthropic' && reason === 'stop_sequence') ? 'stop' : reason === length ? 'length' : 'unknown';
   if (!content.trim() && finishReason !== 'length') invalid();
-  const reasoningTokens = gemini ? tokens(usage.thoughtsTokenCount) : undefined;
+  const reasoningTokens = gemini ? tokens(usage.thoughtsTokenCount) :
+    protocol === 'openai-responses' ? tokens(object(usage.output_tokens_details ?? {}).reasoning_tokens) : undefined;
   const visibleTokens = gemini ? tokens(usage.candidatesTokenCount) : undefined;
   const echoed = gemini ? wire.modelVersion : wire.model;
   return { content, finishReason, model: typeof echoed === 'string' ? echoed : undefined, usage: {
@@ -79,7 +99,7 @@ function decode(protocol: NativeProtocol, text: string) {
 
 function payload(config: OpenAiCompatibleProviderConfig, request: LlmGenerateRequest, limit: number) {
   const { native: protocol, model, reasoningEffort: effort, thinkingBudget, includeThoughts } = config;
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 65536 || (thinkingBudget !== undefined && thinkingBudget >= limit))
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 65536 || (thinkingBudget !== undefined && thinkingBudget + 16 > limit))
     throw new LlmGatewayError('LLM_CONFIG_INVALID', 'Invalid native output or thinking budget.');
   if (protocol === 'openai-responses') return { model, instructions: request.systemPrompt, input: request.userPrompt,
     max_output_tokens: limit, store: false, stream: true, ...(effort && { reasoning: { effort } }),
@@ -92,8 +112,13 @@ function payload(config: OpenAiCompatibleProviderConfig, request: LlmGenerateReq
     contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
     generationConfig: { maxOutputTokens: limit, responseMimeType: 'application/json',
       ...(effort && { thinkingConfig: { thinkingLevel: effort, includeThoughts: includeThoughts ?? false } }) } };
-  return { ...chatTokenLimit(model, limit), response_format: { type: 'json_object' },
+  return { ...chatTokenLimit(config.deploymentModel ?? model, limit), ...(effort && { reasoning_effort: effort }), response_format: { type: 'json_object' },
     messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: userPrompt }] };
+}
+
+class OptionalFormatRejected extends Error {
+  status: number;
+  constructor(status: number) { super('Optional output format unsupported'); this.status = status; }
 }
 
 export function nativeTransport(config: OpenAiCompatibleProviderConfig, protocol: NativeProtocol, deps?: OpenAiCompatibleProviderDeps) {
@@ -112,18 +137,24 @@ export function nativeTransport(config: OpenAiCompatibleProviderConfig, protocol
   else headers.set(protocol === 'azure' ? 'api-key' : protocol === 'gemini' ? 'x-goog-api-key' : 'x-api-key', apiKey);
   if (protocol === 'anthropic') headers.set('anthropic-version', '2023-06-01');
 
-  return async (body: BodyInit, signal?: AbortSignal | null, stream = false) => {
+  return async (body: BodyInit, signal?: AbortSignal | null, stream = false, allowFormatFallback = false) => {
     const target = stream && protocol === 'gemini' ? url.replace(':generateContent', ':streamGenerateContent?alt=sse') : url;
     nativeBase(protocol, base, config);
-    await assertResolvedEndpointNotPrivate(new URL(target), deps?.dnsLookupFn, signal ?? undefined);
+
     signal?.throwIfAborted();
-    const fetchFn = deps?.fetchFn ?? globalThis.fetch;
-    const response = await fetchFn(target, {
+    const response = await checkedFetch(target, {
       method: 'POST', headers: stream ? new Headers([...headers, ['Accept', 'text/event-stream']]) : headers, body, signal, redirect: 'manual', credentials: 'omit',
-    });
+    }, deps?.dnsLookupFn, deps?.fetchFn);
     if (response.ok && !response.redirected) return response;
-    void response.body?.cancel().catch(() => {});
     const status = response.status;
+    if (allowFormatFallback && !response.redirected && (status === 400 || status === 422)) {
+      const text = await readBoundedResponseText(response, 8192);
+      const option = protocol === 'azure' ? /\bresponse_format\b/i : /\btext\.format\b/i;
+      if (option.test(text) && /unsupported|unknown parameter|not supported/i.test(text) && !/store|reasoning|refusal|safety/i.test(text)) {
+        throw new OptionalFormatRejected(status);
+      }
+    }
+    void response.body?.cancel().catch(() => {});
     if (response.redirected || response.type === 'opaqueredirect' || (status >= 300 && status < 400)) {
       throw new LlmGatewayError(
         'LLM_CONFIG_INVALID',
@@ -144,12 +175,14 @@ async function decodeStream(protocol: NativeProtocol, response: Response, limit:
   let content = '';
   let reason: unknown;
   let terminal = false;
+  let reasoningChars = 0;
   let usage: Record<string, unknown> = {};
   let model: unknown;
   function piece(value: unknown, thought = false) {
     if (typeof value !== 'string') invalid();
     if (value.trim()) progress();
     if (!thought) content += value;
+    else reasoningChars += value.length;
     if (content.length > limit) throw new LlmGatewayError('LLM_OUTPUT_TOO_LARGE', 'Native stream exceeds budget.');
   }
   await readEvents(response, 4 * 1024 * 1024, { providerId: protocol, requestId: '', knownSecrets: [] }, data => {
@@ -164,6 +197,7 @@ async function decodeStream(protocol: NativeProtocol, response: Response, limit:
       if (event.candidates) {
         if (!Array.isArray(event.candidates) || event.candidates.length > 1) invalid();
         if (!event.candidates.length) return false;
+        if (terminal) invalid();
         const candidate = object(event.candidates[0]);
         const parts = object(candidate.content ?? {}).parts ?? [];
         if (!Array.isArray(parts)) invalid();
@@ -207,7 +241,11 @@ async function decodeStream(protocol: NativeProtocol, response: Response, limit:
       if (type === 'response.completed' || type === 'response.incomplete') {
         const result = object(event.response);
         if (result.error || result.status === 'failed') invalid();
-        if (Array.isArray(result.output) && result.output.some(item => !['message','reasoning'].includes(String(object(item).type)))) invalid();
+        if (result.output !== undefined) {
+          const full = responseText(result);
+          if (content && full && full !== content) invalid();
+          if (!content) piece(full);
+        }
         model = result.model;
         usage = object(result.usage ?? {});
         reason = result.incomplete_details ? object(result.incomplete_details).reason :
@@ -216,16 +254,16 @@ async function decodeStream(protocol: NativeProtocol, response: Response, limit:
       }
     }
     return terminal && protocol !== 'gemini';
-  }, () => content.length);
+  }, () => content.length, () => terminal && protocol === 'gemini');
   if (!terminal) invalid();
   const gemini = protocol === 'gemini';
   const reasoningTokens = tokens(gemini ? usage.thoughtsTokenCount : object(usage.output_tokens_details ?? {}).reasoning_tokens);
   const visible = tokens(gemini ? usage.candidatesTokenCount : usage.output_tokens);
   const finishReason: LlmGenerateResponse['finishReason'] =
-    reason === 'STOP' || reason === 'completed' || reason === 'end_turn' ? 'stop'
+    reason === 'STOP' || reason === 'completed' || reason === 'end_turn' || (protocol === 'anthropic' && reason === 'stop_sequence') ? 'stop'
       : reason === 'MAX_TOKENS' || reason === 'max_output_tokens' || reason === 'max_tokens' ? 'length' : 'unknown';
   if (finishReason === 'unknown' || (!content.trim() && finishReason !== 'length')) invalid();
-  return { content, finishReason, model: typeof model === 'string' ? model : undefined, usage: {
+  return { content, reasoningChars, finishReason, model: typeof model === 'string' ? model : undefined, usage: {
     inputTokens: tokens(gemini ? usage.promptTokenCount : usage.input_tokens),
     outputTokens: gemini && visible !== undefined ? visible + (reasoningTokens ?? 0) : visible,
     ...(reasoningTokens !== undefined && { reasoningTokens }),
@@ -249,19 +287,33 @@ export function createNativeProvider(config: OpenAiCompatibleProviderConfig, pro
       const deadline = streamDeadline(Math.min(timeoutMs, request.timeoutMs), request.remainingReviewMs, request.abortSignal);
       const signal = deadline.controller.signal;
       let streamed = false;
+      let attempts = 1;
       const perform = async () => {
         const cap = Math.min(request.maxOutputTokens, request.retryOutputLimit ?? maxOutputTokens);
-        const response = await send(JSON.stringify(payload(config, request, cap)), signal, protocol !== 'azure');
+        const body: Record<string, unknown> = payload(config, request, cap);
+        const optionalFormat = protocol === 'azure' ? 'response_format' : 'text';
+        if (request.rejectedOptions?.has(optionalFormat)) delete body[optionalFormat];
+        const canFallback = optionalFormat in body && (protocol === 'azure' || protocol === 'openai-responses') && (request.maxPhysicalAttempts ?? 2) > 1;
+        let response: Response;
+        try {
+          response = await send(JSON.stringify(body), signal, protocol !== 'azure', canFallback);
+        } catch (error) {
+          if (!(error instanceof OptionalFormatRejected)) throw error;
+          request.onCompatibilityRetry?.(error.status, optionalFormat, Date.now() - start);
+          delete body[optionalFormat];
+          attempts++;
+          response = await send(JSON.stringify(body), signal, protocol !== 'azure');
+        }
         const limit = Math.min(maxOutputBytes, request.maxOutputBytes);
         streamed = /text\/event-stream/i.test(response.headers.get('content-type') ?? '');
         if (streamed) deadline.progress();
-        if (!streamed && protocol === 'openai-responses') invalid();
+
         const result = streamed ? await decodeStream(protocol, response, limit, deadline.progress)
           : decode(protocol, await readBoundedResponseText(response, Math.min(limit + 16384, 262144)));
         const echo = result.model?.trim() || model;
         if ([result.content, echo].some(v => v.includes(hostname) || (config.apiKey.length >= 4 && v.includes(config.apiKey)))) invalid();
         if (Buffer.byteLength(result.content) > limit) throw new LlmGatewayError('LLM_OUTPUT_TOO_LARGE', 'Native output exceeds byte budget.');
-        return { ...result, providerId, model: echo, modelEchoed: Boolean(result.model?.trim()), streamed, attempts: 1, requestId: request.requestId, latencyMs: Date.now() - start,
+        return { ...result, providerId, model: echo, modelEchoed: Boolean(result.model?.trim()), streamed, attempts, requestId: request.requestId, latencyMs: Date.now() - start,
           responseHash: createHash('sha256').update(result.content).digest('hex') };
       };
       try {
@@ -271,7 +323,7 @@ export function createNativeProvider(config: OpenAiCompatibleProviderConfig, pro
         })]);
       } catch (err) {
         if (signal.aborted) throw new LlmGatewayError(deadline.timedOut ? 'LLM_TIMEOUT' : 'LLM_ABORTED',
-          deadline.timedOut ? 'LLM_TIMEOUT_' + deadline.phase : 'Native request interrupted.', { streamed, attempts: 1 });
+          deadline.timedOut ? 'LLM_TIMEOUT_' + deadline.phase : 'Native request interrupted.', { streamed, attempts });
         if (err instanceof ProviderError) throw new LlmGatewayError('LLM_OUTPUT_TOO_LARGE', 'Native envelope exceeds byte budget.');
         if (err instanceof LlmGatewayError) throw new LlmGatewayError(err.code, err.message, {
           retryable: err.retryable,
@@ -280,9 +332,9 @@ export function createNativeProvider(config: OpenAiCompatibleProviderConfig, pro
           circuitBreakerTripped: err.circuitBreakerTripped,
           retryAfterSec: err.retryAfterSec,
           guidance: err.guidance,
-          knownSecrets: [config.apiKey, hostname], streamed, attempts: 1,
+          knownSecrets: [config.apiKey, hostname], streamed, attempts,
         });
-        throw new LlmGatewayError('LLM_PROVIDER_UNAVAILABLE', 'Native network request failed.');
+        throw new LlmGatewayError('LLM_PROVIDER_UNAVAILABLE', 'Native network request failed.', { attempts, retryable: true });
       } finally {
         deadline.close();
       }
@@ -315,8 +367,6 @@ export async function fetchNativeModelsBody(
   const errBase = { providerId: params.providerId, knownSecrets: [params.apiKey, params.url.hostname] };
   const base = nativeBase(params.protocol, params.baseUrl, params);
   if (params.url.href !== base + '/models') invalid();
-  const usesDefaultFetch = params.fetchFn === undefined;
-  const fetchFn = params.fetchFn ?? globalThis.fetch;
   if (params.abortSignal?.aborted) {
     throw new LlmGatewayError('LLM_ABORTED', '模型列表发现请求已取消。', { retryable: false, ...errBase });
   }
@@ -340,17 +390,13 @@ export async function fetchNativeModelsBody(
   }, params.timeoutMs);
 
   try {
-    if (usesDefaultFetch || params.dnsLookupFn !== undefined) {
-      await assertResolvedEndpointNotPrivate(params.url, params.dnsLookupFn, controller.signal);
-      controller.signal.throwIfAborted();
-    }
-    const response = await fetchFn(params.url.href, {
+    const response = await checkedFetch(params.url.href, {
       method: 'GET',
       redirect: 'manual',
       credentials: 'omit',
       headers,
       signal: controller.signal,
-    });
+    }, params.dnsLookupFn, params.fetchFn);
     if (response.redirected || response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
       void response.body?.cancel().catch(() => {});
       throw new LlmGatewayError(

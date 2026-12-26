@@ -1,10 +1,11 @@
+import { checkedFetch } from './transport.ts';
 // SPDX-License-Identifier: AGPL-3.0-only
 import { readEvents, streamDeadline } from './stream.ts';
 import { validateReasoning } from '../modelPolicy.ts';
 import { createHash } from 'node:crypto';
 import { chatModelOptions, chatStructuredOutputMode } from '../modelPolicy.ts';
 import {
-  assertResolvedEndpointNotPrivate, providerCacheKey, LLM_API_PROTOCOL_VERSION, MAX_LLM_OUTPUT_BYTES, MAX_LLM_OUTPUT_TOKENS,
+  providerCacheKey, LLM_API_PROTOCOL_VERSION, MAX_LLM_OUTPUT_BYTES, MAX_LLM_OUTPUT_TOKENS,
   HARD_MAX_LLM_OUTPUT_TOKENS, MAX_LLM_TIMEOUT_MS, localModelEndpoint, validateModelId, validateStrictLlmEndpoint, type DnsLookupFn, type OpenAiCompatibleProviderConfig,
 } from '../providerConfig.ts';
 import {
@@ -15,7 +16,6 @@ import {
 } from '../providerErrors.ts';
 import type { LLMProvider, LlmConfigValidationResult, LlmGenerateRequest, LlmGenerateResponse, LlmProviderCapabilities } from '../providerResponse.ts';
 
-export class UnsupportedResponseFormatError extends LlmGatewayError {}
 
 function rejectsResponseFormat(body: string): boolean {
   let message = body.trim();
@@ -99,7 +99,17 @@ function unsupportedStreaming(body: string): boolean {
   return /\bstream\b/i.test(body) && /unsupported|unknown|unrecognized|not allowed|not supported|unexpected/i.test(body);
 }
 
+function finalText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (value == null) return '';
+  if (!Array.isArray(value) || value.some(p => p?.type !== 'text' || typeof p.text !== 'string' || p.tool_calls || p.function_call || p.thought)) {
+    throw new LlmGatewayError('LLM_RESPONSE_INVALID', 'Unexpected content part.');
+  }
+  return value.map(p => p.text).join('');
+}
+
 async function readSseResponse(
+  counts: { reasoningChars: number },
   progress: () => void,
   response: Response,
   maxBytes: number,
@@ -117,10 +127,11 @@ async function readSseResponse(
   const appendDelta = (delta: Record<string, unknown>): void => {
     const before = content.length + reasoningChars;
     const piece = delta.content;
-    if (typeof piece === 'string') content += piece;
-    else if (Array.isArray(piece)) for (const part of piece) if (part && typeof part === 'object' && typeof (part as Record<string, unknown>).text === 'string') content += (part as Record<string, string>).text;
+    const text = finalText(piece);
+    if (finishReason && text) throw new LlmGatewayError('LLM_RESPONSE_INVALID', 'Content after finish.');
+    content += text;
     const thought = delta.reasoning_content ?? delta.reasoning ?? delta.thinking;
-    if (typeof thought === 'string') reasoningChars += thought.length;
+    if (typeof thought === 'string') counts.reasoningChars = reasoningChars += thought.length;
     if (content.length + reasoningChars > before &&
         ((typeof piece === 'string' && piece.trim()) || Array.isArray(piece) || (typeof thought === 'string' && thought.trim()))) progress();
     if (Array.isArray(delta.tool_calls) && delta.tool_calls.length) toolCalls = true;
@@ -136,20 +147,30 @@ async function readSseResponse(
     let event: Record<string, unknown>;
     try { event = JSON.parse(data) as Record<string, unknown>; }
     catch { throw new LlmGatewayError('LLM_RESPONSE_INVALID', 'Provider returned malformed SSE JSON.', { statusCode: response.status, ...errOpts, streamed: true }); }
+    if (!event || event.error || event.type === 'error' || (event.model && model && event.model !== model) ||
+        (Array.isArray(event.choices) && event.choices.length > 1)) {
+      throw new LlmGatewayError('LLM_RESPONSE_INVALID', 'Invalid or inconsistent SSE frame.', errOpts);
+    }
     if (typeof event.model === 'string') model = event.model;
     if (event.usage && typeof event.usage === 'object') usage = event.usage;
     const choice = Array.isArray(event.choices) ? event.choices[0] as Record<string, unknown> | undefined : undefined;
     if (choice) {
-      if (typeof choice.finish_reason === 'string' && choice.finish_reason.trim()) { finishReason = choice.finish_reason; progress(); }
+      if (choice.index !== undefined && choice.index !== 0) throw new LlmGatewayError('LLM_RESPONSE_INVALID', 'Unexpected choice index.');
+      if (choice.delta && choice.message) throw new LlmGatewayError('LLM_RESPONSE_INVALID', 'Ambiguous SSE content.');
       if (choice.delta && typeof choice.delta === 'object') appendDelta(choice.delta as Record<string, unknown>);
       if (choice.message && typeof choice.message === 'object') appendDelta(choice.message as Record<string, unknown>);
+      if (typeof choice.finish_reason === 'string' && choice.finish_reason.trim()) {
+        if (finishReason && choice.finish_reason !== finishReason) throw new LlmGatewayError('LLM_RESPONSE_INVALID', 'Conflicting finish reasons.');
+        finishReason = choice.finish_reason;
+        progress();
+      }
       if (Array.isArray(choice.tool_calls) && choice.tool_calls.length) toolCalls = true;
     }
     return false;
   };
   await readEvents(response, maxBytes, errOpts, consumeData, () => content.length);
-  void reasoningChars;
-  return { model, choices: [{ finish_reason: finishReason, message: { content, ...(toolCalls ? { tool_calls: [{}] } : {}),
+  if (!finishReason) throw new LlmGatewayError('LLM_RESPONSE_INVALID', 'Missing stream finish reason.', errOpts);
+  return { reasoningChars, model, choices: [{ finish_reason: finishReason, message: { content, ...(toolCalls ? { tool_calls: [{}] } : {}),
     ...(functionCall ? { function_call: {} } : {}), ...(refusal ? { refusal: true } : {}) } }], usage };
 }
 
@@ -162,8 +183,7 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
   readonly providerId: string;
   readonly model: string;
   private readonly config: OpenAiCompatibleProviderConfig;
-  private readonly fetchFn: typeof fetch;
-  private readonly usesDefaultFetch: boolean;
+  private readonly fetchFn?: typeof fetch;
   private readonly dnsLookupFn?: DnsLookupFn;
   private readonly defaultTimeoutMs: number;
   private readonly defaultMaxOutputTokens: number;
@@ -174,8 +194,7 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
     this.config = { ...config };
     this.providerId = config.providerId.trim() || 'openai-compatible';
     this.model = (config.model ?? '').trim();
-    this.usesDefaultFetch = deps?.fetchFn === undefined;
-    this.fetchFn = deps?.fetchFn ?? globalThis.fetch;
+    this.fetchFn = deps?.fetchFn;
     this.dnsLookupFn = deps?.dnsLookupFn;
     this.defaultTimeoutMs = config.timeoutMs ?? MAX_LLM_TIMEOUT_MS;
     this.defaultMaxOutputTokens = config.maxOutputTokens ?? MAX_LLM_OUTPUT_TOKENS;
@@ -211,7 +230,7 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
       cacheKey: providerCacheKey(this.config),
       model: this.model,
       apiProtocolVersion: LLM_API_PROTOCOL_VERSION,
-      structuredOutputMode: chatStructuredOutputMode(this.model),
+      structuredOutputMode: chatStructuredOutputMode(this.config.deploymentModel ?? this.model),
       supportsTools: false,
       timeoutMs: this.defaultTimeoutMs,
       maxOutputTokens: this.defaultMaxOutputTokens,
@@ -241,8 +260,8 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
     const requestBody = {
       model: this.model,
       ...(this.config.reasoningEffort && { reasoning_effort: this.config.reasoningEffort }),
-      ...chatModelOptions(parsedEndpoint.hostname, this.model, maxOutputTokens, this.config.enableWebSearch === true),
-      ...(!request.omitResponseFormat && { response_format: chatStructuredOutputMode(this.model) === 'json_schema'
+      ...chatModelOptions(parsedEndpoint.hostname, this.config.deploymentModel ?? this.model, maxOutputTokens, this.config.enableWebSearch === true),
+      ...(!request.omitResponseFormat && { response_format: chatStructuredOutputMode(this.config.deploymentModel ?? this.model) === 'json_schema'
         ? { type: 'json_schema', json_schema: { name: 'ohmwatch_response', strict: true, schema: request.responseSchema } }
         : { type: 'json_object' } }),
       messages: [{ role: 'system', content: request.systemPrompt }, { role: 'user', content: request.userPrompt }],
@@ -253,54 +272,53 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
     const deadline = streamDeadline(timeoutMs, request.remainingReviewMs, request.abortSignal);
     const { controller, progress } = deadline;
     const t0 = Date.now();
+    const counts = { reasoningChars: 0 };
     let providerAttempts = 0;
     let streamed = false;
 
     try {
-      if (!local && (this.usesDefaultFetch || this.dnsLookupFn !== undefined)) {
-        await assertResolvedEndpointNotPrivate(parsedEndpoint, this.dnsLookupFn, controller.signal);
-        controller.signal.throwIfAborted();
-      }
       const send = async (body: Record<string, unknown>): Promise<Response> => {
         providerAttempts++;
-        return this.fetchFn(completionsUrl, {
+        return checkedFetch(completionsUrl, {
           method: 'POST', redirect: 'manual', credentials: 'omit', signal: controller.signal,
           headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json', ...(!local && { Authorization: authorizationValue(this.config.apiKey) }) },
           body: JSON.stringify(body),
-        });
+        }, this.dnsLookupFn, this.fetchFn);
       };
-      let response = await send(requestBody);
-
-      if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
-        try { await response.body?.cancel('REDIRECT_REJECTED'); } catch { /* ignore */ }
-        fail('LLM_CONFIG_INVALID', `Security error [REDIRECT_REJECTED]: provider endpoint returned HTTP redirect (${response.status}); redirects are strictly forbidden.`, { statusCode: response.status });
+      const body: Record<string, unknown> = { ...requestBody };
+      for (const option of request.rejectedOptions ?? []) {
+        if (option === 'stream') { delete body.stream_options; body.stream = false; }
+        else if (['temperature', 'stream_options', 'response_format'].includes(option)) delete body[option];
       }
-      if (!response.ok) {
-        let body = '[ERROR_BODY_UNAVAILABLE]';
-        try { body = await readStrictUtf8BoundedBody(response, MAX_ERROR_BODY_BYTES, errBase); } catch { controller.signal.throwIfAborted(); }
-        const { stream_options: _streamOptions, ...noOptions } = requestBody;
-        if ((response.status === 400 || response.status === 422) && unsupportedStreamOptions(body)) {
-          response = await send(noOptions);
-        } else if ((response.status === 400 || response.status === 422) && unsupportedStreaming(body)) {
-          response = await send({ ...noOptions, stream: false });
-        } else if (!request.omitResponseFormat && (response.status === 400 || response.status === 422) && rejectsResponseFormat(body)) {
-          throw new UnsupportedResponseFormatError('LLM_RESPONSE_INVALID', 'Provider rejected response_format.', { ...errBase, statusCode: response.status, attempts: providerAttempts });
-        } else {
-          throw createHttpStatusLlmError(response.status, {
-            bodySnippet: body, retryAfterSec: parseRetryAfterSeconds(response.headers), attempts: providerAttempts, ...errBase,
-          });
+      let response: Response;
+      for (;;) {
+        const sentAt = Date.now();
+        response = await send(body);
+        const statusCode = response.status;
+        if (response.redirected || response.type === 'opaqueredirect' || (statusCode >= 300 && statusCode < 400)) {
+          void response.body?.cancel().catch(() => {});
+          throw new LlmGatewayError('LLM_CONFIG_INVALID', 'Security error [REDIRECT_REJECTED]: redirects are strictly forbidden.', { ...errBase, statusCode, attempts: providerAttempts });
         }
-        if (!response.ok) {
-          const fallbackBody = await readStrictUtf8BoundedBody(response, MAX_ERROR_BODY_BYTES, errBase);
-          if ((response.status === 400 || response.status === 422) && unsupportedStreaming(fallbackBody)) {
-            response = await send({ ...noOptions, stream: false });
-          } else {
-            throw createHttpStatusLlmError(response.status, { bodySnippet: fallbackBody,
-              retryAfterSec: parseRetryAfterSeconds(response.headers), attempts: providerAttempts, ...errBase });
-          }
+        if (response.ok) break;
+        let detail = '';
+        try { detail = await readStrictUtf8BoundedBody(response, MAX_ERROR_BODY_BYTES, errBase); }
+        catch { controller.signal.throwIfAborted(); }
+        if ((statusCode === 400 || statusCode === 422) && !/refusal|safety|content_filter|reasoning_effort/i.test(detail) && providerAttempts < (request.maxPhysicalAttempts ?? 4)) {
+          let option: string;
+          if (body.stream_options && unsupportedStreamOptions(detail)) option = 'stream_options';
+          else if (body.response_format && rejectsResponseFormat(detail)) option = 'response_format';
+          else if (body.stream && unsupportedStreaming(detail)) {
+            option = 'stream';
+            delete body.stream_options;
+            body.stream = false;
+          } else if ('temperature' in body && /temperature/i.test(detail) && /unsupported|unknown|not supported/i.test(detail)) option = 'temperature';
+          else throw createHttpStatusLlmError(statusCode, { bodySnippet: detail, attempts: providerAttempts, ...errBase });
+          if (option !== 'stream') delete body[option];
+          request.onCompatibilityRetry?.(statusCode, option, Date.now() - sentAt);
+          continue;
         }
+        throw createHttpStatusLlmError(statusCode, { bodySnippet: detail, retryAfterSec: parseRetryAfterSeconds(response.headers), attempts: providerAttempts, ...errBase });
       }
-
       let wireObj: Record<string, unknown>;
       if (/text\/event-stream/i.test(response.headers.get('content-type') ?? '')) {
         streamed = true;
@@ -308,7 +326,7 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
         // whole SSE envelope separately, then validate final content against the
         // structured response budgets in ControlledLLMGateway.
         progress();
-        wireObj = await readSseResponse(progress, response, MAX_STREAM_WIRE_BYTES, errBase);
+        wireObj = await readSseResponse(counts, progress, response, MAX_STREAM_WIRE_BYTES, errBase);
       } else {
         const rawWireText = await readStrictUtf8BoundedBody(response, Math.min(maxOutputBytes + 16 * 1024, 256 * 1024), errBase);
         try {
@@ -333,15 +351,12 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
 
       if (message?.refusal) fail('LLM_RESPONSE_INVALID', 'Provider declined the request.');
       // Never promote a reasoning trace to the answer. Relays can split final text into parts.
-      const rawContent = message?.content;
-      const content = typeof rawContent === 'string' ? rawContent : Array.isArray(rawContent)
-        ? rawContent.map(part => {
-            if (part?.type !== 'text' || typeof part.text !== 'string' || part.tool_calls || part.function_call) {
-              fail('LLM_RESPONSE_INVALID', 'Unexpected content part.');
-            }
-            return part.text as string;
-          }).join('') : '';
-      if (finishReason === 'stop' && !content.trim()) fail('LLM_RESPONSE_INVALID', 'Provider returned no final text.');
+      if (wireObj.error || !Array.isArray(wireObj.choices) || wireObj.choices.length !== 1) fail('LLM_RESPONSE_INVALID', 'Invalid response envelope.');
+      const content = finalText(message?.content);
+      const reasoningChars = typeof wireObj.reasoningChars === 'number' && streamed ? wireObj.reasoningChars :
+        typeof message?.reasoning_content === 'string' ? message.reasoning_content.length : 0;
+      const reasoningOnly = finishReason === 'stop' && !content.trim() && reasoningChars > 0 && request.maxPhysicalAttempts !== undefined;
+      if (finishReason === 'stop' && !content.trim() && !reasoningOnly) fail('LLM_RESPONSE_INVALID', 'Provider returned no final text.');
       const reflectedKey = this.config.apiKey.length >= 4 && (content.includes(this.config.apiKey) ||
         (typeof wireObj!.model === 'string' && wireObj!.model.includes(this.config.apiKey)));
       const reflectedEndpoint = content.includes(parsedEndpoint.hostname) ||
@@ -359,8 +374,8 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
         providerId: this.providerId,
         modelEchoed: typeof wireObj!.model === 'string' && Boolean(wireObj!.model.trim()),
         model: typeof wireObj!.model === 'string' && wireObj!.model.trim() ? wireObj!.model.trim() : this.model,
-        content,
-        finishReason,
+        content, reasoningChars,
+        finishReason: reasoningOnly ? 'length' : finishReason,
         usage: { inputTokens: finiteNum(u?.prompt_tokens), outputTokens: finiteNum(u?.completion_tokens),
           ...(reasoningTokens !== undefined && { reasoningTokens }) },
         latencyMs: Date.now() - t0,
@@ -372,25 +387,25 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
       };
     } catch (err) {
       if (!deadline.timedOut && err instanceof LlmGatewayError) {
-        if (!streamed || err.streamed !== undefined) throw err;
+        if (err.attempts === providerAttempts) throw err;
         throw new LlmGatewayError(err.code, err.message, {
           retryable: err.retryable, statusCode: err.statusCode, providerId: this.providerId, requestId: request.requestId,
           knownSecrets: errBase.knownSecrets, circuitBreakerTripped: err.circuitBreakerTripped,
           retryAfterSec: err.retryAfterSec, guidance: err.guidance, finishReason: err.finishReason,
           outputChars: err.outputChars, completionTokens: err.completionTokens, reasoningTokens: err.reasoningTokens,
-          streamed: true, attempts: providerAttempts,
+          streamed, attempts: providerAttempts, reasoningChars: streamed ? counts.reasoningChars : undefined,
         });
       }
       if (request.abortSignal?.aborted) fail('LLM_ABORTED', 'LLM request was cancelled by caller AbortSignal.');
       if (deadline.timedOut || (err as { name?: string })?.name === 'AbortError') {
         throw new LlmGatewayError('LLM_TIMEOUT', `LLM_TIMEOUT_${deadline.phase}: request timed out.`, {
-          retryable: false, ...errBase, streamed, attempts: providerAttempts,
+          retryable: false, ...errBase, streamed, attempts: providerAttempts, reasoningChars: streamed ? counts.reasoningChars : undefined,
         });
       }
       const rawMsg = err instanceof Error ? err.message : String(err);
       const causeMsg = err instanceof Error && err.cause instanceof Error ? ` (${err.cause.message})` : '';
       throw new LlmGatewayError('LLM_PROVIDER_UNAVAILABLE', `Network/TLS failure calling provider ${this.providerId}: ${rawMsg}${causeMsg}`, {
-        retryable: true, ...errBase, streamed, attempts: providerAttempts,
+        retryable: true, ...errBase, streamed, attempts: providerAttempts, reasoningChars: streamed ? counts.reasoningChars : undefined,
       });
     } finally {
       deadline.close();
@@ -426,8 +441,6 @@ export async function fetchOpenAiCompatibleModelsBody(
       { retryable: false, ...errBase },
     );
   }
-  const usesDefaultFetch = params.fetchFn === undefined;
-  const fetchFn = params.fetchFn ?? globalThis.fetch;
   if (params.abortSignal?.aborted) {
     throw new LlmGatewayError('LLM_ABORTED', '模型列表发现请求已取消。', { retryable: false, ...errBase });
   }
@@ -442,19 +455,15 @@ export async function fetchOpenAiCompatibleModelsBody(
   }, params.timeoutMs);
 
   try {
-    if (!params.local && (usesDefaultFetch || params.dnsLookupFn !== undefined)) {
-      await assertResolvedEndpointNotPrivate(params.url, params.dnsLookupFn, controller.signal);
-      controller.signal.throwIfAborted();
-    }
     const headers: Record<string, string> = { Accept: 'application/json' };
     if (params.apiKey) headers['Authorization'] = authorizationValue(params.apiKey);
-    const response = await fetchFn(params.url.href, {
+    const response = await checkedFetch(params.url.href, {
       method: 'GET',
       redirect: 'manual',
       credentials: 'omit',
       headers,
       signal: controller.signal,
-    });
+    }, params.dnsLookupFn, params.fetchFn);
     if (response.redirected || response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
       try { await response.body?.cancel('REDIRECT_REJECTED'); } catch { /* ignore */ }
       throw new LlmGatewayError(

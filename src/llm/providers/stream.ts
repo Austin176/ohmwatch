@@ -32,7 +32,7 @@ export function streamDeadline(timeoutMs: number, remainingReviewMs?: number, ab
 
 export async function readEvents(response: Response, maxBytes: number,
   errOpts: { providerId: string; requestId: string; knownSecrets: ReadonlyArray<string> },
-  consumeData: (data: string) => boolean, chars: () => number) {
+  consumeData: (data: string) => boolean, chars: () => number, tailDone?: () => boolean) {
   if (!response.body) throw new LlmGatewayError('LLM_RESPONSE_INVALID', 'Missing stream.', errOpts);
   const reader = response.body.getReader();
   const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -46,12 +46,22 @@ export async function readEvents(response: Response, maxBytes: number,
       eventData = [];
       return done;
     }
+    if (/^event:\s*error\s*$/i.test(line)) throw new LlmGatewayError('LLM_RESPONSE_INVALID', 'Provider SSE error event.', errOpts);
     if (line.startsWith('data:')) eventData.push(line.slice(5).replace(/^ /, ''));
     return false;
   };
+  let tailTimer: ReturnType<typeof setTimeout> | undefined;
+  let tail: Promise<void> | undefined;
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      if (tailDone?.()) tail ??= new Promise<void>(resolve => { tailTimer = setTimeout(resolve, 50); });
+      const next = tail ? await Promise.race([reader.read(), tail]) : await reader.read();
+      if (!next) {
+        void reader.cancel().catch(() => {});
+        if (buffer.trim() || eventData.length) throw new LlmGatewayError('LLM_RESPONSE_INVALID', 'Incomplete SSE tail.', errOpts);
+        return;
+      }
+      const { done, value } = next;
       if (done) break;
       if (!value) continue;
       bytes += value.byteLength;
@@ -65,7 +75,7 @@ export async function readEvents(response: Response, maxBytes: number,
         buffer = buffer.slice(newline + 1);
         if (line.endsWith('\r')) line = line.slice(0, -1);
         if (consumeLine(line)) {
-          try { await reader.cancel('SSE_DONE'); } catch { /* ignore */ }
+          void reader.cancel('SSE_DONE').catch(() => {});
           return;
         }
       }
@@ -79,6 +89,7 @@ export async function readEvents(response: Response, maxBytes: number,
       throw new LlmGatewayError('LLM_RESPONSE_INVALID', 'Invalid SSE encoding.', errOpts);
     throw err;
   } finally {
+    clearTimeout(tailTimer);
     try { reader.releaseLock(); } catch { /* ignore */ }
   }
 }

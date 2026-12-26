@@ -97,7 +97,7 @@ export class HardwareAnalysisToolset {
   async invoke(tool: string, args: Record<string, unknown> = {}): Promise<{ ok: boolean; data?: unknown; error?: string; cached: boolean }> {
     const t0 = Date.now();
     const record = (ok: boolean, cached: boolean, summary: string) =>
-      this.callRecords.push({ tool, args, ok, cached, latencyMs: Date.now() - t0, summary });
+      this.callRecords.push({ callId: `tool-${this.callRecords.length + 1}`, tool, args, ok, cached, latencyMs: Date.now() - t0, summary });
 
     const dedupeKey = `${tool}:${JSON.stringify(args)}`;
     if (this.dedupeCache.has(dedupeKey)) {

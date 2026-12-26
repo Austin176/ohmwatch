@@ -41,7 +41,14 @@ export interface AiCandidateFinding {
   pins?: string[];
   nets: string[];
   pcbRegion?: string;
+  toolCallIds?: string[];
+  objectIds?: string[];
+  endpointsMm?: number[];
+  widthMm?: number;
+  layer?: number;
+  boardId?: string;
   gerberLayers?: string[];
+  invalidSpecClaim?: boolean;
   claimedSpecValue?: {
     designator: string;
     parameter: 'abs_max_v' | 'operating_v_max' | 'operating_v_min';
@@ -83,6 +90,7 @@ export interface VerifiedAiFinding extends AiCandidateFinding {
 }
 
 export interface DeterministicCrossReviewNote {
+  ref?: string;
   ruleId: string;
   designators: string[];
   assessment: 'confirmed' | 'possible_false_positive' | 'needs_more_evidence' | 'shared_root_cause';
@@ -95,6 +103,7 @@ export interface DeterministicCrossReviewNote {
 }
 
 export interface AiToolCallRecord {
+  callId?: string;
   tool: string;
   args: Record<string, unknown>;
   ok: boolean;

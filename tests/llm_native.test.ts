@@ -230,3 +230,49 @@ test('native relay cache key separates reasoning and origins without exposing th
   assert.notEqual(caps('medium').cacheKey, caps('medium','other.example.org').cacheKey);
   assert.ok(!JSON.stringify(caps('medium')).includes(relay));
 });
+
+test('Responses complete-only SSE and JSON validate final message without duplicating deltas', async () => {
+  const response = { status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: sample }] }] };
+  const done = { type: 'response.completed', response };
+  for (const wire of [Response.json(response), sse(done), sse({ type: 'response.output_text.delta', delta: sample }, done)]) {
+    const provider = createLlmProviderFromEnv(envFor('openai-responses','gpt-6.3-astra'), { dnsLookupFn: publicDns, fetchFn: async () => wire });
+    assert.equal((await provider.generate(req)).content, sample);
+  }
+});
+
+test('Claude stop_sequence still requires message_stop', async () => {
+  const events = [{ type: 'content_block_delta', delta: { type: 'text_delta', text: sample } },
+    { type: 'message_delta', delta: { stop_reason: 'stop_sequence' } }];
+  const provider = createLlmProviderFromEnv(envFor('anthropic','claude-opus-5-5'), { dnsLookupFn: publicDns, fetchFn: async () => sse(...events) });
+  await assert.rejects(provider.generate(req), { code: 'LLM_RESPONSE_INVALID' });
+  assert.equal((await createLlmProviderFromEnv(envFor('anthropic','claude-opus-5-5'), { dnsLookupFn: publicDns,
+    fetchFn: async () => sse(...events, { type: 'message_stop' }) }).generate(req)).finishReason, 'stop');
+});
+
+test('Gemini bounded usage tail cancels a hanging connection', async () => {
+  let cancelled = false;
+  const wire = new Response(new ReadableStream({
+    start(c) { c.enqueue(new TextEncoder().encode('data: ' + JSON.stringify({ candidates: [
+      { content: { parts: [{ text: sample }] }, finishReason: 'STOP' }] }) + '\n\n')); },
+    cancel() { cancelled = true; },
+  }), { headers: { 'Content-Type': 'text/event-stream' } });
+  const provider = createLlmProviderFromEnv(envFor('gemini','gemini-4-neon'), { dnsLookupFn: publicDns, fetchFn: async () => wire });
+  assert.equal((await provider.generate(req)).finishReason, 'stop');
+  assert.equal(cancelled, true);
+});
+
+test('Responses optional format fallback keeps privacy, effort and checks redirect', async () => {
+  const bodies: Record<string, unknown>[] = [];
+  const provider = createLlmProviderFromEnv({ ...envFor('openai-responses','gpt-6.3-astra'), OHMWATCH_LLM_REASONING_EFFORT: 'high' },
+    { dnsLookupFn: publicDns, fetchFn: async (_, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return bodies.length === 1 ? new Response('unsupported text.format', { status: 400 }) : new Response(null, { status: 302 });
+    } });
+  await assert.rejects(provider.generate(req), { statusCode: 302, attempts: 2 });
+  assert.equal(bodies.length, 2);
+  const { text, ...preserved } = bodies[0];
+  assert.ok(text);
+  assert.deepEqual(bodies[1], preserved);
+  assert.equal(preserved.store, false);
+  assert.deepEqual(preserved.reasoning, { effort: 'high' });
+});

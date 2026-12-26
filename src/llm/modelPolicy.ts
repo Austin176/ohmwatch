@@ -15,8 +15,8 @@ export function reasoningBudgetFor(modelId: string | undefined) {
 
 export function resolveAdaptiveAiReviewBudget({ providerId, modelId }: { providerId: string; modelId: string }) {
   return reasoningBudgetFor(modelId) ?? (providerId.trim().toLowerCase() === 'ollama'
-    ? { timeoutMs: 120_000, totalReviewMs: 360_000, maxOutputTokens: 6144 }
-    : { timeoutMs: 60_000, totalReviewMs: 180_000, maxOutputTokens: 6144 });
+    ? { timeoutMs: 120_000, totalReviewMs: 360_000, maxOutputTokens: 6144, maxRetryOutputTokens: 12288 }
+    : { timeoutMs: 60_000, totalReviewMs: 180_000, maxOutputTokens: 6144, maxRetryOutputTokens: 12288 });
 }
 
 // Chat Completions counts reasoning against the completion limit. Never send both limits.
@@ -38,23 +38,27 @@ export function chatModelOptions(host: string, model: string, limit: number, sea
     ...(host === 'api.deepseek.com' && /^(?:deepseek-flash|deepseek-v4(?:\.1)?-flash)(?:-|$)/i.test(model)
       && { thinking: { type: 'disabled' } }),
     ...(dashscope && /^deepseek-r1/i.test(model) && { enable_thinking: false }),
-    ...(budgeted && { thinking_budget: Math.min(2048, limit) }),
+    ...(budgeted && limit > 16 && { thinking_budget: Math.min(2048, limit - 16) }),
     ...(dashscope && search && { enable_search: true }),
   };
 }
 
+const effortPolicies = [
+  { protocols: ['openai-compatible', 'openai-responses', 'azure'], family: openAiReasoning, levels: ['minimal','low','medium','high','xhigh'] },
+  { protocols: ['gemini'], family: /^gemini-4-carbon$/i, levels: ['low','medium','high'] },
+  { protocols: ['gemini'], family: /^gemini-4-(?:helium|neon)$/i, levels: ['low','medium','high','xhigh'] },
+  { protocols: ['openai-compatible'], family: /^(?:deepseek-v4|minimax-m[4-9]|glm-5|kimi-k3|qwen4|claude-(?:opus|fable)-5|gemini-4)(?:[.-]|$)/i,
+    levels: ['minimal','low','medium','high'], customOnly: true },
+];
+
 export function validateReasoning(config: OpenAiCompatibleProviderConfig) {
-  const { native, model, reasoningEffort: effort, thinkingBudget: budget, includeThoughts } = config;
+  const model = config.deploymentModel ?? config.model;
+  const { native, reasoningEffort: effort, thinkingBudget: budget, includeThoughts } = config;
   const invalid = () => { throw new LlmGatewayError('LLM_CONFIG_INVALID', 'Unsupported reasoning configuration for protocol or model.'); };
-  if (budget !== undefined && (native !== 'anthropic' || !Number.isSafeInteger(budget) || budget < 1024 || budget > 64000)) invalid();
+  if (budget !== undefined && (native !== 'anthropic' || !Number.isSafeInteger(budget) || budget < 1024 || budget > 64000 || (config.maxOutputTokens !== undefined && budget + 16 > config.maxOutputTokens))) invalid();
   if (includeThoughts !== undefined && (native !== 'gemini' || !effort || typeof includeThoughts !== 'boolean')) invalid();
   if (effort === undefined) return;
-  if (!['minimal', 'low', 'medium', 'high', 'xhigh'].includes(effort)) invalid();
-  if (native === 'gemini') {
-    if (effort === 'minimal' || !/^gemini-4-(carbon|helium|neon)$/.test(model) || (model.endsWith('carbon') && effort === 'xhigh')) invalid();
-  } else if (native === 'openai-responses' || !native) {
-    const relayChat = !native && config.allowCustomEndpoint &&
-      /^(?:deepseek-v4\.1-flash-1214|minimax-m4|glm-5\.4|kimi-k3\.2-flash|qwen4-max|claude-(?:opus-5-[56]|fable-5-1)|gemini-4-(?:neon|carbon|helium))$/i.test(model);
-    if (!openAiReasoning.test(model) && !(relayChat && effort !== 'xhigh')) invalid();
-  } else invalid();
+  const policy = effortPolicies.find(p => p.protocols.includes(native ?? 'openai-compatible') &&
+    (!p.customOnly || config.allowCustomEndpoint) && p.family.test(model));
+  if (!policy?.levels.includes(effort)) invalid();
 }

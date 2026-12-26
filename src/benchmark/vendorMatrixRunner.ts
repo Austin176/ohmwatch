@@ -34,7 +34,8 @@ export function scoreFindings(content: string) {
     if (!Array.isArray(f?.designators) || !Array.isArray(f.nets) || typeof f.evidence !== 'string')
       throw new Error('Missing grounding');
     if (f.category === 'derating' && isDeepStrictEqual(f.designators, ['C1']) && f.nets.includes('+5V') &&
-        /(?<![\d.])2(?:\.0+)?\s*V\b/i.test(f.evidence) && /(?<![\d.])5(?:\.0+)?\s*V\b/i.test(f.evidence)) tp = 1;
+        !/\b(?:not|never|safe|no risk)\b|并未|没有|不超过/i.test(f.evidence) &&
+        /(?<![\d.])2(?:\.0+)?\s*V\s+rating\s+on\s+5(?:\.0+)?\s*V\b|(?<![\d.])5(?:\.0+)?\s*V\s*(?:exceeds?|>|above|greater than|超过|高于)\s*2(?:\.0+)?\s*V\b/i.test(f.evidence)) tp = 1;
   }
   return { tp, fp: findings.length - tp, fn: 1 - tp, precision: tp / Math.max(1, findings.length), recall: tp };
 }

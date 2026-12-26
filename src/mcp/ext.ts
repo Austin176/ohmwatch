@@ -1,3 +1,4 @@
+import { validFields } from './frames.ts';
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { ReviewStage } from '../analyzer/ruleContract.ts';
 import {
@@ -243,6 +244,7 @@ export async function dispatchBatch2McpTool(
     return failOutcome('FORBIDDEN_TOOL', `FORBIDDEN_OR_UNKNOWN_TOOL: "${rawToolName}" is not a registered Batch 2 MCP tool.`, true);
   }
 
+  if (!validFields(rawArgs)) return failOutcome('INVALID_ARGUMENTS', 'Tool arguments exceed field or nesting limits.', true);
   const schemaCheck = validateArgsAgainstSchema(rawArgs, def.inputSchema, rawToolName);
   if (!schemaCheck.allowed) {
     return failOutcome(schemaCheck.code ?? 'INVALID_ARGUMENTS', schemaCheck.reason ?? 'Invalid arguments.', true);

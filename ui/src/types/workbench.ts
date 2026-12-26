@@ -1,3 +1,4 @@
+import type { VendorProtocol } from '../../../src/llm/vendorRegistry.ts';
 import type { ClassifiedGerberFile } from '../../../src/gerber/gerberImporter.ts';
 import type { PreflightBoard, SimulationPreflight } from '../../../src/application/simulationPreflight.ts';
 
@@ -5,7 +6,10 @@ export type { PreflightBoard, SimulationPreflight };
 
 export interface ModelConfig {
   provider: string;
-  protocol: 'openai-compatible' | 'gemini' | 'anthropic';
+  protocol: VendorProtocol;
+  reasoningEffort?: string;
+  thinkingBudget?: number;
+  includeThoughts?: boolean;
   model: string;
   apiKey: string;
   baseUrl: string;
@@ -13,7 +17,7 @@ export interface ModelConfig {
   enableWebSearch?: boolean;
   crossReviewModel?: string;
   crossReviewProvider?: string;
-  crossReviewProtocol?: 'openai-compatible' | 'gemini' | 'anthropic';
+  crossReviewProtocol?: VendorProtocol;
   crossReviewBaseUrl?: string;
   crossReviewApiKey?: string;
 }

@@ -1,6 +1,8 @@
-import { getVendorPreset } from '../../src/llm/vendorRegistry.ts';
+import type { VendorProtocol } from '../../src/llm/vendorRegistry.ts';
+import { checkedFetch } from '../../src/llm/providers/transport.ts';
+import { LLM_VENDOR_PRESETS, getVendorPreset } from '../../src/llm/vendorRegistry.ts';
 import { nativeTransport } from '../../src/llm/providers/native.ts';
-import { validateStrictLlmEndpoint, assertResolvedEndpointNotPrivate, localModelEndpoint, nativeProtocol, resolveLlmConfigFromEnv } from '../../src/llm/providerConfig.ts';
+import { validateStrictLlmEndpoint, localModelEndpoint, nativeProtocol, resolveLlmConfigFromEnv } from '../../src/llm/providerConfig.ts';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createAnthropic } from '@ai-sdk/anthropic';
@@ -8,7 +10,7 @@ import { resolveReviewProviderMeta } from './aiReviewAdapter.ts';
 
 export interface ModelConfigInput {
   provider: string;
-  protocol?: 'openai-compatible' | 'gemini' | 'anthropic' | 'openai-responses';
+  protocol?: VendorProtocol;
   reasoningEffort?: string;
   thinkingBudget?: number;
   includeThoughts?: boolean;
@@ -19,7 +21,7 @@ export interface ModelConfigInput {
   enableWebSearch?: boolean;
   crossReviewModel?: string;
   crossReviewProvider?: string;
-  crossReviewProtocol?: 'openai-compatible' | 'gemini' | 'anthropic';
+  crossReviewProtocol?: VendorProtocol;
   crossReviewBaseUrl?: string;
   crossReviewApiKey?: string;
 }
@@ -35,110 +37,21 @@ export interface CatalogModel {
 export interface CatalogProvider {
   id: string;
   name: string;
-  protocol: 'openai-compatible' | 'gemini' | 'anthropic';
+  protocol: VendorProtocol;
   baseUrl: string;
   envKey: string;
   models: CatalogModel[];
 }
 
-export const FALLBACK_CATALOG: CatalogProvider[] = [
-  {
-    id: 'teleai',
-    name: '天翼 AI 星辰 (TeleAI)',
-    protocol: 'openai-compatible',
-    baseUrl: 'https://api-maas.teleai.com.cn/v1',
-    envKey: 'TELEAI_API_KEY',
-    models: [
-      { id: 'Xing4.1-Preview', name: '星辰 Xing4.1-Preview', toolCall: true, reasoning: true, contextLimit: 1000000 },
-      { id: 'Xing4.0-29B-A4B', name: '星辰 Xing4.0-29B-A4B', toolCall: true, reasoning: false, contextLimit: 262144 },
-      { id: 'TeleChat3-438B-A24B', name: 'TeleChat3-438B-A24B', toolCall: true, reasoning: false, contextLimit: 262144 },
-    ],
-  },
-  {
-    id: 'ollama',
-    name: 'Ollama (本地免费模型)',
-    protocol: 'openai-compatible',
-    baseUrl: 'http://127.0.0.1:11434/v1',
-    envKey: '',
-    models: [
-      { id: 'qwen2.5:7b', name: 'Qwen 2.5 7B (本地)', toolCall: true, reasoning: false, contextLimit: 32768 },
-      { id: 'deepseek-r1:8b', name: 'DeepSeek R1 8B (本地)', toolCall: false, reasoning: true, contextLimit: 32768 },
-    ],
-  },
-  ...['lmstudio', 'vllm'].map(id => ({
-    id, name: id === 'lmstudio' ? 'LM Studio' : 'vLLM',
-    protocol: 'openai-compatible' as const, baseUrl: localModelEndpoint(id)!, envKey: '', models: [],
-  })),
-  {
-    id: 'deepseek',
-    name: 'DeepSeek',
-    protocol: 'openai-compatible',
-    baseUrl: 'https://api.deepseek.com/v1',
-    envKey: 'DEEPSEEK_API_KEY',
-    models: [
-      { id: 'deepseek-flash', name: 'DeepSeek V4.1 Flash', toolCall: true, reasoning: false, contextLimit: 65536 },
-    ],
-  },
-  {
-    id: 'alibaba',
-    name: 'Alibaba Cloud (Qwen)',
-    protocol: 'openai-compatible',
-    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-    envKey: 'DASHSCOPE_API_KEY',
-    models: [
-      { id: 'qwen-plus', name: 'Qwen Plus', toolCall: true, reasoning: false, contextLimit: 131072 },
-      { id: 'qwen-max', name: 'Qwen Max', toolCall: true, reasoning: false, contextLimit: 131072 },
-      { id: 'qwen3-coder-plus', name: 'Qwen3 Coder Plus', toolCall: true, reasoning: false, contextLimit: 131072 },
-    ],
-  },
-  {
-    id: 'google',
-    name: 'Google Gemini',
-    protocol: 'gemini',
-    baseUrl: '',
-    envKey: 'GEMINI_API_KEY',
-    models: [
-      { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash', toolCall: true, reasoning: true, contextLimit: 1048576 },
-      { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', toolCall: true, reasoning: true, contextLimit: 1048576 },
-    ],
-  },
-  {
-    id: 'anthropic',
-    name: 'Anthropic Claude',
-    protocol: 'anthropic',
-    baseUrl: '',
-    envKey: 'ANTHROPIC_API_KEY',
-    models: [
-      { id: 'claude-sonnet-4-20250514', name: 'Claude Sonnet 4', toolCall: true, reasoning: true, contextLimit: 200000 },
-      { id: 'claude-3-5-sonnet-latest', name: 'Claude 3.5 Sonnet', toolCall: true, reasoning: false, contextLimit: 200000 },
-    ],
-  },
-  {
-    id: 'openai',
-    name: 'OpenAI',
-    protocol: 'openai-compatible',
-    baseUrl: 'https://api.openai.com/v1',
-    envKey: 'OPENAI_API_KEY',
-    models: [
-      { id: 'gpt-4o', name: 'GPT-4o', toolCall: true, reasoning: false, contextLimit: 128000 },
-      { id: 'gpt-4o-mini', name: 'GPT-4o Mini', toolCall: true, reasoning: false, contextLimit: 128000 },
-    ],
-  },
-  {
-    id: 'openrouter',
-    name: 'OpenRouter',
-    protocol: 'openai-compatible',
-    baseUrl: 'https://openrouter.ai/api/v1',
-    envKey: 'OPENROUTER_API_KEY',
-    models: [
-      { id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', toolCall: true, reasoning: true, contextLimit: 200000 },
-      { id: 'deepseek/deepseek-chat', name: 'DeepSeek Chat', toolCall: true, reasoning: false, contextLimit: 65536 },
-    ],
-  },
-];
+export const FALLBACK_CATALOG: CatalogProvider[] = LLM_VENDOR_PRESETS.map(preset => ({
+  id: preset.id, name: preset.label, protocol: preset.protocol, baseUrl: preset.baseUrl, envKey: preset.apiKeyEnv,
+  models: preset.defaultModel ? [{ id: preset.defaultModel, name: preset.defaultModel, toolCall: false, reasoning: false }] : [],
+}));
 
-export function inferProtocol(providerId: string, npmPkg?: string): 'openai-compatible' | 'gemini' | 'anthropic' {
+export function inferProtocol(providerId: string, npmPkg?: string): VendorProtocol {
   const id = providerId.toLowerCase();
+  const preset = getVendorPreset(id);
+  if (preset) return preset.protocol;
   const npm = (npmPkg ?? '').toLowerCase();
   if (id === 'google' || id === 'gemini' || npm.includes('@ai-sdk/google')) return 'gemini';
   if (id === 'anthropic' || npm.includes('@ai-sdk/anthropic')) return 'anthropic';
@@ -210,8 +123,15 @@ export function buildLanguageModel(cfg: ModelConfigInput, env: NodeJS.ProcessEnv
     fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
         const target = new URL(input instanceof Request ? input.url : String(input));
         if (target.origin !== endpoint.origin) throw new Error('Unexpected model origin.');
-        await assertResolvedEndpointNotPrivate(endpoint, undefined, init?.signal ?? undefined);
-        if (!needsCompatFetchPatch || typeof init?.body !== 'string') return fetch(input, { ...init, redirect: 'error' });
+        const send = async (body: BodyInit | null | undefined) => {
+        const response = await checkedFetch(target.href, { ...init, body, redirect: 'manual' });
+        if (response.status >= 300 && response.status < 400) {
+          void response.body?.cancel().catch(() => {});
+          throw new Error('Redirect rejected');
+        }
+        return response;
+      };
+        if (!needsCompatFetchPatch || typeof init?.body !== 'string') return send(init?.body);
         const body = JSON.parse(init.body) as Record<string, unknown>;
         const patched: Record<string, unknown> = {
           ...body,
@@ -220,7 +140,7 @@ export function buildLanguageModel(cfg: ModelConfigInput, env: NodeJS.ProcessEnv
           ...(isDashScopeQwenThinking ? { thinking_budget: 2048 } : {}),
           ...(enableDashScopeSearch ? { enable_search: true } : {}),
         };
-        return fetch(input, { ...init, redirect: 'error', body: JSON.stringify(patched) });
+        return send(JSON.stringify(patched));
     },
   });
   return compat(config.model);

@@ -129,7 +129,7 @@ export function parseTrustedCustomHosts(raw?: string): string[] {
   return hosts;
 }
 
-export async function assertResolvedEndpointNotPrivate(parsedUrl: URL, lookupFn?: DnsLookupFn, signal?: AbortSignal): Promise<void> {
+export async function assertResolvedEndpointNotPrivate(parsedUrl: URL, lookupFn?: DnsLookupFn, signal?: AbortSignal): Promise<string> {
   const bareHost = parsedUrl.hostname.replace(/^\[|\]$/g, '').toLowerCase();
   if (!bareHost || isBlockedHostname(bareHost) || looksLikeObfuscatedIp(bareHost)) {
     cfgErr(`Security error [SSRF_HOST_BLOCKED]: endpoint host is prohibited.`);
@@ -137,7 +137,7 @@ export async function assertResolvedEndpointNotPrivate(parsedUrl: URL, lookupFn?
   const literalVer = isIP(bareHost);
   if (literalVer === 4 && isBlockedIpv4(bareHost)) cfgErr(`Security error [SSRF_PRIVATE_IP_BLOCKED]: private/loopback/metadata IPv4 is prohibited.`);
   if (literalVer === 6 && isBlockedIpv6(bareHost)) cfgErr(`Security error [SSRF_PRIVATE_IP_BLOCKED]: private/loopback/link-local IPv6 is prohibited.`);
-  if (literalVer !== 0) return;
+  if (literalVer !== 0) return bareHost;
 
   let records: ReadonlyArray<{ readonly address: string; readonly family?: number }>;
   let interrupt: (() => void) | undefined;
@@ -167,6 +167,7 @@ export async function assertResolvedEndpointNotPrivate(parsedUrl: URL, lookupFn?
     if (ver === 6 && isBlockedIpv6(addr)) cfgErr(`Security error [SSRF_DNS_PRIVATE_IP_BLOCKED]: host resolved to prohibited IPv6 address "${addr}".`);
     if (ver === 0) cfgErr(`Security error [SSRF_DNS_PRIVATE_IP_BLOCKED]: host resolved to invalid IP address "${addr}".`);
   }
+  return records[0].address.trim();
 }
 
 export function validateStrictLlmEndpoint(endpointUrl: string, options?: LlmEndpointValidationOptions): URL {
@@ -274,6 +275,7 @@ export function nativeBase(protocol: NativeProtocol, endpoint: string, options?:
 }
 
 export interface OpenAiCompatibleProviderConfig {
+  readonly deploymentModel?: string;
   readonly native?: NativeProtocol;
   readonly reasoningEffort?: string;
   readonly thinkingBudget?: number;
@@ -294,7 +296,7 @@ export interface OpenAiCompatibleProviderConfig {
 
 // Keep routes and reasoning settings distinct without putting relay addresses into cache metadata.
 export function providerCacheKey(config: OpenAiCompatibleProviderConfig) {
-  return createHash('sha256').update(JSON.stringify([config.endpoint, config.native, config.reasoningEffort,
+  return createHash('sha256').update(JSON.stringify([config.endpoint, config.deploymentModel, config.native, config.reasoningEffort,
     config.thinkingBudget, config.includeThoughts])).digest('hex');
 }
 
@@ -315,6 +317,7 @@ export function resolveLlmConfigFromEnv(env: NodeJS.ProcessEnv = process.env): O
   const include = env.OHMWATCH_LLM_INCLUDE_THOUGHTS;
   if (include !== undefined && !['true', 'false'].includes(include)) cfgErr('Invalid includeThoughts.');
   const reasoning = {
+    deploymentModel: env.OHMWATCH_LLM_DEPLOYMENT_MODEL ? validateModelId(env.OHMWATCH_LLM_DEPLOYMENT_MODEL) : undefined,
     reasoningEffort: env.OHMWATCH_LLM_REASONING_EFFORT,
     thinkingBudget: env.OHMWATCH_LLM_THINKING_BUDGET === undefined ? undefined : Number(env.OHMWATCH_LLM_THINKING_BUDGET),
     includeThoughts: include === undefined ? undefined : include === 'true',

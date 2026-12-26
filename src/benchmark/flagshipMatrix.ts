@@ -4,6 +4,8 @@ import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildCircuitContext } from '../analyzer/circuitContext.ts';
+import { BUILTIN_DATASHEET_PROFILES } from '../datasheet/builtinProfiles.ts';
 import { parseReviewContent } from '../analyzer/semanticAudit.ts';
 import { runDualEngineHardwareReview } from '../ai/dualEngineReview.ts';
 import { verifyAiCandidateFinding } from '../ai/findingVerifier.ts';
@@ -45,6 +47,12 @@ function validRound(record: UntrustedAiOutputRecord, cross: boolean): boolean {
 }
 
 // Diagnostic only. The historical targets and hit calculation stay unchanged.
+export function assertsFault(text: string, target: RegExp) {
+  return target.test(text) &&
+    !/\b(?:not|never|false positive|no (?:risk|issue|fault|problem)|properly|adequate|sufficient|correctly|safe|present|populated|connected)\b|不是|并非|没有问题|无风险|已连接|已配置|满足要求/i.test(text) &&
+    /\b(?:float(?:s|ing)?|open|missing|absent|without|no|lacks?|insufficient|undersized|unconnected|inadequate|too (?:low|small)|only|needs?)\b|悬空|缺少|未接|不足|缺失|未连接|仅有/i.test(text);
+}
+
 export function missingLimiterWording(text: string) {
   return /\b(?:no|without an?) intervening resistor\b/i.test(text) &&
     !/\b(?:series|limiting|ballast) resistor\b|\bresistor (?:is )?present\b|\bvoltage drop\b/i.test(text);
@@ -74,15 +82,18 @@ async function reviewMiniDev(provider: LLMProvider, budget: ReturnType<typeof re
   const records = events.filter(e => e.event === 'LLM_REQUEST_COMPLETED')
     .map(e => store.getUntrustedLlmOutput<UntrustedAiOutputRecord>(e.requestId)!);
   // A failed independent round has a request but no record. Match the final cross-review by ID.
-  const crossRequestId = result.crossReviewNotes.length > 0 ? requests.at(-1)?.requestId : undefined;
+  const completed = events.filter(e => e.event === 'LLM_REQUEST_COMPLETED' || e.event === 'LLM_REQUEST_FAILED');
+  const crossRequestId = completed.find(e => e.stage === 'cross')?.requestId;
+  const attemptDetails = completed.flatMap(e => e.attemptDetails ?? []);
+  const usageLowerBound = Object.fromEntries(['inputTokens','outputTokens','reasoningTokens'].map(field =>
+    [field, attemptDetails.reduce((n, a) => n + (a.usage?.[field] ?? 0), 0)]));
   const valid = records.filter(r => validRound(r, r.requestId === crossRequestId)).length;
   const sum = (field: 'inputTokens' | 'outputTokens' | 'reasoningTokens') =>
-    records.length === attempts && attempts > 0 && records.every(r => r.usage[field] !== undefined)
-      ? records.reduce((n, r) => n + r.usage[field]!, 0) : null;
-  // Recheck the independent candidates without duplicate suppression. Cross-review sees
-  // the deterministic answers, so it cannot contribute to independent recall.
-  const checked = result.aiFindings.map(candidate => verifyAiCandidateFinding({ candidate, snapshot, stage: 'SCH' }));
-  // Preserve the legacy partial grounding count on failed follow-ups, without scoring pending leads.
+    attemptDetails.length > 0 && attemptDetails.every(a => a.usage?.[field] != null) ? usageLowerBound[field] : null;
+  const circuitContext = buildCircuitContext(snapshot, BUILTIN_DATASHEET_PROFILES);
+  const checked = result.aiFindings.map(candidate =>
+    candidate.verificationStatus === 'REJECTED' && !candidate.rejectionReasons?.every(r => r.startsWith('DUPLICATE_OF_DETERMINISTIC_FINDING:'))
+      ? candidate : verifyAiCandidateFinding({ candidate, snapshot, stage: 'SCH', circuitContext, trustedProfiles: BUILTIN_DATASHEET_PROFILES }));
   const pendingGrounded = result.pendingPriorGrounded ?? 0;
   const grounded = checked.filter(f => f.verificationStatus !== 'REJECTED');
   const evidenceRejections = checked.flatMap((f, index) => f.verificationStatus === 'REJECTED'
@@ -93,25 +104,31 @@ async function reviewMiniDev(provider: LLMProvider, budget: ReturnType<typeof re
       ? [{ groundedIndex: index, reason: 'possible-missing-limiter' }] : [];
   });
   const hits = targets.filter(([designator, match]) => grounded.some(f =>
-    f.designators.includes(designator) && match.test([f.title, f.evidence].join(' ')))).map(([id]) => id);
+    f.designators.includes(designator) && assertsFault([f.title, f.evidence].join(' '), match))).map(([id]) => id);
   const safeText = (value: string) => redactLlmSecrets(value, knownSecrets).slice(0, 1200);
   const failures = result.deterministicFindings.filter(f => f.conclusion === 'FAIL');
   const baseline = failures.length === targets.length && targets.every(([id]) => failures.some(f => f.designators.includes(id)));
   const modelEchoMatches = records.every(record => record.model === provider.model);
-  const complete = modelEchoMatches && baseline && result.telemetry.aiExecuted && result.telemetry.aiComplete &&
+  const processComplete = modelEchoMatches && baseline && result.telemetry.aiExecuted && result.telemetry.aiComplete &&
     !result.telemetry.aiCacheHit && result.telemetry.externalQueryCount === 0 &&
-    !failedRequest && (attempts === 3 || (attempts === 2 && result.telemetry.toolCallCount === 0 && grounded.length > 0)) &&
+    !failedRequest && attempts > 0 &&
     valid === attempts && result.crossReviewNotes.length > 0;
+  const evidenceQualified = grounded.length > 0 && modelEchoMatches && result.reviewCoverage?.stages.SCH?.independent === 'PASS';
+  const complete = processComplete && evidenceQualified && hits.length > 0;
   return {
+    processComplete, evidenceQualified, targetCount: targets.length, hitCount: hits.length,
+    allTargetsMatched: hits.length === targets.length, reviewCoverage: result.reviewCoverage,
+    usageLowerBound, usageComplete: attemptDetails.length > 0 && attemptDetails.every(a => a.usage?.inputTokens != null && a.usage?.outputTokens != null),
+    attemptDetails,
     fixture: 'MiniDev-Rev1-SCH', boardHash, modelEchoMatches: records.length ? modelEchoMatches : null, status: complete ? 'PASS' : 'UNKNOWN',
     components: snapshot.components.length, nets: snapshot.nets.length,
     deterministicFailures: failures.length, risks: result.deterministicFindings.filter(f => f.conclusion === 'RISK').length,
     attempts, valid, toolCalls: result.telemetry.toolCallCount, error: failedRequest?.errorCode, httpStatus: failedRequest?.httpStatus,
     providerAttempts, evidenceRejections, wordingMisses,
     pendingPriorReviews: result.warnings.filter(w => w.startsWith('PENDING_PRIOR_REVIEW ')),
-    candidates: result.aiFindings.length, grounded: grounded.length + pendingGrounded,
+    candidates: result.aiFindings.length, grounded: grounded.length,
     finalGrounded: grounded.length, pendingGrounded,
-    matchedTargets: complete ? hits : null,
+    matchedTargets: evidenceQualified && hits.length ? hits : null,
     independentHitTargets: hits,
     citations: grounded.slice(0, 8).map(f => ({ title: safeText(f.title), designators: f.designators.map(safeText),
       nets: f.nets.map(safeText), pins: (f.pins ?? []).map(safeText), evidence: safeText(f.evidence) })),
@@ -162,7 +179,7 @@ export async function runConfiguredMatrix(options: MatrixOptions, env: NodeJS.Pr
     maxResponseBytes: 1048576, timeoutMs: 30000, ...offline });
   const listed = discovery.models.includes(model);
   const base = {
-    schemaVersion: 2, mode: offline ? 'mock' : 'live', vendor: preset.id, model, protocol: preset.protocol,
+    schemaVersion: 2, capacitorStatus: 'UNKNOWN', boardLiveVerified: false, mode: offline ? 'mock' : 'live', vendor: preset.id, model, protocol: preset.protocol,
     route: config.allowCustomEndpoint ? 'Relay' : 'Direct', reasoning: config.reasoningEffort ?? config.thinkingBudget ?? 'default', task: 'capacitor-derating-v2', taskHash,
     discovery: { http: discovery.statusCode, count: discovery.models.length, listed,
       durationMs: discovery.latencyMs, error: discovery.errorCode },
@@ -182,7 +199,7 @@ export async function runConfiguredMatrix(options: MatrixOptions, env: NodeJS.Pr
       : undefined;
     const score = scoreFindings(output.payload.content);
     const passed = score.tp === 1 && score.fp === 0;
-    const benchmark = { score, modelEchoMatches: output.model === model, durationMs: Date.now() - started,
+    const benchmark = { status: passed ? 'PASS' : 'FAIL', attemptDetails: completedBenchmark?.attemptDetails, score, modelEchoMatches: output.model === model, durationMs: Date.now() - started,
       inputTokens: output.usage.inputTokens ?? null, outputTokens: output.usage.outputTokens ?? null,
       reasoningTokens: output.usage.reasoningTokens ?? null, attempts: completedBenchmark?.attempts ?? null,
       finishReason: completedBenchmark?.finishReason ?? null, outputChars: completedBenchmark?.outputChars ?? null,
@@ -192,7 +209,9 @@ export async function runConfiguredMatrix(options: MatrixOptions, env: NodeJS.Pr
     const mismatch = !benchmark.modelEchoMatches || (boardReview && 'modelEchoMatches' in boardReview && boardReview.modelEchoMatches === false);
     if (echoFailure || mismatch) return { ...base, liveVerified: false, status: 'UNKNOWN', reason: echoFailure ?? 'model-echo-mismatch', benchmark,
       boardReview: boardReview && { ...boardReview, status: 'UNKNOWN', matchedTargets: null } };
-    return { ...base, liveVerified: !offline && passed, status: passed ? 'PASS' : 'FAIL', benchmark, boardReview };
+    return { ...base, liveVerified: !offline && passed && (!boardReview || boardReview.status === 'PASS'),
+      capacitorStatus: benchmark.status, boardLiveVerified: !offline && boardReview?.status === 'PASS',
+      status: !passed ? 'FAIL' : boardReview?.status ?? 'PASS', benchmark, boardReview };
   } catch (err) {
     if (echoFailure) return { ...base, liveVerified: false, status: 'UNKNOWN', reason: echoFailure };
     let failedEvent: Record<string, unknown> | undefined;
@@ -204,6 +223,7 @@ export async function runConfiguredMatrix(options: MatrixOptions, env: NodeJS.Pr
     return { ...base, liveVerified: false, status: 'FAIL',
       reason: err instanceof LlmGatewayError ? err.code : 'validation-or-review',
       http: err instanceof LlmGatewayError ? err.statusCode : undefined,
+      attemptDetails: failedEvent?.attemptDetails, firstAttemptReason: failedEvent?.firstAttemptReason,
       durationMs: Date.now() - started, attempts: typeof failedEvent?.attempts === 'number' ? failedEvent.attempts : null };
   }
 }

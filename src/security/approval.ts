@@ -184,7 +184,9 @@ function redactAuditValue(value: unknown): unknown {
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = /token|secret|apikey|api_key|x-api-key|password|authorization/i.test(k) ? '[REDACTED]' : redactAuditValue(v);
+      const count = /^(?:maxOutputTokens|inputTokens|outputTokens|reasoningTokens|completionTokens|inputTokenCount|outputTokenCount)$/.test(k)
+        && (v === null || (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0));
+      out[k] = !count && /token|secret|apikey|api_key|x-api-key|password|authorization/i.test(k) ? '[REDACTED]' : redactAuditValue(v);
     }
     return out;
   }

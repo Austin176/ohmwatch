@@ -14,7 +14,7 @@ if (values.configured) {
     const report = await runConfiguredMatrix({ live: values.live, allowPaid: values['allow-paid'],
       singleProbe: values['single-probe'], minidev: values.minidev, allowExternalUpload: values['allow-external-upload'] });
     console.log(JSON.stringify(report, null, 2));
-    if (!report.liveVerified || (values.minidev && (!('boardReview' in report) || report.boardReview?.status !== 'PASS'))) process.exitCode = 1;
+    if (!report.liveVerified || (values.minidev && (!('boardReview' in report) || report.boardReview?.status !== 'PASS' || !('boardLiveVerified' in report && report.boardLiveVerified)))) process.exitCode = 1;
   } catch {
     console.error('Invalid configured matrix. Check provider, model, endpoint, --live --allow-paid and upload consent.');
     process.exitCode = 1;

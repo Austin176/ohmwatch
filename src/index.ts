@@ -285,7 +285,10 @@ async function cmdScan(args: string[]): Promise<void> {
     provider: () => createLlmProviderFromEnv(aiEnv, undefined, { timeoutMs: cliAiBudget.timeoutMs, maxOutputTokens: cliAiBudget.maxOutputTokens, enableWebSearch }),
     ...(crossReviewModel ? {
       crossReviewModelIdForCache: crossReviewModel,
-      crossReviewProvider: () => createLlmProviderFromEnv(aiEnv, undefined, { model: crossReviewModel, timeoutMs: cliAiBudget.timeoutMs, maxOutputTokens: cliAiBudget.maxOutputTokens, enableWebSearch }),
+      crossReviewProvider: () => createLlmProviderFromEnv({ ...aiEnv,
+        OHMWATCH_LLM_REASONING_EFFORT: undefined, OHMWATCH_LLM_THINKING_BUDGET: undefined,
+        OHMWATCH_LLM_INCLUDE_THOUGHTS: undefined, OHMWATCH_LLM_DEPLOYMENT_MODEL: undefined,
+      }, undefined, { model: crossReviewModel, timeoutMs: cliAiBudget.timeoutMs, maxOutputTokens: cliAiBudget.maxOutputTokens, enableWebSearch }),
     } : {}),
   }) : undefined;
   const adaptiveRes = deepReview || quickScanRecord ? undefined : await runAdaptiveAudit(snapshot, scanOptions);

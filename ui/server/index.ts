@@ -25,6 +25,7 @@ import { homedir, userInfo } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 import { convertToModelMessages, generateText, stepCountIs, streamText, tool, type UIMessage } from 'ai';
+import { getVendorPreset } from '../../src/llm/vendorRegistry.ts';
 import { buildLanguageModel, FALLBACK_CATALOG, inferProtocol, type ModelConfigInput, type CatalogModel, type CatalogProvider } from './languageModel.ts';
 export type { ModelConfigInput } from './languageModel.ts';
 import { z } from 'zod';
@@ -408,6 +409,8 @@ async function fetchModelsDevCatalog(forceRefresh = false): Promise<{
     const providers: CatalogProvider[] = [];
     for (const [key, p] of Object.entries(raw)) {
       if (!p || typeof p !== 'object' || !p.models) continue;
+      const preset = getVendorPreset(p.id || key);
+      if (preset && providers.some(p => p.id === preset.id)) continue;
       const protocol = inferProtocol(p.id || key, p.npm);
       const models: CatalogModel[] = Object.entries(p.models)
         .map(([mKey, m]) => ({
@@ -420,23 +423,22 @@ async function fetchModelsDevCatalog(forceRefresh = false): Promise<{
         .slice(0, 60);
       if (models.length === 0) continue;
       providers.push({
-        id: p.id || key,
+        id: preset?.id ?? (p.id || key),
         name: p.name || key,
         protocol,
-        baseUrl: p.api || (key === 'openai' ? 'https://api.openai.com/v1' : ''),
-        envKey: Array.isArray(p.env) && p.env[0] ? p.env[0] : `${key.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_API_KEY`,
+        baseUrl: preset?.baseUrl ?? (p.api || ''),
+        envKey: preset?.apiKeyEnv ?? (Array.isArray(p.env) && p.env[0] ? p.env[0] : `${key.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_API_KEY`),
         models,
       });
     }
 
-    const guaranteedIds = new Set(['teleai', 'ollama', 'lmstudio', 'vllm']);
-    for (const gp of FALLBACK_CATALOG.filter((p) => guaranteedIds.has(p.id))) {
+    for (const gp of FALLBACK_CATALOG) {
       if (!providers.some((p) => p.id.toLowerCase() === gp.id)) {
         providers.push(gp);
       }
     }
 
-    const priority = ['deepseek', 'teleai', 'alibaba', 'ollama', 'google', 'anthropic', 'openai', 'openrouter', 'moonshotai', 'zhipuai', 'siliconflow', 'groq', 'xai'];
+    const priority = ['deepseek', 'teleai', 'qwen', 'ollama', 'gemini', 'anthropic', 'openai', 'openrouter', 'moonshotai', 'zhipuai', 'siliconflow', 'groq', 'xai'];
     providers.sort((a, b) => {
       const ia = priority.indexOf(a.id);
       const ib = priority.indexOf(b.id);
@@ -1565,7 +1567,7 @@ const server = createServer(async (req, res) => {
 
       const compiled = await compileDatasheetWithAi({
         model,
-        protocol,
+        protocol: protocol === 'azure' ? 'openai-compatible' : protocol,
         pdfBuffer,
         pdfFileName,
         designator: body.designator,
@@ -2395,7 +2397,7 @@ const server = createServer(async (req, res) => {
       if (crossModelInput) {
         const useSameVendor = !cfg.crossReviewProvider?.trim() || cfg.crossReviewProvider.trim().toLowerCase() === providerId;
         const crossCfg: ModelConfigInput = useSameVendor
-          ? { ...cfg, model: crossModelInput }
+          ? { ...cfg, model: crossModelInput, reasoningEffort: undefined, thinkingBudget: undefined, includeThoughts: undefined }
           : {
               provider: cfg.crossReviewProvider!.trim(),
               protocol: cfg.crossReviewProtocol,
@@ -2409,14 +2411,14 @@ const server = createServer(async (req, res) => {
         const crossBudget = resolveAdaptiveAiReviewBudget({ providerId: crossMeta.providerId, modelId: crossMeta.modelId });
         effectiveBudget = {
           ...primaryBudget,
-          maxRetryOutputTokens: Math.max('maxRetryOutputTokens' in primaryBudget ? primaryBudget.maxRetryOutputTokens : primaryBudget.maxOutputTokens,
-            'maxRetryOutputTokens' in crossBudget ? crossBudget.maxRetryOutputTokens : crossBudget.maxOutputTokens),
+          maxRetryOutputTokens: Math.max(primaryBudget.maxRetryOutputTokens,
+            crossBudget.maxRetryOutputTokens),
           timeoutMs: Math.max(primaryBudget.timeoutMs, crossBudget.timeoutMs),
           totalReviewMs: Math.max(primaryBudget.totalReviewMs, crossBudget.totalReviewMs),
           maxOutputTokens: Math.max(primaryBudget.maxOutputTokens, crossBudget.maxOutputTokens),
         };
         try {
-          crossReviewProvider = createReviewProvider(crossCfg, crossMeta, crossBudget);
+          crossReviewProvider = createReviewProvider(crossCfg, crossMeta, crossBudget, process.env, true);
         } catch (err) {
           return sendJson(res, 400, { ...gatewayDetails(err), error: redactLlmSecrets(err instanceof Error ? err.message : String(err)) });
         }

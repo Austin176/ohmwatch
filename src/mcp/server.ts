@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join, parse, relative, resolve } from 'node:path';
 import { buildPdfPageIndex, type PdfPageIndex } from '../datasheet/datasheetExtractor.ts';
-import { createInterface } from 'node:readline';
+import { MAX_FRAME, readFrames, ToolPages, validFields, writeFrame } from './frames.ts';
 import { dispatchMcpTool } from '../agent/toolRegistry.ts';
 import type { ToolExecutionContext } from '../agent/types.ts';
 import { WorkflowStore } from '../security/approval.ts';
@@ -132,8 +132,12 @@ export async function handleMcpRequest(
   toolVersion: string,
   store?: WorkflowStore,
   ctxOverrides?: McpContextOverrides,
+  pages = new ToolPages(),
 ): Promise<Record<string, unknown> | null> {
   if (IGNORED_NOTIFICATIONS.has(req.method) || req.id === undefined) return null;
+  if (!validFields(req) || Buffer.byteLength(JSON.stringify(req)) > MAX_FRAME) {
+    return { jsonrpc: '2.0', id: null, error: { code: -32602, message: 'Request exceeds field or frame limit' } };
+  }
   const wfStore = store ?? new WorkflowStore();
 
   try {
@@ -149,6 +153,10 @@ export async function handleMcpRequest(
     if (req.method === 'tools/list') return ok(req.id, { tools: ALL_MCP_TOOL_DEFINITIONS });
     if (req.method === 'tools/call') {
       const name = String(req.params?.name || '');
+      const continuation = (req.params?._meta as Record<string, unknown> | undefined)?.continuation;
+      if (typeof continuation === 'string') {
+        return ok(req.id, { content: [{ type: 'text', text: pages.next(name, continuation) }] });
+      }
       const allowedRoots = getTrustedProjectRoots(ctxOverrides?.allowedRoots);
     const outcome = isBatch2McpTool(name)
         ? await dispatchBatch2McpTool(name, req.params?.arguments, {
@@ -161,7 +169,7 @@ export async function handleMcpRequest(
           })
         : await dispatchMcpTool(name, req.params?.arguments, { store: wfStore, ...ctxOverrides, allowedRoots });
       if (!outcome.ok) return toolErr(req.id, outcome.error?.message || `Tool call failed: ${name}`);
-      return ok(req.id, { content: [{ type: 'text', text: JSON.stringify(outcome.output, null, 2) }] });
+      return ok(req.id, { content: [{ type: 'text', text: pages.start(name, outcome.output) }] });
     }
     if (req.method === 'prompts/list') return ok(req.id, { prompts: MCP_PROMPT_DEFINITIONS });
     if (req.method === 'prompts/get') {
@@ -260,21 +268,16 @@ export async function startMcpStdioServer(toolVersion: string): Promise<void> {
     registerDefaultBatch2ReadonlyAdapters();
   }
   const trustedPdfIndexes = await loadTrustedPdfIndexes();
-  const rl = createInterface({ input: process.stdin, terminal: false });
-  for await (const line of rl) {
-    const trimmed = line.trim();
-    if (!trimmed || !trimmed.startsWith('{')) continue;
+  const pages = new ToolPages();
+  for await (const line of readFrames(process.stdin)) {
+    if (line !== null && !line.trim()) continue;
+    let resp;
     try {
-      const resp = await handleMcpRequest(JSON.parse(trimmed) as JsonRpcRequest, toolVersion, undefined, { trustedPdfIndexes });
-      if (resp) process.stdout.write(JSON.stringify(resp) + '\n');
-    } catch (err) {
-      process.stdout.write(
-        JSON.stringify({
-          jsonrpc: '2.0',
-          id: null,
-          error: { code: -32700, message: err instanceof Error ? err.message : 'Parse error' },
-        }) + '\n',
-      );
+      if (line === null) throw new Error();
+      resp = await handleMcpRequest(JSON.parse(line) as JsonRpcRequest, toolVersion, undefined, { trustedPdfIndexes }, pages);
+    } catch {
+      resp = { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Invalid or oversized JSON frame' } };
     }
+    if (resp) await writeFrame(process.stdout, resp);
   }
 }

@@ -18,6 +18,12 @@ export interface LlmAuditStartEvent {
 }
 
 export interface LlmAuditCompleteEvent {
+  readonly stage?: string;
+  readonly attemptDetails?: readonly Record<string, unknown>[];
+  readonly maxOutputTokens?: number;
+  readonly expanded?: boolean;
+  readonly firstAttemptReason?: string;
+  readonly reasoningChars?: number;
   readonly runId: string;
   readonly requestId: string;
   readonly providerId: string;
@@ -64,6 +70,7 @@ export function auditLlmRequestCompleted(
       timeoutStage: event.errorSummary?.match(/LLM_TIMEOUT_(HEADERS|IDLE|TOTAL)/)?.[1] ?? 'UNKNOWN',
     }),
     ...(event.errorSummary ? { errorSummary: redactLlmSecrets(event.errorSummary, knownSecrets).slice(0, 240) } : {}),
+    ...([504, 524].includes(event.httpStatus ?? 0) && { timeoutStage: 'UPSTREAM' }),
     httpStatus: event.httpStatus ?? null,
     finishReason: event.finishReason ?? null,
     outputChars: event.outputChars ?? null,
@@ -71,6 +78,10 @@ export function auditLlmRequestCompleted(
     reasoningTokens: event.reasoningTokens ?? null,
     streamed: event.streamed ?? null,
     attempts: event.attempts ?? null,
+    attemptDetails: event.attemptDetails ?? [],
+    stage: event.stage ?? null, maxOutputTokens: event.maxOutputTokens ?? null,
+    expanded: event.expanded ?? false, firstAttemptReason: event.firstAttemptReason ?? null,
+    reasoningChars: event.reasoningChars ?? null,
   });
 }
 

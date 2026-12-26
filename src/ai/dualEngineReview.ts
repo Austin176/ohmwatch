@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { buildCircuitContext } from '../analyzer/circuitContext.ts';
-import { parseReviewContent } from '../analyzer/semanticAudit.ts';
+import { checkCrossCoverage, parseReviewContent } from '../analyzer/semanticAudit.ts';
 import type { AuditCoverage, AuditFinding } from '../analyzer/types.ts';
 import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import { BUILTIN_DATASHEET_PROFILES } from '../datasheet/builtinProfiles.ts';
@@ -17,7 +17,7 @@ import { LlmGatewayError, redactLlmSecrets } from '../llm/providerErrors.ts';
 import type { LLMProvider } from '../llm/providerResponse.ts';
 import { WorkflowStore } from '../security/approval.ts';
 import { buildDeterministicBoardUnderstanding, type BoardFunctionalUnderstanding, type UserIntentOverride } from './boardIntent.ts';
-import { verifyAiCandidateFinding } from './findingVerifier.ts';
+import { gerberSegments, verifyAiCandidateFinding } from './findingVerifier.ts';
 import { HardwareAnalysisToolset, READ_ONLY_HARDWARE_TOOL_CATALOG } from './hardwareTools.ts';
 import { buildCompactInvestigationHints, buildInvestigationPacket, type InvestigationPacket } from './investigationPacket.ts';
 import type {
@@ -48,7 +48,16 @@ export interface DualEngineReviewOptions extends DynamicScanOptions {
   debugMeasurements?: Record<string, string>;
 }
 
+type PhaseStatus = 'PASS' | 'UNKNOWN' | 'N/A';
+interface ReviewCoverage {
+  stages: Partial<Record<AiReviewStage, { independent: PhaseStatus; followUp: PhaseStatus; limited: boolean; reason?: string }>>;
+  cross: { status: PhaseStatus; total: number; missing: string[]; invalid: number; reason?: string };
+}
+interface PriorReview { ref: string; stage: AiReviewStage; candidate: AiCandidateFinding; status: 'PENDING' | 'REVISED' | 'REFUTED' }
+
 export interface DualEngineReviewResult {
+  reviewCoverage?: ReviewCoverage;
+  priorReviews?: PriorReview[];
   mode: DualEngineScanMode;
   deterministicFindings: AuditFinding[];
   coverage: AuditCoverage;
@@ -76,6 +85,8 @@ export interface DualEngineReviewResult {
 }
 
 interface CachedAiReviewRecord {
+  reviewCoverage: ReviewCoverage;
+  priorReviews: PriorReview[];
   cacheKey: string; savedAt: string; aiFindings: VerifiedAiFinding[];
   crossReviewNotes: DeterministicCrossReviewNote[]; boardIntent?: BoardFunctionalUnderstanding;
 }
@@ -86,7 +97,7 @@ const getAiCacheFile = (cacheDir: string | undefined, key: string) =>
 function computeAiCacheKey(params: { snapshot: ProjectSnapshot; policy?: unknown; evidenceFingerprint: string; modelId: string; mode: string }): string {
   const { capturedAt: _, ...stableSnapshot } = params.snapshot;
   return createHash('sha256').update(JSON.stringify({
-    reviewVersion: 'evidence-v3-bounded-schematic', promptVersion: CONTROLLED_LLM_PROMPT_VERSION,
+    reviewVersion: 'target-coverage-v4', promptVersion: CONTROLLED_LLM_PROMPT_VERSION,
     snapshot: stableSnapshot, policy: params.policy ?? null,
     evidenceFingerprint: params.evidenceFingerprint, modelId: params.modelId, mode: params.mode,
   }), 'utf-8').digest('hex').slice(0, 24);
@@ -97,7 +108,7 @@ function loadAiCache(cacheDir: string | undefined, key: string): CachedAiReviewR
   if (!existsSync(path)) return null;
   try {
     const parsed = JSON.parse(readFileSync(path, 'utf-8')) as CachedAiReviewRecord;
-    return parsed?.cacheKey === key && Array.isArray(parsed.aiFindings) ? parsed : null;
+    return parsed?.cacheKey === key && Array.isArray(parsed.aiFindings) && parsed.reviewCoverage && Array.isArray(parsed.priorReviews) ? parsed : null;
   } catch { return null; }
 }
 
@@ -223,6 +234,11 @@ function parseAiCandidateFindings(raw: unknown): AiCandidateFinding[] {
       id: typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : `ai_fnd_${i + 1}`,
       ...(typeof obj.ruleId === 'string' && obj.ruleId.trim() ? { ruleId: obj.ruleId.trim() } : {}),
       ...(stage ? { stage } : {}),
+      ...(Array.isArray(obj.endpointsMm) && obj.endpointsMm.every(Number.isFinite) && { endpointsMm: obj.endpointsMm }),
+      ...(typeof obj.widthMm === 'number' && { widthMm: obj.widthMm }),
+      toolCallIds: strArr(obj.toolCallIds), objectIds: strArr(obj.objectIds),
+      ...(typeof obj.layer === 'number' && { layer: obj.layer }),
+      ...(typeof obj.boardId === 'string' && { boardId: obj.boardId }),
       category: (VALID_CATS.has(String(obj.category)) ? obj.category : 'electrical') as AiCandidateFinding['category'],
       severity: (VALID_SEVS.has(String(obj.severity)) ? obj.severity : 'medium') as AiCandidateFinding['severity'],
       title: String(obj.title ?? '').trim(),
@@ -232,6 +248,7 @@ function parseAiCandidateFindings(raw: unknown): AiCandidateFinding[] {
       ...(typeof obj.pcbRegion === 'string' && obj.pcbRegion.trim() ? { pcbRegion: obj.pcbRegion.trim() } : {}),
       ...(Array.isArray(obj.gerberLayers) ? { gerberLayers: strArr(obj.gerberLayers) } : {}),
       ...(claimedSpecValue ? { claimedSpecValue } : {}),
+      ...((obj.claimedSpecValue !== undefined && (!claimedSpecValue || (rawClaim?.unit !== undefined && rawClaim.unit !== 'V'))) && { invalidSpecClaim: true }),
       discoveryReason: String(obj.discoveryReason ?? '').trim(),
       triggerCondition: String(obj.triggerCondition ?? '').trim(),
       knownFacts: strArr(obj.knownFacts),
@@ -252,12 +269,41 @@ function parseAiCandidateFindings(raw: unknown): AiCandidateFinding[] {
   return out;
 }
 
+function fitPhysicalPayload(gateway: ControlledLLMGateway, label: AllowedGatewayTaskLabel, data: Record<string, unknown>, priority: Set<string>) {
+  const summary = data.gerberSummary as Record<string, unknown> | undefined;
+  const source = summary ?? data;
+  const keys = summary ? ['files', 'segments'] : ['pcbComponentsSample', 'pcbTracesSample', 'pcbViasSample', 'pcbPadsSample'];
+  const rows = keys.flatMap(key => (source[key] as Record<string, unknown>[]).map((item, index) => ({
+    key, item, ref: key + ':' + (item.id ?? item.path ?? item.designator ?? index),
+    rank: Number(priority.has(String(item.designator)) || priority.has(String(item.net))),
+  }))).sort((a, b) => b.rank - a.rank);
+  const make = (n: number) => {
+    const selected = rows.slice(0, n);
+    const fields = Object.fromEntries(keys.map(key => [key, selected.filter(r => r.key === key).map(r => r.item)]));
+    return { ...data, ...(summary ? { gerberSummary: { ...summary, ...fields } } : fields),
+      contextCoverage: { total: rows.length, selected: selected.map(r => r.ref), omitted: rows.length - n,
+        omissionReason: n < rows.length ? 'input budget' : null } };
+  };
+  let lo = 0, hi = rows.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (gateway.fitsInputBudget(make(mid), label)) lo = mid;
+    else hi = mid - 1;
+  }
+  const segmentLimit = rows.some(r => r.key === 'segments' && Number(r.item.totalSegments) > 64);
+  const result = make(lo);
+  if (segmentLimit) result.contextCoverage.omissionReason = 'segment sample limit';
+  return { data: result, limited: segmentLimit || lo < rows.length || !lo };
+}
+
 function fitSchematicReviewPayload(
   gateway: ControlledLLMGateway,
   data: Record<string, unknown>,
-  snapshot: ProjectSnapshot,
+  snapshot: ProjectSnapshot, priority: Set<string>,
 ): { data: Record<string, unknown>; limited: boolean } {
   const fits = (candidate: Record<string, unknown>) => gateway.fitsInputBudget(candidate, 'AI_HARDWARE_INDEPENDENT_REVIEW');
+  data.contextCoverage = { totalComponents: snapshot.components.length, includedComponents: snapshot.components.length,
+    selected: snapshot.components.map(c => c.designator), omittedComponents: 0, omittedToolResults: 0 };
   if (fits(data)) return { data, limited: false };
 
   type Row = [string, string, string, string[]];
@@ -271,7 +317,7 @@ function fitSchematicReviewPayload(
       : c.pins.some((p) => powerRe.test(p.net ?? '')) ? 2
       : isPassive(c) ? 4 : 3;
 
-  const ordered = snapshot.components.map((c, i) => ({ c, i, score: score(c) })).sort((a, b) => a.score - b.score || a.i - b.i);
+  const ordered = snapshot.components.map((c, i) => ({ c, i, score: priority.has(c.designator) ? -2 : c.pins.some(p => priority.has(p.net)) ? -1 : score(c) })).sort((a, b) => a.score - b.score || a.i - b.i);
   const rows: Row[] = [];
   const byKey = new Map<string, Group>();
   for (const { c } of ordered) {
@@ -313,7 +359,8 @@ function fitSchematicReviewPayload(
       toolResultsFromPreviousRound: toolResults.slice(0, toolCount),
       contextCoverage: {
         totalComponents: snapshot.components.length, includedComponents: included, omittedComponents: snapshot.components.length - included,
-        omittedToolResults: toolResults.length - toolCount, descriptionsOmitted: true, moduleMembershipsOmitted: true, moduleSummariesOmitted: !includeModules,
+        omittedToolResults: toolResults.length - toolCount,        selected: [...rows.slice(0, rowCount).map(r => r[0]), ...selectedGroups.flatMap(g => g.designators)],
+        omissionReason: 'input budget', descriptionsOmitted: true, moduleMembershipsOmitted: true, moduleSummariesOmitted: !includeModules,
         note: 'Rows and group pin strings are exact. Every designator in a group has that identical pin mapping. Omitted data is unknown; do not infer missing connectivity or claim full coverage. Query component, pin/net or local subcircuit when more evidence is needed.',
       },
     };
@@ -397,6 +444,18 @@ export async function runDualEngineHardwareReview(
       ? Array.from(new Set(options.stages.filter((s): s is AiReviewStage => s === 'SCH' || s === 'PCB' || s === 'GBR')))
       : snapshot.components.length === 0 && snapshot.gerberData ? ['GBR'] : ['SCH'];
 
+  const occurrences = new Map<string, number>();
+  const targets = investigationPacket.deterministicCrossReviewTargets.map(item => {
+    const hash = createHash('sha256').update(JSON.stringify([snapshot.boardId ?? snapshot.projectName, item])).digest('hex').slice(0, 16);
+    const ordinal = (occurrences.get(hash) ?? 0) + 1;
+    occurrences.set(hash, ordinal);
+    return { ...item, ref: `det-${hash}-${ordinal}` };
+  });
+  const priorReviews: PriorReview[] = [];
+  const reviewCoverage: ReviewCoverage = {
+    stages: Object.fromEntries(requestedAiStages.map(stage => [stage, { independent: 'UNKNOWN', followUp: 'N/A', limited: false }])),
+    cross: { status: targets.length ? 'UNKNOWN' : 'N/A', total: targets.length, missing: targets.map(t => t.ref), invalid: 0 },
+  };
   let resolvedModelName = options?.modelIdForCache ?? '';
   let resolvedCrossModelName = options?.crossReviewModelIdForCache ?? '';
   if (shouldRunAi) {
@@ -419,6 +478,8 @@ export async function runDualEngineHardwareReview(
 
     const cached = cacheAllowed ? loadAiCache(options?.aiCacheDir, cacheKey) : null;
     if (cached) {
+      Object.assign(reviewCoverage, cached.reviewCoverage);
+      priorReviews.push(...cached.priorReviews);
       aiCacheHit = true;
       aiComplete = true;
       aiFindings = cached.aiFindings;
@@ -427,14 +488,17 @@ export async function runDualEngineHardwareReview(
     } else {
       const auditStore = options!.store ?? new WorkflowStore(options!.aiCacheDir ? join(options!.aiCacheDir, 'audit-store') : undefined);
       const effectiveMaxOutputTokens = options?.aiBudget?.maxOutputTokens ?? 4096;
+      const maxRounds = Math.min(Math.max(1, options!.maxAiRounds ?? (requestedAiStages.length > 1 ? 1 : 2)), 3);
+      const plannedRequests = requestedAiStages.length * maxRounds + Math.ceil(targets.length / 20);
       const gateway = new ControlledLLMGateway({
         enableAiReview: true, provider: options!.provider, store: auditStore,
-        budget: { maxInputBytes: 65536, maxInputTokens: 32768, maxRequestsPerRun: Math.min(3, Math.max(3, requestedAiStages.length)), maxOutputTokens: effectiveMaxOutputTokens, ...options!.aiBudget },
+        budget: { maxInputBytes: 65536, maxInputTokens: 32768, maxRequestsPerRun: Math.min(3, plannedRequests), maxOutputTokens: effectiveMaxOutputTokens, ...options!.aiBudget },
       });
       const runId = `dual_${cacheKey.slice(0, 10)}`;
-
-      const maxRounds = Math.min(Math.max(1, options!.maxAiRounds ?? (requestedAiStages.length > 1 ? 1 : 2)), 3);
-      const buildStagePayload = (stage: AiReviewStage, roundIdx: number, toolResults: Array<{ tool: string; args: Record<string, unknown>; result: unknown }>): { taskLabel: AllowedGatewayTaskLabel; untrustedData: Record<string, unknown> } => {
+      const deadlineMs = t0 + gateway.getBudget().totalReviewMs;
+      const requestLimit = gateway.getBudget().maxRequestsPerRun;
+      const independentDeadline = deadlineMs - (targets.length && requestLimit > requestedAiStages.length ? Math.floor(gateway.getBudget().totalReviewMs / requestLimit) : 0);
+      const buildStagePayload = (stage: AiReviewStage, roundIdx: number, toolResults: Array<{ callId?: string; tool: string; args: Record<string, unknown>; result: unknown }>): { taskLabel: AllowedGatewayTaskLabel; untrustedData: Record<string, unknown> } => {
         const roundTools = roundIdx + 1 < maxRounds && toolset.getRemainingBudget() > 0
           ? READ_ONLY_HARDWARE_TOOL_CATALOG.filter(t => roundIdx > 0 || t.allowedInRound1 !== false)
             .map(t => ({ name: t.name, args: t.argsHint, description: t.description }))
@@ -446,8 +510,9 @@ export async function runDualEngineHardwareReview(
               stage: 'PCB', round: roundIdx + 1, availableReadOnlyTools: roundTools, projectName: snapshot.projectName,
               pcbStackup: snapshot.pcbStackup ?? null,
               pcbRoutingSummary: snapshot.pcbRouting ? { hasRouting: snapshot.pcbRouting.hasRouting, totalTraceSegments: snapshot.pcbRouting.totalTraceSegments, totalVias: snapshot.pcbRouting.totalVias, unroutedRatlineCount: snapshot.pcbRouting.unroutedRatlineCount ?? null } : null,
-              pcbComponentsSample: (snapshot.pcbComponents ?? []).slice(0, 40), pcbViasSample: (snapshot.pcbVias ?? []).slice(0, 30),
-              pcbPadsSample: (snapshot.pcbPads ?? []).slice(0, 30), copperAreaCount: snapshot.pcbCopperAreas?.length ?? 0, toolResultsFromPreviousRound: toolResults,
+              pcbComponentsSample: snapshot.pcbComponents ?? [],
+              pcbTracesSample: snapshot.pcbTraceSegments ?? [], pcbViasSample: snapshot.pcbVias ?? [],
+              pcbPadsSample: snapshot.pcbPads ?? [], copperAreaCount: snapshot.pcbCopperAreas?.length ?? 0, toolResultsFromPreviousRound: toolResults,
             },
           };
         }
@@ -457,7 +522,7 @@ export async function runDualEngineHardwareReview(
             taskLabel: 'AI_GBR_INDEPENDENT_REVIEW',
             untrustedData: {
               stage: 'GBR', round: roundIdx + 1, availableReadOnlyTools: roundTools, projectName: snapshot.projectName,
-              gerberSummary: g ? { parsed: g.parsed, fabProfileId: g.fabProfileId ?? 'none', fileCount: g.files.length, files: g.files.slice(0, 24).map((f) => ({ path: f.path, layerRole: f.layerRole, format: f.format, sha256: f.sha256 })) } : null,
+              gerberSummary: g ? { parsed: g.parsed, fabProfileId: g.fabProfileId ?? 'none', fileCount: g.files.length, segments: gerberSegments(snapshot), files: g.files.map((f) => ({ path: f.path, layerRole: f.layerRole, format: f.format, sha256: f.sha256 })) } : null,
               toolResultsFromPreviousRound: toolResults,
             },
           };
@@ -482,48 +547,69 @@ export async function runDualEngineHardwareReview(
       };
 
       try {
-        const collectedVerified: VerifiedAiFinding[] = [];
+        const collectedVerified = aiFindings;
         const seenAiKeys = new Set<string>();
         let independentComplete = true;
         let crossComplete = adaptive.findings.length === 0;
         let inputLimited = false;
 
         for (const activeStage of requestedAiStages) {
-          if (activeStage === 'PCB' && !snapshot.pcbRouting?.hasRouting && !snapshot.pcbPads?.length && !snapshot.pcbComponents?.length) continue;
-          if (activeStage === 'GBR' && !snapshot.gerberData) continue;
+          const state = reviewCoverage.stages[activeStage]!;
+          if ((activeStage === 'SCH' && !snapshot.components.length) ||
+              (activeStage === 'PCB' && !snapshot.pcbTraceSegments?.length && !snapshot.pcbPads?.length && !snapshot.pcbComponents?.length && !snapshot.pcbVias?.length) ||
+              (activeStage === 'GBR' && !snapshot.gerberData?.parsed)) {
+            state.reason = 'MISSING_STAGE_EVIDENCE';
+            independentComplete = false;
+            warnings.push(activeStage + ' UNKNOWN: ' + state.reason);
+            continue;
+          }
 
-          const toolResultsCollected: Array<{ tool: string; args: Record<string, unknown>; result: unknown }> = [];
+          const toolResultsCollected: Array<{ callId?: string; tool: string; args: Record<string, unknown>; result: unknown }> = [];
           let stageCandidates: AiCandidateFinding[] = [];
           let stageComplete = false;
+          let awaitingTools = false;
+          const invalidRevisions = new Set<AiCandidateFinding>();
 
           for (let round = 0; round < maxRounds; round++) {
+            // With three stages and three slots, collect independent evidence first.
+            // The shared cross phase then reports its missing budget explicitly.
+            const reserve = Number(targets.length > 0 && requestLimit > requestedAiStages.length) + (round ? requestedAiStages.length - requestedAiStages.indexOf(activeStage) - 1 : 0);
+            if (gateway.getRequestCount() >= requestLimit - reserve || Date.now() >= independentDeadline) {
+              state.reason = 'INSUFFICIENT_BUDGET_RESERVED_FOR_CROSS_REVIEW';
+              warnings.push(activeStage + ' UNKNOWN: ' + state.reason);
+              break;
+            }
             toolset.setAllowDeterministicCheck(round > 0);
             const { taskLabel, untrustedData } = buildStagePayload(activeStage, round, toolResultsCollected);
-            const prior = stageCandidates.slice(0, 6).map((f, i) => ({
-              ref: 'prior-' + (i + 1), title: f.title.slice(0, 100), evidence: f.evidence.slice(0, 160),
+            const prior = stageCandidates.map((f, i) => ({
+              ref: 'prior-' + (i + 1) + (round > 1 ? '-r' + round : ''), nets: f.nets, title: f.title.slice(0, 100), evidence: f.evidence.slice(0, 160),
               designators: f.designators.slice(0, 4).map(d => d.slice(0, 32)),
             }));
+            if (round) state.followUp = 'UNKNOWN';
             if (prior.length) untrustedData.untrustedPriorCandidates = prior;
-            const projected = activeStage === 'SCH' ? fitSchematicReviewPayload(gateway, untrustedData, snapshot) : { data: untrustedData, limited: false };
+            const projected = activeStage === 'SCH' ? fitSchematicReviewPayload(gateway, untrustedData, snapshot, new Set(targets.flatMap(t => [...t.designators, ...t.nets]))) : fitPhysicalPayload(gateway, taskLabel, untrustedData, new Set(targets.flatMap(t => [...t.designators, ...t.nets])));
             if (projected.limited) {
-              inputLimited = true;
+              inputLimited = state.limited = true;
               const cov = projected.data.contextCoverage as { includedComponents: number; totalComponents: number; omittedToolResults: number };
-              warnings.push(`AI schematic context compacted to fit the configured byte/token budget: ${cov.includedComponents}/${cov.totalComponents} components represented, ${cov.omittedToolResults} tool results omitted; full coverage not established.`);
+              if (activeStage !== 'SCH') warnings.push(activeStage + ' UNKNOWN: incomplete input coverage');
+              else warnings.push(`AI schematic context compacted to fit the configured byte/token budget: ${cov.includedComponents}/${cov.totalComponents} components represented, ${cov.omittedToolResults} tool results omitted; full coverage not established.`);
             }
             let inv: Awaited<ReturnType<typeof gateway.invoke>>;
             let parsed: Record<string, unknown> | undefined;
             try {
-              inv = await gateway.invoke({ runId, taskLabel,
+              if (!gateway.fitsInputBudget(projected.data, taskLabel)) throw new LlmGatewayError('LLM_BUDGET_EXCEEDED', 'Stage evidence cannot fit input budget.');
+              inv = await gateway.invoke({ runId, taskLabel, deadlineMs: independentDeadline, stage: activeStage + (round ? ':followUp' : ':independent'),
                 validateContent: content => { parsed = parseReviewContent(content, activeStage); },
                 untrustedData: projected.data, maxOutputTokens: effectiveMaxOutputTokens, abortSignal: options?.signal });
             } catch (roundErr) {
               options?.signal?.throwIfAborted();
               if (stageCandidates.length) {
                 warnings.push('PENDING_PRIOR_REVIEW ' + activeStage + ' failed follow-up count=' + stageCandidates.length);
-                pendingPriorGrounded += stageCandidates.slice(0, 6).filter(candidate =>
-                  verifyAiCandidateFinding({ candidate, snapshot, stage: activeStage }).verificationStatus !== 'REJECTED').length;
+                pendingPriorGrounded += stageCandidates.filter(candidate => verifyAiCandidateFinding({ candidate, snapshot, stage: activeStage, circuitContext, trustedProfiles }).verificationStatus !== 'REJECTED').length;
+                stageCandidates.forEach((candidate, i) => priorReviews.push({ candidate, ref: prior[i].ref, stage: activeStage, status: 'PENDING' }));
                 stageCandidates = [];
               }
+              state.reason = roundErr instanceof LlmGatewayError ? roundErr.code : 'STAGE_FAILED';
               const invalidTask = roundErr instanceof LlmGatewayError && roundErr.code === 'LLM_SCHEMA_INVALID';
               if (round === 0 && !invalidTask) throw roundErr;
               stageComplete = false;
@@ -538,7 +624,13 @@ export async function runDualEngineHardwareReview(
             totalOutputTokens += inv.output.usage?.outputTokens ?? 0;
 
             if (!parsed || !Array.isArray(parsed.toolRequests) || !Array.isArray(parsed.findings)) break;
+            if (!state.limited) {
+              if (round) state.followUp = 'PASS';
+              else state.independent = 'PASS';
+            }
             const requestedTools = parsed.toolRequests;
+            awaitingTools = requestedTools.length > 0;
+            if (awaitingTools) state.followUp = 'UNKNOWN';
             if (requestedTools.length === 0) stageComplete = true;
             if (requestedTools.length > 0 && round + 1 < maxRounds && toolset.getRemainingBudget() > 0) {
               for (const req of requestedTools.slice(0, 4)) {
@@ -546,29 +638,55 @@ export async function runDualEngineHardwareReview(
                 const rObj = req as Record<string, unknown>;
                 const toolName = String(rObj.tool ?? '').trim();
                 const toolArgs = rObj.args && typeof rObj.args === 'object' && !Array.isArray(rObj.args) ? (rObj.args as Record<string, unknown>) : {};
-                toolResultsCollected.push({ tool: toolName, args: toolArgs, result: await toolset.invoke(toolName, toolArgs) });
+                const result = await toolset.invoke(toolName, toolArgs);
+                toolResultsCollected.push({ tool: toolName, args: toolArgs, result, callId: toolset.getCallRecords().at(-1)?.callId });
               }
             }
             const next = parseAiCandidateFindings(parsed.findings);
             if (prior.length) {
               const rebuttals = Array.isArray(parsed.rebuttals) ? parsed.rebuttals : [];
-              const pending = prior.filter(({ ref }) => !next.some(f => f.id === ref) &&
-                !rebuttals.some(r => r?.ref === ref && typeof r.evidence === 'string' && r.evidence.trim()));
-              const overflow = stageCandidates.length - prior.length;
-              if (pending.length || overflow) warnings.push(
+              const pending = prior.filter(({ ref }, i) => {
+                const candidate = stageCandidates[i];
+                const sameTarget = (f: AiCandidateFinding) => candidate.designators.every(d => f.designators.includes(d)) &&
+                  candidate.nets.every(n => f.nets.includes(n)) && (!candidate.ruleId || f.ruleId === candidate.ruleId);
+                const revisions = next.filter(f => f.id === ref);
+                const revised = revisions.length === 1 && sameTarget(revisions[0]) &&
+                  verifyAiCandidateFinding({ candidate: revisions[0], snapshot, circuitContext, trustedProfiles, stage: activeStage }).verificationStatus !== 'REJECTED';
+                if (!revised) revisions.forEach(f => invalidRevisions.add(f));
+                const checked = verifyAiCandidateFinding({ candidate, snapshot, circuitContext, trustedProfiles, stage: activeStage });
+                const refuted = checked.rejectionReasons?.some(r => /REFUTED|CONTRADICTS/.test(r)) &&
+                  rebuttals.some(r => r?.ref === ref && Array.isArray(r.designators) && Array.isArray(r.nets) && sameTarget(r) &&
+                    typeof r.evidence === 'string' && [...checked.verificationBasis, ...(checked.rejectionReasons ?? [])].some(b =>
+                    /REFUTED:|REFUTED_BY_PCB_GEOMETRY:|SPEC_PARAMETER_CONTRADICTS_VERIFIED_DATASHEET:|LEGAL_PROTECTION_PRESENT:/.test(b) && r.evidence.includes(b)));
+                priorReviews.push({ ref, candidate, stage: activeStage, status: revised ? 'REVISED' : refuted ? 'REFUTED' : 'PENDING' });
+                if (!revised && !refuted && checked.verificationStatus !== 'REJECTED') pendingPriorGrounded++;
+                return !revised && !refuted;
+              });
+              if (pending.length) { state.followUp = 'UNKNOWN'; stageComplete = false; }
+              if (pending.length) warnings.push(
                 'PENDING_PRIOR_REVIEW ' + activeStage + ' round ' + round + ': ' +
-                pending.map(p => p.ref).join(',') + ' overflow=' + overflow);
+                pending.map(p => p.ref).join(',') + ' overflow=0');
             }
             stageCandidates = next;
             if (requestedTools.length === 0) break;
           }
 
-          if (!stageComplete) independentComplete = false;
-          const toolEvidenceUsed = Array.from(new Set(toolset.getCallRecords().filter((r) => r.ok).map((r) => r.tool)));
+          if (!stageComplete) {
+            independentComplete = false;
+            if (awaitingTools) {
+              stageCandidates.forEach((candidate, i) => priorReviews.push({ candidate, ref: 'unresolved-' + i, stage: activeStage, status: 'PENDING' }));
+              stageCandidates = [];
+            }
+          }
+
           for (const candidate of stageCandidates) {
+            const toolEvidenceUsed = toolResultsCollected.flatMap(({ callId }) => callId && candidate.toolCallIds?.includes(callId) &&
+              toolset.getCallRecords().some(r => r.callId === callId && r.ok) ? [callId] : []);
             const verified = verifyAiCandidateFinding({ candidate, snapshot, circuitContext, toolEvidenceUsed, stage: activeStage, trustedProfiles, existingDeterministicFindings: adaptive.findings });
-            const dedupeKey = `${verified.stage}|${verified.designators.slice().sort().join(',')}|${verified.nets.slice().sort().join(',')}|${verified.title.trim().toLowerCase()}`;
-            if (verified.verificationStatus !== 'REJECTED' && seenAiKeys.has(dedupeKey)) {
+            const dedupeKey = `${verified.boardId ?? snapshot.projectName}|${verified.ruleId ?? ""}|${verified.triggerCondition}|${verified.stage}|${verified.designators.slice().sort().join(',')}|${verified.nets.slice().sort().join(',')}|${verified.title.trim().toLowerCase()}`;
+            if (invalidRevisions.has(candidate) && verified.verificationStatus !== 'REJECTED') {
+              collectedVerified.push({ ...verified, verificationStatus: 'REJECTED', rejectionReasons: ['INVALID_PRIOR_REVISION'] });
+            } else if (verified.verificationStatus !== 'REJECTED' && seenAiKeys.has(dedupeKey)) {
               collectedVerified.push({ ...verified, verificationStatus: 'REJECTED', rejectionReasons: ['DUPLICATE_AI_CANDIDATE'] });
             } else {
               if (verified.verificationStatus !== 'REJECTED') seenAiKeys.add(dedupeKey);
@@ -577,63 +695,75 @@ export async function runDualEngineHardwareReview(
           }
         }
         toolset.setAllowDeterministicCheck(true);
-        aiFindings = collectedVerified;
 
-        if (adaptive.findings.length > 0 && requestedAiStages.length === 1) {
-          const detSlice = investigationPacket.deterministicCrossReviewTargets;
-          const citedComponents = investigationPacket.citedComponents;
-          const crossBase: Record<string, unknown> = {
-            projectName: snapshot.projectName, verifiedPowerRails: boardIntent.powerRails,
-            deterministicFindings: detSlice.map((f) => ({ ruleId: f.ruleId, severity: f.severity, designators: f.designators, nets: f.nets, title: f.title, evidence: f.evidence })),
-          };
-          let crossData: Record<string, unknown> = citedComponents.length > 0 ? { ...crossBase, citedComponents } : crossBase;
+        if (targets.length) {
           const crossGateway = options?.crossReviewProvider
             ? new ControlledLLMGateway({
                 enableAiReview: true, provider: options.crossReviewProvider, store: auditStore,
-                budget: { maxInputBytes: 65536, maxInputTokens: 32768, maxRequestsPerRun: 1, maxOutputTokens: effectiveMaxOutputTokens, ...options.aiBudget },
+                budget: { maxInputBytes: 65536, maxInputTokens: 32768, maxRequestsPerRun: requestLimit, maxOutputTokens: effectiveMaxOutputTokens, ...options.aiBudget },
               })
             : gateway;
-          if (!crossGateway.fitsInputBudget(crossData, 'AI_CROSS_REVIEW_AUDIT')) {
-            const trimmed = citedComponents.slice(0, 10);
-            crossData = trimmed.length > 0 && crossGateway.fitsInputBudget({ ...crossBase, citedComponents: trimmed }, 'AI_CROSS_REVIEW_AUDIT')
-              ? { ...crossBase, citedComponents: trimmed }
-              : crossBase;
-          }
-          let parsedCross: Record<string, unknown> | undefined;
-          const crossInv = await crossGateway.invoke({
-            validateContent: content => { parsedCross = parseReviewContent(content, 'cross'); },
-            runId, taskLabel: 'AI_CROSS_REVIEW_AUDIT', maxOutputTokens: effectiveMaxOutputTokens, abortSignal: options?.signal,
-            untrustedData: crossData,
-          });
-          if (crossInv.executed && crossInv.output) {
-            if (!resolvedCrossModelName) resolvedCrossModelName = crossInv.output.model;
-            totalInputTokens += crossInv.output.usage?.inputTokens ?? 0;
-            totalOutputTokens += crossInv.output.usage?.outputTokens ?? 0;
-            if (parsedCross && Array.isArray(parsedCross.reviews)) {
-              crossComplete = true;
-              const validAssessments = new Set(['confirmed', 'possible_false_positive', 'needs_more_evidence', 'shared_root_cause']);
-              for (const rv of parsedCross.reviews) {
-                if (!rv || typeof rv !== 'object') continue;
-                const obj = rv as Record<string, unknown>;
-                crossReviewNotes.push({
-                  ruleId: String(obj.ruleId ?? '').trim(), designators: strArr(obj.designators),
-                  assessment: (validAssessments.has(String(obj.assessment)) ? obj.assessment : 'needs_more_evidence') as DeterministicCrossReviewNote['assessment'],
-                  rationale: String(obj.rationale ?? '').trim(),
-                  ...(typeof obj.legalAlternativeNote === 'string' && obj.legalAlternativeNote.trim() ? { legalAlternativeNote: obj.legalAlternativeNote.trim() } : {}),
-                  ...(Array.isArray(obj.additionalEvidenceNeeded) ? { additionalEvidenceNeeded: strArr(obj.additionalEvidenceNeeded) } : {}),
-                  ...(typeof obj.sharedRootCauseGroup === 'string' && obj.sharedRootCauseGroup.trim() ? { sharedRootCauseGroup: obj.sharedRootCauseGroup.trim() } : {}),
-                  preservesDeterministicFinding: true,
-                });
+          const cross = reviewCoverage.cross;
+          let offset = 0;
+          let slots = requestLimit - gateway.getRequestCount();
+          while (offset < targets.length && slots-- > 0 && Date.now() < deadlineMs) {
+            const makeBatch = (size: number) => {
+              const deterministicFindings = targets.slice(offset, offset + size);
+              const ids = new Set(deterministicFindings.flatMap(f => f.designators));
+              const citedComponents = investigationPacket.citedComponents.filter(c => ids.has(c.designator));
+              return { projectName: snapshot.projectName, verifiedPowerRails: boardIntent.powerRails,
+                deterministicFindings, citedComponents, contextCoverage: {
+                  total: targets.length, selected: deterministicFindings.map(f => f.ref),
+                  omissionReason: size < targets.length ? 'separate batch or request limit' : null,
+                } };
+            };
+            let size = Math.min(targets.length - offset, 20);
+            while (size && !crossGateway.fitsInputBudget(makeBatch(size), 'AI_CROSS_REVIEW_AUDIT')) size--;
+            if (!size) { cross.reason = 'TARGET_EVIDENCE_EXCEEDS_INPUT_BUDGET'; break; }
+            const crossData = makeBatch(size);
+            offset += size;
+            let parsedCross: Record<string, unknown> | undefined;
+            const crossInv = await crossGateway.invoke({
+              validateContent: content => { parsedCross = parseReviewContent(content, 'cross'); },
+              runId, deadlineMs, stage: 'cross', taskLabel: 'AI_CROSS_REVIEW_AUDIT', maxOutputTokens: effectiveMaxOutputTokens, abortSignal: options?.signal,
+              untrustedData: crossData,
+            });
+            if (crossInv.executed && crossInv.output) {
+              if (!resolvedCrossModelName) resolvedCrossModelName = crossInv.output.model;
+              totalInputTokens += crossInv.output.usage?.inputTokens ?? 0;
+              totalOutputTokens += crossInv.output.usage?.outputTokens ?? 0;
+              if (parsedCross && Array.isArray(parsedCross.reviews)) {
+                const coverage = checkCrossCoverage(crossData.deterministicFindings, parsedCross.reviews);
+                cross.invalid += coverage.invalid;
+                cross.missing = cross.missing.filter(ref => !coverage.reviews.some(r => r.ref === ref));
+                const validAssessments = new Set(['confirmed', 'possible_false_positive', 'needs_more_evidence', 'shared_root_cause']);
+                for (const rv of coverage.reviews) {
+                  if (!rv || typeof rv !== 'object') continue;
+                  const obj = rv as Record<string, unknown>;
+                  crossReviewNotes.push({
+                    ref: String(obj.ref), ruleId: String(obj.ruleId ?? '').trim(), designators: strArr(obj.designators),
+                    assessment: (validAssessments.has(String(obj.assessment)) ? obj.assessment : 'needs_more_evidence') as DeterministicCrossReviewNote['assessment'],
+                    rationale: String(obj.rationale ?? '').trim(),
+                    ...(typeof obj.legalAlternativeNote === 'string' && obj.legalAlternativeNote.trim() ? { legalAlternativeNote: obj.legalAlternativeNote.trim() } : {}),
+                    ...(Array.isArray(obj.additionalEvidenceNeeded) ? { additionalEvidenceNeeded: strArr(obj.additionalEvidenceNeeded) } : {}),
+                    ...(typeof obj.sharedRootCauseGroup === 'string' && obj.sharedRootCauseGroup.trim() ? { sharedRootCauseGroup: obj.sharedRootCauseGroup.trim() } : {}),
+                    preservesDeterministicFinding: true,
+                  });
+                }
               }
             }
           }
-        }
 
-        const complete = independentComplete && crossComplete && !inputLimited && adaptive.findings.length <= 20 && toolset.getCallRecords().every((r) => r.ok);
+          crossComplete = cross.invalid === 0 && cross.missing.length === 0;
+          if (crossComplete) cross.status = 'PASS';
+          else cross.reason ??= offset < targets.length ? 'INSUFFICIENT_CROSS_REVIEW_BUDGET' : 'INVALID_TARGET_COVERAGE';
+        }
+        const complete = independentComplete && crossComplete && !inputLimited && !priorReviews.some(r => r.status === 'PENDING') && toolset.getCallRecords().every((r) => r.ok);
         aiComplete = complete;
         if (!complete) warnings.push('AI review incomplete or limited; deterministic results preserved. Partial AI output not cached.');
-        if (complete && cacheAllowed && !warnings.some(w => w.startsWith('PENDING_PRIOR_REVIEW '))) saveAiCache(options?.aiCacheDir, { cacheKey, savedAt: new Date().toISOString(), aiFindings, crossReviewNotes, boardIntent });
+        if (complete && cacheAllowed && !warnings.some(w => w.startsWith('PENDING_PRIOR_REVIEW '))) saveAiCache(options?.aiCacheDir, { cacheKey, savedAt: new Date().toISOString(), aiFindings, crossReviewNotes, boardIntent, reviewCoverage, priorReviews });
       } catch (err) {
+        if (reviewCoverage.cross.status === 'UNKNOWN') reviewCoverage.cross.reason ??= err instanceof LlmGatewayError ? err.code : 'REVIEW_INTERRUPTED';
         if (options?.propagateGatewayErrors) options.signal?.throwIfAborted();
         if (options?.propagateGatewayErrors && err instanceof LlmGatewayError) throw err;
         warnings.push(`AI 审查通道异常已安全降级，确定性检查结果完整保留：${redactLlmSecrets(err instanceof Error ? err.message : String(err))}`);
@@ -649,7 +779,7 @@ export async function runDualEngineHardwareReview(
     : undefined;
 
   return {
-    mode, deterministicFindings: adaptive.findings, coverage: adaptive.coverage, dynamicResolutions: adaptive.resolutions,
+    mode, reviewCoverage, priorReviews, deterministicFindings: adaptive.findings, coverage: adaptive.coverage, dynamicResolutions: adaptive.resolutions,
     ...(pendingPriorGrounded > 0 && { pendingPriorGrounded }),
     boardIntent, investigationPacket, aiFindings, aiVerifiedFindings, aiSupportedRisks: byStatus('SUPPORTED_RISK'),
     aiHypotheses: byStatus('HYPOTHESIS'), aiRejectedFindings: byStatus('REJECTED'),

@@ -195,9 +195,7 @@ test('configured matrix runs the public board, scores independent evidence and n
           { stage: 'SCH', title: 'Floating V3', evidence: 'V3 open', designators: ['U2'], pins: ['U2.999'], nets: [] },
         ] });
       }
-      return response({ reviews: [
-        { ruleId: 'DS-CH340-V3-DECOUPLE', designators: ['U2'], assessment: 'confirmed', rationale: 'V3 open' },
-      ] });
+      return response({ reviews: completeReviews(data.deterministicFindings) });
     },
   });
   assert.equal(requests, 5);
@@ -215,7 +213,11 @@ test('configured matrix runs the public board, scores independent evidence and n
   assert.ok(!JSON.stringify(result).includes(qwen.DASHSCOPE_API_KEY));
 });
 
-async function boardSequence(rounds: Array<object | string | null>) {
+function completeReviews(targets: Array<{ ref: string; ruleId: string; designators: string[] }>) {
+  return targets.map(({ ref, ruleId, designators }) => ({ ref, ruleId, designators, assessment: 'confirmed', rationale: 'Fixture evidence reviewed' }));
+}
+
+async function boardSequence(rounds: Array<object | string | null>, cross?: (targets: ReturnType<typeof completeReviews>) => Response | object[]) {
   let posts = 0;
   const responses = [
     { findings: [{ category: 'derating', designators: ['C1'], nets: ['+5V'], evidence: '5V exceeds 2V' }] },
@@ -228,9 +230,13 @@ async function boardSequence(rounds: Array<object | string | null>) {
       posts++;
       const prompt = JSON.stringify(body.messages ?? []);
       if (/cross-review of deterministic findings|cross-review the deterministic findings/i.test(prompt)) {
+        const line = body.messages[1].content.split('\n').find((s: string) => s.startsWith('{"untrustedData":'));
+        const targets = completeReviews(JSON.parse(JSON.parse(line).untrustedData).deterministicFindings);
+        const reviews = cross ? cross(targets) : targets;
+        if (reviews instanceof Response) return reviews;
         return Response.json({ model: qwen.OHMWATCH_LLM_MODEL, choices: [{ finish_reason: 'stop', message: {
           content: JSON.stringify({ ...JSON.parse(envelope), content: JSON.stringify({
-            reviews: [{ ruleId: 'DS-CH340-V3-DECOUPLE', designators: ['U2'], assessment: 'confirmed', rationale: 'V3 open' }],
+            reviews,
           }) }),
         } }] });
       }
@@ -265,7 +271,8 @@ test('a failed tool follow-up cannot displace a valid cross-review or promote pa
   assert.equal(board.status, 'UNKNOWN');
   assert.equal(board.attempts, 3);
   assert.equal(board.providerAttempts, board.attempts + 2);
-  assert.equal(board.crossReviews, 1);
+  assert.equal(board.crossReviews, board.reviewCoverage?.cross.total);
+  assert.ok(board.crossReviews >= 4);
   assert.equal(board.valid, 2);
   assert.equal(board.matchedTargets, null);
   assert.equal(board.inputTokens, null);
@@ -356,7 +363,8 @@ test('failed initial schema correction still permits independent deterministic c
   const board = await boardSequence(['outer', 'outer']);
   assert.equal(board.status, 'UNKNOWN');
   assert.equal(board.providerAttempts, 3);
-  assert.equal(board.crossReviews, 1);
+  assert.equal(board.crossReviews, board.reviewCoverage?.cross.total);
+  assert.ok(board.crossReviews >= 4);
   assert.equal(board.valid, 1);
 });
 
@@ -366,8 +374,10 @@ test('a second malformed follow-up preserves prior grounding and cross-review wi
   ] }, '{"findings":[]]}', '{"findings":[]]}']);
   assert.equal(board.status, 'UNKNOWN');
   assert.equal(board.providerAttempts, 4);
-  assert.equal(board.crossReviews, 1);
-  assert.equal(board.grounded, 1);
+  assert.equal(board.crossReviews, board.reviewCoverage?.cross.total);
+  assert.ok(board.crossReviews >= 4);
+  assert.equal(board.grounded, 0);
+  assert.equal(board.pendingGrounded, 1);
   assert.equal(board.error, 'LLM_SCHEMA_INVALID');
 });
 
@@ -451,7 +461,7 @@ test('tool follow-up tracks untrusted omissions, rebuttals and rejected revision
   assert.equal(board.candidates, 1);
   assert.equal(board.grounded, 0);
   assert.deepEqual(board.independentHitTargets, []);
-  assert.deepEqual(board.pendingPriorReviews, ['PENDING_PRIOR_REVIEW SCH round 1: prior-1 overflow=0']);
+  assert.deepEqual(board.pendingPriorReviews, ['PENDING_PRIOR_REVIEW SCH round 1: prior-1,prior-2,prior-3 overflow=0']);
 });
 
 test('wording diagnostics across loads exclude resistor and voltage-drop controls', () => {
@@ -487,3 +497,50 @@ for (const outcome of ['match', 'mismatch', 'missing', 'timeout']) {
     assert.ok(!('boardReview' in result && result.boardReview));
   });
 }
+
+test('cross-review rejects empty, foreign and duplicate targets while retaining accepted notes', async () => {
+  for (const cross of [() => [], (rows: object[]) => [...rows, rows[0]], (rows: object[]) => [...rows.slice(1), { ...rows[0], designators: ['FOREIGN'] }]]) {
+    const board = await boardSequence([groundedAnswer], cross);
+    assert.equal(board.status, 'UNKNOWN');
+    assert.equal(board.reviewCoverage?.cross.status, 'UNKNOWN');
+    assert.deepEqual(board.matchedTargets, ['U1']);
+    assert.equal(board.cacheHit, false);
+  }
+});
+
+test('a three-request zero-hit or negated result cannot qualify', async () => {
+  const board = await boardSequence([{ findings: [], toolRequests: [{ tool: 'query_component', args: { designator: 'U1' } }] },
+    { toolRequests: [], findings: [{ ...groundedAnswer.findings[0], title: 'BOOT0 is not floating', evidence: 'No issue with BOOT0' }] }]);
+  assert.equal(board.attempts, 3);
+  assert.equal(board.processComplete, true);
+  assert.equal(board.status, 'UNKNOWN');
+  assert.deepEqual(board.independentHitTargets, []);
+});
+
+for (const failure of ['524', 'HEADERS']) test('independent 4/4 remains visible after cross ' + failure, async () => {
+  const findings = [
+    groundedAnswer.findings[0],
+    { stage: 'SCH', designators: ['LED1'], nets: [], title: 'Missing current limiter', evidence: 'LED1 lacks series resistance' },
+    { stage: 'SCH', designators: ['U2'], nets: [], title: 'V3 open', evidence: 'V3 floats' },
+    { stage: 'SCH', designators: ['U3'], nets: [], title: 'Insufficient input capacitance', evidence: 'Only 200 nF' },
+  ];
+  const board = await boardSequence([{ toolRequests: [], findings }], () => {
+    if (failure === '524') return new Response(null, { status: 524 });
+    throw new DOMException('headers', 'AbortError');
+  });
+  assert.equal(board.status, 'UNKNOWN');
+  assert.equal(board.reviewCoverage?.stages.SCH?.independent, 'PASS');
+  assert.equal(board.reviewCoverage?.cross.status, 'UNKNOWN');
+  assert.equal(board.finalGrounded, 4);
+  assert.deepEqual(board.matchedTargets, ['LED1', 'U1', 'U2', 'U3']);
+  assert.equal(board.cacheHit, false);
+});
+
+test('a contradicted datasheet claim stays rejected during benchmark rescoring', async () => {
+  const board = await boardSequence([{ toolRequests: [], findings: [{ ...groundedAnswer.findings[0],
+    claimedSpecValue: { designator: 'U1', parameter: 'operating_v_max', valueV: 99 } }] }]);
+  assert.equal(board.status, 'UNKNOWN');
+  assert.equal(board.finalGrounded, 0);
+  assert.deepEqual(board.independentHitTargets, []);
+  assert.ok(board.evidenceRejections.some(r => r.reasons.some(reason => reason.includes('SPEC'))));
+});

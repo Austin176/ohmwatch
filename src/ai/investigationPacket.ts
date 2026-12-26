@@ -485,7 +485,7 @@ export function buildInvestigationPacket(params: {
   const connectionAnomalies = collectConnectionAnomalies(snapshot, coverage);
 
   const sortedDet = [...deterministicFindings].sort((a, b) => (SEV_ORDER[a.severity] ?? 9) - (SEV_ORDER[b.severity] ?? 9));
-  const deterministicCrossReviewTargets: CrossReviewTargetItem[] = sortedDet.slice(0, 20).map((f) => ({
+  const deterministicCrossReviewTargets: CrossReviewTargetItem[] = sortedDet.map((f) => ({
     ruleId: f.ruleId,
     severity: f.severity,
     ...(f.conclusion ? { conclusion: f.conclusion } : {}),
@@ -498,7 +498,6 @@ export function buildInvestigationPacket(params: {
   const citedDes = new Set(deterministicCrossReviewTargets.flatMap((f) => f.designators).map((d) => d.trim().toUpperCase()).filter(Boolean));
   const citedComponents: CitedComponentContext[] = snapshot.components
     .filter((c) => citedDes.has(c.designator.trim().toUpperCase()))
-    .slice(0, 24)
     .map((c) => ({
       designator: c.designator,
       uniqueId: c.uniqueId,
@@ -506,7 +505,7 @@ export function buildInvestigationPacket(params: {
       ...(c.value ? { value: c.value } : {}),
       ...(c.supplyVoltage ? { supplyVoltage: c.supplyVoltage } : {}),
       ...(c.description ? { description: c.description.slice(0, 160) } : {}),
-      pins: c.pins.slice(0, 24).map((p) => `${p.name}(#${p.number})->${p.net || 'OPEN'}`),
+      pins: c.pins.map((p) => `${p.name}(#${p.number})->${p.net || 'OPEN'}`),
     }));
 
   const recommendedToolCalls: RecommendedToolCall[] = [];
