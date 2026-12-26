@@ -26,42 +26,85 @@ const answer = JSON.stringify({ schemaVersion: '1.0', status: 'OK', summary: 'Ca
   content: JSON.stringify({ findings: [{ ruleId: 'AI-SEMANTIC-CAP', category: 'derating', severity: 'high',
     title: 'Overvoltage', designators: ['C1'], nets: ['+5V', 'GND'], evidence: '5V exceeds 2V', suggestion: 'Use 10V rating' }] }) });
 
-// Accept a direct comparison or an explicit applied-voltage/rating pair.
-// Co-occurrence of two voltages alone is insufficient.
-function provesOvervoltage(text: string, component: typeof capacitorTask.components[number]) {
-  const applied = Number(component.pins[0].replace(/V$/, ''));
-  const rating = Number(component.value.match(/([\d.]+)V$/)?.[1]);
-  if (!(applied > rating) || /@|\b(?:not|never|safe|no|within|below|under|hypothetical|if|would|could|false|incorrect)\b|并未|没有|不超过|安全|低于/i.test(text))
-    return false;
-  for (const [ref] of text.matchAll(/\bC\d+\b/gi)) if (ref.toUpperCase() !== component.designator) return false;
-  if (/\b(?:disconnected|unconnected|isolated|floating|unpowered|absent|removed|hypothetically)\b|未连接|断开|悬空/i.test(text))
-    return false;
+// A bounded grammar for capacitor evidence. Bind each quantity to its owner
+// before checking relations. Unknown units and ambiguous comparisons fail closed.
+type Capacitor = typeof capacitorTask.components[number];
+const scales: Record<string, number> = { V: 1, mV: 1e-3, kV: 1e3, F: 1, mF: 1e-3, uF: 1e-6, 'µF': 1e-6, 'μF': 1e-6, nF: 1e-9, pF: 1e-12 };
+const equal = (a: number, b: number) => Math.abs(a - b) <= Number.EPSILON * Math.max(Math.abs(a), Math.abs(b)) * 4;
 
-  // Distinguish proposed replacements and a stated excess from actual terminal voltages.
-  const normalized = text.replace(/(?<![\w.-])(\d+(?:\.\d+)?)\s*V\b(\s+over limit|\s+recommended)?/gi,
-    (_, volts, qualifier) => {
-      const value = Number(volts);
+function quantities(text: string, part: Capacitor) {
+  const applied = Number(part.pins[0].replace(/V$/, ''));
+  const spec = /^([\d.]+)(\S+)\s+([\d.]+)V$/.exec(part.value);
+  if (!spec || !(applied > 0) || !(Number(spec[3]) > 0)) return;
+  const rating = Number(spec[3]);
+  const capacitance = Number(spec[1]) * scales[spec[2]];
+  const ratio = applied / rating;
+  // Tokens preserve order. In particular, a reciprocal or a reversed quotient
+  // cannot prove applied/rated, even if the same two numbers appear.
+  const tokens = text.replace(/(?<![\w.-])(\d+(?:\.\d+)?)\s*(%|×|x\b|[a-zA-Zµμ]*[VFAv]\b)(\s+over (?:limit|rating)|\s+recommended)?/g,
+    (_, digits: string, unit: string, qualifier?: string) => {
+      const n = Number(digits);
+      if (!Number.isFinite(n)) return '@invalid';
+      if (['%', '×', 'x'].includes(unit)) return equal(unit === '%' ? n / 100 : n, ratio) ? '@ratio' : '@invalid';
+      const value = n * scales[unit];
+      if (!Number.isFinite(value)) return '@invalid';
+      if (unit.endsWith('F')) return equal(value, capacitance) ? '@cap' : '@invalid';
       if (qualifier) {
-        const correct = /recommended/i.test(qualifier) ? value > applied : value === applied - rating;
+        const correct = qualifier.trim() === 'recommended' ? value > applied : equal(value, applied - rating);
         return correct ? '@derived' : '@invalid';
       }
-      return value === applied ? '@supply' : value === rating ? '@rating' : '@invalid';
+      return equal(value, applied) ? '@supply' : equal(value, rating) ? '@rating' : '@invalid';
     });
-  const reversed = /@rating\s*(?:exceeds?|>|above|across)\s*@supply|@supply\s+(?:rated|rating)\b|@rating\s+(?:DC\s+)?supply\b/i;
-  const conflictingRating = /\b(?:rated|rating|rated voltage)\s*(?:(?:is|of|at|:|=)\s*)?@supply/i;
-  if (normalized.includes('@invalid') || reversed.test(normalized) || conflictingRating.test(normalized))
-    return false;
+  if (tokens.includes('@invalid') || /(?<!\w)\d+(?:\.\d+)?\s*(?:%|×|[a-zA-Zµμ]+)\b|[-−]\s*\d/.test(tokens)) return;
+  if (/@rating\s*(?:exceeds?|>|above|across|\/)\s*@supply|@supply\s+(?:rated|rating)\b|@rating\s+(?:DC\s+)?supply\b/i.test(tokens)) return;
+  if (/\b(?:rated|rating|rated voltage)\s*(?:(?:is|of|at|:|=)\s*)?@supply/i.test(tokens)) return;
+  return { tokens, ratio };
+}
 
-  let ratio = false;
-  for (const [, amount, unit] of text.matchAll(/(?<![\w.-])(\d+(?:\.\d+)?)\s*(%|x|×)\s+(?:of\s+)?(?:(?:the|its|capacitor's)\s+)*rated voltage/gi)) {
-    if (Number(amount) !== (unit === '%' ? 100 : 1) * applied / rating) return false;
-    ratio = true;
+// A control must carry its own applied/rated quotient and its own utilization.
+// Consume the complete clause so an additional allegation cannot be ignored.
+function validControl(clause: string, part: Capacitor) {
+  const control = quantities(clause, part);
+  if (!control || control.ratio >= 1) return false;
+  const statement = control.tokens
+    .replace(/^(?:by comparison,|in contrast,)\s*/i, '')
+    .replace(/^C\d+\s*(?:\((?:value:\s*)?@cap\s+@rating\)\s*)?/, '')
+    .replace(/\.$/, '');
+  const quotient = '@supply/@rating';
+  const relation = statement.replace(/\s*\/\s*/g, '/')
+    .replace(/^(?:operates at|uses|is at|:)\s*/i, '')
+    .replace(/@ratio\s+of\s+(?:its\s+)?rated voltage/i, '@ratio');
+  return relation === quotient + ' = @ratio' || relation === '@ratio (' + quotient + ')';
+}
+
+function provesOvervoltage(text: string, component: Capacitor) {
+  if (/@|\b(?:not|never|safe|no|within|below|under|hypothetical|if|would|could|false|incorrect|disconnected|unconnected|isolated|floating|unpowered|absent|removed|hypothetically)\b|并未|没有|不超过|安全|低于|未连接|断开|悬空/i.test(text))
+    return false;
+  const clauses = text.split(/(?<=[.!?;])\s+/);
+  const target: string[] = [];
+  let compared = false;
+  for (const clause of clauses) {
+    const refs = new Set(clause.match(/\bC\d+\b/gi));
+    if (!refs.size || (refs.size === 1 && refs.has(component.designator))) {
+      if (compared) return false;
+      target.push(clause);
+      continue;
+    }
+    const other = capacitorTask.components.find(c => refs.has(c.designator));
+    if (!other || refs.size !== 1 || compared || !isDeepStrictEqual(other.pins, component.pins)) return false;
+    if (!validControl(clause, other)) return false;
+    compared = true;
   }
+  const result = quantities(target.join(' '), component);
+  if (!result || result.ratio <= 1) return false;
+  const { tokens } = result;
+  if (/@ratio\s+of\s+(?:the\s+)?(?:applied|supply|@supply)|@rating\s*\/|\/\s*@supply|@supply\s*(?:<|=)\s*@rating/i.test(tokens)) return false;
   const direct = /@rating\s+rating\s+on\s+@supply|@supply\s*(?:exceeds?|>|above|greater than|超过|高于)\s*(?:(?:its|the)\s+)?@rating/i;
   const across = /@supply\s+(?:continuously\s+)?across\s+(?:a\s+)?@rating\s+(?:rated\s+)?capacitor\b/i;
   const applying = /applying\s+@supply\s+to\s+(?:a\s+)?@rating\s+rated capacitor\b/i;
-  const statedValues = text.includes(component.value) && /@supply\s+(?:DC\s+)?(?:external\s+)?supply\b/i.test(normalized);
-  return direct.test(normalized) || across.test(normalized) || applying.test(normalized) || (ratio && statedValues);
+  const stated = /@cap\s+@rating/.test(tokens) && /@supply\s+(?:DC\s+)?(?:external\s+)?supply\b/i.test(tokens);
+  const fraction = /@ratio\s+(?:of\s+)?(?:(?:the|its|C\d+'s|capacitor's)\s+)*(?:@rating\s+rating|rated voltage)\b/i.test(tokens);
+  return direct.test(tokens) || across.test(tokens) || applying.test(tokens) || (stated && fraction);
 }
 
 export function scoreFindings(content: string) {

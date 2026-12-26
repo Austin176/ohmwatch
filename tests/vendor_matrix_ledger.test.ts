@@ -73,3 +73,21 @@ test('derating score requires a consistent applied voltage, rating and connected
     '5 V across a 2 V capacitor (50% of rated voltage)', '5 V exceeds 2 V. Actual rating is 25 V.'])
     assert.equal(score(evidence), 0, evidence);
 });
+
+test('bind capacitor quantities and verify a separate non-fault comparison', () => {
+  const score = (evidence: string, designators = ['C1'], nets = ['+5V']) =>
+    scoreFindings(JSON.stringify({ findings: [{ category: 'derating', designators, nets, evidence }] })).tp;
+  const fault = '5000 mV exceeds 2 V.';
+  const control = ' C2: 5 V / 25 V = 20%.';
+  assert.equal(score(fault + control), 1);
+  assert.equal(score('C1 0.01mF 2000mV on a 5V supply at 2.5x rated voltage.'), 1);
+  assert.equal(score(fault + control, ['C1', 'C2']), 0);
+  assert.equal(score(fault + control, ['C1'], ['+5V', 'VCC']), 0);
+  for (const bad of ['5mV exceeds 2 V', '5 V exceeds 2 A', '5 V exceeds 2 MV',
+    'C1 10nF 2V on 5V supply at 250% of its rated voltage',
+    'C1 10uF 2V on 5V supply at 250% of supply voltage',
+    fault + ' 2 V / 5 V = 250%.', fault + ' C2: 25V / 5V = 20%.',
+    fault + ' C2: 5V / 25V = 200%.', fault + ' C2: 5V / 25mV = 20%.',
+    fault + ' C2: 5V / 25V = 20%. Replace C2.', fault + ' C3: 5V / 25V = 20%.'])
+    assert.equal(score(bad), 0, bad);
+});
