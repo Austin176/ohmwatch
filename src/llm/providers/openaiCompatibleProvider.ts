@@ -36,6 +36,7 @@ function authorizationValue(key: string): string {
 }
 
 const MAX_ERROR_BODY_BYTES = 4 * 1024;
+const MAX_STREAM_WIRE_BYTES = 4 * 1024 * 1024;
 function normalizeFinishReason(raw: unknown): LlmGenerateResponse['finishReason'] {
   if (typeof raw !== 'string') return 'unknown';
   const reason = raw.toLowerCase();
@@ -108,7 +109,7 @@ async function readSseResponse(
   let buffer = '';
   let eventData: string[] = [];
   let content = '';
-  let reasoning = '';
+  let reasoningChars = 0;
   let finishReason: unknown;
   let functionCall = false;
   let refusal = false;
@@ -120,11 +121,11 @@ async function readSseResponse(
     if (typeof piece === 'string') content += piece;
     else if (Array.isArray(piece)) for (const part of piece) if (part && typeof part === 'object' && typeof (part as Record<string, unknown>).text === 'string') content += (part as Record<string, string>).text;
     const thought = delta.reasoning_content ?? delta.reasoning;
-    if (typeof thought === 'string') reasoning += thought;
+    if (typeof thought === 'string') reasoningChars += thought.length;
     if (Array.isArray(delta.tool_calls) && delta.tool_calls.length) toolCalls = true;
     if (delta.function_call) functionCall = true;
     if (delta.refusal) refusal = true;
-    if (content.length + reasoning.length > maxBytes) throw new LlmGatewayError('LLM_OUTPUT_TOO_LARGE', 'Streamed provider output exceeded the configured character budget.', {
+    if (content.length + reasoningChars > maxBytes) throw new LlmGatewayError('LLM_OUTPUT_TOO_LARGE', 'Streamed provider output exceeded the configured character budget.', {
       providerId: errOpts.providerId, requestId: errOpts.requestId, knownSecrets: errOpts.knownSecrets,
       outputChars: content.length, streamed: true,
     });
@@ -138,7 +139,7 @@ async function readSseResponse(
     if (event.usage && typeof event.usage === 'object') usage = event.usage;
     const choice = Array.isArray(event.choices) ? event.choices[0] as Record<string, unknown> | undefined : undefined;
     if (choice) {
-      if (choice.finish_reason !== null && choice.finish_reason !== undefined) finishReason = choice.finish_reason;
+      if (typeof choice.finish_reason === 'string' && choice.finish_reason.trim()) finishReason = choice.finish_reason;
       if (choice.delta && typeof choice.delta === 'object') appendDelta(choice.delta as Record<string, unknown>);
       if (choice.message && typeof choice.message === 'object') appendDelta(choice.message as Record<string, unknown>);
       if (Array.isArray(choice.tool_calls) && choice.tool_calls.length) toolCalls = true;
@@ -183,8 +184,8 @@ async function readSseResponse(
   } finally {
     try { reader.releaseLock(); } catch { /* ignore */ }
   }
-  // Keep reasoning private and out of the answer, but make sure its aggregation is consumed.
-  void reasoning;
+  // Keep reasoning private and out of the answer, while still bounding its size.
+  void reasoningChars;
   return { model, choices: [{ finish_reason: finishReason, message: { content, ...(toolCalls ? { tool_calls: [{}] } : {}),
     ...(functionCall ? { function_call: {} } : {}), ...(refusal ? { refusal: true } : {}) } }], usage };
 }
@@ -339,7 +340,10 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
       let wireObj: Record<string, unknown>;
       if (/text\/event-stream/i.test(response.headers.get('content-type') ?? '')) {
         streamed = true;
-        wireObj = await readSseResponse(response, Math.min(maxOutputBytes + 16 * 1024, 256 * 1024), errBase);
+        // Reasoning can be much larger than the final structured JSON. Bound the
+        // whole SSE envelope separately, then validate final content against the
+        // structured response budgets in ControlledLLMGateway.
+        wireObj = await readSseResponse(response, MAX_STREAM_WIRE_BYTES, errBase);
       } else {
         const rawWireText = await readStrictUtf8BoundedBody(response, Math.min(maxOutputBytes + 16 * 1024, 256 * 1024), errBase);
         try {

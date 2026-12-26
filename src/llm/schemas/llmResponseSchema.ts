@@ -60,6 +60,8 @@ export function validateLlmStructuredPayload(rawText: string, options?: Validate
     if (end < 0 || trimmed.slice(7, end).includes('<think>')) fail('LLM_RESPONSE_INVALID', 'Malformed leading reasoning block.');
     trimmed = trimmed.slice(end + 8).trimStart();
   }
+  const fenceMatch = /^```json[ \t]*\r?\n([\s\S]*?)\r?\n```$/.exec(trimmed);
+  if (fenceMatch && !fenceMatch[1].includes('```')) trimmed = fenceMatch[1].trim();
   // Parse the entire remainder so additional objects or trailing instructions fail.
   let parsed: unknown;
   try { parsed = JSON.parse(trimmed); } catch (err) {

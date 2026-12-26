@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { ControlledLLMGateway } from '../src/llm/controlledGateway.ts';
 import { resolveAdaptiveAiReviewBudget } from '../src/llm/modelPolicy.ts';
-import { MAX_CONTENT_CHARS, LLM_RESPONSE_JSON_SCHEMA } from '../src/llm/schemas/llmResponseSchema.ts';
+import { MAX_CONTENT_CHARS, LLM_RESPONSE_JSON_SCHEMA, validateLlmStructuredPayload } from '../src/llm/schemas/llmResponseSchema.ts';
 import { createLlmProviderFromEnv } from '../src/llm/providerFactory.ts';
 import { DEFAULT_LLM_REQUEST_BUDGET } from '../src/llm/providerConfig.ts';
 import { redactLlmSecrets } from '../src/llm/providerErrors.ts';
@@ -29,7 +29,7 @@ function sseResponse(events: string[]) {
 
 test('reasoning budgets permit one bounded output expansion and wider structured content', () => {
   assert.deepEqual(resolveAdaptiveAiReviewBudget({ providerId: 'relay', modelId: 'deepseek-v4.1-flash-1214' }), {
-    timeoutMs: 180000, totalReviewMs: 540000, maxOutputTokens: 12288, maxRetryOutputTokens: 16384, maxOutputBytes: 131072,
+    timeoutMs: 180000, totalReviewMs: 540000, maxOutputTokens: 12288, maxRetryOutputTokens: 16384, maxOutputBytes: 262144,
   });
   assert.equal(MAX_CONTENT_CHARS, 65536);
   assert.equal(DEFAULT_LLM_REQUEST_BUDGET.maxRetries, 2);
@@ -76,6 +76,48 @@ test('OpenAI-compatible SSE aggregates split content, reasoning, finish and usag
   assert.equal(result.usage.reasoningTokens, 7);
   assert.equal(result.streamed, true);
   assert.equal(result.attempts, 1);
+});
+
+test('long reasoning deltas do not consume the structured content budget before the bounded SSE ceiling', async () => {
+  const provider = createLlmProviderFromEnv(env, {
+    ...deps,
+    fetchFn: async () => sseResponse([
+      `data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: 'r'.repeat(1200 * 1024) } }] })}\n\n`,
+      `data: ${JSON.stringify({ choices: [{ delta: { content: envelope }, finish_reason: 'stop' }], usage: { prompt_tokens: 7, completion_tokens: 12 } })}\n\n`,
+      'data: [DONE]\n\n',
+    ]),
+  }, { maxOutputTokens: 16384, maxOutputBytes: 256 * 1024 });
+  const result = await provider.generate({ ...request, maxOutputBytes: 256 * 1024 });
+  assert.equal(result.finishReason, 'stop');
+  assert.equal(result.content, envelope);
+  assert.equal(result.streamed, true);
+});
+
+test('trailing empty SSE finish_reason chunks do not overwrite a completed stop reason', async () => {
+  const provider = createLlmProviderFromEnv(env, {
+    ...deps,
+    fetchFn: async () => sseResponse([
+      `data: ${JSON.stringify({ choices: [{ delta: { content: envelope }, finish_reason: '' }] })}\n\n`,
+      `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`,
+      `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: '' }] })}\n\n`,
+      'data: [DONE]\n\n',
+    ]),
+  }, { maxOutputTokens: 16384 });
+  const result = await provider.generate(request);
+  assert.equal(result.finishReason, 'stop');
+  assert.equal(result.content, envelope);
+});
+
+test('structured payload validation accepts a single exact json fence and rejects prose or extra fences', () => {
+  assert.equal(validateLlmStructuredPayload('```json\n' + envelope + '\n```').status, 'OK');
+  for (const bad of [
+    'Here is JSON:\n```json\n' + envelope + '\n```',
+    '```json\n' + envelope + '\n```\nDone.',
+    '```\n' + envelope + '\n```',
+    '```json\n' + envelope + '\n```\n```json\n' + envelope + '\n```',
+  ]) {
+    assert.throws(() => validateLlmStructuredPayload(bad), { code: 'LLM_RESPONSE_INVALID' });
+  }
 });
 
 test('unsupported stream_options retries without that option and accepts JSON fallback', async () => {

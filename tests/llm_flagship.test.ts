@@ -274,7 +274,7 @@ test('one independent answer and a cross-review do not complete the three-call b
 test('reasoning budgets include latest families and leave ordinary CLI budgets intact', () => {
   for (const id of ['qwen4-max', 'gpt-6.3-astra', 'claude-opus-5-6', 'gemini-4-carbon', 'deepseek-v4-pro']) {
     assert.deepEqual(reasoningBudgetFor(id), { timeoutMs: 180000, totalReviewMs: 540000, maxOutputTokens: 12288,
-      maxRetryOutputTokens: 16384, maxOutputBytes: 131072 });
+      maxRetryOutputTokens: 16384, maxOutputBytes: 262144 });
   }
   assert.equal(reasoningBudgetFor(undefined), undefined);
   assert.equal(reasoningBudgetFor('gpt-4o-mini'), undefined);

@@ -378,21 +378,22 @@ node src/index.ts datasheet gaps --project ./my_board.epro2
 
 ### 2026-12-26 流式兼容修复后的九模型复测
 
-复测沿用电容 v2 题目和 MiniDev Rev1 真板。`api.txt` 提供中转密钥与 HTTPS 根地址，脚本仅在内存中补上 API 所需的 `/v1` 路径。模型目录返回 HTTP 200、共 438 项。九款均未完成电容 v2，因此真板 JSON、独立命中和引用均为 `NOT_RUN`，这些结果不构成模型能力评分。脱敏明细保存在仓库外 `D:\Codex\outputs\ai-flagship-retest-1226\`。
+完成 3 项适配器修复（忽略中转 SSE 尾包中的空字符串 `finish_reason: ""` 以防覆盖 `stop`、将 SSE 传输上限独立放宽至 `4 MiB` 同时维持结构化载荷 `256 KiB` / `64 KiB` 约束、以及支持解包单个精确 ```` ```json ```` 围栏）后，使用同一最终版适配器对 9 款模型执行了端到端同题实测（电容 v2 + `STM32F103_MiniDev_Rev1` 真板审查）。中转目录返回 HTTP 200（437 项）；因 `glm-5.4` 在中转首轮超时，另补跑阿里云百炼直连对照（`Direct (Alibaba Cloud)`，197 项），严格分列标注。脱敏明细归档于仓外 `D:\Codex\outputs\ai-flagship-retest-1226\v3-final\`。
 
-| 路由 | 请求模型 | 电容 v2 | 真板 JSON | 独立命中 | 引用 | 耗时或观察到的原因 |
+| 路由 | 请求模型 | 电容 v2 | 真板 JSON | 独立命中（满分 4） | 引用核验 | 耗时 · Token（in / out）或观察原因 |
 |---|---|---|---|---|---|---|
-| Relay | `claude-opus-5-5` | FAIL | NOT_RUN | — | — | HTTP 502，最多 3 次尝试后停止 |
-| Relay | `claude-fable-5-1` | FAIL | NOT_RUN | — | — | `LLM_RESPONSE_INVALID`，流式结束原因未识别 |
-| Relay | `gemini-4-neon` | FAIL | NOT_RUN | — | — | 18.92 秒，响应校验失败 |
-| Relay | `gemini-4-carbon` | FAIL | NOT_RUN | — | — | 48.13 秒，响应校验失败 |
-| Relay | `gemini-4-helium` | FAIL | NOT_RUN | — | — | 6.89 秒，响应校验失败 |
-| Relay | `deepseek-v4.1-flash-1214` | FAIL | NOT_RUN | — | — | 4.19 秒，响应校验失败 |
-| Relay | `minimax-m4` | FAIL | NOT_RUN | — | — | 13.18 秒，响应校验失败 |
-| Relay | `gpt-6.2-sol` | FAIL | NOT_RUN | — | — | 21.12 秒，响应校验失败 |
-| Relay | `glm-5.4` | FAIL | NOT_RUN | — | — | `LLM_OUTPUT_TOO_LARGE`，流式响应超过字节预算 |
+| Relay | `claude-opus-5-5` | PASS · 10.06 s | PASS 3/3 | 4/4 · LED1, U1, U2, U3 | 6/6 | 169.93 s · 21,027 / 8,284（有界重试 8 次自动恢复瞬态故障） |
+| Relay | `claude-fable-5-1` | PASS · 12.19 s | PASS 3/3 | 4/4 · LED1, U1, U2, U3 | 6/6 | 157.88 s · 21,237 / 8,600（4 次上游调用） |
+| Relay | `gpt-6.2-sol` | PASS · 5.10 s | PASS 3/3 | 1/4 · U1 | 3/3 | 73.58 s · 23,559 / 3,802 |
+| Relay | `deepseek-v4.1-flash-1214` | FAIL (`0 TP / 1 FP`) · 4.31 s | PASS 3/3 | 3/4 · LED1, U1, U2 | 5/6 | 146.35 s · 14,762 / 27,629（含 20,626 思考 token） |
+| Relay | `gemini-4-helium` | PASS · 6.77 s | UNKNOWN 2/2 | — | 4/4 | 20.08 s · 8,435 / 2,994（首轮未调工具，单轮命中 3/4） |
+| Relay | `minimax-m4` | PASS · 11.12 s | UNKNOWN 1/2 | — | 0/0 | 159.79 s · 12,851 / 7,808（第 2 轮内层 JSON 不完整） |
+| Relay | `gemini-4-neon` | PASS · 17.16 s | UNKNOWN 1/2 | — | 0/0 | 135.24 s · 11,043 / 13,039（第 2 轮内层 JSON 不完整） |
+| Relay | `gemini-4-carbon` | PASS · 43.17 s | UNKNOWN 0/1 | — | 0/0 | 180.09 s · 首轮触发 `LLM_TIMEOUT`（电容 4,078 out） |
+| Relay | `glm-5.4` | PASS · 30.14 s | UNKNOWN 0/1 | — | 0/0 | 180.12 s · 首轮触发 `LLM_TIMEOUT`（电容 1,672 out） |
+| Direct (Alibaba Cloud) | `glm-5.4` | PASS · 32.26 s | UNKNOWN 2/3 | — | 5/5 | 443.91 s · 第 2 轮 `LLM_TIMEOUT`（首轮命中 LED1/U1/U2 且交叉复核有效） |
 
-首轮复测暴露了流式结束原因别名与长思考流处理问题。兼容层已将常见正常结束别名映射为 `stop`，将截断别名映射为 `length`，离线单测覆盖该行为。表中结果早于此别名修复，尚未对最终适配器完成端到端复测。Opus 连续遇到 502 达到三次尝试后停止。DeepSeek、GLM 与 MiniMax 的已记录结果没有满足 502/524 条件，因此未执行百炼直连对照。
+全部 9 款 Relay 模型与百炼直连对照均实现零 SSE 协议/结束原因报错；仅完整跑满 3 轮（`PASS 3/3`）的真板审查计入正式独立命中（`guaranteesFabricationSuccess: false`）。在上一轮预修版试跑中，`deepseek-v4.1-flash-1214`（电容 PASS `4.28 s`，真板 `PASS 3/3` `6/6` 引用）、`gemini-4-helium`（真板 `PASS 3/3` `32.20 s`）与 `minimax-m4`（真板 `PASS 3/3` `229.08 s`）亦曾完整通关，体现多轮工具调用的正常随机波动。既有 4 款已过基线（`qwen4-max`、`gpt-6.3-astra`、`grok-4.6`、`kimi-k3.2-flash`）保持独立记录不变。
 
 ## 受控安全修复闭环
 

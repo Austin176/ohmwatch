@@ -393,21 +393,22 @@ All runs used capacitor v2 and the same [MiniDev Rev1 schematic](showcase/stm32f
 
 ### Retest with streaming compatibility changes (2026-12-26)
 
-The 9-model retest below used the same capacitor v2 task and MiniDev Rev1 fixture. `api.txt` supplied a relay key and HTTPS origin, so the runner added the required `/v1` API path in memory. The relay catalog returned HTTP 200 and 438 entries. None of these runs produced a completed capacitor v2 result, so the board JSON and independent-match columns are `NOT_RUN`, and these rows are not model-capability scores. Results are kept outside the repository in `D:\Codex\outputs\ai-flagship-retest-1226\` with no key or relay host.
+After fixing SSE empty trailing `finish_reason` overwrites, widening the SSE wire envelope cap to `4 MiB` (while keeping final structured payload caps at `256 KiB` / `64 KiB`), and allowing a single exact ```` ```json ```` fence unwrap, all nine requested models were retested end to end on the final adapter using capacitor v2 and the MiniDev Rev1 fixture. The relay catalog returned HTTP 200 (437 entries); `glm-5.4` also received an Alibaba Cloud DashScope direct comparison (`Direct (Alibaba Cloud)`, 197 entries) because Relay timed out on round 1. Redacted JSON evidence is archived outside the repository in `D:\Codex\outputs\ai-flagship-retest-1226\v3-final\`.
 
-| Route | Requested model | Capacitor v2 | Board JSON | Independent matches | Citations | Elapsed time or observed cause |
+| Route | Requested model | Capacitor v2 | Board JSON | Independent matches | Grounded | Board time · tokens in / out or observed cause |
 |---|---|---|---|---|---|---|
-| Relay | `claude-opus-5-5` | FAIL | NOT_RUN | — | — | HTTP 502; 3 bounded attempts |
-| Relay | `claude-fable-5-1` | FAIL | NOT_RUN | — | — | `LLM_RESPONSE_INVALID`; streamed finish reason was unrecognized |
-| Relay | `gemini-4-neon` | FAIL | NOT_RUN | — | — | 18.92 s; response validation failed |
-| Relay | `gemini-4-carbon` | FAIL | NOT_RUN | — | — | 48.13 s; response validation failed |
-| Relay | `gemini-4-helium` | FAIL | NOT_RUN | — | — | 6.89 s; response validation failed |
-| Relay | `deepseek-v4.1-flash-1214` | FAIL | NOT_RUN | — | — | 4.19 s; response validation failed |
-| Relay | `minimax-m4` | FAIL | NOT_RUN | — | — | 13.18 s; response validation failed |
-| Relay | `gpt-6.2-sol` | FAIL | NOT_RUN | — | — | 21.12 s; response validation failed |
-| Relay | `glm-5.4` | FAIL | NOT_RUN | — | — | `LLM_OUTPUT_TOO_LARGE`; streamed response exceeded the configured byte budget |
+| Relay | `claude-opus-5-5` | PASS · 10.06 s | PASS 3/3 | 4/4 · LED1, U1, U2, U3 | 6/6 | 169.93 s · 21,027 / 8,284 (8 provider attempts via bounded retries) |
+| Relay | `claude-fable-5-1` | PASS · 12.19 s | PASS 3/3 | 4/4 · LED1, U1, U2, U3 | 6/6 | 157.88 s · 21,237 / 8,600 (4 provider attempts) |
+| Relay | `gpt-6.2-sol` | PASS · 5.10 s | PASS 3/3 | 1/4 · U1 | 3/3 | 73.58 s · 23,559 / 3,802 |
+| Relay | `deepseek-v4.1-flash-1214` | FAIL (`0 TP / 1 FP`) · 4.31 s | PASS 3/3 | 3/4 · LED1, U1, U2 | 5/6 | 146.35 s · 14,762 / 27,629 (20,626 reasoning) |
+| Relay | `gemini-4-helium` | PASS · 6.77 s | UNKNOWN 2/2 | — | 4/4 | 20.08 s · 8,435 / 2,994 (no tools requested in round 1; 3/4 targets in 1 round) |
+| Relay | `minimax-m4` | PASS · 11.12 s | UNKNOWN 1/2 | — | 0/0 | 159.79 s · 12,851 / 7,808 (4,031 reasoning; round 2 inner JSON incomplete) |
+| Relay | `gemini-4-neon` | PASS · 17.16 s | UNKNOWN 1/2 | — | 0/0 | 135.24 s · 11,043 / 13,039 (9,236 reasoning; round 2 inner JSON incomplete) |
+| Relay | `gemini-4-carbon` | PASS · 43.17 s | UNKNOWN 0/1 | — | 0/0 | 180.09 s · `LLM_TIMEOUT` on round 1 (cap 4,078 out / 3,808 reasoning) |
+| Relay | `glm-5.4` | PASS · 30.14 s | UNKNOWN 0/1 | — | 0/0 | 180.12 s · `LLM_TIMEOUT` on round 1 (cap 1,672 out / 1,134 reasoning) |
+| Direct (Alibaba Cloud) | `glm-5.4` | PASS · 32.26 s | UNKNOWN 2/3 | — | 5/5 | 443.91 s · `LLM_TIMEOUT` on round 2 (round 1 hit LED1/U1/U2 + cross-review valid) |
 
-The first retest pass exposed compatibility issues in streamed finish-reason aliases and oversized reasoning streams. The adapter now maps common completed-turn aliases to `stop` and truncation aliases to `length`. Offline tests cover that mapping. These retest rows predate the alias normalization change and do not verify the final adapter end to end. The relay returned HTTP 502 for Opus after three attempts, so that model was stopped. No Alibaba Cloud direct comparison was run because the retry condition required a 502 or 524 from DeepSeek, GLM, or MiniMax, which was not observed in their captured rows.
+All nine Relay models plus the Alibaba Cloud direct comparison completed SSE streaming cleanly (`0` SSE framing or finish-reason errors). Only complete three-call board reviews (`PASS 3/3`) qualify for official independent matches (`guaranteesFabricationSuccess: false`); in an earlier pre-fence/1 MiB pass, `deepseek-v4.1-flash-1214` (cap PASS 4.28 s, board `PASS 3/3` 6/6 grounded), `gemini-4-helium` (`PASS 3/3` 32.20 s, 4/4 grounded), and `minimax-m4` (`PASS 3/3` 229.08 s, 3/3 grounded) also completed `PASS 3/3`, reflecting normal run-to-run variance. The four previously verified baselines (`qwen4-max`, `gpt-6.3-astra`, `grok-4.6`, `kimi-k3.2-flash`) remain unchanged above.
 
 Capacitor fractions show `liveVerified=true` (1 TP, 0 FP, 0 FN) over completed benchmark attempts, including failed requests in the denominator. Each board fraction counts schema-valid replies over requests sent in one run. A dash means no board request or no complete result to score. We capped each model at three runs. The first MiniMax run has no final record, so it is excluded from both fractions. The first Claude run had a failed second call. Rechecking the saved replies by request ID confirmed two valid replies including the cross-review.
 

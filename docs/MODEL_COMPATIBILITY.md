@@ -85,18 +85,19 @@ node src/index.ts llm smoke --enable-ai-review --json
 
 ## 2026-12-26 Streaming Compatibility Retest
 
-This retest used the capacitor v2 task and the public MiniDev Rev1 schematic. The relay API key and HTTPS origin were read in memory from the user's local credential file. The runner appended the required `/v1` path in memory. Model discovery returned HTTP 200 with 438 catalog entries. None of the nine requested models completed capacitor v2, so board JSON, independent hits, and citations are `NOT_RUN`. These are transport and response-validation observations, not model-capability scores. A redacted report is stored outside the repository under `D:\Codex\outputs\ai-flagship-retest-1226\`.
+This retest used the capacitor v2 task and the public MiniDev Rev1 schematic on the final streaming adapter after fixing three live transport/parsing issues: ignoring trailing empty `finish_reason: ""` SSE chunks that previously overwrote `"stop"`, widening the bounded SSE wire envelope to `4 MiB` (while keeping final structured payload caps at `256 KiB` / `64 KiB`), and accepting a single exact ```` ```json ```` fence wrapper. The relay API key and HTTPS origin were read in memory only with `/v1` appended in memory (catalog HTTP 200, 437 entries). Because `glm-5.4` timed out on round 1 via Relay, a separate Alibaba Cloud DashScope direct comparison (`Direct (Alibaba Cloud)`, 197 entries) was run and labeled separately. Redacted evidence is archived outside the repository under `D:\Codex\outputs\ai-flagship-retest-1226\v3-final\`.
 
-| Route | Requested model | Capacitor v2 | Board JSON | Independent hits | Citations | Elapsed time or observed cause |
+| Route | Requested model | Capacitor v2 | Board JSON | Independent hits (of 4) | Citations | Elapsed time · tokens in / out or observed cause |
 |---|---|---|---|---|---|---|
-| Relay | `claude-opus-5-5` | FAIL | NOT_RUN | — | — | HTTP 502; stopped after 3 bounded attempts |
-| Relay | `claude-fable-5-1` | FAIL | NOT_RUN | — | — | `LLM_RESPONSE_INVALID`; streamed finish reason was unrecognized |
-| Relay | `gemini-4-neon` | FAIL | NOT_RUN | — | — | 18.92 s; response validation failed |
-| Relay | `gemini-4-carbon` | FAIL | NOT_RUN | — | — | 48.13 s; response validation failed |
-| Relay | `gemini-4-helium` | FAIL | NOT_RUN | — | — | 6.89 s; response validation failed |
-| Relay | `deepseek-v4.1-flash-1214` | FAIL | NOT_RUN | — | — | 4.19 s; response validation failed |
-| Relay | `minimax-m4` | FAIL | NOT_RUN | — | — | 13.18 s; response validation failed |
-| Relay | `gpt-6.2-sol` | FAIL | NOT_RUN | — | — | 21.12 s; response validation failed |
-| Relay | `glm-5.4` | FAIL | NOT_RUN | — | — | `LLM_OUTPUT_TOO_LARGE`; SSE body exceeded the configured byte budget |
+| Relay | `claude-opus-5-5` | PASS · 10.06 s | PASS 3/3 | 4/4 · LED1, U1, U2, U3 | 6/6 | 169.93 s · 21,027 / 8,284 (8 provider attempts via bounded retries) |
+| Relay | `claude-fable-5-1` | PASS · 12.19 s | PASS 3/3 | 4/4 · LED1, U1, U2, U3 | 6/6 | 157.88 s · 21,237 / 8,600 (4 provider attempts) |
+| Relay | `gpt-6.2-sol` | PASS · 5.10 s | PASS 3/3 | 1/4 · U1 | 3/3 | 73.58 s · 23,559 / 3,802 |
+| Relay | `deepseek-v4.1-flash-1214` | FAIL (`0 TP / 1 FP`) · 4.31 s | PASS 3/3 | 3/4 · LED1, U1, U2 | 5/6 | 146.35 s · 14,762 / 27,629 (20,626 reasoning) |
+| Relay | `gemini-4-helium` | PASS · 6.77 s | UNKNOWN 2/2 | — | 4/4 | 20.08 s · 8,435 / 2,994 (no tools requested in round 1; 3/4 targets in 1 round) |
+| Relay | `minimax-m4` | PASS · 11.12 s | UNKNOWN 1/2 | — | 0/0 | 159.79 s · 12,851 / 7,808 (4,031 reasoning; round 2 inner JSON incomplete) |
+| Relay | `gemini-4-neon` | PASS · 17.16 s | UNKNOWN 1/2 | — | 0/0 | 135.24 s · 11,043 / 13,039 (9,236 reasoning; round 2 inner JSON incomplete) |
+| Relay | `gemini-4-carbon` | PASS · 43.17 s | UNKNOWN 0/1 | — | 0/0 | 180.09 s · `LLM_TIMEOUT` on round 1 |
+| Relay | `glm-5.4` | PASS · 30.14 s | UNKNOWN 0/1 | — | 0/0 | 180.12 s · `LLM_TIMEOUT` on round 1 |
+| Direct (Alibaba Cloud) | `glm-5.4` | PASS · 32.26 s | UNKNOWN 2/3 | — | 5/5 | 443.91 s · `LLM_TIMEOUT` on round 2 (round 1 hit LED1/U1/U2 + cross-review valid) |
 
-This first retest pass exposed streamed finish-reason aliases and long reasoning streams. The adapter now maps common completed-turn aliases to `stop` and truncation aliases to `length`, covered by offline tests. The rows above predate that alias change and do not verify the final adapter end to end. No Alibaba Cloud direct comparison was made because no recorded DeepSeek, GLM, or MiniMax result met the HTTP 502/524 comparison condition. Existing benchmark baselines remain separate and unchanged.
+All ten runs completed SSE transport with zero framing or finish-reason validation errors (`guaranteesFabricationSuccess: false`). Only complete three-call reviews (`PASS 3/3`) count toward official independent hits. Prior to the final fence/4 MiB patch, `deepseek-v4.1-flash-1214` (cap PASS 4.28 s, board `PASS 3/3` 6/6 grounded), `gemini-4-helium` (`PASS 3/3` 32.20 s), and `minimax-m4` (`PASS 3/3` 229.08 s) also passed all three rounds. The four previously verified baselines (`qwen4-max`, `gpt-6.3-astra`, `grok-4.6`, `kimi-k3.2-flash`) remain separate and unchanged.
