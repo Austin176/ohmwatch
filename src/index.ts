@@ -5,7 +5,7 @@ import { closeHeadlessSessions } from './cli/lceda.ts';
 import { cleanupActiveStages } from './security/workspace.ts';
 // SPDX-License-Identifier: AGPL-3.0-only
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { userInfo } from 'node:os';
+import { homedir, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { runPlannedAgent } from './agent/executor.ts';
@@ -76,6 +76,11 @@ const printFindingList = (items: Array<Pick<AuditFinding, 'severity' | 'ruleId' 
 };
 
 async function cmdDoctor(args: string[]): Promise<void> {
+  if (args.includes('--help') || args.includes('-h')) {
+    console.log('Usage:\n  node src/index.ts doctor [--json]');
+    return;
+  }
+  assertKnownFlags(args, [], ['--json']);
   const report = await executeDoctor();
   if (args.includes('--json')) return printJson(report);
   const { bin, bridge, activeSessions: sessions } = report;
@@ -347,6 +352,7 @@ async function cmdScan(args: string[]): Promise<void> {
         snapshot,
         presetName: resolvedPolicy.presetName ?? resolvedPolicy.policy.preset,
         sourceHash: quickScanRecord?.sourceHash,
+        knownPaths: [homedir(), projectRootDir, projectPath ? resolve(projectPath) : undefined],
         verbose,
       }),
     );
@@ -471,6 +477,11 @@ async function cmdApply(args: string[]): Promise<void> {
 }
 
 async function cmdVerify(args: string[]): Promise<void> {
+  if (args.includes('--help') || args.includes('-h')) {
+    console.log('Usage:\n  node src/index.ts verify --run <RUN_ID> [--json]');
+    return;
+  }
+  assertKnownFlags(args, ['--run'], ['--json']);
   const runId = requireArg(args, '--run', '请通过 --run <RUN_ID> 查看复验结果。');
   const run = new WorkflowStore().getRun(runId);
   if (!run) throw new Error(`未找到执行记录：${runId}`);
@@ -690,26 +701,40 @@ async function cmdPolicy(args: string[]): Promise<void> {
 }
 
 function cmdKnowledge(args: string[]): void {
-  const sub = args[0] ?? 'list', asJson = args.includes('--json'), mpnFilter = getArgValue(args.slice(1), '--mpn');
+  const sub = args[0] ?? 'list';
+  if (sub === '--help' || sub === '-h') {
+    console.log('Usage:\n  node src/index.ts knowledge list [--json]\n  node src/index.ts knowledge clear [--mpn <mpn>] [--json]\n  node src/index.ts knowledge revalidate [--mpn <mpn>] [--json]\n  node src/index.ts knowledge audit-builtin [--json]');
+    return;
+  }
+  const rest = args.slice(1);
   if (sub === 'list') {
+    assertKnownFlags(rest, [], ['--json']);
     const entries = listDynamicKnowledgeEntries();
-    if (asJson) printJson(entries);
+    if (rest.includes('--json')) printJson(entries);
     else if (!entries.length) console.log('本地动态器件知识缓存为空。');
     else for (const e of entries) console.log(`- ${e.fullMpn} [${e.trustTier}] mfr=${e.manufacturer ?? 'unknown'} pkg=${e.packageName ?? 'any'} sha256=${e.documentSha256.slice(0, 12)} facts=${e.verifiedFacts.length}`);
   } else if (sub === 'clear') {
-    const res = clearDynamicKnowledgeCache({ mpnFilter });
-    console.log(asJson ? JSON.stringify(res) : `已清除 ${res.removedCount} 条本地动态器件知识缓存。`);
+    assertKnownFlags(rest, ['--mpn'], ['--json']);
+    const res = clearDynamicKnowledgeCache({ mpnFilter: getArgValue(rest, '--mpn') });
+    console.log(rest.includes('--json') ? JSON.stringify(res) : `已清除 ${res.removedCount} 条本地动态器件知识缓存。`);
   } else if (sub === 'revalidate') {
-    const res = markDynamicKnowledgeForRevalidation({ mpnFilter });
-    console.log(asJson ? JSON.stringify(res) : `已标记 ${res.markedCount} 条缓存为待重新验证。`);
+    assertKnownFlags(rest, ['--mpn'], ['--json']);
+    const res = markDynamicKnowledgeForRevalidation({ mpnFilter: getArgValue(rest, '--mpn') });
+    console.log(rest.includes('--json') ? JSON.stringify(res) : `已标记 ${res.markedCount} 条缓存为待重新验证。`);
   } else if (sub === 'audit-builtin') {
+    assertKnownFlags(rest, [], ['--json']);
     const a = auditBuiltinProfileEvidence();
-    if (asJson) printJson(a);
+    if (rest.includes('--json')) printJson(a);
     else console.log(`Builtin Profiles Audit: total=${a.totalProfiles}, verifiedWithProvenance=${a.verifiedWithProvenanceCount}, citedPendingHash=${a.citedPendingHashCount}, missingCitation=${a.missingCitationCount}, physicsConflict=${a.physicsConflictCount}`);
   } else throw new Error(`未知 knowledge 子命令："${sub}"（可选：list, clear, revalidate, audit-builtin）。`);
 }
 
 async function cmdCorpus(args: string[]): Promise<void> {
+  if (args.includes('--help') || args.includes('-h')) {
+    console.log('Usage:\n  node src/index.ts corpus --dir <folder> [--limit <n>] [--out <report.md>] [--json]');
+    return;
+  }
+  assertKnownFlags(args, ['--dir', '--limit', '--out'], ['--json']);
   const dirPath = requireArg(args, '--dir', '请通过 --dir <folder> 指定要批量校准的工程目录。');
   const limitVal = Number(getArgValue(args, '--limit') ?? '30'), outMd = getArgValue(args, '--out');
   const report = await runCorpusCalibration({ dirPath, limit: Number.isFinite(limitVal) && limitVal > 0 ? limitVal : 30, onProgress: (m) => process.stderr.write(`${m}\n`) });
@@ -719,6 +744,11 @@ async function cmdCorpus(args: string[]): Promise<void> {
 }
 
 async function cmdUi(args: string[]): Promise<void> {
+  if (args.includes('--help') || args.includes('-h')) {
+    console.log('Usage:\n  node src/index.ts ui [--desktop]');
+    return;
+  }
+  assertKnownFlags(args, [], ['--desktop']);
   const { spawn } = await import('node:child_process');
   const uiDir = fileURLToPath(new URL('../ui/', import.meta.url)), isWin = process.platform === 'win32';
   if (!existsSync(join(uiDir, 'server', 'index.ts'))) throw new Error('UI unavailable in CLI package. Use the desktop release or run npm ci --prefix ui in a source checkout.');
@@ -828,7 +858,8 @@ function printUsage(): void {
     '  node src/index.ts brief [--chips <list>] [--project <path>] [--preset <name>] [--interfaces <list>] [--layers <2|4|6>] [--out <file.md>] [--json]',
     '  node src/index.ts policy presets | init --project <path> [--preset <name>] [--out <file>] | validate --file <file>',
     '  --sim-preflight (quick only) 离线局部直流/电路预检（非整板功能/实板硬件签核）',
-    '  node src/index.ts scan [--project <dir|.eprj3|.epro|.epro2>] [--mode quick|dynamic|deep] [--force-rescan] [--offline] [--sim-preflight] [--ai-brief] [--enable-web-search] [--cross-review-model <id>] [--external-budget-ms <ms>] [--external-request-timeout-ms <ms>] [--external-max-concurrency <1-4>] [--ai (deep only; env config)] [--local-pdf <mpn=file.pdf>] [--policy <file>] [--preset <name>] [--json] [--out <file.json>] [--out-md <file.md>] [--out-html <file.html>]',
+    '  node src/index.ts scan [--project <dir|.eprj3|.epro|.epro2>] [--gerber <dir|zip>] [--fab <profileId>] [--stage <SCH,PCB,GBR,SYNC|ALL>] [--mode quick|dynamic|deep] [--force-rescan] [--offline] [--sim-preflight] [--local-pdf <mpn=file.pdf>] [--policy <file>] [--preset <name>] [--dump-snapshot <file.json>] [--verbose] [--json] [--out <file.json>] [--out-md <file.md>] [--out-html <file.html>]',
+    '    AI / LLM options (deep mode only): [--ai] [--ai-brief] [--allow-external-upload] [--enable-web-search] [--provider <id>] [--vendor <id>] [--protocol <openai-compatible|openai-responses|anthropic|gemini|azure>] [--base-url <url>] [--model <id>] [--api-key-env <ENV_VAR>] [--reasoning-effort <low|medium|high|xhigh>] [--thinking-budget <tokens>] [--include-thoughts <true|false>] [--cross-review-model <id>] [--external-budget-ms <ms>] [--external-request-timeout-ms <ms>] [--external-max-concurrency <1-4>]',
     '  node src/index.ts diff --base <path> --head <path> [--offline] [--policy <file>] [--preset <name>] [--json] [--out <file.json>] [--out-md <file.md>]',
     '  node src/index.ts knowledge list | clear [--mpn <mpn>] | revalidate [--mpn <mpn>] | audit-builtin [--json]',
     '  node src/index.ts datasheet gaps --project <path> | validate --file <json> [--project <path>] [--strict-quotes] | approve/revoke ...',
@@ -840,7 +871,7 @@ function printUsage(): void {
     '  node src/index.ts agent --project <dir_or_eprj3> --task "<review task>" [--json]',
     '  node src/index.ts mcp [--print-config]',
     '  node src/index.ts corpus --dir <folder> [--limit 20] [--out <report.md>] [--json]',
-    '  node src/index.ts ui [--desktop] [--no-open]',
+    '  node src/index.ts ui [--desktop]',
     '  node src/index.ts --help | --version',
   ].join('\n'));
 }

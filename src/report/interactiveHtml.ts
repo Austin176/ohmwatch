@@ -158,6 +158,7 @@ export interface InteractiveHtmlReportOptions {
   /** True when adapting legacy scan records that lack computed reviewStatus. */
   legacyReviewStatusMissing?: boolean;
   knownSecrets?: ReadonlyArray<string | undefined>;
+  knownPaths?: ReadonlyArray<string | undefined>;
   verbose?: boolean;
 }
 
@@ -477,11 +478,12 @@ function buildCompactBoard(
   label: string,
   boardFindings: readonly SanitizedFindingPayload[],
   knownSecrets?: ReadonlyArray<string | undefined>,
+  knownPaths?: ReadonlyArray<string | undefined>,
 ): CompactBoardPayload {
   const desMap = new Map<string, number>();
   const desNames: string[] = [];
   const internDes = (raw: string): number => {
-    const clean = sanitizeText(raw, knownSecrets).trim();
+    const clean = sanitizeText(raw, knownSecrets, knownPaths).trim();
     const key = clean.toUpperCase();
     const existing = desMap.get(key);
     if (existing !== undefined) return existing;
@@ -494,7 +496,7 @@ function buildCompactBoard(
   const netMap = new Map<string, number>();
   const netNames: string[] = [];
   const internNet = (raw: string): number => {
-    const clean = sanitizeText(raw, knownSecrets).trim();
+    const clean = sanitizeText(raw, knownSecrets, knownPaths).trim();
     const existing = netMap.get(clean);
     if (existing !== undefined) return existing;
     const idx = netNames.length;
@@ -513,20 +515,20 @@ function buildCompactBoard(
   const components: CompactBoardPayload['components'] = [];
   const seenDes = new Set<number>();
   for (const c of snap?.components ?? []) {
-    const desClean = sanitizeText(c.designator, knownSecrets).trim();
+    const desClean = sanitizeText(c.designator, knownSecrets, knownPaths).trim();
     if (!desClean) continue;
     const dIdx = internDes(desClean);
     if (seenDes.has(dIdx)) continue;
     seenDes.add(dIdx);
-    const pn = sanitizeText(c.partNumber || c.displayName || '', knownSecrets).trim();
-    const val = sanitizeText(c.value || '', knownSecrets).trim();
-    const fp = sanitizeText(c.footprint || '', knownSecrets).trim();
-    const cls = sanitizeText(c.partClass || '', knownSecrets).trim();
+    const pn = sanitizeText(c.partNumber || c.displayName || '', knownSecrets, knownPaths).trim();
+    const val = sanitizeText(c.value || '', knownSecrets, knownPaths).trim();
+    const fp = sanitizeText(c.footprint || '', knownSecrets, knownPaths).trim();
+    const cls = sanitizeText(c.partClass || '', knownSecrets, knownPaths).trim();
     const cat = classifyComponentSection({
       designator: desClean,
       partClass: cls,
       partNumber: pn,
-      displayName: sanitizeText(c.displayName || '', knownSecrets),
+      displayName: sanitizeText(c.displayName || '', knownSecrets, knownPaths),
       value: val,
     });
     components.push([dIdx, pn, val, fp, cls, cat]);
@@ -534,13 +536,13 @@ function buildCompactBoard(
 
   const nets: CompactBoardPayload['nets'] = [];
   for (const net of snap?.nets ?? []) {
-    const nameClean = sanitizeText(net.name, knownSecrets).trim();
+    const nameClean = sanitizeText(net.name, knownSecrets, knownPaths).trim();
     if (!nameClean) continue;
     const nIdx = internNet(nameClean);
     const kind = classifyNetKind(nameClean);
     const pins: Array<[number, string, string]> = [];
     for (const p of net.pins ?? []) {
-      const pDes = sanitizeText(p.designator, knownSecrets).trim();
+      const pDes = sanitizeText(p.designator, knownSecrets, knownPaths).trim();
       if (!pDes) continue;
       const dIdx = internDes(pDes);
       if (!seenDes.has(dIdx)) {
@@ -549,8 +551,8 @@ function buildCompactBoard(
       }
       pins.push([
         dIdx,
-        sanitizeText(p.pinNumber, knownSecrets).trim(),
-        sanitizeText(p.pinName, knownSecrets).trim(),
+        sanitizeText(p.pinNumber, knownSecrets, knownPaths).trim(),
+        sanitizeText(p.pinName, knownSecrets, knownPaths).trim(),
       ]);
     }
     nets.push([nIdx, kind, pins]);
@@ -605,7 +607,7 @@ function buildCompactBoard(
     round1(p.drillMil ?? 0),
     p.designator ? internDes(p.designator) : -1,
     p.net ? internNet(p.net) : -1,
-    sanitizeText(p.pinNumber || '', knownSecrets).trim(),
+    sanitizeText(p.pinNumber || '', knownSecrets, knownPaths).trim(),
   ]);
   const vias: CompactBoardGeometry['vias'] = keptVias.map((v) => [
     round1(v.xMil),
@@ -679,8 +681,9 @@ function formatRatio(ratio: { n: number; d: number }): string {
 function renderSsrPreflightSection(
   preflight: SimulationPreflight,
   knownSecrets?: ReadonlyArray<string | undefined>,
+  knownPaths?: ReadonlyArray<string | undefined>,
 ): string {
-  const clean = (v: unknown) => sanitizeText(v, knownSecrets);
+  const clean = (v: unknown) => sanitizeText(v, knownSecrets, knownPaths);
   const boardsHtml = preflight.boards
     .map((board) => {
       const { counts: c, coverage: v, emptyPads: pads } = board;
@@ -769,7 +772,10 @@ function buildReportPayload(
   options?: InteractiveHtmlReportOptions,
 ): EmbeddedReportPayload {
   const knownSecrets = options?.knownSecrets;
-  const clean = (v: unknown) => sanitizeText(v, knownSecrets);
+  const knownPaths = options?.knownPaths;
+  const clean = (v: unknown) => sanitizeText(v, knownSecrets, knownPaths);
+  const cleanArr = (arr: ReadonlyArray<unknown> | undefined | null) =>
+    sanitizeStringArray(arr, knownSecrets, knownPaths);
   const proj = report.project;
   const cov: AuditCoverage | undefined = report.coverage;
 
@@ -811,6 +817,7 @@ function buildReportPayload(
   const validBoardIds = new Set(rawBoards.map((b) => b.boardId));
   const singleBoardId = rawBoards.length === 1 ? rawBoards[0].boardId : '';
 
+  const usedFindingIds = new Set<string>();
   const findings: SanitizedFindingPayload[] = report.findings.map((f, idx) => {
     const rawBoardId = clean(f.boardId || '').trim();
     const resolvedBoardId =
@@ -827,9 +834,14 @@ function buildReportPayload(
         : typeof f.pcbRegion === 'string' && f.pcbRegion.trim()
           ? clean(f.pcbRegion)
           : undefined;
-    const findingId =
+    const baseFindingId =
       clean(f.findingKey || '') ||
       `${clean(f.ruleId)}|${resolvedBoardId}|${idx}`;
+    let findingId = usedFindingIds.has(baseFindingId) ? `${baseFindingId}#${idx}` : baseFindingId;
+    for (let suffix = 1; usedFindingIds.has(findingId); suffix += 1) {
+      findingId = `${baseFindingId}#${idx}_${suffix}`;
+    }
+    usedFindingIds.add(findingId);
     return {
       id: findingId,
       idx: idx + 1,
@@ -845,12 +857,12 @@ function buildReportPayload(
       suggestion: clean(f.suggestion),
       ...(f.assumptions ? { assumptions: clean(f.assumptions) } : {}),
       ...(f.manualCheckStep ? { manualCheckStep: clean(f.manualCheckStep) } : {}),
-      designators: sanitizeStringArray(f.designators, knownSecrets),
-      nets: sanitizeStringArray(f.nets, knownSecrets),
-      relatedParts: sanitizeStringArray(f.relatedParts, knownSecrets),
-      objectTypes: sanitizeStringArray(f.objectTypes, knownSecrets),
+      designators: cleanArr(f.designators),
+      nets: cleanArr(f.nets),
+      relatedParts: cleanArr(f.relatedParts),
+      objectTypes: cleanArr(f.objectTypes),
       ...(pcbRegion !== undefined ? { pcbRegion } : {}),
-      gerberLayers: sanitizeStringArray(f.gerberLayers, knownSecrets),
+      gerberLayers: cleanArr(f.gerberLayers),
       datasheetUrl: sanitizeUrlForReport(f.datasheetUrl, knownSecrets),
       autoFixable: Boolean(f.autoFixable),
     };
@@ -861,7 +873,7 @@ function buildReportPayload(
       rawBoards.length === 1
         ? findings
         : findings.filter((f) => f.boardId === rb.boardId);
-    return buildCompactBoard(rb.snap, rb.boardId, rb.label, scopedFindings, knownSecrets);
+    return buildCompactBoard(rb.snap, rb.boardId, rb.label, scopedFindings, knownSecrets, knownPaths);
   });
 
   // Stages summary
@@ -919,8 +931,8 @@ function buildReportPayload(
   const waivers: EmbeddedReportPayload['waivers'] = (cov?.waivedFindings ?? []).map((w) => {
     const subject = [
       w.boardId ? clean(w.boardId) : '',
-      ...sanitizeStringArray(w.designators, knownSecrets),
-      ...sanitizeStringArray(w.nets, knownSecrets),
+      ...cleanArr(w.designators),
+      ...cleanArr(w.nets),
     ]
       .filter(Boolean)
       .join(', ') || clean(w.waiver?.target || '');
@@ -946,12 +958,12 @@ function buildReportPayload(
   const dc = cov?.deviceCoverage;
   const coverage: EmbeddedReportPayload['coverage'] = {
     netlistUnavailable: Boolean(cov?.netlistUnavailable),
-    unknownRailNets: sanitizeStringArray(cov?.unknownRailNets, knownSecrets),
-    unknownSupplySpecs: sanitizeStringArray(cov?.unknownSupplySpecs, knownSecrets),
-    unknownCapRated: sanitizeStringArray(cov?.unknownCapRated, knownSecrets),
-    unknownMinVoltage: sanitizeStringArray(cov?.unknownMinVoltage, knownSecrets),
-    missingOperatingConditions: sanitizeStringArray(cov?.missingOperatingConditions, knownSecrets),
-    datasheetLoadWarnings: sanitizeStringArray(cov?.datasheetLoadWarnings, knownSecrets),
+    unknownRailNets: cleanArr(cov?.unknownRailNets),
+    unknownSupplySpecs: cleanArr(cov?.unknownSupplySpecs),
+    unknownCapRated: cleanArr(cov?.unknownCapRated),
+    unknownMinVoltage: cleanArr(cov?.unknownMinVoltage),
+    missingOperatingConditions: cleanArr(cov?.missingOperatingConditions),
+    datasheetLoadWarnings: cleanArr(cov?.datasheetLoadWarnings),
     ...(dc
       ? {
           deviceCoverage: {
@@ -962,7 +974,7 @@ function buildReportPayload(
               dc.matchedProjectApproved +
               dc.matchedUserLibrary,
             unmatched: dc.unmatched,
-            unknownParts: sanitizeStringArray(dc.unknownParts, knownSecrets),
+            unknownParts: cleanArr(dc.unknownParts),
           },
         }
       : {}),
@@ -982,8 +994,8 @@ function buildReportPayload(
         ...(r.disposition ? { disposition: clean(r.disposition) } : {}),
         subject: [
           clean(r.boardName || r.boardId || ''),
-          ...sanitizeStringArray(r.designators, knownSecrets),
-          ...sanitizeStringArray(r.nets, knownSecrets),
+          ...cleanArr(r.designators),
+          ...cleanArr(r.nets),
         ]
           .filter(Boolean)
           .join(' / '),
@@ -998,14 +1010,14 @@ function buildReportPayload(
         aiExecuted: Boolean(report.aiReview.telemetry?.aiExecuted),
         totalTokensUsed: Number(report.aiReview.telemetry?.totalTokensUsed ?? 0),
         toolCallCount: Number(report.aiReview.telemetry?.toolCallCount ?? 0),
-        warnings: sanitizeStringArray(report.aiReview.warnings, knownSecrets),
+        warnings: cleanArr(report.aiReview.warnings),
         findings: (report.aiReview.findings ?? [])
           .filter((x) => x.verificationStatus !== 'REJECTED')
           .map((f) => ({
             verificationStatus: clean(f.verificationStatus),
             title: clean(f.title),
-            designators: sanitizeStringArray(f.designators, knownSecrets),
-            verificationBasis: sanitizeStringArray(f.verificationBasis, knownSecrets),
+            designators: cleanArr(f.designators),
+            verificationBasis: cleanArr(f.verificationBasis),
             recommendedVerification: clean(f.recommendedVerification),
           })),
         crossReviewNotes: (report.aiReview.crossReviewNotes ?? []).map((n) => ({
@@ -1072,14 +1084,14 @@ function buildReportPayload(
         title: clean(rf.title),
         evidence: clean(rf.evidence),
         suggestion: clean(rf.suggestion),
-        designators: sanitizeStringArray(rf.designators, knownSecrets),
+        designators: cleanArr(rf.designators),
       };
     }),
     steps: ft.steps.map((st) => ({
       step: st.step,
       title: clean(st.title),
       action: clean(st.action),
-      involvedDesignators: sanitizeStringArray(st.involvedDesignators, knownSecrets),
+      involvedDesignators: cleanArr(st.involvedDesignators),
     })),
   });
 
@@ -1105,8 +1117,8 @@ function buildReportPayload(
       ...(bp.statusReason ? { statusReason: clean(bp.statusReason) } : {}),
       coordinateStatus: bp.coordinateStatus,
       topologySource: clean(bp.topologySource),
-      coverageWarnings: sanitizeStringArray(bp.coverageWarnings, knownSecrets),
-      topologyWarnings: sanitizeStringArray(bp.topologyWarnings, knownSecrets),
+      coverageWarnings: cleanArr(bp.coverageWarnings),
+      topologyWarnings: cleanArr(bp.topologyWarnings),
       items: bp.items.map((item) => {
         const faultTrees: Record<string, SanitizedBringupFaultPayload> = {};
         if (item.kind === 'rail_voltage_check') {
@@ -1141,7 +1153,7 @@ function buildReportPayload(
           ...(item.subtitle ? { subtitle: clean(item.subtitle) } : {}),
           ...(item.net ? { net: clean(item.net) } : {}),
           ...(item.referenceNet ? { referenceNet: clean(item.referenceNet) } : {}),
-          designators: sanitizeStringArray(item.designators, knownSecrets),
+          designators: cleanArr(item.designators),
           targetStatus: item.targetStatus,
           targetSummary: clean(item.targetSummary),
           thresholds: {
@@ -1157,7 +1169,7 @@ function buildReportPayload(
           ...(item.currentLimitAdvice
             ? { currentLimitAdvice: clean(item.currentLimitAdvice) }
             : {}),
-          cautionNotes: sanitizeStringArray(item.cautionNotes, knownSecrets),
+          cautionNotes: cleanArr(item.cautionNotes),
           coordinateStatus: item.coordinateStatus,
           bestPad: item.bestPad ? mapPad(item.bestPad) : null,
           recommendedPads: item.recommendedPads.map(mapPad),
@@ -1192,16 +1204,16 @@ function buildReportPayload(
     review: {
       state: reviewState,
       label: reviewLabel,
-      collectionIssues: sanitizeStringArray(computedReview?.collectionIssues, knownSecrets),
-      evidenceGaps: sanitizeStringArray(computedReview?.evidenceGaps, knownSecrets),
+      collectionIssues: cleanArr(computedReview?.collectionIssues),
+      evidenceGaps: cleanArr(computedReview?.evidenceGaps),
       waivedCount: computedReview?.waivedCount ?? waivers.length,
       ...(cov?.overallReleaseVerdict
         ? {
             overallReleaseVerdict: {
               status: clean(cov.overallReleaseVerdict.status),
               message: clean(cov.overallReleaseVerdict.message),
-              blockingStages: sanitizeStringArray(cov.overallReleaseVerdict.blockingStages, knownSecrets),
-              unverifiedStages: sanitizeStringArray(cov.overallReleaseVerdict.unverifiedStages, knownSecrets),
+              blockingStages: cleanArr(cov.overallReleaseVerdict.blockingStages),
+              unverifiedStages: cleanArr(cov.overallReleaseVerdict.unverifiedStages),
             },
           }
         : {}),
@@ -1664,13 +1676,30 @@ const CLIENT_SCRIPT = `(function () {
     return boardsById[state.boardId] || (DATA.boards && DATA.boards[0]) || null;
   }
 
-  var layoutCache = Object.create(null);
+  var layoutCache = new Map();
+  var LAYOUT_CACHE_MAX = 4;
   var SECTION_NAMES = ['电源', '核心 IC', '连接器', '分立/无源'];
   var OVERVIEW_LIMIT = 16;
 
+  function arrayMinMax(arr) {
+    var lo = arr[0];
+    var hi = arr[0];
+    for (var i = 1; i < arr.length; i++) {
+      var v = arr[i];
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+    return [lo, hi];
+  }
+
   function buildSchematicLayout(board, focusNet) {
     var cacheKey = board.boardId + '|' + (focusNet || '');
-    if (layoutCache[cacheKey]) return layoutCache[cacheKey];
+    if (layoutCache.has(cacheKey)) {
+      var cached = layoutCache.get(cacheKey);
+      layoutCache.delete(cacheKey);
+      layoutCache.set(cacheKey, cached);
+      return cached;
+    }
     var records = Object.create(null);
     var order = [];
     for (var i = 0; i < board.components.length; i++) {
@@ -1737,13 +1766,15 @@ const CLIENT_SCRIPT = `(function () {
       var active = Boolean(focusNet && nw.name === focusNet);
       var visible = active ? nw.pins : nw.pins.slice(0, OVERVIEW_LIMIT);
       var ports = [];
+      var firstBox = null;
       for (var vi = 0; vi < visible.length; vi++) {
         var b = byDes[visible[vi].key];
         if (!b) continue;
+        if (!firstBox) firstBox = b;
         ports.push({ x: b.x + 6 + (visible[vi].slot + 0.5) * (b.w - 12) / b.count, y: b.y });
       }
       var lane = 12 + (ri % 12) * 3;
-      var spine = ports.length ? byDes[visible[0].key].x - lane : 0;
+      var spine = firstBox ? firstBox.x - lane : 0;
       var rowsMap = new Map();
       var segments = [];
       for (var pti = 0; pti < ports.length; pti++) {
@@ -1759,19 +1790,22 @@ const CLIENT_SCRIPT = `(function () {
         rowYs.push(busY);
         if (rowsMap.size > 1) xsList.push(spine);
         if (xsList.length > 1) {
-          var minX = Math.min.apply(null, xsList);
-          var maxX = Math.max.apply(null, xsList);
-          segments.push([minX, busY, maxX, busY]);
+          var mmX = arrayMinMax(xsList);
+          segments.push([mmX[0], busY, mmX[1], busY]);
         }
       });
       if (rowYs.length > 1) {
-        segments.push([spine, Math.min.apply(null, rowYs), spine, Math.max.apply(null, rowYs)]);
+        var mmY = arrayMinMax(rowYs);
+        segments.push([spine, mmY[0], spine, mmY[1]]);
       }
       routes.push({ name: nw.name, kind: nw.kind, active: active, ports: ports, segments: segments, pins: nw.pins });
     }
     routes.sort(function (a, b) { return (a.active ? 1 : 0) - (b.active ? 1 : 0); });
     var result = { boxes: boxes, byDes: byDes, routes: routes, width: Math.max(400, cols * 264 + 64), height: Math.max(300, row * 148 + 48) };
-    layoutCache[cacheKey] = result;
+    if (layoutCache.size >= LAYOUT_CACHE_MAX) {
+      layoutCache.delete(layoutCache.keys().next().value);
+    }
+    layoutCache.set(cacheKey, result);
     return result;
   }
 
@@ -2359,6 +2393,63 @@ const CLIENT_SCRIPT = `(function () {
     requestRender();
   }
 
+  function boardFindings(boardId) {
+    var multi = (DATA.boards || []).length > 1;
+    var all = DATA.findings || [];
+    if (!multi) return all;
+    return all.filter(function (f) { return !f.boardId || f.boardId === boardId; });
+  }
+
+  function syncBoardScopedStats(visibleCount) {
+    var multi = (DATA.boards || []).length > 1;
+    var scoped = boardFindings(state.boardId);
+    var sevCounts = { all: scoped.length, critical: 0, high: 0, medium: 0, low: 0 };
+    var checkedInBoard = 0;
+    for (var i = 0; i < scoped.length; i++) {
+      var sf = scoped[i];
+      if (sf.severity in sevCounts) sevCounts[sf.severity]++;
+      if (checkedSet.has(sf.id)) checkedInBoard++;
+    }
+    var sevLabels = { all: '全部', critical: '致命', high: '高危', medium: '建议', low: '提示' };
+    var sevBtnsAll = document.querySelectorAll('[data-sev-btn]');
+    for (var sb = 0; sb < sevBtnsAll.length; sb++) {
+      var sv = sevBtnsAll[sb].getAttribute('data-sev-btn') || 'all';
+      if (sv in sevLabels) sevBtnsAll[sb].textContent = sevLabels[sv] + ' (' + (sevCounts[sv] || 0) + ')';
+    }
+    var countEl = document.getElementById('ow-visible-count');
+    if (countEl) countEl.textContent = '显示 ' + visibleCount + ' / ' + scoped.length + ' 项 · 已复核 ' + checkedInBoard + ' 项';
+    var fTab = document.querySelector('[data-rtab="findings"]');
+    if (fTab) fTab.textContent = '告警明细 (' + scoped.length + ')';
+
+    var waiverRows = document.querySelectorAll('#ow-panel-waivers tbody tr[data-board]');
+    var visibleWaivers = 0;
+    for (var wi = 0; wi < waiverRows.length; wi++) {
+      var wb = waiverRows[wi].getAttribute('data-board') || '';
+      var showW = !multi || !wb || wb === state.boardId;
+      waiverRows[wi].style.display = showW ? '' : 'none';
+      if (showW) visibleWaivers++;
+    }
+    var wTab = document.querySelector('[data-rtab="waivers"]');
+    if (wTab) wTab.textContent = '豁免公示 (' + (waiverRows.length ? visibleWaivers : (DATA.waivers || []).length) + ')';
+    var wPanel = document.getElementById('ow-panel-waivers');
+    if (wPanel && waiverRows.length > 0) {
+      var wWrap = wPanel.querySelector('.table-wrap');
+      if (wWrap) wWrap.style.display = visibleWaivers > 0 ? '' : 'none';
+      var wEmpty = document.getElementById('ow-waivers-empty');
+      if (!wEmpty) {
+        wEmpty = el('div', 'empty hidden', '当前子板无人工豁免项（Waivers = 0）。');
+        wEmpty.id = 'ow-waivers-empty';
+        wPanel.appendChild(wEmpty);
+      }
+      wEmpty.classList.toggle('hidden', visibleWaivers > 0);
+    }
+    var bpTab = document.querySelector('[data-rtab="bringup"]');
+    if (bpTab) {
+      var curBp = getCurrentBringupBoard();
+      bpTab.textContent = '上电点测 (' + (curBp && curBp.items ? curBp.items.length : 0) + ')';
+    }
+  }
+
   function applyFindingFilters() {
     var multi = (DATA.boards || []).length > 1;
     var cards = document.querySelectorAll('#list .card');
@@ -2397,8 +2488,17 @@ const CLIENT_SCRIPT = `(function () {
       card.style.display = show ? '' : 'none';
       if (show) visibleCount++;
     }
-    var countEl = document.getElementById('ow-visible-count');
-    if (countEl) countEl.textContent = '显示 ' + visibleCount + ' / ' + (DATA.findings || []).length + ' 项 · 已复核 ' + checkedSet.size + ' 项';
+    var listEl = document.getElementById('list');
+    if (listEl && cards.length > 0) {
+      var listEmpty = document.getElementById('ow-list-empty');
+      if (!listEmpty) {
+        listEmpty = el('div', 'empty hidden', '当前筛选条件下无匹配告警（可切换子板、调整筛选或清空搜索词）。');
+        listEmpty.id = 'ow-list-empty';
+        listEl.appendChild(listEmpty);
+      }
+      listEmpty.classList.toggle('hidden', visibleCount > 0);
+    }
+    syncBoardScopedStats(visibleCount);
 
     var banner = document.getElementById('ow-canvas-filter-banner');
     if (banner) {
@@ -2770,6 +2870,31 @@ const CLIENT_SCRIPT = `(function () {
   function renderBringupPanel() {
     var root = document.getElementById('ow-panel-bringup');
     if (!root) return;
+    var activeFocusKey = null;
+    var activeSelStart = null;
+    var activeSelEnd = null;
+    var activeEl = document.activeElement;
+    if (activeEl && root.contains(activeEl) && activeEl.getAttribute) {
+      activeFocusKey = activeEl.getAttribute('data-bu-focus');
+      if (typeof activeEl.selectionStart === 'number') activeSelStart = activeEl.selectionStart;
+      if (typeof activeEl.selectionEnd === 'number') activeSelEnd = activeEl.selectionEnd;
+    }
+    var restoreBringupFocus = function () {
+      if (!activeFocusKey) return;
+      var candidates = root.querySelectorAll('[data-bu-focus]');
+      for (var fi = 0; fi < candidates.length; fi++) {
+        if (candidates[fi].getAttribute('data-bu-focus') === activeFocusKey) {
+          var targetEl = candidates[fi];
+          if (typeof targetEl.focus === 'function') {
+            try { targetEl.focus({ preventScroll: true }); } catch (_) { targetEl.focus(); }
+            if (activeSelStart !== null && typeof targetEl.setSelectionRange === 'function') {
+              try { targetEl.setSelectionRange(activeSelStart, activeSelEnd !== null ? activeSelEnd : activeSelStart); } catch (_) {}
+            }
+          }
+          break;
+        }
+      }
+    };
     clearNode(root);
     var bp = getCurrentBringupBoard();
     if (!bp) {
@@ -2842,11 +2967,17 @@ const CLIENT_SCRIPT = `(function () {
     root.appendChild(kpi);
 
     var stageRow = el('div', 'bu-stage-row');
+    if (bp.items.length > 0 && stCounts[buStage] && stCounts[buStage].t === 0) {
+      for (var sIdx = 0; sIdx < stCounts.length; sIdx++) {
+        if (stCounts[sIdx].t > 0) { buStage = sIdx; break; }
+      }
+    }
     ['Stage 0 断电测短路', 'Stage 1 拓扑测轨压', 'Stage 2 晶振/复位/接口'].forEach(function (lbl, idx) {
       var sc = stCounts[idx];
       var b = el('button', buStage === idx ? 'tab active' : 'tab', lbl + ' (' + sc.p + '/' + sc.t + (sc.f ? ' · ' + sc.f + 'F' : '') + ')');
       b.type = 'button';
       b.setAttribute('data-bu-stage', String(idx));
+      b.setAttribute('data-bu-focus', 'stage:' + idx);
       b.addEventListener('click', function () {
         buStage = idx;
         renderBringupPanel();
@@ -2887,6 +3018,7 @@ const CLIENT_SCRIPT = `(function () {
       var ftShown = Object.prototype.hasOwnProperty.call(buFaultOpen, it.id) ? Boolean(buFaultOpen[it.id]) : (ev.verdict === 'FAIL');
       var ftBtn = el('button', 'btn sm', ftShown ? '收起排查树' : '故障树');
       ftBtn.type = 'button';
+      ftBtn.setAttribute('data-bu-focus', 'fault:' + it.id);
       ftBtn.addEventListener('click', function () {
         buFaultOpen[it.id] = !ftShown;
         renderBringupPanel();
@@ -2926,6 +3058,7 @@ const CLIENT_SCRIPT = `(function () {
         numIn.className = 'bu-num';
         numIn.placeholder = '实测 (' + it.thresholds.unit + ')';
         numIn.setAttribute('data-bu-num', it.id);
+        numIn.setAttribute('data-bu-focus', 'num:' + it.id);
         if (m && typeof m.measuredValue === 'number' && Number.isFinite(m.measuredValue)) {
           numIn.value = String(m.measuredValue);
         }
@@ -2949,6 +3082,7 @@ const CLIENT_SCRIPT = `(function () {
         var beepLbl = el('label', 'chk-wrap');
         var beepCb = document.createElement('input');
         beepCb.type = 'checkbox';
+        beepCb.setAttribute('data-bu-focus', 'beep:' + it.id);
         beepCb.checked = Boolean(m && m.continuityBeep);
         beepCb.addEventListener('change', function () {
           var cur = buMeas[it.id] ? Object.assign({}, buMeas[it.id]) : {};
@@ -2969,6 +3103,7 @@ const CLIENT_SCRIPT = `(function () {
         var mb = el('button', (m && m.manualStatus === stVal) ? 'btn sm active' : 'btn sm', stVal);
         mb.type = 'button';
         mb.setAttribute('data-bu-verdict-btn', stVal);
+        mb.setAttribute('data-bu-focus', 'verdict:' + it.id + ':' + stVal);
         mb.addEventListener('click', function () {
           var cur = buMeas[it.id] ? Object.assign({}, buMeas[it.id]) : {};
           cur.manualStatus = cur.manualStatus === stVal ? undefined : stVal;
@@ -2983,6 +3118,7 @@ const CLIENT_SCRIPT = `(function () {
       noteIn.type = 'text';
       noteIn.className = 'bu-note';
       noteIn.placeholder = '实测备注...';
+      noteIn.setAttribute('data-bu-focus', 'note:' + it.id);
       noteIn.value = (m && m.note) ? String(m.note) : '';
       noteIn.addEventListener('change', function () {
         var cur = buMeas[it.id] ? Object.assign({}, buMeas[it.id]) : {};
@@ -3040,6 +3176,7 @@ const CLIENT_SCRIPT = `(function () {
       card.appendChild(body);
       root.appendChild(card);
     });
+    restoreBringupFocus();
   }
 
   // Finding filters
@@ -3165,7 +3302,7 @@ export function renderInteractiveHtmlReport(
     : '';
 
   const preflightHtml = report.simulationPreflight
-    ? renderSsrPreflightSection(report.simulationPreflight, options?.knownSecrets)
+    ? renderSsrPreflightSection(report.simulationPreflight, options?.knownSecrets, options?.knownPaths)
     : '';
 
   const cardsHtml =
@@ -3251,7 +3388,7 @@ export function renderInteractiveHtmlReport(
     ? `<div class="table-wrap"><table class="tbl"><thead><tr><th>规则 ID</th><th>原始级别/结论</th><th>涉事对象/网络</th><th>豁免理由</th></tr></thead><tbody>${payload.waivers
         .map(
           (w) =>
-            `<tr><td><code>${escapeHtml(w.ruleId)}</code></td><td><code>${escapeHtml(w.original)}</code></td><td><code>${escapeHtml(w.subject)}</code></td><td>${escapeHtml(w.reason)}${w.approvedBy ? ` <span class="mono">(${escapeHtml(w.approvedBy)})</span>` : ''}</td></tr>`,
+            `<tr data-board="${escapeHtml(w.boardId)}"><td><code>${escapeHtml(w.ruleId)}</code></td><td><code>${escapeHtml(w.original)}</code></td><td><code>${escapeHtml(w.subject)}</code></td><td>${escapeHtml(w.reason)}${w.approvedBy ? ` <span class="mono">(${escapeHtml(w.approvedBy)})</span>` : ''}</td></tr>`,
         )
         .join('')}</tbody></table></div>`
     : '<div class="empty">当前工程无人工豁免项（Waivers = 0）。</div>';

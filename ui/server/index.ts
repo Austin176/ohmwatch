@@ -9,12 +9,16 @@ import {
   checkSessionToken,
   compareSemver,
   existingPathWithin,
+  getAllowedViewerParentOrigins,
+  getBoundedLru,
   HttpInputError,
   isSafeLocalWritePath,
   parseSha256Sums,
   readBoundedJson,
   registeredFilePath,
+  resolveViewerParentOrigin,
   safePublicHttpsOpenCommand,
+  setBoundedLru,
 } from './requestGuard.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, lstatSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -128,6 +132,7 @@ type CachedScanResult = ExecuteScanResult & {
 };
 const reviews = new WeakMap<CachedScanResult, Awaited<ReturnType<typeof runDualEngineHardwareReview>>>();
 
+const MAX_PROJECT_CACHE_ENTRIES = 6;
 const store = new WorkflowStore();
 const latestScansByProject = new Map<string, CachedScanResult>();
 const latestPoliciesByProject = new Map<string, BoardPolicy>();
@@ -685,8 +690,19 @@ const server = createServer(async (req, res) => {
         return res.end('easyeda-viewer.html not found');
       }
       if (url.searchParams.get('chrome') === 'canvas') {
+        const allowedParentOrigins = getAllowedViewerParentOrigins(PORT);
+        const resolvedParentOrigin = resolveViewerParentOrigin(url.searchParams.get('parentOrigin'), PORT);
+        const originGuardHead = `<script>window.__owAllowedParentOrigins=new Set(${JSON.stringify(allowedParentOrigins)});window.__owParentOrigin=${JSON.stringify(resolvedParentOrigin)};</script>`;
         let html = readFileSync(viewerFile, 'utf8');
         html = html.replace('const n=new Rb(e,', 'const n=window.__owRb=new Rb(e,');
+        html = html.replace(
+          'function Tn(e,t={}){window.parent?.postMessage({source:"easyeda-viewer",event:e,...t},"*")}',
+          'function Tn(e,t={}){if(window.parent&&window.parent!==window&&window.__owAllowedParentOrigins?.has(window.__owParentOrigin))window.parent.postMessage({source:"easyeda-viewer",event:e,...t},window.__owParentOrigin)}',
+        );
+        html = html.replace(
+          'window.addEventListener("message",e=>{const t=e.data;if(!(!t||t.source!=="easyeda-viewer"))',
+          'window.addEventListener("message",e=>{if(!window.__owAllowedParentOrigins?.has(e.origin))return;window.__owParentOrigin=e.origin;const t=e.data;if(!(!t||t.source!=="easyeda-viewer"))',
+        );
         const bridgeStyle = `<style>
 .ev-float-toggles{display:none!important;}
 .ow-pin-layer{position:absolute;inset:0;pointer-events:none;z-index:12;overflow:hidden;}
@@ -705,7 +721,11 @@ const server = createServer(async (req, res) => {
   try {
     const rb = window.__owRb;
     if (!rb) return;
-    const post = (event, extra) => window.parent?.postMessage({ source: 'easyeda-viewer', event, ...extra }, '*');
+    const post = (event, extra) => {
+      if (window.parent && window.parent !== window && window.__owAllowedParentOrigins?.has(window.__owParentOrigin)) {
+        window.parent.postMessage({ source: 'easyeda-viewer', event, ...extra }, window.__owParentOrigin);
+      }
+    };
     let activeMarkers = [];
     let activeDesignator = '';
     let markersVisible = true;
@@ -873,6 +893,8 @@ const server = createServer(async (req, res) => {
     }
 
     window.addEventListener('message', async (ev) => {
+      if (!window.__owAllowedParentOrigins?.has(ev.origin)) return;
+      window.__owParentOrigin = ev.origin;
       const d = ev.data;
       if (!d || d.source !== 'easyeda-viewer') return;
       try {
@@ -929,7 +951,7 @@ const server = createServer(async (req, res) => {
   } catch {}
 })();
 </script>`;
-        if (html.includes('</head>')) html = html.replace('</head>', `${bridgeStyle}\n</head>`);
+        if (html.includes('</head>')) html = html.replace('</head>', `${originGuardHead}\n${bridgeStyle}\n</head>`);
         if (html.includes('</body>')) html = html.replace('</body>', `${bridgeScript}\n</body>`);
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
@@ -1950,7 +1972,7 @@ const server = createServer(async (req, res) => {
           if (signal.aborted) {
             throw new Error('SCAN_CANCELLED: client cancelled scan before execution.');
           }
-          const cachedScan = latestScansByProject.get(projectCacheKey);
+          const cachedScan = getBoundedLru(latestScansByProject, projectCacheKey);
           let canReuseSnapshot = false;
 
           const effectiveBefore = loadEffectiveBoardPolicy({
@@ -2074,7 +2096,7 @@ const server = createServer(async (req, res) => {
           }
 
           finalScan = { ...finalScan, appliedPolicySource };
-        latestScansByProject.set(projectCacheKey, finalScan);
+          setBoundedLru(latestScansByProject, projectCacheKey, finalScan, MAX_PROJECT_CACHE_ENTRIES);
           const images = standaloneGerber ? [] : findProjectImages(projectPath);
           if (!standaloneGerber && matchedExample?.schematicPath) images.unshift(matchedExample.schematicPath);
           scannedProjectRoots.add(rootForImages);
@@ -2087,7 +2109,7 @@ const server = createServer(async (req, res) => {
                 : effectiveBefore.policy),
           );
 
-          latestPoliciesByProject.set(projectCacheKey, activePolicy);
+          setBoundedLru(latestPoliciesByProject, projectCacheKey, activePolicy, MAX_PROJECT_CACHE_ENTRIES);
           const powerOnModel = finalScan.snapshot.boards?.length ? null : computePowerOnForScan(finalScan, activePolicy);
           const scanProjectRoot = statSync(finalScan.projectPath).isDirectory() ? finalScan.projectPath : dirname(finalScan.projectPath);
           const scanTrustedProfiles = [
@@ -2260,6 +2282,7 @@ const server = createServer(async (req, res) => {
           snapshot: snap,
           presetName: policy?.preset ?? 'default',
           sourceHash: scan.sourceHash,
+          knownPaths: [homedir(), scan.projectPath, dirname(scan.projectPath)],
           verbose: Boolean(body.verbose),
         });
         return sendJson(res, 200, {
@@ -2527,7 +2550,7 @@ const server = createServer(async (req, res) => {
                 enforceAllowedRoots: false,
                 extraTrustedProfiles: getUserDatasheetProfiles(),
               });
-              latestScansByProject.set(canonicalPathKey(target), scan);
+              setBoundedLru(latestScansByProject, canonicalPathKey(target), scan, MAX_PROJECT_CACHE_ENTRIES);
               return {
                 scanId: scan.scanId,
                 projectId: scan.projectId,

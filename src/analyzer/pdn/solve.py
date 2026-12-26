@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """One isolated, stdin-only OhmWatch simulation. Units mm, A, mOhm, mV."""
 
-import json, sys, math, collections
+import json, sys, math, collections, re
 from types import SimpleNamespace
 
 try:
@@ -9,19 +9,68 @@ try:
     import shapely as sh
     from shapely import Point, LineString
     from shapely.affinity import rotate
+    import scipy
     from scipy import sparse as sp
     from scipy.sparse.linalg import spsolve
     from scipy.signal import StateSpace, lsim
-except ImportError:
+except ModuleNotFoundError as exc:
+    missing = (getattr(exc, "name", None) or "numpy/scipy/shapely").split(".")[0]
     print(
         json.dumps(
             dict(
                 status="UNKNOWN",
-                reason="Install Python dependencies from src/analyzer/pdn/requirements.txt",
+                reason=(
+                    f"ModuleNotFoundError: missing Python package '{missing}' "
+                    f"(required: numpy>=2.1,<3, scipy>=1.14,<2, shapely>=2.1,<3); "
+                    f"install via: python -m pip install -r src/analyzer/pdn/requirements.txt"
+                ),
             )
         )
     )
     sys.exit()
+except ImportError as exc:
+    print(
+        json.dumps(
+            dict(
+                status="UNKNOWN",
+                reason=(
+                    f"Python dependency import failed ({exc}); "
+                    f"install via: python -m pip install -r src/analyzer/pdn/requirements.txt"
+                ),
+            )
+        )
+    )
+    sys.exit()
+
+
+def _check_pdn_versions():
+    mismatches = []
+    for pkg, mod, lo, hi in (
+        ("numpy", np, (2, 1), (3, 0)),
+        ("scipy", scipy, (1, 14), (2, 0)),
+        ("shapely", sh, (2, 1), (3, 0)),
+    ):
+        ver = str(getattr(mod, "__version__", "") or "")
+        m = re.match(r"^(\d+)\.(\d+)", ver)
+        parsed = (int(m.group(1)), int(m.group(2))) if m else None
+        if parsed is None or not (lo <= parsed < hi):
+            mismatches.append(f"{pkg}=={ver or 'unknown'} (need >={lo[0]}.{lo[1]},<{hi[0]})")
+    if mismatches:
+        print(
+            json.dumps(
+                dict(
+                    status="UNKNOWN",
+                    reason=(
+                        f"Python dependency version mismatch: {', '.join(mismatches)}; "
+                        f"install via: python -m pip install -r src/analyzer/pdn/requirements.txt"
+                    ),
+                )
+            )
+        )
+        sys.exit()
+
+
+_check_pdn_versions()
 
 
 def require(ok, msg):

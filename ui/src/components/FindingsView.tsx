@@ -178,6 +178,7 @@ export function FindingsView(props: FindingsViewProps) {
   const [showFixedList, setShowFixedList] = useState(false);
   const [showWaiversList, setShowWaiversList] = useState(false);
   const [showLowDrawer, setShowLowDrawer] = useState(false);
+  const [visibleRiskLimit, setVisibleRiskLimit] = useState(80);
   const [manualLcedaInputOpen, setManualLcedaInputOpen] = useState(false);
   const [manualLcedaPath, setManualLcedaPath] = useState('');
   const [pdfPreview, setPdfPreview] = useState<{ title: string; sha256: string; blobUrl: string } | null>(null);
@@ -308,6 +309,17 @@ export function FindingsView(props: FindingsViewProps) {
   );
   const aiHypothesisFindings = aiIndependentFindings.filter((f) => !aiStrongFindings.includes(f));
   const riskFindings = [...deterministicFindings, ...aiStrongFindings, ...aiHypothesisFindings];
+  const RISK_PAGE_SIZE = 80;
+  useEffect(() => {
+    setVisibleRiskLimit(RISK_PAGE_SIZE);
+  }, [scan?.scanId, severityFilter, searchQuery, hideChecked, props.stageFilter]);
+  useEffect(() => {
+    if (focusedIndex >= visibleRiskLimit) {
+      setVisibleRiskLimit(Math.min(riskFindings.length, focusedIndex + RISK_PAGE_SIZE));
+    }
+  }, [focusedIndex, visibleRiskLimit, riskFindings.length]);
+  const displayedRiskFindings =
+    riskFindings.length > visibleRiskLimit ? riskFindings.slice(0, visibleRiskLimit) : riskFindings;
   const lowNotices =
     severityFilter === 'all'
       ? tiered.advisoriesAndNotices
@@ -1385,7 +1397,7 @@ export function FindingsView(props: FindingsViewProps) {
           </div>
         )}
 
-        {riskFindings.map((f, idx) => {
+        {displayedRiskFindings.map((f, idx) => {
           const fp = findingFingerprint(f);
           const key = `${f.ruleId}-${idx}`;
           const expanded = Boolean(expandedKeys[key]);
@@ -1810,6 +1822,36 @@ export function FindingsView(props: FindingsViewProps) {
             </div>
           );
         })}
+
+        {riskFindings.length > displayedRiskFindings.length && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-4 py-2.5 text-xs">
+            <span className="text-[var(--text-secondary)]">
+              {t(
+                `已显示 ${displayedRiskFindings.length} / ${riskFindings.length} 条告警（超过 80 条默认分页以保持流畅）`,
+                `Showing ${displayedRiskFindings.length} of ${riskFindings.length} findings (paginated above 80 for responsiveness)`,
+              )}
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setVisibleRiskLimit((prev) => Math.min(riskFindings.length, prev + RISK_PAGE_SIZE))}
+                className="fluent-press rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-1 font-medium text-[var(--accent)] hover:brightness-105"
+              >
+                {t(
+                  `加载更多 (+${Math.min(RISK_PAGE_SIZE, riskFindings.length - displayedRiskFindings.length)})`,
+                  `Load More (+${Math.min(RISK_PAGE_SIZE, riskFindings.length - displayedRiskFindings.length)})`,
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setVisibleRiskLimit(riskFindings.length)}
+                className="fluent-press rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-1 font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              >
+                {t(`显示全部 (${riskFindings.length})`, `Show All (${riskFindings.length})`)}
+              </button>
+            </div>
+          </div>
+        )}
 
         {lowNotices.length > 0 && (
           <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3 text-xs">

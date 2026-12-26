@@ -337,6 +337,8 @@ export function buildMarkdownReport(scan: ScanRecord, presetName: string): strin
  * Thin adapter delegating offline single-file interactive HTML report generation
  * to the shared pure-TS renderer in `src/report/interactiveHtml.ts`.
  */
+export const WORKBENCH_APP_VERSION = '1.2.0';
+
 export function buildInteractiveHtmlReport(scan: ScanRecord, presetName: string): string {
   const counts = { critical: 0, high: 0, medium: 0, low: 0 };
   const mappedFindings: AuditFinding[] = scan.findings.map((f) => {
@@ -426,7 +428,7 @@ export function buildInteractiveHtmlReport(scan: ScanRecord, presetName: string)
 
   const reportData: ScanReportData = {
     tool: 'OhmWatch',
-    version: '1.2.0',
+    version: WORKBENCH_APP_VERSION,
     mode: 'offline-readonly',
     ...(scan.simulationPreflight ? { simulationPreflight: scan.simulationPreflight } : {}),
     project: {

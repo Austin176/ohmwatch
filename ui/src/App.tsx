@@ -92,6 +92,7 @@ import {
   buildInteractiveHtmlReport,
   buildMarkdownReport,
   computeScanDiff,
+  WORKBENCH_APP_VERSION,
   withWaiver,
   loadCheckedFindings,
   loadPreviousScanSnapshot,
@@ -201,7 +202,7 @@ export function App() {
   const [coverage, setCoverage] = useState<DatasheetCoverageSummary | null>(null);
   const [gapsSubTab, setGapsSubTab] = useState<'gaps' | 'covered' | 'library'>('gaps');
   const [userLibrary, setUserLibrary] = useState<UserLibraryEntry[]>([]);
-  const [builtinCount, setBuiltinCount] = useState<number>(44);
+  const [builtinCount, setBuiltinCount] = useState<number>(0);
   const [userLibraryDir, setUserLibraryDir] = useState<string>('');
   const [resolvingGaps, setResolvingGaps] = useState(false);
   const [resolveGapsMsg, setResolveGapsMsg] = useState('');
@@ -235,7 +236,7 @@ export function App() {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [toastAction, setToastAction] = useState<{ label: string; onClick: () => void } | null>(null);
   const [toastTone, setToastTone] = useState<'ok' | 'error'>('ok');
-  const [appVersion, setAppVersion] = useState<string>('1.2.0');
+  const [appVersion, setAppVersion] = useState<string>(WORKBENCH_APP_VERSION);
   const [runtimeMode, setRuntimeMode] = useState<'installed' | 'portable' | 'dev'>('dev');
   const [autoCheckUpdates, setAutoCheckUpdates] = useState<boolean>(() => {
     try {
@@ -338,7 +339,7 @@ export function App() {
       ]);
       if (libResp.ok) {
         const data = await libResp.json();
-        setBuiltinCount(data.builtinCount ?? 27);
+        if (typeof data.builtinCount === 'number') setBuiltinCount(data.builtinCount);
         setUserLibraryDir(data.userDir ?? '');
         setUserLibrary(data.entries ?? []);
       }
@@ -360,6 +361,9 @@ export function App() {
       setEngineStatus('online');
       if (typeof healthData.version === 'string' && healthData.version.trim()) {
         setAppVersion(healthData.version.trim());
+      }
+      if (typeof healthData.builtinChipCount === 'number' && healthData.builtinChipCount >= 0) {
+        setBuiltinCount(healthData.builtinChipCount);
       }
       if (healthData.runtimeMode === 'installed' || healthData.runtimeMode === 'portable' || healthData.runtimeMode === 'dev') {
         setRuntimeMode(healthData.runtimeMode);

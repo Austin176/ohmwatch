@@ -120,3 +120,72 @@ export function formatStageCountSummary(
 export function shouldClampFocusZoom(currentZoomPct: number, fittedZoomPct: number): boolean {
   return fittedZoomPct > 0 && currentZoomPct > 0 && currentZoomPct < fittedZoomPct;
 }
+
+export const MAX_VIEWER_BUNDLE_CACHE_BYTES = 64 * 1024 * 1024;
+export const FINDINGS_PAGE_SIZE = 80;
+
+export function estimateBundleBytes(files: ReadonlyArray<{ name: string; dataBase64: string }>): number {
+  let total = 0;
+  for (const f of files) {
+    total += (f.name?.length ?? 0) + (f.dataBase64?.length ?? 0);
+  }
+  return total;
+}
+
+export class ByteBoundedLruCache<T> {
+  private readonly entries = new Map<string, { value: T; bytes: number }>();
+  private totalBytes = 0;
+  readonly maxBytes: number;
+
+  constructor(maxBytes = MAX_VIEWER_BUNDLE_CACHE_BYTES) {
+    this.maxBytes = Math.max(1, Math.floor(maxBytes));
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  get byteLength(): number {
+    return this.totalBytes;
+  }
+
+  get(key: string): T | undefined {
+    const hit = this.entries.get(key);
+    if (!hit) return undefined;
+    this.entries.delete(key);
+    this.entries.set(key, hit);
+    return hit.value;
+  }
+
+  set(key: string, value: T, bytes: number): boolean {
+    const size = Math.max(0, Math.floor(bytes));
+    const existing = this.entries.get(key);
+    if (existing) {
+      this.totalBytes -= existing.bytes;
+      this.entries.delete(key);
+    }
+    if (size > this.maxBytes) return false;
+    while (this.totalBytes + size > this.maxBytes && this.entries.size > 0) {
+      const oldestKey = this.entries.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = this.entries.get(oldestKey);
+      this.entries.delete(oldestKey);
+      if (oldest) this.totalBytes -= oldest.bytes;
+    }
+    this.entries.set(key, { value, bytes: size });
+    this.totalBytes += size;
+    return true;
+  }
+
+  clear(): void {
+    this.entries.clear();
+    this.totalBytes = 0;
+  }
+}
+
+export function isAllowedViewerMessageOrigin(
+  eventOrigin: string,
+  expectedOrigin: string,
+): boolean {
+  return Boolean(expectedOrigin) && eventOrigin === expectedOrigin;
+}

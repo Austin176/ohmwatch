@@ -303,15 +303,16 @@ export function DatasheetCompilerModal({
         activeMode === 'ai' &&
         /unauthorized|401|api key|鉴权/i.test(String(data?.error || ''))
       ) {
+        const aiErr = data?.error;
         const fallback = await invokeCompile('deterministic');
         if (fallback.resp.ok) {
           resp = fallback.resp;
           data = fallback.data;
           setCompileNotice(
-            `AI 模型鉴权未配置或失效（${data?.error || 'Unauthorized'}），已自动切换「免 AI 本地 PDF 提取」生成规则草案，请核对下方电压与引脚约束后保存。`,
+            `AI 模型鉴权未配置或失效（${aiErr || 'Unauthorized'}），已自动切换「免 AI 本地 PDF 提取」生成规则草案，请核对下方电压与引脚约束后保存。`,
           );
         } else {
-          setCompileError(data.error || '编译失败');
+          setCompileError(aiErr || fallback.data?.error || '编译失败');
           return;
         }
       }

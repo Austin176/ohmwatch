@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { spawnSync } from 'node:child_process';
 import type { ProjectSnapshot } from '../src/collector/lcedaCollector.ts';
-import { python, simulatePdn } from '../src/analyzer/pdn/run.ts';
+import { diagnosePdnWorkerFailure, probePdnPython, simulatePdn } from '../src/analyzer/pdn/run.ts';
 
 const net = 'VDD';
 const scene = {
@@ -60,9 +59,45 @@ test('PDN rejects multi-board scope and truncated geometry before starting Pytho
   ])
     assert.equal((await simulatePdn(s, c)).status, 'UNKNOWN');
 });
-const skip =
-  spawnSync(python, ['-I', '-B', '-c', 'import scipy.signal, shapely, numpy']).status !== 0 &&
-  'Install optional PDN dependencies';
+
+test('PDN Python probe and failure diagnostics distinguish launch failure, missing package, and version mismatch', () => {
+  const missingBin = probePdnPython('nonexistent-ohmwatch-python-bin-99999');
+  assert.equal(missingBin.ok, false);
+  assert.equal(missingBin.kind, 'interpreter_launch_failed');
+  assert.match(missingBin.reason, /interpreter launch failed|解释器启动失败/i);
+
+  const launchDiag = diagnosePdnWorkerFailure(
+    Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' }),
+    '',
+    'python3',
+  );
+  assert.match(launchDiag, /interpreter launch failed|解释器启动失败/i);
+
+  const missingPkgDiag = diagnosePdnWorkerFailure(
+    Object.assign(new Error('exit 1'), { code: 1 } as unknown as NodeJS.ErrnoException),
+    'Traceback (most recent call last):\nModuleNotFoundError: No module named \'shapely\'\n',
+    'python3',
+  );
+  assert.match(missingPkgDiag, /shapely/);
+  assert.match(missingPkgDiag, /pip install -r src\/analyzer\/pdn\/requirements\.txt/);
+
+  const mismatchDiag = diagnosePdnWorkerFailure(
+    Object.assign(new Error('exit 1'), { code: 1 } as unknown as NodeJS.ErrnoException),
+    'Python dependency version mismatch: numpy==1.26.4 (need >=2.1,<3)\n',
+    'python3',
+  );
+  assert.match(mismatchDiag, /version mismatch|版本不符/i);
+  assert.match(mismatchDiag, /pip install -r src\/analyzer\/pdn\/requirements\.txt/);
+
+  const timeoutDiag = diagnosePdnWorkerFailure(
+    Object.assign(new Error('timed out'), { killed: true, signal: 'SIGTERM' as const }),
+    '',
+    'python3',
+  );
+  assert.match(timeoutDiag, /timed out|超时/i);
+});
+const probe = probePdnPython();
+const skip = probe.ok ? false : probe.reason;
 test('PDN voltage drop, energy, charge and thermal screening stay independent', { skip }, async () => {
   const r = await simulatePdn(scene, c);
   assert.ok('dc' in r, JSON.stringify(r));

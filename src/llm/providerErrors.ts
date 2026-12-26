@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { redactLocalPaths } from '../report/sanitize.ts';
 export type LlmGatewayErrorCode =
   | 'LLM_CONFIG_INVALID' | 'LLM_AUTH_FAILED' | 'LLM_PAYMENT_REQUIRED' | 'LLM_RATE_LIMITED' | 'LLM_TIMEOUT'
   | 'LLM_ABORTED' | 'LLM_PROVIDER_UNAVAILABLE' | 'LLM_RESPONSE_INVALID'
@@ -44,14 +45,11 @@ export function redactLlmSecrets(input: string, knownSecrets?: ReadonlyArray<str
   return out;
 }
 
-export function scrubLocalPathsForPrompt(input: string): string {
-  if (!input) return '';
-  const redact = (m: string, p1: string) => m.replace(p1, '[REDACTED_PATH]');
-  return input
-    .replace(/file:\/\/\/[^\s"'<>]+/gi, '[REDACTED_PATH]')
-    .replace(/(?:^|[\s"'(=:,\[{])([A-Za-z]:[\\/][^\s"'<>|,\]{}]+)/g, redact)
-    .replace(/(?:^|[\s"'(=:,\[{])(\\\\[A-Za-z0-9._-]+\\[^\s"'<>|,\]{}]+)/g, redact)
-    .replace(/(?:^|[\s"'(=:,\[{])(\/(?:Users|home|root|etc|var|tmp|opt|mnt|srv|app|private|workspace|workspaces|project|projects|data)\/[^\s"'<>|,\]{}]+)/g, redact);
+export function scrubLocalPathsForPrompt(
+  input: string,
+  knownPaths?: ReadonlyArray<string | undefined>,
+): string {
+  return redactLocalPaths(input, knownPaths);
 }
 
 export function parseRetryAfterSeconds(headers?: { get?(name: string): string | null }): number | undefined {
