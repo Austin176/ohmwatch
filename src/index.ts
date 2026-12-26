@@ -15,7 +15,8 @@ import { executePlanFix } from './application/planFix.ts';
 import { executeScan } from './application/scan.ts';
 import { renderCorpusReportMarkdown, runCorpusCalibration } from './bench/corpusCalibrator.ts';
 import { assertKnownFlags, getArgValue, getBoundedIntegerArg } from './cli/args.ts';
-import { listSessions, resolveLcedaBinary, runLcedaCommand, selectInteractiveSession } from './cli/lceda.ts';
+import { listSessions, selectInteractiveSession } from './cli/lceda.ts';
+import { executeDoctor } from './application/doctor.ts';
 import { collectSnapshotFromProject, isEproArchivePath, isSupportedArchivePath } from './collector/eproImporter.ts';
 import { collectProjectSnapshot, type ProjectSnapshot } from './collector/lcedaCollector.ts';
 import { BUILTIN_DATASHEET_PROFILES } from './datasheet/builtinProfiles.ts';
@@ -69,17 +70,15 @@ const printFindingList = (items: Array<Pick<AuditFinding, 'severity' | 'ruleId' 
   }
 };
 
-async function cmdDoctor(): Promise<void> {
-  console.log(`[OhmWatch] Version: v${TOOL_VERSION}\n[OhmWatch] LCEDA binary: ${resolveLcedaBinary()}`);
-  try {
-    const doc = await runLcedaCommand<{ connected?: boolean; bridgeVersion?: string; endpoint?: string }>(['doctor'], 6_000);
-    if (doc.ok && doc.value) {
-      console.log(`[OhmWatch] LCEDA bridge: connected=${Boolean(doc.value.connected)}${doc.value.bridgeVersion ? ` | version=${doc.value.bridgeVersion}` : ''}${doc.value.endpoint ? ` | endpoint=${doc.value.endpoint}` : ''}`);
-    }
-  } catch { /* non-fatal */ }
-  const sessions = await listSessions(true);
-  console.log(`[OhmWatch] Alive sessions (including headless): ${sessions.length}`);
+async function cmdDoctor(args: string[]): Promise<void> {
+  const report = await executeDoctor();
+  if (args.includes('--json')) return printJson(report);
+  const { bin, bridge, activeSessions: sessions } = report;
+  console.log(`[OhmWatch] Version: v${TOOL_VERSION}\n[OhmWatch] LCEDA binary: ${bin}`);
+  if (bridge) console.log(`[OhmWatch] LCEDA bridge: connected=${Boolean(bridge.connected)}${bridge.bridgeVersion ? ` | version=${bridge.bridgeVersion}` : ''}${bridge.endpoint ? ` | endpoint=${bridge.endpoint}` : ''}`);
+  console.log(`[OhmWatch] Alive sessions (including headless): ${report.sessionsKnown ? sessions.length : 'UNKNOWN'}`);
   for (const s of sessions) console.log(`  - ${s.sessionId} | ${s.title} | status=${s.status} | headless=${s.headless}`);
+  for (const check of report.checks) console.log(`[${check.status}] ${check.id} · ${check.reason}${check.fix ? '\n  修复建议：' + check.fix : ''}`);
 }
 
 async function cmdBrief(args: string[]): Promise<void> {
@@ -791,7 +790,7 @@ async function cmdDiff(args: string[]): Promise<void> {
 function printUsage(): void {
   console.log([
     'Usage:',
-    '  node src/index.ts doctor',
+    '  node src/index.ts doctor [--json]',
     '  node src/index.ts brief [--chips <list>] [--project <path>] [--preset <name>] [--interfaces <list>] [--layers <2|4|6>] [--out <file.md>] [--json]',
     '  node src/index.ts policy presets | init --project <path> [--preset <name>] [--out <file>] | validate --file <file>',
     '  --sim-preflight (quick only) 离线局部直流/电路预检（非整板功能/实板硬件签核）',
@@ -817,7 +816,7 @@ async function main(): Promise<void> {
   if (cmd === '--help' || cmd === '-h' || cmd === 'help') { printUsage(); return; }
   if (cmd === '--version' || cmd === '-v') { console.log(`ohmwatch v${TOOL_VERSION}`); return; }
   const handlers: Record<string, (a: string[]) => Promise<void> | void> = {
-    doctor: () => cmdDoctor(), brief: cmdBrief, policy: cmdPolicy, agent: cmdAgent, llm: cmdLlm, scan: cmdScan, diff: cmdDiff,
+    doctor: cmdDoctor, brief: cmdBrief, policy: cmdPolicy, agent: cmdAgent, llm: cmdLlm, scan: cmdScan, diff: cmdDiff,
     plan: cmdPlan, approve: cmdApprove, datasheet: cmdDatasheet, knowledge: cmdKnowledge,
     apply: cmdApply, verify: cmdVerify, cleanup: cmdCleanup, fix: cmdFix,
     bench: () => { throw new Error('安全限制 [LEGACY_LLM_PATH_DISABLED]：旧版 bench CLI 直接真实模型网络出口已停用，防止绕过 ControlledLLMGateway 策略、预算与审计。'); },
