@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+const messages = {
+  up_to_date: ['已是最新版本', 'Up to date'],
+  update_available: ['发现新版本', 'Update available'],
+  no_matching_asset: ['新版本缺少适用的更新包或校验清单', 'No compatible package with checksums is available for the new version.'],
+  invalid_release_tag: ['发布版本号无效', 'Invalid release tag.'],
+  not_stable: ['未找到可用的正式版', 'No stable release found.'],
+  rate_limited: ['GitHub 请求受限，请稍后重试', 'GitHub rate limit reached. Try again later.'],
+  timeout: ['检查更新超时', 'Update check timed out.'],
+  offline: ['当前离线，请检查网络连接', 'Offline. Check your connection.'],
+  network_error: ['无法获取更新信息，请稍后重试', 'Could not retrieve update information. Try again later.'],
+  verified: ['更新包已通过 SHA-256 校验', 'Package verified with SHA-256.'],
+  install_ready: ['安装包已通过校验和签名验证，可以安装', 'Checksum and signature verified. Ready to install.'],
+  verification_failed: ['下载的文件未通过验证，请勿安装', 'Downloaded file could not be verified. Do not install it.'],
+  invalid_checksum: ['校验清单缺失或冲突', 'Missing or conflicting checksum.'],
+  signature_rejected: ['签名策略拒绝了此安装包', 'Signature policy rejected this installer.'],
+  install_rejected: ['安装凭据、完整性或签名复核失败，请重新下载', 'Installer authorization, integrity or signature check failed. Download again.'],
+  download_failed: ['更新包下载失败，请重试', 'Download failed. Try again.'],
+  install_failed: ['无法启动安装器', 'Could not start the installer.'],
+  not_found: ['未找到请求的接口或资源', 'Requested endpoint or resource not found.'],
+  invalid_field: ['请求字段无效，请检查输入', 'Invalid request field. Check your input.'],
+  invalid_request: ['请求格式无效，请检查输入', 'Invalid request. Check your input.'],
+  project_missing: ['工程路径不存在', 'Project path not found.'],
+  gerber_missing: ['Gerber 路径不存在', 'Gerber path not found.'],
+  invalid_policy: ['请检查自定义策略', 'Check the custom policy.'],
+  source_changed: ['工程已变化，请重新扫描', 'Project changed. Scan again.'],
+  scan_failed: ['请检查工程和扫描引擎后重试', 'Check the project and scan engine, then retry.'],
+  scan_connection: ['无法连接扫描服务', 'Cannot reach the scan service.'],
+} as const;
+
+export type MessageCode = keyof typeof messages;
+
+export function messageCode(code: unknown, fallback: MessageCode, httpStatus?: number): MessageCode {
+  if (httpStatus === 404) return 'not_found';
+  return typeof code === 'string' && Object.hasOwn(messages, code) ? code as MessageCode : fallback;
+}
+
+export function statusMessage(locale: 'zh' | 'en', code: MessageCode) {
+  return messages[code][locale === 'zh' ? 0 : 1];
+}
+
+export function downloadStatus(verified: unknown, kind: 'msi' | 'portable', installId?: string) {
+  if (verified !== true || (kind === 'msi' && !installId)) return 'verification_failed';
+  return kind === 'msi' ? 'install_ready' : 'verified';
+}
+
+export function createUpdateChecks() {
+  let epoch = 0;
+  let manualPending = false;
+  return (silent: boolean, autoEnabled: boolean) => {
+    if (silent && (!autoEnabled || manualPending)) return null;
+    const id = ++epoch;
+    manualPending = !silent;
+    return {
+      finish(hasUpdate: boolean) {
+        if (id !== epoch) return null;
+        manualPending = false;
+        return { openModal: !silent && hasUpdate };
+      },
+    };
+  };
+}

@@ -1,3 +1,4 @@
+import { useI18n } from '../lib/i18n.tsx';
 import { useState } from 'react';
 import { CheckCircle2, FolderOpen, Loader2, RefreshCw, AlertTriangle, Sparkles } from 'lucide-react';
 import { isTauriEnv } from '../lib/api.ts';
@@ -48,6 +49,7 @@ export interface PolicySettingsViewProps {
 }
 
 export function PolicySettingsView(props: PolicySettingsViewProps) {
+  const { t } = useI18n();
   const {
     projectPath,
     scanning,
@@ -75,20 +77,20 @@ export function PolicySettingsView(props: PolicySettingsViewProps) {
           <div className="flex flex-wrap items-center gap-2">
             <Sparkles className="h-4 w-4 text-[var(--accent)]" />
             <span className="font-semibold text-[var(--text-primary)]">
-              软件版本与安全更新
+              {t('软件版本与安全更新', 'Version and security updates')}
             </span>
             <span className="rounded-md bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--text-secondary)]">
               v{props.appVersion || '1.3.0'} ·{' '}
               {props.runtimeMode === 'portable'
-                ? '便携版'
+                ? t('便携版', 'Portable')
                 : props.runtimeMode === 'installed'
-                  ? '安装版'
-                  : '开发版'}
+                  ? t('安装版', 'Installed')
+                  : t('开发版', 'Development')}
             </span>
           </div>
           <div className="text-[11px] text-[var(--text-tertiary)]">
             {props.updateStatusMsg ||
-              '仅检查 GitHub Release 版本号与 SHA-256，不上传任何工程或本机数据；升级不会丢失芯片库与修复历史。'}
+              t('仅检查 GitHub Release 版本号与 SHA-256，不上传任何工程或本机数据；升级不会丢失芯片库与修复历史。', 'Checks GitHub for stable releases without uploading project files.')}
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -100,7 +102,7 @@ export function PolicySettingsView(props: PolicySettingsViewProps) {
                 onChange={(e) => props.onToggleAutoCheckUpdates!(e.target.checked)}
                 className="h-3.5 w-3.5 accent-[var(--accent)]"
               />
-              启动时静默检查
+              {t('启动时静默检查', 'Check silently at startup')}
             </label>
           )}
           {props.updateInfo?.hasUpdate && props.onOpenUpdateModal && (
@@ -109,7 +111,7 @@ export function PolicySettingsView(props: PolicySettingsViewProps) {
               onClick={props.onOpenUpdateModal}
               className="fluent-press inline-flex items-center gap-1 rounded-xl bg-[var(--accent)] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[var(--accent-hover)]"
             >
-              升级到 v{props.updateInfo.latestVersion}
+              {t('升级到', 'Update to')} v{props.updateInfo.latestVersion}
             </button>
           )}
           {props.onCheckForUpdates && (
@@ -124,7 +126,7 @@ export function PolicySettingsView(props: PolicySettingsViewProps) {
               ) : (
                 <RefreshCw className="h-3 w-3" />
               )}
-              {props.checkingUpdate ? '检查中...' : '检查更新'}
+              {props.checkingUpdate ? t('检查中...', 'Checking...') : t('检查更新', 'Check for updates')}
             </button>
           )}
         </div>

@@ -132,6 +132,37 @@ describe('Stage 08: Real Workbench Server & Three-Stage UI Workflow', () => {
     }
   });
 
+  it('rejects malformed core requests with structured errors before filesystem or release access', async () => {
+    const post = (path: string, body: unknown) => fetch(BASE_URL + '/api/' + path, {
+      method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body),
+    });
+    const cases: [string, unknown][] = [
+      ['scan', { engine: 'unknown' }], ['scan', { stages: ['invalid'] }],
+      ['scan', { policyMode: 'other' }], ['scan', { simPreflight: 'false' }],
+      ['report', { format: 'pdf' }], ['report', { verbose: 'true' }],
+      ['updates/check', { channel: 'preview' }], ['updates/download', { kind: 'exe', tag: 'v1.4.0' }],
+      ['update/download', { kind: 'msi', tag: 'v1.4.bad' }], ['update/install-msi', { msiPath: 7 }],
+    ];
+    for (const bad of [7, [], {}, false, null]) {
+      cases.push(['scan', { projectPath: CASE1_DIR, gerberPath: bad }],
+        ['scan', { projectPath: CASE1_DIR, fabProfileId: bad }],
+        ['report', { projectPath: bad }], ['report', { sourceHash: bad }],
+        ['locate', { projectPath: CASE1_DIR, designator: bad }],
+        ['updates/check', { channel: bad }],
+        ['updates/download', { kind: 'msi', tag: 'v1.4.0', fileName: bad }],
+        ['updates/install', { msiPath: bad, installId: 'x' }]);
+    }
+    for (const [path, fields] of cases) {
+      const resp = await post(path, path === 'scan' ? { projectPath: CASE1_DIR, ...fields as object } : fields);
+      const result = await resp.json();
+      assert.equal(resp.status, 400, JSON.stringify({ path, fields, result }));
+      assert.ok(result.error && result.errorCode);
+    }
+    const missing = await post('missing-route', {});
+    assert.equal(missing.status, 404);
+    assert.equal((await missing.json()).errorCode, 'not_found');
+  });
+
   it('serves built UI HTML, /api/health, and enforces session token on /api/examples', async () => {
     const htmlResp = await fetch(`${BASE_URL}/`);
     assert.equal(htmlResp.status, 200);

@@ -87,6 +87,7 @@ import type { UpdateCheckInfo } from './components/UpdateModal.tsx';
 import { apiUrl, isTauriEnv } from './lib/api.ts';
 import { openPathInFolder, saveExportedEpro2, saveTextDocument } from './lib/desktopActions.ts';
 import { liveLocate } from './lib/liveLocate.ts';
+import { createUpdateChecks, messageCode, statusMessage, type MessageCode } from './lib/updateState.ts';
 import { useI18n } from './lib/i18n.tsx';
 import { getStageTabLabel, summarizeWorkbenchCounts } from './lib/workbenchMetrics.ts';
 import { resolveBoundPreflight } from './lib/simulationPreflightDisplay.ts';
@@ -210,7 +211,8 @@ export function App() {
   const [simPreflightEnabled, setSimPreflightEnabled] = useState(false);
   const [planning, setPlanning] = useState(false);
   const [scannedPath,setScannedPath]=useState('');
-  const [scanError, setScanError] = useState('');
+  const [scanFailure, setScanFailure] = useState<{ code: MessageCode; status?: number } | null>(null);
+  const scanError = scanFailure ? statusMessage(locale, scanFailure.code) : '';
   const scanEpochRef = useRef(0);
   const scanAbortRef = useRef<AbortController | null>(null);
   const retryScanRef = useRef<(() => void) | null>(null);
@@ -277,7 +279,9 @@ export function App() {
   });
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckInfo | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [updateStatusMsg, setUpdateStatusMsg] = useState('');
+  const [beginUpdateCheck] = useState(createUpdateChecks);
+  const updateStatusMsg = updateInfo ? statusMessage(locale, messageCode(updateInfo.status, 'network_error')) +
+    (updateInfo.hasUpdate ? ' v' + updateInfo.latestVersion : updateInfo.status === 'up_to_date' ? ' v' + updateInfo.currentVersion : '') : '';
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [lightboxImg, setLightboxImg] = useState<string | null>(null);
@@ -518,7 +522,7 @@ export function App() {
       clearBoardTransientSelection();
       setScanning(true);
       setScanCancelled(false);
-      setScanError('');
+      setScanFailure(null);
       setActivePlan(null);
       setPlanning(false);
       try {
@@ -546,7 +550,7 @@ export function App() {
           return;
         }
         if (!resp.ok) {
-          setScanError(data.error || '扫描失败');
+          setScanFailure({ code: messageCode(data.errorCode, 'scan_failed', resp.status), status: resp.status });
           setScan((prev) => (prev?.simulationPreflight ? { ...prev, simulationPreflight: undefined } : prev));
           return;
         }
@@ -599,7 +603,7 @@ export function App() {
           setScanCancelled(true);
           return;
         }
-        setScanError(err instanceof Error ? err.message : String(err));
+        setScanFailure({ code: 'scan_connection' });
         setScan((prev) => (prev?.simulationPreflight ? { ...prev, simulationPreflight: undefined } : prev));
       } finally {
         if (myEpoch === scanEpochRef.current) {
@@ -668,34 +672,27 @@ export function App() {
     }
   }, [handleSaveLcedaPath]);
 
-  const checkForUpdates = useCallback(
-    async (silent = false) => {
-      setCheckingUpdate(true);
-      try {
-        const resp = await fetch(apiUrl('/api/update/check'));
-        const data = (await resp.json()) as UpdateCheckInfo;
-        setUpdateInfo(data);
-        if (!data.ok) {
-          if (!silent) {
-            setUpdateStatusMsg(data.offline ? '当前离线或网络超时，已跳过检查' : data.error || '检查更新失败');
-          }
-          return;
-        }
-        if (data.hasUpdate && data.latestVersion) {
-          setUpdateStatusMsg(`发现新版本 v${data.latestVersion}（当前 v${data.currentVersion}）`);
-          if (!silent) setUpdateModalOpen(true);
-        } else {
-          setUpdateStatusMsg(`当前已是最新版本 v${data.currentVersion}`);
-          if (!silent) showToast(`当前已是最新版本 v${data.currentVersion}`);
-        }
-      } catch {
-        if (!silent) setUpdateStatusMsg('检查更新失败，请检查网络连接');
-      } finally {
-        setCheckingUpdate(false);
-      }
-    },
-    [showToast],
-  );
+  const checkForUpdates = useCallback(async (silent = false) => {
+    const request = beginUpdateCheck(silent, autoCheckUpdates);
+    if (!request) return;
+    setCheckingUpdate(true);
+    let data: UpdateCheckInfo;
+    try {
+      const resp = await fetch(apiUrl('/api/update/check'));
+      const result = await resp.json();
+      data = resp.ok && result?.status ? result : {
+        ok: false, currentVersion: appVersion, status: messageCode(result?.errorCode, 'network_error', resp.status),
+      };
+    } catch {
+      data = { ok: false, currentVersion: appVersion, status: 'network_error' };
+    }
+    const accepted = request.finish(data.ok && data.hasUpdate === true);
+    if (!accepted) return;
+    setCheckingUpdate(false);
+    setUpdateInfo(data);
+    if (!data.hasUpdate || accepted.openModal) setUpdateModalOpen(accepted.openModal);
+    if (!silent && data.status === 'up_to_date') showToast(statusMessage(locale, 'up_to_date') + ' v' + data.currentVersion);
+  }, [appVersion, autoCheckUpdates, beginUpdateCheck, locale, showToast]);
 
   useEffect(() => {
     if (engineStatus !== 'online' || !autoCheckUpdates) return;
@@ -1812,7 +1809,7 @@ export function App() {
                   className="mr-1 inline-flex h-7 items-center gap-1 rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 text-[10.5px] font-semibold text-[var(--accent)] hover:brightness-105"
                 >
                   <Sparkles className="h-3 w-3" />
-                  <span>新版本 v{updateInfo.latestVersion}</span>
+                  <span>{t('新版本', 'Update')} v{updateInfo.latestVersion}</span>
                 </button>
               )}
             <button
@@ -2111,6 +2108,9 @@ export function App() {
               <div className="min-w-0 flex-1">
                 <strong>{t('本次扫描失败。', 'Scan failed.')}</strong> {scanResultContext}
                 <div className="break-words [overflow-wrap:anywhere]">{scanError}</div>
+                {scanFailure && <details><summary>{t('诊断信息', 'Diagnostics')}</summary>
+                  {scanFailure.status && `HTTP ${scanFailure.status} · `}{scanFailure.code}
+                </details>}
               </div>
               <button type="button" className="shrink-0 rounded-md border border-[var(--danger-border)] bg-[var(--bg-panel)] px-3 py-2"
                 onClick={retryScan}>

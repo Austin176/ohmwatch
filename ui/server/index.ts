@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { assetChecksum, publishVerifiedUpdate, readOfficialUpdate, readUpdateBytes, type UpdateKind } from './releaseUpdate.ts';
+import { assetChecksum, publishVerifiedUpdate, readOfficialUpdate, readUpdateBytes, checkOfficialUpdate } from './releaseUpdate.ts';
 import { trustedMsiSigner } from './updateSignature.ts';
 import type { ScanRequest } from '../src/types/scanRequest.ts';
 import { clientSignal, configureTimeouts } from './httpLifecycle.ts';
@@ -11,6 +11,7 @@ import {
   checkLocalRequest,
   checkSessionToken,
   compareSemver,
+  parseSemver,
   existingPathWithin,
   getAllowedViewerParentOrigins,
   getBoundedLru,
@@ -498,8 +499,38 @@ async function readJsonBody<T = Record<string, unknown>>(req: IncomingMessage): 
   return readBoundedJson<T>(req);
 }
 
+const textField = z.string().refine(value => !value.includes('\0'));
+const scanSchema = z.object({
+  projectPath: textField, gerberPath: textField.optional(), fabProfileId: textField.optional(),
+  engine: z.enum(['offline', 'lceda']).optional(),
+  policyMode: z.enum(['auto', 'custom']).optional(),
+  presetName: textField.refine(isBoardPresetName).optional(),
+  customPolicy: z.record(z.string(), z.unknown()).optional(),
+  stages: z.array(z.enum(['SCH', 'PCB', 'GBR', 'SYNC'])).optional(),
+  reuseSnapshot: z.boolean().optional(), forceFullRescan: z.boolean().optional(),
+  simPreflight: z.boolean().optional(),
+});
+const reportSchema = z.object({
+  projectPath: textField.optional(), scanId: textField.optional(), sourceHash: textField.optional(),
+  verbose: z.boolean().optional(), format: z.enum(['markdown', 'html']).optional(),
+});
+const downloadSchema = z.object({
+  kind: z.enum(['msi', 'portable']), tag: textField.refine(value => !!parseSemver(value)),
+  downloadUrl: textField.optional(), sha256Url: textField.nullish(),
+  fileName: textField.optional(), destPath: textField.optional(), latestTag: textField.optional(),
+});
+const checkSchema = z.object({ channel: z.literal('stable').optional() }).strict();
+
+function validateRequest<T>(schema: z.ZodType<T>, input: unknown): T {
+  const result = schema.safeParse(input);
+  if (!result.success) throw new HttpInputError(400, 'Invalid request field / 请求字段无效', 'invalid_field');
+  return result.data;
+}
+
 function sendJson(res: ServerResponse, status: number, payload: unknown) {
-  const body = JSON.stringify(payload);
+  const body = JSON.stringify(status >= 400 && payload && typeof payload === 'object' && 'error' in payload
+    ? { errorCode: status === 404 ? 'not_found' : status === 400 ? 'invalid_request' : 'request_failed', ...payload }
+    : payload);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': String(Buffer.byteLength(body)),
@@ -1091,46 +1122,23 @@ const server = createServer(async (req, res) => {
       return;
     }
 
-    if (req.method === 'GET' && url.pathname === '/api/update/check') {
-      const runtimeMode = detectRuntimeMode();
-      try {
-        const release = await readOfficialUpdate(APP_VERSION);
-        return sendJson(res, 200, {
-          ok: true,
-          currentVersion: APP_VERSION,
-          runtimeMode,
-          hasUpdate: compareSemver(release.latestVersion, APP_VERSION) > 0,
-          ...release,
-        });
-      } catch (err) {
-        return sendJson(res, 200, {
-          ok: false,
-          offline: !(err instanceof HttpInputError),
-          currentVersion: APP_VERSION,
-          runtimeMode,
-          error: err instanceof Error ? err.message : '离线或网络超时',
-        });
-      }
+    if ((req.method === 'GET' || req.method === 'POST') &&
+        ['/api/update/check', '/api/updates/check'].includes(url.pathname)) {
+      validateRequest(checkSchema, Object.fromEntries(url.searchParams));
+      if (req.method === 'POST') validateRequest(checkSchema, await readJsonBody(req));
+      return sendJson(res, 200, { runtimeMode: detectRuntimeMode(), ...await checkOfficialUpdate(APP_VERSION) });
     }
 
-    if (req.method === 'POST' && url.pathname === '/api/update/download') {
-      const body = await readJsonBody<{
-        kind?: UpdateKind;
-        tag?: string;
-        downloadUrl?: string;
-        sha256Url?: string | null;
-        fileName?: string;
-        destPath?: string;
-      }>(req);
-      const kind = body?.kind;
-      if (kind !== 'msi' && kind !== 'portable') throw new HttpInputError(400, '无效的更新包类型');
+    if (req.method === 'POST' && ['/api/update/download', '/api/updates/download'].includes(url.pathname)) {
+      const body = validateRequest(downloadSchema, await readJsonBody(req));
+      const { kind } = body;
       const release = await readOfficialUpdate(APP_VERSION);
       if (body.tag !== release.latestTag || compareSemver(release.latestVersion, APP_VERSION) <= 0) {
         throw new HttpInputError(409, '发布版本已变更或不是新版，请重新检查更新');
       }
       const asset = release.assets[kind];
       const sums = release.assets.sha256Sums;
-      if (!asset || !sums) throw new HttpInputError(502, '正式发布缺少指定更新包或 SHA256SUMS.txt');
+      if (!asset || !sums) throw new HttpInputError(502, '正式发布缺少指定更新包或 SHA256SUMS.txt', 'no_matching_asset');
       if ((body.downloadUrl !== undefined && body.downloadUrl !== asset.url) ||
           (body.fileName !== undefined && body.fileName !== asset.name) ||
           (body.sha256Url != null && body.sha256Url !== sums.url)) {
@@ -1162,7 +1170,7 @@ const server = createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, savedPath: destination, sha256: expectedHash, verified: true, installId });
     }
 
-    if (req.method === 'POST' && url.pathname === '/api/update/install-msi') {
+    if (req.method === 'POST' && ['/api/update/install-msi', '/api/updates/install'].includes(url.pathname)) {
       const body = await readJsonBody<{ msiPath?: string; installId?: string }>(req);
       if (typeof body?.msiPath !== 'string' || !body.msiPath.trim() || typeof body.installId !== 'string') {
         throw new HttpInputError(400, '缺少已验证的 MSI 下载凭据');
@@ -1172,7 +1180,7 @@ const server = createServer(async (req, res) => {
       const record = downloadedInstallers.get(key);
       if (process.platform !== 'win32' || extname(resolved).toLowerCase() !== '.msi' ||
           !record || record.id !== body.installId || !existingPathWithin(resolved, getUpdatesDir())) {
-        throw new HttpInputError(403, '请先下载并验证正式发布的 MSI 安装包');
+        throw new HttpInputError(403, '请先下载并验证正式发布的 MSI 安装包', 'install_rejected');
       }
       const matchesDownload = () => {
         try {
@@ -1183,7 +1191,7 @@ const server = createServer(async (req, res) => {
       };
       if (!matchesDownload() || await trustedMsiSigner(resolved) !== record.signer ||
           downloadedInstallers.get(key) !== record || !matchesDownload()) {
-        throw new HttpInputError(409, '安装前完整性或签名复核失败，请重新下载');
+        throw new HttpInputError(409, '安装前完整性或签名复核失败，请重新下载', 'install_rejected');
       }
 
       downloadedInstallers.delete(key);
@@ -1917,13 +1925,13 @@ const server = createServer(async (req, res) => {
         const value = body?.[field];
         if (value === undefined) continue;
         if (typeof value !== 'string' || !value.trim() || value.includes('\0')) {
-          return sendJson(res, 400, { error: 'Invalid locate field', code: 'invalid_field', field });
+          return sendJson(res, 400, { error: 'Invalid locate field', code: 'invalid_field', errorCode: 'invalid_field', field });
         }
         input[field] = value.trim();
       }
       const { projectPath, scanId, sourceHash, ...target } = input;
       if (!projectPath || (!target.designator && !target.net)) {
-        return sendJson(res, 400, { error: 'Missing project or target', code: 'missing_target' });
+        return sendJson(res, 400, { error: 'Missing project or target', code: 'missing_target', errorCode: 'missing_target' });
       }
       const path = normalizeProjectInput(projectPath);
       if (scanId || sourceHash) {
@@ -1932,7 +1940,7 @@ const server = createServer(async (req, res) => {
           assertCurrentScan(scan, { scanId, sourceHash });
         } catch (err) {
           if (!(err instanceof HttpInputError) || err.status !== 409) throw err;
-          return sendJson(res, 409, { error: err.message, code: 'stale_scan', located: false,
+          return sendJson(res, 409, { error: err.message, code: 'stale_scan', errorCode: 'stale_scan', located: false,
             selected: false, zoomed: false });
         }
       }
@@ -1941,20 +1949,17 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/scan') {
-      const body = await readJsonBody<ScanRequest>(req);
-      if (body?.engine !== undefined && body.engine !== 'offline' && body.engine !== 'lceda') {
-        throw new HttpInputError(400, 'Unknown scan engine / 未知扫描引擎');
-      }
+      const body: ScanRequest = validateRequest(scanSchema, await readJsonBody(req));
       if (typeof body?.projectPath !== 'string' || !body.projectPath.trim()) return sendJson(res, 400, { error: '请选择工程路径或 Gerber 目录' });
       const projectPath = normalizeProjectInput(body.projectPath);
       if (!projectPath || !existsSync(projectPath)) {
-        return sendJson(res, 400, { error: `工程路径不存在: ${body.projectPath}` });
+        return sendJson(res, 400, { errorCode: 'project_missing', error: `工程路径不存在: ${body.projectPath}` });
       }
       const explicitGerberPath = body.gerberPath?.trim()
         ? resolve(stripWinLocalVerbatimPrefix(body.gerberPath.trim()))
         : undefined;
       if (explicitGerberPath && !existsSync(explicitGerberPath)) {
-        return sendJson(res, 400, { error: `Gerber 路径不存在: ${body.gerberPath}` });
+        return sendJson(res, 400, { errorCode: 'gerber_missing', error: `Gerber 路径不存在: ${body.gerberPath}` });
       }
       // Auto-attach bundled Gerber ZIP when scanning a built-in tutorial example so all 4 stages execute
       const matchedExample = listProjectExamples(REPO_ROOT).find(
@@ -1972,7 +1977,7 @@ const server = createServer(async (req, res) => {
       if (body.policyMode === 'custom' && body.customPolicy) {
         const checked = validateBoardPolicy(body.customPolicy);
         if (!checked.ok || !checked.policy) {
-          return sendJson(res, 400, { error: `自定义策略无效：${checked.errors.join('；')}` });
+          return sendJson(res, 400, { errorCode: 'invalid_policy', error: `自定义策略无效：${checked.errors.join('；')}` });
         }
         resolvedCustomPolicy = checked.policy;
       } else if (body.policyMode !== 'auto' && body.presetName && isBoardPresetName(body.presetName)) {
@@ -2125,7 +2130,7 @@ const server = createServer(async (req, res) => {
           }
           return;
         }
-        if (msg.includes('SOURCE_CHANGED_DURING_SCAN')) throw new HttpInputError(409, msg);
+        if (msg.includes('SOURCE_CHANGED_DURING_SCAN')) throw new HttpInputError(409, msg, 'source_changed');
         throw err;
       }
     }
@@ -2182,13 +2187,7 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/report') {
-      const body = await readJsonBody<{
-        projectPath?: string;
-        scanId?: string;
-        sourceHash?: string;
-        verbose?: boolean;
-        format?: 'markdown' | 'html';
-      }>(req);
+      const body = validateRequest(reportSchema, await readJsonBody(req));
       const scanKey = body.projectPath?.trim() ? getProjectCacheKey(body.projectPath) : '';
       const scan = scanKey ? latestScansByProject.get(scanKey) : undefined;
       if (!scan) {
@@ -2284,7 +2283,7 @@ const server = createServer(async (req, res) => {
       if (!body.projectPath?.trim()) return sendJson(res, 400, { error: '请选择工程路径' });
       const projectPath = normalizeProjectInput(body.projectPath);
       if (!projectPath || !existsSync(projectPath)) {
-        return sendJson(res, 400, { error: `工程路径不存在: ${body.projectPath}` });
+        return sendJson(res, 400, { errorCode: 'project_missing', error: `工程路径不存在: ${body.projectPath}` });
       }
       const rootForImages = statSync(projectPath).isDirectory() ? projectPath : dirname(projectPath);
       let resolvedCustomPolicy: BoardPolicy | undefined;
@@ -2621,10 +2620,13 @@ const server = createServer(async (req, res) => {
       }
     }
 
-    sendJson(res, 404, { error: `Unknown route: ${req.method} ${url.pathname}` });
+    sendJson(res, 404, { error: 'Route not found / 接口不存在', errorCode: 'not_found' });
   } catch (err) {
     const message = redactLlmSecrets(err instanceof Error ? err.message : String(err));
-    if (!res.headersSent) sendJson(res, err instanceof HttpInputError ? err.status : 500, { error: message, ...gatewayDetails(err) });
+    if (!res.headersSent) sendJson(res, err instanceof HttpInputError ? err.status : 500, {
+      error: message, ...gatewayDetails(err),
+      ...(err instanceof HttpInputError && err.errorCode ? { errorCode: err.errorCode } : {}),
+    });
     else res.end();
   }
 });
