@@ -1,3 +1,6 @@
+import { useContext } from 'react';
+import { PlainMode } from '../PlainAdvice.tsx';
+import { plainTerm, plainStatus } from '../../lib/plainLanguage.ts';
 import { exampleTitle } from '../../lib/exampleDisplay.ts';
 import { TutorialPreview } from '../TutorialPreview.tsx';
 import {
@@ -34,6 +37,7 @@ interface Props {
   onSelectProject: (path: string) => void;
   onImportProject: () => void;
   onImportGerber: () => void;
+  onTryDemo: () => void;
   onStartScan: () => void;
   onSelectFinding: (finding: Finding) => void;
 }
@@ -51,9 +55,11 @@ export function DashboardView({
   onSelectProject,
   onImportProject,
   onImportGerber,
+  onTryDemo,
   onStartScan,
   onSelectFinding,
 }: Props) {
+  const plain = useContext(PlainMode);
   const { locale, t } = useI18n();
   const boardName =
     scan?.snapshot?.projectName ||
@@ -87,6 +93,33 @@ export function DashboardView({
     return (
       <div className="h-full overflow-y-auto bg-[var(--bg-main)]">
         <div className="mx-auto max-w-[1180px] space-y-5 p-5">
+          {plain && !scanning && (
+            <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] p-4 text-xs">
+              <div className="space-y-2">
+                <h2 className="font-semibold">{t('不用安装嘉立创 EDA，工程文件夹、.epro2 或 Gerber ZIP 都能离线检查。', 'Check a project folder, .epro2 or Gerber ZIP offline without installing EasyEDA Pro.')}</h2>
+                <ol className="flex flex-wrap gap-x-4 gap-y-1 text-[var(--text-secondary)]">
+                  <li>{t('1 选工程或试玩样板', '1 Choose a project or try a sample')}</li>
+                  <li>{t('2 红色先改，黄色核对，灰色补资料', '2 Fix red, review yellow, fill gaps in grey')}</li>
+                  <li>{t('3 按提示回图修改，再扫描', '3 Edit the design and rescan')}</li>
+                </ol>
+                <details>
+                  <summary className="cursor-pointer text-[var(--accent)]">{t('看不懂缩写？展开术语表', 'What do these terms mean?')}</summary>
+                  <dl className="mt-2 grid max-w-2xl grid-cols-[auto_1fr] gap-x-3 gap-y-1 leading-relaxed">
+                    {(['SCH', 'PCB', 'CAM', 'Gerber', 'PDN', 'SPICE', 'Via', 'Net', 'Designator', 'Decoupling'] as const).map(term => (
+                      <div key={term} className="contents">
+                        <dt className="font-medium">{term}</dt>
+                        <dd className="text-[var(--text-secondary)]">{plainTerm(term, locale)}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </details>
+              </div>
+              <button type="button" disabled={!examples.length} onClick={onTryDemo}
+                className="rounded-lg bg-[var(--accent)] px-4 py-2 font-semibold text-white disabled:opacity-50">
+                {t('一键试玩内置样板', 'Try a sample board')}
+              </button>
+            </section>
+          )}
           {/* Compact Top Header */}
           <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--border-subtle)] pb-4">
             <div>
@@ -109,7 +142,7 @@ export function DashboardView({
             {onToggleSimPreflight && (
               <label
                 className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3 py-1.5 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--accent-border)]"
-                title={t('仅跑局部直流/工作点预检，默认关闭，不拖慢普通扫描', 'Run local DC/OP preflight only; off by default')}
+                title={plain ? plainTerm('preflight', locale) : t('仅跑局部直流/工作点预检，默认关闭，不拖慢普通扫描', 'Run local DC/OP preflight only; off by default')}
               >
                 <input
                   type="checkbox"
@@ -350,7 +383,7 @@ export function DashboardView({
             {onToggleSimPreflight && (
               <label
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--accent-border)]"
-                title={t('仅跑局部直流/工作点预检，默认关闭，不拖慢普通扫描', 'Run local DC/OP preflight only; off by default')}
+                title={plain ? plainTerm('preflight', locale) : t('仅跑局部直流/工作点预检，默认关闭，不拖慢普通扫描', 'Run local DC/OP preflight only; off by default')}
               >
                 <input
                   type="checkbox"
@@ -433,6 +466,11 @@ export function DashboardView({
           ))}
         </div>
 
+        {plain && scan.reviewStatus?.state === 'INCOMPLETE' && (
+          <p className="rounded-md border border-[var(--border-subtle)] p-3 text-xs">
+            <strong>INCOMPLETE</strong> · {plainStatus('INCOMPLETE', locale).why} {plainStatus('INCOMPLETE', locale).next}
+          </p>
+        )}
         {/* Unified 4-State Conclusion Breakdown (PASS / WARN(RISK) / FAIL / UNKNOWN isolated) */}
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
           {([
@@ -473,6 +511,7 @@ export function DashboardView({
               <div className="min-w-0">
                 <div className="font-mono text-[10.5px] font-semibold tracking-wide">{item.label}</div>
                 <div className="mt-0.5 truncate text-[10px] opacity-80">{item.sub}</div>
+                {plain && (item.count > 0 || (item.key === 'UNKNOWN' && conclusionSummary.stageUnknown > 0)) && <div className="mt-1 text-left text-[11px] leading-relaxed">{plainStatus(item.key, locale).why} {plainStatus(item.key, locale).next}</div>}
               </div>
               <span className="shrink-0 font-mono text-[18px] font-bold tabular-nums leading-none">
                 {item.count}

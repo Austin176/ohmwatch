@@ -1,3 +1,6 @@
+import { useContext } from 'react';
+import { PlainMode } from '../PlainAdvice.tsx';
+import { plainTerm } from '../../lib/plainLanguage.ts';
 import { scanRequest, scanConflict } from '../../lib/scanRequest.ts';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -63,6 +66,7 @@ export function PowerOnLabView({
   onStartScan,
   onImportProject,
 }: Props) {
+  const plain = useContext(PlainMode);
   const t = (zh: string, en: string) => (locale === 'zh' ? zh : en);
 
   const [activePhase, setActivePhase] = useState<PowerOnPhaseIndex>(3);
@@ -406,6 +410,7 @@ export function PowerOnLabView({
               <button
                 key={m.id}
                 type="button"
+                title={plain && m.id === 'pdn' ? plainTerm('PDN', locale) : undefined}
                 onClick={() => setViewMode(m.id)}
                 className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
                   viewMode === m.id

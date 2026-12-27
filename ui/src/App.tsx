@@ -5,6 +5,8 @@ import { DeferredView } from './components/DeferredView.tsx';
 import { requestHtmlReport, requestReport } from './lib/reportRequest.ts';
 import { preservePreviousReview } from './aiReviewState';
 import { exampleCategory, exampleTitle } from './lib/exampleDisplay.ts';
+import { plainTerm, readPlainMode, savePlainMode } from './lib/plainLanguage.ts';
+import { PlainMode } from './components/PlainAdvice.tsx';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertOctagon,
@@ -148,6 +150,14 @@ function tabForFinding(finding: Finding): NavTab {
 
 export function App() {
   const { locale, toggleLocale, t } = useI18n();
+  const [plain, setPlain] = useState(readPlainMode);
+  const hints: Partial<Record<NavTab, string>> = plain ? {
+    schematic: plainTerm('SCH', locale),
+    pcb: plainTerm('PCB', locale),
+    gerber: plainTerm('Gerber', locale) + ' ' + plainTerm('CAM', locale),
+    poweron: plainTerm('poweron', locale),
+    circuit: plainTerm('SPICE', locale),
+  } : {};
   const [themePref, setThemePref] = useState<ThemePreference>(loadSavedTheme);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => resolveEffectiveTheme(loadSavedTheme()));
   const [commandOpen, setCommandOpen] = useState(false);
@@ -1482,6 +1492,7 @@ export function App() {
   };
 
   return (
+    <PlainMode.Provider value={plain}>
     <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-main)] text-[var(--text-primary)]">
       {/* Drag-Drop Overlay */}
       {dragging && (
@@ -1676,6 +1687,7 @@ export function App() {
                     key={s.id}
                     type="button"
                     aria-pressed={active}
+                    title={hints[s.id]}
                     onClick={() => setActiveTab(s.id)}
                     className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-1 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
                       active
@@ -1742,7 +1754,7 @@ export function App() {
           {projectPath.trim() && (
             <label
               className="inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[10.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-border)] hover:text-[var(--text-primary)]"
-              title={t('仅跑局部直流/工作点预检，默认关闭，不拖慢普通扫描', 'Run local DC/OP preflight only; off by default')}
+              title={plain ? plainTerm('preflight', locale) : t('仅跑局部直流/工作点预检，默认关闭，不拖慢普通扫描', 'Run local DC/OP preflight only; off by default')}
             >
               <input
                 type="checkbox"
@@ -1829,6 +1841,19 @@ export function App() {
               </kbd>
             </button>
 
+            <button
+              type="button"
+              aria-label={t('通俗说明', 'Plain language')}
+              aria-pressed={plain}
+              title={plain ? t('切到专业模式', 'Switch to compact mode') : t('开启通俗说明', 'Show plain explanations')}
+              onClick={() => {
+                setPlain(!plain);
+                savePlainMode(!plain);
+              }}
+              className="h-7 rounded px-2 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] aria-pressed:bg-[var(--accent-soft)] aria-pressed:text-[var(--accent)]"
+            >
+              {plain ? t('通俗说明', 'Plain') : t('专业', 'Pro')}
+            </button>
             <button
               type="button"
               data-testid="locale-toggle"
@@ -2153,6 +2178,7 @@ export function App() {
           )}
           {(activeTab === 'dashboard' || activeTab === 'projects') && (
             <DashboardView
+              onTryDemo={handleTryDemo}
               mode={activeTab}
               scan={scan}
               scanning={scanning}
@@ -2785,5 +2811,6 @@ export function App() {
         </div>
       )}
     </div>
+    </PlainMode.Provider>
   );
 }

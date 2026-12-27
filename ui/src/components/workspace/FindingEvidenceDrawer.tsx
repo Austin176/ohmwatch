@@ -1,3 +1,4 @@
+import { PlainAdvice } from '../PlainAdvice.tsx';
 import { useState } from 'react';
 import {
   Ban,
@@ -145,6 +146,7 @@ export function FindingEvidenceDrawer({
 
       {/* Scrollable Body: Fix First, then Anchors & Evidence */}
       <div className="min-h-24 flex-1 space-y-2 overflow-y-auto px-3 py-2 text-[length:var(--type-body)]">
+        <PlainAdvice finding={finding} locale={locale} />
         {/* Prominent HOW TO FIX Card */}
         <div className="rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] p-2.5">
           <div className="flex items-center justify-between gap-2">

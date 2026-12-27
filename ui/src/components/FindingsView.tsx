@@ -1,3 +1,4 @@
+import { PlainAdvice } from './PlainAdvice.tsx';
 import { useEffect, useState, type RefObject } from 'react';
 import {
   AlertOctagon,
@@ -1466,6 +1467,7 @@ export function FindingsView(props: FindingsViewProps) {
               <div className="accordion-grid" data-open={expanded ? 'true' : 'false'}>
                 <div className="accordion-inner">
                   <div className="space-y-3 border-t border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-4 py-3.5 text-xs">
+                    {expanded && <PlainAdvice finding={f} locale={locale} />}
                     {localized.evidence && (
                       <div className="evidence-readout rounded-xl px-3.5 py-2.5">
                         <div className="mb-1 flex items-center justify-between font-mono text-[9.5px] font-semibold tracking-wider text-[var(--accent)] uppercase">
@@ -1824,6 +1826,7 @@ export function FindingsView(props: FindingsViewProps) {
                         </button>
                       </div>
                     </div>
+                    <PlainAdvice finding={f} locale={locale} />
                     {f.evidence && (
                       <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-secondary)]">
                         {f.evidence}
