@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { Worker } from 'node:worker_threads';
+import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -34,7 +37,13 @@ test('desktop rebuild removes foreign files and reproduces every resource digest
       .map(f => join(f.parentPath, f.name).slice(root.length + 1).replaceAll('\\', '/')).sort();
     assert.ok(!paths.includes('stale'));
     assert.deepEqual(paths.filter(p => p.startsWith('runtime/')), [platform === 'win32' ? 'runtime/node.exe' : 'runtime/node']);
-    assert.ok(paths.includes('server/ohmwatch-server.mjs') && paths.includes('server/simulationWorker.mjs'));
+    assert.ok(paths.includes('server/ngspice.mjs'));
+    for (const entry of ['ohmwatch-server', 'simulationWorker', 'tiWorker']) {
+      assert.match(readFileSync(join(root, 'server', entry + '.mjs'), 'utf8'), /from ['"]\.\/ngspice\.mjs['"]/);
+    }
+    const bytes = paths.filter(p => p.startsWith('server/'))
+      .reduce((sum, p) => sum + statSync(join(root, p)).size, 0);
+    assert.ok(bytes <= 18_500_000, `desktop server resources: ${bytes} bytes`);
     assert.ok(paths.includes('viewer/easyeda-viewer.html') && paths.some(p => p.endsWith('Rev2.eprj3')));
     assert.deepEqual(files, paths.map(path => ({
       path, bytes: readFileSync(join(root, path)).length, sha256: sha(join(root, path)),
@@ -42,6 +51,30 @@ test('desktop rebuild removes foreign files and reproduces every resource digest
     return raw;
   };
   assert.equal(await build(), await build());
+});
+
+test('standalone desktop TI worker reaches archive validation and missing ngspice fails at startup', async t => {
+  const desktopDir = temp(t);
+  await prepareDesktopBundle({ desktopDir });
+  const root = join(temp(t), 'resources');
+  cpSync(join(desktopDir, 'resources'), root, { recursive: true });
+  assert.ok(!readdirSync(root, { recursive: true, encoding: 'utf8' })
+    .some(p => p.split(/[\\/]/).includes('node_modules')));
+  const server = join(root, 'server');
+  const worker = new Worker(join(server, 'tiWorker.mjs'), {
+    workerData: { key: 'OPA2192IDR', zip: new Uint8Array() },
+  });
+  t.after(async () => { await worker.terminate(); });
+  await assert.rejects(once(worker, 'exit', { signal: AbortSignal.timeout(15_000) }), /TI 运放归档版本不匹配/);
+
+  rmSync(join(server, 'ngspice.mjs'));
+  const result = spawnSync(process.execPath, ['ohmwatch-server.mjs'], {
+    cwd: server, encoding: 'utf8', timeout: 10_000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /ERR_MODULE_NOT_FOUND/);
+  assert.match(result.stderr, /ngspice\.mjs/);
 });
 
 for (const key of ['viewer', 'tutorial', 'runtime', 'target']) {

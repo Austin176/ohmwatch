@@ -56,8 +56,23 @@ export async function prepareDesktopBundle({
   requireFile(viewer);
   for (const file of requiredTutorial) requireFile(join(tutorial, file));
 
+  // Only desktop entries share the factory. Standalone worker builds stay self-contained.
+  /** @type {import('esbuild').Plugin[]} */
+  const plugins = [{
+    name: 'desktop-ngspice',
+    setup(builder) {
+      builder.onResolve({ filter: /^@o\.z\/ngspice-wasm$/ }, () => ({
+        path: './ngspice.mjs', external: true,
+      }));
+    },
+  }];
   await build({
-    entryPoints: { 'ohmwatch-server': join(UI_ROOT, 'server', 'index.ts'), tiWorker: join(UI_ROOT,'server','tiWorker.ts') },
+    plugins,
+    entryPoints: {
+      'ohmwatch-server': join(UI_ROOT, 'server', 'index.ts'),
+      tiWorker: join(UI_ROOT, 'server', 'tiWorker.ts'),
+      ngspice: fileURLToPath(import.meta.resolve('@o.z/ngspice-wasm')),
+    },
     outdir: server,
     outExtension: { '.js': '.mjs' },
     bundle: true,
@@ -76,7 +91,7 @@ export async function prepareDesktopBundle({
     },
     logLevel: 'info',
   });
-  await buildSimulationWorker(server);
+  await buildSimulationWorker(server, plugins);
   for (const file of ['solve.py', 'requirements.txt']) {
     copyFileSync(join(UI_ROOT, '../src/analyzer/pdn', file), join(server, file));
   }
@@ -91,7 +106,8 @@ export async function prepareDesktopBundle({
 
   const required = [
     binary, 'viewer/easyeda-viewer.html', 'server/ohmwatch-server.mjs', 'server/tiWorker.mjs',
-    'server/simulationWorker.mjs', 'server/ngspice-licenses.txt', 'server/solve.py', 'server/requirements.txt',
+    'server/simulationWorker.mjs', 'server/ngspice.mjs', 'server/ngspice-licenses.txt',
+    'server/solve.py', 'server/requirements.txt',
     ...requiredTutorial.map(file => `${sample}/${file}`),
   ];
   for (const file of required) requireFile(join(root, file));

@@ -4,9 +4,13 @@ import { copyFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-/** @param {string} outdir */
-export async function buildSimulationWorker(outdir) {
+/**
+ * @param {string} outdir
+ * @param {import('esbuild').Plugin[]} [plugins]
+ */
+export async function buildSimulationWorker(outdir, plugins = []) {
   await build({
+    plugins,
     entryPoints: [fileURLToPath(new URL('./simulationWorker.ts', import.meta.url))],
     outfile: join(outdir, 'simulationWorker.mjs'),
     platform: 'node', target: 'node22', format: 'esm', bundle: true,
