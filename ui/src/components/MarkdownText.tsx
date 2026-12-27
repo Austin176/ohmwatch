@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { openExternalUrl } from '../lib/desktopActions.ts';
-import { safeExternalLink } from '../lib/workbenchStorage.ts';
+import { safeExternalLink } from '../lib/workbenchCore.ts';
 
 function renderInline(text: string): ReactNode[] {
   const parts: ReactNode[] = [];

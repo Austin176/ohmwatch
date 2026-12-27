@@ -34,7 +34,7 @@ import {
 } from '../../../../src/bringup/index.ts';
 import { saveTextDocument } from '../../lib/desktopActions.ts';
 import type { UiLocale } from '../../lib/i18n.tsx';
-import { normalizeBoardKey } from '../../lib/workbenchStorage.ts';
+import { normalizeBoardKey } from '../../lib/workbenchCore.ts';
 import type {
   BoardPolicyModel,
   Finding,

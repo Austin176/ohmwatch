@@ -33,7 +33,7 @@ import { HeroWorkbench } from './HeroWorkbench.tsx';
 import { LiquidGlass } from './LiquidGlass.tsx';
 import { handleSpotlightMove } from './LiquidGlassFilters.tsx';
 import { OpticalScanLoader } from './OpticalScanLoader.tsx';
-import { buildAiPromptForFinding, buildMcpHandoffPrompt, findingFingerprint, withWaiver } from '../lib/workbenchStorage.ts';
+import { buildAiPromptForFinding, buildMcpHandoffPrompt, findingFingerprint, withWaiver } from '../lib/workbenchCore.ts';
 import { isAiInferredFinding, partitionFindingsByTier } from '../lib/findingTiers.ts';
 import { normalizeRigorState, rigorBadgeClass, rigorStateLabel } from './workspace/autoLabDisplay.ts';
 import { SimulationPreflightCard } from './workspace/SimulationPreflightCard.tsx';

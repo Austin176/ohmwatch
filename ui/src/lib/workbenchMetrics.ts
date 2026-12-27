@@ -1,6 +1,6 @@
 import type { Finding, ReviewStage } from '../types/workbench.ts';
 import { canonicalFindingConclusion } from './findingTiers.ts';
-import { findingFingerprint } from './workbenchStorage.ts';
+import { findingFingerprint } from './workbenchCore.ts';
 
 export type WorkbenchLocale = 'zh' | 'en';
 

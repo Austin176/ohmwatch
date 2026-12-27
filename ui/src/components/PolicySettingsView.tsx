@@ -4,7 +4,7 @@ import { CheckCircle2, FolderOpen, Loader2, RefreshCw, AlertTriangle, Sparkles }
 import { isTauriEnv } from '../lib/api.ts';
 import type { UpdateCheckInfo } from './UpdateModal.tsx';
 import { LiquidGlass } from './LiquidGlass.tsx';
-import { withWaiver } from '../lib/workbenchStorage.ts';
+import { withWaiver } from '../lib/workbenchCore.ts';
 import { handleSpotlightMove } from './LiquidGlassFilters.tsx';
 import {
   DEFAULT_CUSTOM_POLICY,

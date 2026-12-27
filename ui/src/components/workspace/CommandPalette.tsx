@@ -19,7 +19,7 @@ import {
   Upload,
   Zap,
 } from 'lucide-react';
-import type { ThemePreference } from '../../lib/workbenchStorage.ts';
+import type { ThemePreference } from '../../lib/workbenchCore.ts';
 import type { NavTab } from '../../types/workbench.ts';
 import { useI18n } from '../../lib/i18n.tsx';
 

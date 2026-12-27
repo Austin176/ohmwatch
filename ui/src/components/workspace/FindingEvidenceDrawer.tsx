@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { getSeverityDisplay, localizeFindingDisplay, type UiLocale } from '../../lib/i18n.tsx';
 import { openExternalUrl } from '../../lib/desktopActions.ts';
-import { safeExternalLink } from '../../lib/workbenchStorage.ts';
+import { safeExternalLink } from '../../lib/workbenchCore.ts';
 import type { Finding } from '../../types/workbench.ts';
 import { ConclusionBadge } from './StatusBadge.tsx';
 

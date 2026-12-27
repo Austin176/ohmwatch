@@ -1,5 +1,5 @@
 import { apiMediaUrl, apiUrl, isTauriEnv } from './api.ts';
-import { safeExternalLink } from './workbenchStorage.ts';
+import { safeExternalLink } from './workbenchCore.ts';
 
 export async function openPathInFolder(targetPath: string): Promise<{ ok: boolean; error?: string }> {
   const clean = targetPath.trim();

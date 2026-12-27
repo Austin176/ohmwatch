@@ -30,7 +30,7 @@ import {
   resolveScopedFinding,
   summarizeWorkbenchCounts,
 } from '../../lib/workbenchMetrics.ts';
-import { findingFingerprint } from '../../lib/workbenchStorage.ts';
+import { findingFingerprint } from '../../lib/workbenchCore.ts';
 import { SEVERITY_META, type BoardPolicyModel, type Finding, type ReviewStage, type ScanRecord } from '../../types/workbench.ts';
 import {
   EasyEdaViewerFrame,

@@ -1,7 +1,8 @@
 import { scanRequest, scanConflict } from './lib/scanRequest.ts';
 import type { ScanRequest } from './types/scanRequest.ts';
 import { getVendorPreset } from '../../src/llm/vendorRegistry.ts';
-import { requestReport } from './lib/reportRequest.ts';
+import { DeferredView } from './components/DeferredView.tsx';
+import { requestHtmlReport, requestReport } from './lib/reportRequest.ts';
 import { preservePreviousReview } from './aiReviewState';
 import { exampleCategory, exampleTitle } from './lib/exampleDisplay.ts';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -41,19 +42,23 @@ import { CommandPalette } from './components/workspace/CommandPalette.tsx';
 import { DashboardView } from './components/workspace/DashboardView.tsx';
 import { FullFlowAuditView } from './components/workspace/FullFlowAuditView.tsx';
 import { CircuitLab } from './components/workspace/CircuitLab.tsx';
-import { PowerOnLabView } from './components/workspace/PowerOnLabView.tsx';
 import { StageWorkbenchView, type RightRailTab } from './components/workspace/StageWorkbenchView.tsx';
 import { StageStatePill } from './components/workspace/StatusBadge.tsx';
 import { TutorialFlowBanner, type TutorialComparisonState } from './components/workspace/TutorialFlowBanner.tsx';
 import type { FeedbackPrefill } from './components/ContributionFeedbackModal.tsx';
 import type { CompilerTarget } from './components/DatasheetCompilerModal.tsx';
-import { FindingsView } from './components/FindingsView.tsx';
 import type { FixPlanData } from './components/FixPlanModal.tsx';
 import type { ModelConfig } from './components/ModelSettingsModal.tsx';
 
 // Lazy-load secondary views, AI Copilot (880 kB agent-sdk), and modals for instant cold startup
 const BringupPlanView = lazy(() =>
   import('./components/workspace/BringupPlanView.tsx').then((m) => ({ default: m.BringupPlanView })),
+);
+const PowerOnLabView = lazy(() =>
+  import('./components/workspace/PowerOnLabView.tsx').then((m) => ({ default: m.PowerOnLabView })),
+);
+const FindingsView = lazy(() =>
+  import('./components/FindingsView.tsx').then((m) => ({ default: m.FindingsView })),
 );
 const AssistantPanel = lazy(() =>
   import('./components/AssistantPanel.tsx').then((m) => ({ default: m.AssistantPanel })),
@@ -93,7 +98,6 @@ import { useI18n } from './lib/i18n.tsx';
 import { getStageTabLabel, summarizeWorkbenchCounts } from './lib/workbenchMetrics.ts';
 import { resolveBoundPreflight } from './lib/simulationPreflightDisplay.ts';
 import {
-  buildInteractiveHtmlReport,
   buildMarkdownReport,
   computeScanDiff,
   WORKBENCH_APP_VERSION,
@@ -110,7 +114,7 @@ import {
   saveRecentProject,
   saveScanSnapshotForDiff,
   type ThemePreference,
-} from './lib/workbenchStorage.ts';
+} from './lib/workbenchCore.ts';
 import {
   DEFAULT_CUSTOM_POLICY,
   SEVERITY_META,
@@ -931,15 +935,15 @@ export function App() {
     let html = '';
     let filename = `${exportScan.projectId || 'ohmwatch'}-report.html`;
     try {
-      const report = await requestReport(apiUrl('/api/report'), {
+      const report = await requestHtmlReport(apiUrl('/api/report'), {
           projectPath: scannedPath || exportScan.projectPath || projectPath,
           scanId: exportScan.scanId,
           sourceHash: exportScan.sourceHash,
           verbose: true,
           format: 'html',
-        }, 'html');
-      html = report?.text ?? buildInteractiveHtmlReport(exportScan, label);
-      filename = report?.filename || filename;
+        }, exportScan, label);
+      html = report.text;
+      filename = report.filename || filename;
     } catch (error) {
       showToast(error instanceof Error ? error.message : '报告导出失败，请重新扫描。', undefined, 'error');
       return;
@@ -2228,24 +2232,26 @@ export function App() {
           )}
 
           {activeTab === 'poweron' && (
-            <PowerOnLabView
-              locale={locale}
-              projectPath={projectPath}
-              scan={scan}
-              scanning={scanning}
-              powerOnModel={powerOnModel}
-              onUpdatePowerOnModel={setPowerOnModel}
-              onLocateInEda={handleLocateInEda}
-              onJumpToFinding={(f) => {
-                setActiveTab(tabForFinding(f));
-                setSelectedFinding(f);
-              }}
-              onAskAi={(prompt) => askAi(prompt)}
-              onStartScan={() => {
-                if (projectPath.trim()) void runScan(projectPath);
-              }}
-              onImportProject={handleImportProject}
-            />
+            <DeferredView key="PowerOnLabView" zh={locale === 'zh'} name={locale === 'zh' ? '上电实验室' : 'Power-on Lab'}>
+              <PowerOnLabView
+                locale={locale}
+                projectPath={projectPath}
+                scan={scan}
+                scanning={scanning}
+                powerOnModel={powerOnModel}
+                onUpdatePowerOnModel={setPowerOnModel}
+                onLocateInEda={handleLocateInEda}
+                onJumpToFinding={(f) => {
+                  setActiveTab(tabForFinding(f));
+                  setSelectedFinding(f);
+                }}
+                onAskAi={(prompt) => askAi(prompt)}
+                onStartScan={() => {
+                  if (projectPath.trim()) void runScan(projectPath);
+                }}
+                onImportProject={handleImportProject}
+              />
+            </DeferredView>
           )}
 
           {isWorkbenchTab && (
@@ -2329,125 +2335,127 @@ export function App() {
           )}
 
           {activeTab === 'findings' && (
-            <FindingsView
-              scan={scan}
-              scanning={scanning}
-              scanCancelled={scanCancelled}
-              scanError={scanError}
-              planning={planning}
-              selectedStage={selectedStage}
-              stageFilter={stageFilter}
-              fabProfileId={fabProfileId}
-              fabProfiles={fabProfiles}
-              lcedaStatus={lcedaStatus}
-              lcedaSaving={lcedaSaving}
-              lcedaError={lcedaError}
-              currentBoardName={currentBoardName}
-              projectPath={projectPath}
-              scannedPath={scannedPath}
-              simPreflightEnabled={simPreflightEnabled}
-              examples={examples}
-              recentProjects={recentProjects}
-              images={images}
-              counts={counts}
-              filteredFindings={filteredFindings}
-              severityFilter={severityFilter}
-              searchQuery={searchQuery}
-              hideChecked={hideChecked}
-              checkedFingerprints={checkedFingerprints}
-              scanDiff={scanDiff}
-              expandedKeys={expandedKeys}
-              focusedIndex={focusedIndex}
-              hasApiKey={hasApiKey}
-              aiReviewing={aiReviewing}
-              aiReviewStats={aiReviewStats}
-              crossReviewNotes={crossReviewNotes}
-              aiToolCalls={aiToolCalls}
-              investigationPacket={investigationPacket}
-              activePolicy={activePolicy}
-              customPolicy={customPolicy}
-              coverage={coverage}
-              builtinCount={builtinCount}
-              resolvingGaps={resolvingGaps}
-              resolveGapsMsg={resolveGapsMsg}
-              lastScanReusedSnapshot={lastScanReusedSnapshot}
-              searchInputRef={searchInputRef}
-              onSelectedStageChange={(st) => {
-                setSelectedStage(st);
-                if (projectPath.trim()) {
-                  void runScan(projectPath, undefined, undefined, { stageOverride: st });
-                }
-              }}
-              onStageFilterChange={setStageFilter}
-              onFabProfileChange={(fp) => {
-                setFabProfileId(fp);
-                if (projectPath.trim()) {
-                  void runScan(projectPath, undefined, undefined, { fabProfileOverride: fp });
-                }
-              }}
-              onCancelScan={cancelScan}
-              onSeverityFilterChange={setSeverityFilter}
-              onSearchQueryChange={setSearchQuery}
-              onToggleHideChecked={() => setHideChecked((v) => !v)}
-              onToggleChecked={handleToggleChecked}
-              onClearChecked={handleClearChecked}
-              onToggleExpand={(k) => setExpandedKeys((prev) => ({ ...prev, [k]: !prev[k] }))}
-              onToggleExpandAll={handleToggleExpandAll}
-              onNotify={showToast}
-              onCreatePlan={() => void handleCreatePlan()}
-              onExportMarkdown={() => void handleExportMarkdown()}
-              onExportHtml={() => void handleExportHtml()}
-              onNativeBrowse={(dir) => void handleNativeBrowse(dir)}
-              onOpenManualPath={openManualPath}
-              onTryDemo={handleTryDemo}
-              onSelectRecentProject={(rp) => {
-                setTutorialComparison(null);
-                void runScan(rp);
-              }}
-              onAskAi={askAi}
-              onWaiveFinding={applyPolicyWaivers}
-              onForceRescan={() => void runScan(projectPath, undefined, undefined, { forceFullRescan: true })}
-              onOpenLightbox={setLightboxImg}
-              onBrowseLcedaBinary={() => void handleBrowseLcedaBinary()}
-              onSaveLcedaPath={(p) => void handleSaveLcedaPath(p)}
-              onRefreshLcedaStatus={() => void refreshHealth()}
-              onAutoResolveGapsViaCli={() => void handleAutoResolveGapsViaCli()}
-              onRunAiReview={() => void handleRunAiReview()}
-              onOpenModelSettings={() => setSettingsOpen(true)}
-              onToggleSimPreflight={setSimPreflightEnabled}
-              onRunPreflightNow={() => {
-                setSimPreflightEnabled(true);
-                if (projectPath.trim()) {
-                  void runScan(projectPath, undefined, undefined, { simPreflight: true });
-                }
-              }}
-              onOpenCircuitLab={() => setActiveTab('circuit')}
-              onOpenFeedback={(tab = 'feedback', f) => {
-                setFeedbackInitialTab(tab);
-                if (f) {
-                  const comps = (scan?.snapshot?.components ?? []) as Array<{
-                    designator: string;
-                    partNumber?: string;
-                  }>;
-                  const pns = Array.from(
-                    new Set(
-                      f.designators
-                        .map((d) => comps.find((c) => c.designator === d)?.partNumber?.trim())
-                        .filter((x): x is string => Boolean(x)),
-                    ),
-                  );
-                  setFeedbackPrefill({
-                    kind: 'wrong_diagnosis',
-                    ruleId: f.ruleId,
-                    toolClaimed: `[${f.severity}] ${f.title}`,
-                    partNumbers: pns,
-                  });
-                } else {
-                  setFeedbackPrefill(null);
-                }
-                setFeedbackModalOpen(true);
-              }}
-            />
+            <DeferredView key="FindingsView" zh={locale === 'zh'} name={locale === 'zh' ? '问题列表' : 'Findings'}>
+              <FindingsView
+                scan={scan}
+                scanning={scanning}
+                scanCancelled={scanCancelled}
+                scanError={scanError}
+                planning={planning}
+                selectedStage={selectedStage}
+                stageFilter={stageFilter}
+                fabProfileId={fabProfileId}
+                fabProfiles={fabProfiles}
+                lcedaStatus={lcedaStatus}
+                lcedaSaving={lcedaSaving}
+                lcedaError={lcedaError}
+                currentBoardName={currentBoardName}
+                projectPath={projectPath}
+                scannedPath={scannedPath}
+                simPreflightEnabled={simPreflightEnabled}
+                examples={examples}
+                recentProjects={recentProjects}
+                images={images}
+                counts={counts}
+                filteredFindings={filteredFindings}
+                severityFilter={severityFilter}
+                searchQuery={searchQuery}
+                hideChecked={hideChecked}
+                checkedFingerprints={checkedFingerprints}
+                scanDiff={scanDiff}
+                expandedKeys={expandedKeys}
+                focusedIndex={focusedIndex}
+                hasApiKey={hasApiKey}
+                aiReviewing={aiReviewing}
+                aiReviewStats={aiReviewStats}
+                crossReviewNotes={crossReviewNotes}
+                aiToolCalls={aiToolCalls}
+                investigationPacket={investigationPacket}
+                activePolicy={activePolicy}
+                customPolicy={customPolicy}
+                coverage={coverage}
+                builtinCount={builtinCount}
+                resolvingGaps={resolvingGaps}
+                resolveGapsMsg={resolveGapsMsg}
+                lastScanReusedSnapshot={lastScanReusedSnapshot}
+                searchInputRef={searchInputRef}
+                onSelectedStageChange={(st) => {
+                  setSelectedStage(st);
+                  if (projectPath.trim()) {
+                    void runScan(projectPath, undefined, undefined, { stageOverride: st });
+                  }
+                }}
+                onStageFilterChange={setStageFilter}
+                onFabProfileChange={(fp) => {
+                  setFabProfileId(fp);
+                  if (projectPath.trim()) {
+                    void runScan(projectPath, undefined, undefined, { fabProfileOverride: fp });
+                  }
+                }}
+                onCancelScan={cancelScan}
+                onSeverityFilterChange={setSeverityFilter}
+                onSearchQueryChange={setSearchQuery}
+                onToggleHideChecked={() => setHideChecked((v) => !v)}
+                onToggleChecked={handleToggleChecked}
+                onClearChecked={handleClearChecked}
+                onToggleExpand={(k) => setExpandedKeys((prev) => ({ ...prev, [k]: !prev[k] }))}
+                onToggleExpandAll={handleToggleExpandAll}
+                onNotify={showToast}
+                onCreatePlan={() => void handleCreatePlan()}
+                onExportMarkdown={() => void handleExportMarkdown()}
+                onExportHtml={() => void handleExportHtml()}
+                onNativeBrowse={(dir) => void handleNativeBrowse(dir)}
+                onOpenManualPath={openManualPath}
+                onTryDemo={handleTryDemo}
+                onSelectRecentProject={(rp) => {
+                  setTutorialComparison(null);
+                  void runScan(rp);
+                }}
+                onAskAi={askAi}
+                onWaiveFinding={applyPolicyWaivers}
+                onForceRescan={() => void runScan(projectPath, undefined, undefined, { forceFullRescan: true })}
+                onOpenLightbox={setLightboxImg}
+                onBrowseLcedaBinary={() => void handleBrowseLcedaBinary()}
+                onSaveLcedaPath={(p) => void handleSaveLcedaPath(p)}
+                onRefreshLcedaStatus={() => void refreshHealth()}
+                onAutoResolveGapsViaCli={() => void handleAutoResolveGapsViaCli()}
+                onRunAiReview={() => void handleRunAiReview()}
+                onOpenModelSettings={() => setSettingsOpen(true)}
+                onToggleSimPreflight={setSimPreflightEnabled}
+                onRunPreflightNow={() => {
+                  setSimPreflightEnabled(true);
+                  if (projectPath.trim()) {
+                    void runScan(projectPath, undefined, undefined, { simPreflight: true });
+                  }
+                }}
+                onOpenCircuitLab={() => setActiveTab('circuit')}
+                onOpenFeedback={(tab = 'feedback', f) => {
+                  setFeedbackInitialTab(tab);
+                  if (f) {
+                    const comps = (scan?.snapshot?.components ?? []) as Array<{
+                      designator: string;
+                      partNumber?: string;
+                    }>;
+                    const pns = Array.from(
+                      new Set(
+                        f.designators
+                          .map((d) => comps.find((c) => c.designator === d)?.partNumber?.trim())
+                          .filter((x): x is string => Boolean(x)),
+                      ),
+                    );
+                    setFeedbackPrefill({
+                      kind: 'wrong_diagnosis',
+                      ruleId: f.ruleId,
+                      toolClaimed: `[${f.severity}] ${f.title}`,
+                      partNumbers: pns,
+                    });
+                  } else {
+                    setFeedbackPrefill(null);
+                  }
+                  setFeedbackModalOpen(true);
+                }}
+              />
+            </DeferredView>
           )}
 
           {activeTab === 'gaps' && (
