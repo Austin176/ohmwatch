@@ -1432,7 +1432,7 @@ export function App() {
       <header
         data-tauri-drag-region
         onDoubleClick={() => void handleWindowAction('maximize')}
-        className="app-header relative z-30 flex min-h-11 flex-wrap py-1 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-2.5 select-none"
+        className="app-header glass-chrome relative z-30 flex min-h-11 flex-wrap py-1 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-2.5 select-none"
       >
         {/* Left: Logo + Board Switcher Dropdown */}
         <div className="relative flex min-w-0 items-center gap-2" data-tauri-drag-region>
@@ -1903,7 +1903,7 @@ export function App() {
 
       {/* EDGE-TO-EDGE DOCKED BODY: 44px Left Activity Rail + Main Content */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <aside className="flex w-11 shrink-0 flex-col items-center justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-secondary)] py-2">
+        <aside className="app-rail glass-chrome flex w-11 shrink-0 flex-col items-center justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-secondary)] py-2">
           <nav className="flex w-full flex-col items-center gap-1">
             {([
               { id: 'workbench', active: isStageOrFlowTab && activeTab !== 'circuit', label: t('审图工作台', 'Workbench'), icon: Cpu, onClick: () => setActiveTab(lastWorkbenchStage) },
@@ -2163,7 +2163,7 @@ export function App() {
           )}
 
           {isWorkbenchTab && !scanning && scanError && (
-            <div role="alert" className="flex max-h-32 shrink-0 items-center gap-3 overflow-auto border-b border-[var(--danger-border)] bg-[var(--danger-soft)] p-3 text-xs">
+            <div role="alert" className="glass-chrome review-error flex max-h-32 shrink-0 items-center gap-3 overflow-auto border-b border-[var(--danger-border)] bg-[var(--danger-soft)] p-3 text-xs">
               <div className="min-w-0 break-words">
                 <strong>{t('操作失败，请检查工程路径和文件权限。', 'Operation failed. Check the project path and permissions.')}</strong>
                 <div>{scanError}</div>

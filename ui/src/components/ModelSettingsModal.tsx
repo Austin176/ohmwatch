@@ -158,10 +158,9 @@ export function ModelSettingsModal({
 
   return (
     <dialog ref={dialog} aria-label={t('模型接入', 'Model settings')} onCancel={onClose}
-      className="m-auto w-full max-w-3xl bg-transparent p-0 text-[var(--text-primary)] backdrop:bg-black/30 backdrop:backdrop-blur-md">
+      className="glass-chrome settings-sheet m-auto w-full max-w-3xl p-0 text-[var(--text-primary)] backdrop:bg-black/30">
       <div
-        className="liquid-glass-floating animate-modal-enter flex max-h-[86vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl"
-        style={{ boxShadow: 'var(--shadow-modal)' }}
+        className="animate-modal-enter flex max-h-[86vh] w-full max-w-3xl flex-col overflow-hidden rounded-[20px]"
       >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
@@ -424,7 +423,7 @@ export function ModelSettingsModal({
         </div>
 
         {/* Footer */}
-        <div className="space-y-2 border-t border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-5 py-3">
+        <div className="shrink-0 space-y-2 border-t border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-5 py-3">
           {testResult && (
             <div
               className={`flex items-start gap-2 rounded-xl border px-3 py-2 text-xs ${

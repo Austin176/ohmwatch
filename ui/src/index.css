@@ -722,9 +722,8 @@ button.bg-\[var\(--accent\)\].text-white:enabled:hover { background-color: #1844
 }
 .issue-panel { container-type: size; }
 .review-stage { font-size: var(--type-body); }
-.preview-tools { max-height: 35%; overflow: auto; }
 .preview-tools > div { flex-wrap: wrap; min-width: 0; max-width: 100%; }
-.preview-tools button { min-height: 26px; white-space: nowrap; border-radius: 6px; }
+.preview-tools button { min-height: 32px; white-space: nowrap; border-radius: 16px; }
 .preview-tools button:enabled:hover { background-color: var(--surface-hover); }
 .preview-tools select { max-width: 160px; }
 .review-filters { font-size: var(--type-note); padding: 8px 12px; }
@@ -745,4 +744,132 @@ button.bg-\[var\(--accent\)\].text-white:enabled:hover { background-color: #1844
 }
 @container (max-height: 400px) {
   .review-filters { max-height: 96px; overflow-y: auto; }
+}
+
+/* Keep blur on compact controls. The default paint is the opaque fallback. */
+.glass-chrome {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  box-shadow: inset 0 1px var(--glass-rim-top), var(--shadow-card), 0 6px 18px -10px rgb(15 23 42 / 20%);
+  font-variant-numeric: tabular-nums;
+}
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .glass-chrome {
+    background: color-mix(in srgb, var(--bg-panel) 82%, transparent);
+    background-image: linear-gradient(135deg, var(--accent-soft), transparent 65%);
+    -webkit-backdrop-filter: blur(20px) saturate(160%);
+    backdrop-filter: blur(20px) saturate(160%);
+  }
+}
+.app-header, .app-rail, .evidence-head {
+  border-radius: 0;
+  border-width: 0 0 1px;
+}
+.app-rail { border-width: 0 1px 0 0; }
+.stage-nav > div {
+  border-radius: 20px;
+  background: var(--accent-soft);
+  padding: 3px;
+}
+.stage-nav button, .app-header button, .review-filters button {
+  border-radius: 16px;
+}
+.stage-nav button[aria-pressed="true"] {
+  box-shadow: inset 0 1px var(--glass-rim-top), var(--shadow-card);
+  font-weight: 600;
+}
+.app-header button:has(> svg:only-child), .settings-sheet button:has(> svg:only-child),
+.review-stage button:has(> svg:only-child), .issue-check {
+  min-width: 32px;
+  min-height: 32px;
+  align-items: center;
+  justify-content: center;
+}
+.preview-tools {
+  padding: 4px 8px;
+  max-height: 44%;
+  overflow-y: auto;
+  z-index: 2;
+}
+.board-pane { container-type: size; }
+.board-pane[data-cam="true"] .preview-tools {
+  pointer-events: none;
+  margin: 0 0 -54px;
+  padding: 8px;
+  max-height: none;
+  overflow: visible;
+}
+@container (max-width: 580px) {
+  .preview-tools .pan-hint { display: none; }
+}
+@container (max-width: 500px) {
+  .preview-tools .tool-pill:last-child:not(:has(button)) { display: none; }
+}
+@container (max-height: 220px) {
+  .preview-tools { padding-block: 2px; }
+}
+.preview-tools .tool-pill {
+  /* Keep small labels legible over bright traces in either theme. */
+  --text-secondary: var(--text-primary);
+  --text-tertiary: var(--text-primary);
+  pointer-events: auto;
+  border-radius: 20px;
+  padding: 2px 8px;
+  min-height: 38px;
+  gap: 4px;
+}
+.preview-tools .tool-pill:empty { display: none; }
+.issue-check {
+  border: 8px solid transparent;
+  border-radius: 12px;
+  background-clip: padding-box;
+  display: grid;
+  place-items: center;
+}
+.issue-check svg {
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+}
+.issue-check:hover svg { border-color: var(--accent); }
+
+.review-stage > aside {
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  box-shadow: inset 0 1px var(--glass-rim-top), var(--shadow-card);
+}
+.review-filters { margin: 4px 8px; padding: 8px; }
+.issue-row { background: var(--bg-panel); }
+.issue-row:hover { background: var(--bg-panel-subtle); }
+.issue-row:has(.issue-link[aria-pressed="true"]) {
+  background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--bg-panel);
+}
+.issue-row > div:first-child { align-items: center; gap: 4px; padding: 8px; }
+.issue-link { padding: 2px 4px; border-radius: 8px; }
+.settings-sheet {
+  border-radius: 20px;
+  box-shadow: inset 0 1px var(--glass-rim-top), var(--shadow-modal);
+}
+.settings-sheet > div > .grid { background: var(--bg-panel); }
+.settings-sheet .animate-modal-enter { animation-duration: 200ms; animation-timing-function: ease-out; }
+.review-error { margin: 4px 8px; border-color: var(--danger); }
+.review-error strong { color: var(--danger); }
+.start-card { border-radius: 20px; }
+:where(h1, h2, h3) { letter-spacing: -.02em; }
+:is(.glass-chrome, .review-stage) button {
+  transition: transform 180ms ease-out, opacity 180ms ease-out;
+}
+:is(.glass-chrome, .review-stage) button:enabled:active { transform: scale(.97); }
+@media (prefers-reduced-motion: reduce) {
+  :is(.glass-chrome, .review-stage) button,
+  .glass-chrome .animate-modal-enter { animation: none; transform: none !important; transition: none; }
+}
+@media (forced-colors: active), (prefers-reduced-transparency: reduce) {
+  .glass-chrome {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background: var(--bg-panel);
+  }
 }

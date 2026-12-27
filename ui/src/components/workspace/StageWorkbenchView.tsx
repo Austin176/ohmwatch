@@ -558,8 +558,11 @@ export function StageWorkbenchView({
     (stageMode === 'pcb' && Boolean(worldBounds)) ||
     (stageMode === 'gerber' && gerberFiles.length > 0 && Boolean(worldBounds));
 
+  // Pan is in screen pixels. Keep the same board point centered when the pane resizes.
+  const camFit = useRef<number | null>(null);
   // Fallback HTML5 Canvas renderer (Gerber CAM or viewer fallback)
   useEffect(() => {
+    if (stageMode !== 'gerber' || scanning || !hasRenderableData) camFit.current = null;
     if (useOfficialViewer) return;
     const canvas = canvasRef.current;
     const wrap = wrapRef.current;
@@ -596,6 +599,15 @@ export function StageWorkbenchView({
       const bw = Math.max(1, worldBounds.maxX - worldBounds.minX);
       const bh = Math.max(1, worldBounds.maxY - worldBounds.minY);
       const fitScale = Math.min((cw - 72) / bw, (ch - 72) / bh);
+      if (stageMode === 'gerber' && fitScale > 0) {
+        const previous = camFit.current;
+        camFit.current = fitScale;
+        if (previous && previous !== fitScale && (pan.x || pan.y)) {
+          const ratio = fitScale / previous;
+          setPan({ x: pan.x * ratio, y: pan.y * ratio });
+          return;
+        }
+      }
       const scale = fitScale * zoom;
       const cx = cw / 2 + pan.x;
       const cy = ch / 2 + pan.y;
@@ -952,7 +964,7 @@ export function StageWorkbenchView({
 
   if (scanning) {
     return (
-      <section role="status" aria-busy="true" className="m-auto w-full max-w-lg p-8">
+      <section role="status" aria-busy="true" className="glass-chrome scan-card m-auto w-full max-w-lg p-8">
         <h2 className="text-base font-semibold">{en ? 'Reviewing the board…' : '正在审查工程…'}</h2>
         <p className="mt-2 text-sm text-[var(--text-secondary)]">{en ? 'Findings will appear when the scan finishes.' : '扫描完成后，这里将显示问题和定位证据。'}</p>
         <div aria-hidden="true" className="mt-6 space-y-3 motion-safe:animate-pulse">
@@ -967,7 +979,7 @@ export function StageWorkbenchView({
   return (
     <div className="review-stage flex h-full min-h-0 w-full overflow-hidden bg-[var(--bg-main)]">
       {/* Board preview */}
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+      <div className="board-pane flex min-w-0 flex-1 flex-col overflow-hidden" data-cam={stageMode === 'gerber' && hasRenderableData}>
         {topology && hasRenderableData && (
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--border-subtle)] px-3 py-2 text-[11px] text-[var(--text-secondary)]">
             <strong>{en ? 'Simplified topology (not the original schematic)' : '简化拓扑视图（非原版图纸）'}</strong>
@@ -1080,8 +1092,8 @@ export function StageWorkbenchView({
         </div>
 
         {/* Preview controls */}
-        <div className="preview-tools order-first flex flex-wrap shrink-0 items-center justify-between gap-2 py-1 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-2 text-[11px] select-none">
-          <div className="flex min-w-0 items-center gap-1">
+        <div className="preview-tools order-first flex flex-wrap shrink-0 items-center justify-between gap-2 text-[11px] select-none">
+          <div className="glass-chrome tool-pill flex min-w-0 items-center gap-1">
             {boards && board && (
               <select
                 aria-label={en ? 'Board' : '选择板卡'}
@@ -1161,6 +1173,9 @@ export function StageWorkbenchView({
               </div>
             )}
 
+            {stageMode === 'gerber' && hasRenderableData && (
+              <span className="pan-hint text-[var(--text-secondary)]">{en ? 'Drag to pan' : '拖动平移'}</span>
+            )}
             {/* Ruler toggle (Gerber / fallback canvas) */}
             {!useOfficialViewer && hasRenderableData && stageMode !== 'schematic' && (
               <button
@@ -1193,7 +1208,7 @@ export function StageWorkbenchView({
             )}
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="glass-chrome tool-pill flex shrink-0 items-center gap-2">
             {/* Reverse-selected component readout */}
             {canvasSelected && (
               <button
@@ -1385,7 +1400,7 @@ export function StageWorkbenchView({
             {rightRailTab === 'issues' && (
               <div className="issue-panel flex min-h-0 flex-1 flex-col overflow-hidden">
                 {/* Compact Filter + Progress + Auto-Fix + Waivers Strip */}
-                <div className="review-filters shrink-0 space-y-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-panel-subtle)] px-2.5 py-2 text-[10.5px]">
+                <div className="glass-chrome review-filters shrink-0 space-y-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-panel-subtle)] px-2.5 py-2 text-[10.5px]">
                   {projectScan && (
                     <div className="font-semibold text-[13px] text-[var(--text-primary)]" title={stageCountSummaryText}>
                       {stageCountSummaryText}
@@ -1549,7 +1564,7 @@ export function StageWorkbenchView({
                             if (el) rowRefs.current.set(fp, el);
                             else rowRefs.current.delete(fp);
                           }}
-                          className={`group transition-colors ${isActive ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--surface-hover)]'}`}
+                          className="issue-row group"
                         >
                           <div className="flex items-start gap-2 px-2.5 py-2">
                             <button
@@ -1558,12 +1573,13 @@ export function StageWorkbenchView({
                                 e.stopPropagation();
                                 onToggleChecked(fp);
                               }}
+                              aria-pressed={isChecked}
                               aria-label={isChecked ? (en ? 'Unmark fixed' : '取消已改好') : (en ? 'Mark fixed' : '标记已改好')}
                               title={isChecked ? (en ? 'Unmark fixed' : '取消已改好') : (en ? 'Mark fixed' : '标记已改好')}
-                              className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
+                              className={`issue-check shrink-0 ${
                                 isChecked
-                                  ? 'border-[var(--ok)] bg-[var(--ok)] text-white'
-                                  : 'border-[var(--border-strong)] bg-[var(--bg-panel)] text-transparent hover:border-[var(--ok)]'
+                                  ? 'bg-[var(--ok)] text-white'
+                                  : 'bg-[var(--bg-panel)] text-transparent'
                               }`}
                             >
                               <Check className="h-2.5 w-2.5" />

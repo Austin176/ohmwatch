@@ -130,7 +130,7 @@ export function DashboardView({
           {/* Primary Quick-Start Hero Row: Quick Import + Built-in Tutorial Boards */}
           <div className="grid grid-cols-1 gap-4 min-[780px]:grid-cols-12">
             {/* Built-in Tutorial & Benchmark Boards (Top Primary Card) */}
-            <section className="flex flex-col justify-between rounded-lg border border-[var(--accent-border)] bg-[var(--bg-panel)] p-4 shadow-2xs min-[780px]:col-span-7">
+            <section className="glass-chrome start-card flex flex-col justify-between rounded-lg border border-[var(--accent-border)] bg-[var(--bg-panel)] p-4 shadow-2xs min-[780px]:col-span-7">
               <div>
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -200,7 +200,7 @@ export function DashboardView({
             </section>
 
             {/* Quick Local Import Card (100% Offline, No Key) */}
-            <section className="flex flex-col justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-5 shadow-2xs min-[780px]:col-span-5">
+            <section className="glass-chrome start-card flex flex-col justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-5 shadow-2xs min-[780px]:col-span-5">
               <div>
                 <div className="flex items-center gap-2">
                   <span className="flex h-7 w-7 items-center justify-center rounded-md bg-[var(--ok-soft)] text-[var(--ok)]">
