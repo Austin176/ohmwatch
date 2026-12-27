@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { HttpInputError } from './requestGuard.ts';
 import { assertPublicDownloadUrl, downloadPublicResource } from '../../src/security/publicDownload.ts';
 import { createHash } from 'node:crypto';
 import {
@@ -192,12 +193,12 @@ export function saveUserDatasheetProfile(params: {
     strictQuotes: false,
   });
   if (!validation.ok) {
-    throw new Error(`规格书草案未通过校验：${validation.errors.join('；')}`);
+    throw new HttpInputError(400, `规格书草案未通过校验：${validation.errors.join('；')}`);
   }
 
   const checked = validateProjectDatasheetProfile(profileCopy);
   if (!checked.ok) {
-    throw new Error(`规格书 Schema 校验失败：${checked.reason}`);
+    throw new HttpInputError(400, `规格书 Schema 校验失败：${checked.reason}`);
   }
 
   const slug = sanitizeFileSlug(checked.profile.profileId);

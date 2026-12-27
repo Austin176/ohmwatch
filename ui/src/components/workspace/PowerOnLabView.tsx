@@ -1,3 +1,4 @@
+import { scanRequest, scanConflict } from '../../lib/scanRequest.ts';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -72,6 +73,7 @@ export function PowerOnLabView({
   const [rightTab, setRightTab] = useState<'events' | 'probe'>('events');
   const [ambientTempC, setAmbientTempC] = useState(25);
   const [loadScale, setLoadScale] = useState(1);
+  const [simError, setSimError] = useState('');
   const [simLoading, setSimLoading] = useState(false);
   const [unknownPopoverOpen, setUnknownPopoverOpen] = useState(false);
   const [draftOverrides, setDraftOverrides] = useState<Record<string, string>>({});
@@ -145,11 +147,12 @@ export function PowerOnLabView({
   const requestController = useRef<AbortController | null>(null);
   useEffect(() => {
     setSimLoading(false);
+    setSimError('');
     return () => {
       requestEpoch.current++;
       requestController.current?.abort();
     };
-  }, [projectPath]);
+  }, [projectPath, scan?.scanId]);
 
   const runServerSimulate = useCallback(
     async (overrides: {
@@ -164,12 +167,13 @@ export function PowerOnLabView({
       requestController.current?.abort();
       const controller = requestController.current = new AbortController();
       setSimLoading(true);
+      setSimError('');
       try {
         const resp = await fetch(apiUrl('/api/power-on/simulate'), {
           signal: controller.signal, method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            projectPath,
+            ...scanRequest(projectPath, scan),
             ambientTempC: overrides.ambientTempC ?? ambientTempC,
             loadScale: overrides.loadScale ?? loadScale,
             railVoltageOverrides:
@@ -179,9 +183,12 @@ export function PowerOnLabView({
               overrides.componentPowerOverridesW ?? powerOnModel?.conditions.componentPowerOverridesW ?? {},
           }),
         });
-        if (!resp.ok) return;
-        const data = (await resp.json()) as { powerOnModel?: PowerOnSimulationModel };
+        const data = (await resp.json()) as { powerOnModel?: PowerOnSimulationModel; errorCode?: string; error?: string };
         if (epoch !== requestEpoch.current) return;
+        if (!resp.ok) {
+          setSimError(scanConflict(locale, resp.status, data.errorCode) || data.error || 'Simulation unavailable');
+          return;
+        }
         if (data.powerOnModel) {
           onUpdatePowerOnModel(data.powerOnModel);
         }
@@ -192,7 +199,7 @@ export function PowerOnLabView({
         if (epoch === requestEpoch.current) setSimLoading(false);
       }
     },
-    [projectPath, ambientTempC, loadScale, powerOnModel, onUpdatePowerOnModel],
+    [projectPath, scan, locale, ambientTempC, loadScale, powerOnModel, onUpdatePowerOnModel],
   );
 
   const handleResetConditions = useCallback(() => {
@@ -422,6 +429,7 @@ export function PowerOnLabView({
         </div>
       </div>
 
+      {simError && <div role="alert" className="px-4 text-sm text-red-500">{simError}</div>}
       {viewMode === 'pdn' ? (scan && !scanning && <PdnLab key={scan.scanId + projectPath} projectPath={projectPath} scan={scan} rails={displayModel.rails} t={t} />) : (
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="relative flex min-w-0 flex-1 overflow-hidden">

@@ -1,3 +1,4 @@
+import { scanRequest, scanConflict } from './lib/scanRequest.ts';
 import type { ScanRequest } from './types/scanRequest.ts';
 import { getVendorPreset } from '../../src/llm/vendorRegistry.ts';
 import { requestReport } from './lib/reportRequest.ts';
@@ -756,12 +757,12 @@ export function App() {
       const resp = await fetch(apiUrl('/api/datasheet/auto-resolve-cli'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ projectPath, scanId: scan.scanId, sourceHash: scan.sourceHash }),
+        body: JSON.stringify(scanRequest(projectPath, scan)),
       });
       const data = await resp.json();
       if (parentEpoch !== scanEpochRef.current) return;
       if (!resp.ok) {
-        setResolveGapsMsg(data.error || 'CLI 补全失败');
+        setResolveGapsMsg(scanConflict(locale, resp.status, data.errorCode) || data.error || 'CLI 补全失败');
         return;
       }
       const okCount = Array.isArray(data.resolved) ? data.resolved.length : 0;
@@ -790,7 +791,7 @@ export function App() {
     } finally {
       setResolvingGaps(false);
     }
-  }, [loadUserLibrary, projectPath, runScan, scan, scannedPath]);
+  }, [locale, loadUserLibrary, projectPath, runScan, scan, scannedPath]);
 
   const handleRunAiReview = useCallback(async () => {
     if (!projectPath.trim() || !scan || projectPath !== scannedPath) return;
@@ -808,12 +809,12 @@ export function App() {
         signal: controller.signal,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ projectPath, modelConfig, scanId: scan.scanId, sourceHash: scan.sourceHash }),
+        body: JSON.stringify({ ...scanRequest(projectPath, scan), modelConfig }),
       });
       const data = await resp.json();
       if (reviewEpoch !== aiReviewEpoch.current) return;
       if (!resp.ok) {
-        showToast(data.error || 'AI 拓扑复核失败');
+        showToast(scanConflict(locale, resp.status, data.errorCode) || data.error || 'AI 拓扑复核失败');
         return;
       }
       const nextAi: Finding[] = Array.isArray(data.findings) ? data.findings : [];
@@ -853,7 +854,7 @@ export function App() {
     } finally {
       if (reviewEpoch === aiReviewEpoch.current) setAiReviewing(false);
     }
-  }, [hasApiKey, modelConfig, projectPath, showToast, aiReviewStats, scan, scannedPath]);
+  }, [locale, hasApiKey, modelConfig, projectPath, showToast, aiReviewStats, scan, scannedPath]);
 
   const handleCreatePlan = async () => {
     if (!projectPath.trim()) return;
@@ -864,8 +865,7 @@ export function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          projectPath,
-          scanId: scan?.scanId,
+          ...scanRequest(projectPath, scan),
           policyMode,
           customPolicy: policyMode === 'custom' ? customPolicy : undefined,
         }),
@@ -873,7 +873,7 @@ export function App() {
       const data = await resp.json();
       if (scanEpoch !== scanEpochRef.current) return;
       if (!resp.ok) {
-        showToast(data.error || t('生成修复计划失败', 'Could not build the repair plan'), undefined, 'error');
+        showToast(scanConflict(locale, resp.status, data.errorCode) || data.error || t('生成修复计划失败', 'Could not build the repair plan'), undefined, 'error');
         return;
       }
       setActivePlan(data.plan);
@@ -2659,6 +2659,7 @@ export function App() {
           <DatasheetCompilerModal
             open={compilerOpen}
             target={compilerTarget}
+            scan={scan}
             projectPath={projectPath}
             modelConfig={modelConfig}
             onClose={() => setCompilerOpen(false)}

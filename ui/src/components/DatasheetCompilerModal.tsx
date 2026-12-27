@@ -1,3 +1,5 @@
+import { useI18n } from '../lib/i18n.tsx';
+import { scanRequest, scanConflict } from '../lib/scanRequest.ts';
 import { useEffect, useState } from 'react';
 import {
   AlertOctagon,
@@ -78,6 +80,7 @@ export function DatasheetCompilerModal({
   open,
   target,
   projectPath,
+  scan,
   modelConfig,
   onClose,
   onSaved,
@@ -86,11 +89,13 @@ export function DatasheetCompilerModal({
   open: boolean;
   target: CompilerTarget | null;
   projectPath: string;
+  scan: Parameters<typeof scanRequest>[1];
   modelConfig: ModelConfig;
   onClose: () => void;
   onSaved: () => void;
   onOpenModelSettings: () => void;
 }) {
+  const { locale } = useI18n();
   const [partNumber, setPartNumber] = useState('');
   const [lcscId, setLcscId] = useState('');
   const [pdfUrl, setPdfUrl] = useState('');
@@ -280,7 +285,7 @@ export function DatasheetCompilerModal({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            projectPath,
+            ...scanRequest(projectPath, scan),
             designator: target?.designator,
             partNumber: partNumber.trim() || 'CUSTOM-IC',
             lcscId: lcscId.trim() || undefined,
@@ -312,13 +317,13 @@ export function DatasheetCompilerModal({
             `AI 模型鉴权未配置或失效（${aiErr || 'Unauthorized'}），已自动切换「免 AI 本地 PDF 提取」生成规则草案，请核对下方电压与引脚约束后保存。`,
           );
         } else {
-          setCompileError(aiErr || fallback.data?.error || '编译失败');
+          setCompileError(scanConflict(locale, fallback.resp.status, fallback.data.errorCode) || aiErr || fallback.data?.error || '编译失败');
           return;
         }
       }
 
       if (!resp.ok) {
-        setCompileError(data.error || '编译失败');
+        setCompileError(scanConflict(locale, resp.status, data.errorCode) || data.error || '编译失败');
         return;
       }
       setDraft(data.draft);
@@ -342,11 +347,11 @@ export function DatasheetCompilerModal({
       const resp = await fetch(apiUrl('/api/datasheet/validate'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ projectPath, rawProfile: parsed }),
+        body: JSON.stringify({ ...scanRequest(projectPath, scan), rawProfile: parsed }),
       });
       const data = await resp.json();
       if (!resp.ok) {
-        setCompileError(data.error || '校验失败');
+        setCompileError(scanConflict(locale, resp.status, data.errorCode) || data.error || '校验失败');
         return;
       }
       setDraft(parsed);
@@ -376,7 +381,7 @@ export function DatasheetCompilerModal({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          projectPath,
+          ...scanRequest(projectPath, scan),
           rawProfile: payloadProfile,
           pdfSha256: pdfMeta?.sha256,
           pdfBase64: localPdfBase64 || undefined,
@@ -389,7 +394,7 @@ export function DatasheetCompilerModal({
       });
       const data = await resp.json();
       if (!resp.ok) {
-        setCompileError(data.error || '保存失败');
+        setCompileError(scanConflict(locale, resp.status, data.errorCode) || data.error || '保存失败');
         return;
       }
       onSaved();

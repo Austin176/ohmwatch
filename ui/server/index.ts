@@ -199,7 +199,7 @@ function getProjectCacheKey(rawPath: string): string {
 function assertCurrentScan(scan: CachedScanResult | undefined, identity: { scanId?: string; sourceHash?: string }) {
   if ((identity.scanId !== undefined && scan?.scanId !== identity.scanId) ||
       (identity.sourceHash !== undefined && scan?.sourceHash !== identity.sourceHash)) {
-    throw new HttpInputError(409, 'Scan changed / 扫描已更新，请重新选择当前扫描');
+    throw new HttpInputError(409, 'Scan changed / 扫描已更新，请重新选择当前扫描', 'stale_scan');
   }
   if (!scan) return;
   let actualHash: string | undefined;
@@ -208,7 +208,7 @@ function assertCurrentScan(scan: CachedScanResult | undefined, identity: { scanI
       ? computeDirectoryHash(scan.projectPath) : computeFileHash(scan.projectPath);
   } catch { /* A missing or unreadable source cannot be used as current evidence. */ }
   if (actualHash !== scan.sourceHash) {
-    throw new HttpInputError(409, 'Source changed / 工程源文件已变更，请重新扫描');
+    throw new HttpInputError(409, 'Source changed / 工程源文件已变更，请重新扫描', 'source_changed');
   }
 }
 
@@ -510,8 +510,51 @@ const scanSchema = z.object({
   reuseSnapshot: z.boolean().optional(), forceFullRescan: z.boolean().optional(),
   simPreflight: z.boolean().optional(),
 });
-const reportSchema = z.object({
+const identitySchema = z.object({
   projectPath: textField.optional(), scanId: textField.optional(), sourceHash: textField.optional(),
+});
+const protocolField = z.enum(['openai-compatible', 'anthropic', 'gemini', 'azure', 'openai-responses']);
+const modelField = z.object({
+  provider: textField, model: textField, protocol: protocolField.optional(),
+  reasoningEffort: textField.optional(), thinkingBudget: z.number().optional(), includeThoughts: z.boolean().optional(),
+  apiKey: textField.optional(), baseUrl: textField.optional(), envKey: textField.optional(), enableWebSearch: z.boolean().optional(),
+  crossReviewModel: textField.optional(), crossReviewProvider: textField.optional(), crossReviewProtocol: protocolField.optional(),
+  crossReviewBaseUrl: textField.optional(), crossReviewApiKey: textField.optional(),
+}).optional();
+const objectField = z.record(z.string(), z.unknown());
+const planSchema = identitySchema.extend(scanSchema.pick({ policyMode: true, customPolicy: true }).shape);
+const pdnSchema = identitySchema.extend({ conditions: objectField.optional() });
+const reviewSchema = identitySchema.extend({ modelConfig: modelField });
+const compileSchema = identitySchema.extend({
+  designator: textField.optional(), partNumber: textField.optional(), lcscId: textField.optional(),
+  pdfUrl: textField.optional(), pdfBase64: textField.optional(), pdfFileName: textField.optional(),
+  mode: z.enum(['ai', 'deterministic']).optional(), modelConfig: modelField,
+});
+const profileSchema = identitySchema.extend({ rawProfile: objectField });
+const saveSchema = profileSchema.extend({
+  pdfSha256: textField.optional(), pdfBase64: textField.optional(), documentName: textField.optional(),
+  sourceType: z.enum(['lcsc', 'url', 'local-pdf', 'manual']).optional(), lcscId: textField.optional(),
+  saveToGlobal: z.boolean().optional(), exportToProject: z.boolean().optional(),
+});
+const simulationSchema = identitySchema.extend({
+  ambientTempC: z.number().optional(), loadScale: z.number().optional(), forceVbusSupply: z.boolean().optional(),
+  railVoltageOverrides: z.record(z.string(), z.number()).optional(),
+  componentPowerOverridesW: z.record(z.string(), z.object({ powerW: z.number(), rThetaJaCPerW: z.number().optional() })).optional(),
+});
+
+function bindScan(body: z.infer<typeof identitySchema>) {
+  const scanKey = body.projectPath?.trim() ? getProjectCacheKey(body.projectPath) : '';
+  const scan = latestScansByProject.get(scanKey);
+  assertCurrentScan(scan, body);
+  // Pin even legacy requests to the generation selected before the first await.
+  const identity = scan && { scanId: scan.scanId, sourceHash: scan.sourceHash };
+  const recheck = () => {
+    if (identity) assertCurrentScan(latestScansByProject.get(scanKey), identity);
+  };
+  return { scanKey, scan, recheck };
+}
+
+const reportSchema = identitySchema.extend({
   verbose: z.boolean().optional(), format: z.enum(['markdown', 'html']).optional(),
 });
 const downloadSchema = z.object({
@@ -1520,10 +1563,8 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/datasheet/auto-resolve-cli') {
-      const body = await readJsonBody<{ projectPath?: string; scanId?: string; sourceHash?: string }>(req);
-      const scanKey = body.projectPath?.trim() ? getProjectCacheKey(body.projectPath) : '';
-      const scan = scanKey ? latestScansByProject.get(scanKey) : undefined;
-      assertCurrentScan(scan, body);
+      const body = validateRequest(identitySchema, await readJsonBody(req));
+      const { scan, recheck } = bindScan(body);
       if (!scan) {
         return sendJson(res, 400, { error: '请先扫描工程后再执行 CLI 缺口补全。' });
       }
@@ -1536,22 +1577,13 @@ const server = createServer(async (req, res) => {
           lcscId: g.lcscId,
         })),
       });
+      recheck();
       return sendJson(res, 200, result);
     }
 
     if (req.method === 'POST' && url.pathname === '/api/datasheet/compile') {
-      const body = await readJsonBody<{
-        projectPath?: string;
-        designator?: string;
-        partNumber?: string;
-        lcscId?: string;
-        pdfUrl?: string;
-        pdfBase64?: string;
-        pdfFileName?: string;
-        mode?: 'ai' | 'deterministic';
-        modelConfig?: ModelConfigInput;
-      }>(req);
-
+      const body = validateRequest(compileSchema, await readJsonBody(req));
+      const { scan, recheck } = bindScan(body);
       const partNumber = body.partNumber?.trim() || 'CUSTOM-IC';
       let pdfBuffer: Buffer;
       let pdfFileName = body.pdfFileName?.trim() || `${partNumber}.pdf`;
@@ -1571,8 +1603,6 @@ const server = createServer(async (req, res) => {
         return sendJson(res, 400, { error: '请提供 PDF 下载链接或上传本地原厂 PDF 文件。' });
       }
 
-      const scanKey = body.projectPath?.trim() ? getProjectCacheKey(body.projectPath.trim()) : '';
-      const scan = scanKey ? latestScansByProject.get(scanKey) : undefined;
       const targetComponent = scan?.snapshot.components.find((c) => {
         if (body.designator && c.designator.toUpperCase() === body.designator.trim().toUpperCase()) {
           return true;
@@ -1590,6 +1620,7 @@ const server = createServer(async (req, res) => {
           snapshot: scan?.snapshot,
           targetComponent,
         });
+        recheck();
         cachePdfBuffer(compiled.pdfMeta.sha256, pdfBuffer, pdfFileName);
         return sendJson(res, 200, compiled);
       }
@@ -1611,14 +1642,14 @@ const server = createServer(async (req, res) => {
         targetComponent,
       });
 
+      recheck();
       cachePdfBuffer(compiled.pdfMeta.sha256, pdfBuffer, pdfFileName);
       return sendJson(res, 200, compiled);
     }
 
     if (req.method === 'POST' && url.pathname === '/api/datasheet/validate') {
-      const body = await readJsonBody<{ projectPath?: string; rawProfile?: unknown }>(req);
-      const scanKey = body.projectPath?.trim() ? getProjectCacheKey(body.projectPath.trim()) : '';
-      const scan = scanKey ? latestScansByProject.get(scanKey) : undefined;
+      const body = validateRequest(profileSchema, await readJsonBody(req));
+      const { scan } = bindScan(body);
       const validation = validateDatasheetDraft({
         rawProfile: body.rawProfile,
         snapshot: scan?.snapshot,
@@ -1628,26 +1659,9 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/datasheet/save') {
-      const body = await readJsonBody<{
-        projectPath?: string;
-        rawProfile?: Record<string, unknown>;
-        pdfSha256?: string;
-        pdfBase64?: string;
-        documentName?: string;
-        sourceType?: 'lcsc' | 'url' | 'local-pdf' | 'manual';
-        lcscId?: string;
-        saveToGlobal?: boolean;
-        exportToProject?: boolean;
-      }>(req);
-
-      if (!body.rawProfile || typeof body.rawProfile !== 'object') {
-        return sendJson(res, 400, { error: '缺少有效的 rawProfile 对象。' });
-      }
-
-      const resolvedProject = body.projectPath?.trim() ? normalizeProjectInput(body.projectPath.trim()) : '';
-      const scanKey = resolvedProject ? canonicalPathKey(resolvedProject) : '';
-      const scan = scanKey ? latestScansByProject.get(scanKey) : undefined;
-
+      const body = validateRequest(saveSchema, await readJsonBody(req));
+      const { scan } = bindScan(body);
+      const resolvedProject = body.projectPath?.trim() ? normalizeProjectInput(body.projectPath) : '';
       let pdfBuffer: Buffer | undefined;
       let docName = body.documentName;
       if (body.pdfBase64 && body.pdfBase64.trim()) {
@@ -2136,51 +2150,30 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/power-on/pdn') {
-      const body = await readJsonBody<{ projectPath?: string; scanId?: string; conditions?: unknown }>(req);
-      const key = typeof body.projectPath === 'string' && body.projectPath.trim() ? getProjectCacheKey(body.projectPath) : '';
-      const scan = latestScansByProject.get(key);
-      if (!scan || scan.scanId !== body.scanId) return sendJson(res, 409, { error: 'Scan changed / 请重新扫描当前项目' });
+      const body = validateRequest(pdnSchema, await readJsonBody(req));
+      const { scan, recheck } = bindScan(body);
+      if (!scan) return sendJson(res, 409, { errorCode: 'stale_scan', error: 'Scan changed / 请重新扫描当前项目' });
       const controller = new AbortController();
       res.once('close', () => controller.abort());
-      const sourceMatches = () => existsSync(scan.projectPath) && scan.sourceHash ===
-        (statSync(scan.projectPath).isDirectory() ? computeDirectoryHash(scan.projectPath) : computeFileHash(scan.projectPath));
-      if (!sourceMatches()) return sendJson(res, 409, { error: 'Source changed / 工程已变化，请重新扫描' });
       const result = await simulatePdn(scan.snapshot, body.conditions, controller.signal);
-      if (latestScansByProject.get(key) !== scan || !sourceMatches()) return sendJson(res, 409, { error: 'Scan changed / 扫描已更新' });
+      recheck();
       return sendJson(res, 200, { scanId: scan.scanId, sourceHash: scan.sourceHash, ...result });
     }
 
     if (req.method === 'POST' && url.pathname === '/api/power-on/simulate') {
-      const body = await readJsonBody<{
-        projectPath?: string;
-        scanId?: string;
-        sourceHash?: string;
-        ambientTempC?: number;
-        loadScale?: number;
-        railVoltageOverrides?: Record<string, number>;
-        forceVbusSupply?: boolean;
-        componentPowerOverridesW?: Record<string, { powerW: number; rThetaJaCPerW?: number }>;
-      }>(req);
-      const scanKey = body.projectPath?.trim() ? getProjectCacheKey(body.projectPath) : '';
-      const scan = scanKey ? latestScansByProject.get(scanKey) : undefined;
-      assertCurrentScan(scan, body);
+      const body = validateRequest(simulationSchema, await readJsonBody(req));
+      const { scanKey, scan } = bindScan(body);
       if (!scan) {
         return sendJson(res, 404, { error: '请先执行扫描后再运行虚拟上电仿真。' });
       }
       if (scan.snapshot.boards?.length) return sendJson(res, 400, { error: '虚拟上电需要单板网表，请单独扫描目标板。' });
       const policy = latestPoliciesByProject.get(scanKey);
       const simOptions: PowerOnSimOptions = {
-        ambientTempC: typeof body.ambientTempC === 'number' && Number.isFinite(body.ambientTempC) ? body.ambientTempC : 25,
-        loadScale: typeof body.loadScale === 'number' && Number.isFinite(body.loadScale) ? body.loadScale : 1,
-        forceVbusSupply: Boolean(body.forceVbusSupply),
-        railVoltageOverrides:
-          body.railVoltageOverrides && typeof body.railVoltageOverrides === 'object'
-            ? body.railVoltageOverrides
-            : {},
-        componentPowerOverridesW:
-          body.componentPowerOverridesW && typeof body.componentPowerOverridesW === 'object'
-            ? body.componentPowerOverridesW
-            : {},
+        ambientTempC: body.ambientTempC ?? 25,
+        loadScale: body.loadScale ?? 1,
+        forceVbusSupply: body.forceVbusSupply ?? false,
+        railVoltageOverrides: body.railVoltageOverrides ?? {},
+        componentPowerOverridesW: body.componentPowerOverridesW ?? {},
       };
       const powerOnModel = computePowerOnForScan(scan, policy, simOptions);
       return sendJson(res, 200, { powerOnModel });
@@ -2274,12 +2267,8 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/plan') {
-      const body = await readJsonBody<{
-        projectPath?: string;
-        scanId?: string;
-        policyMode?: 'auto' | 'custom';
-        customPolicy?: unknown;
-      }>(req);
+      const body = validateRequest(planSchema, await readJsonBody(req));
+      const { scan, recheck } = bindScan(body);
       if (!body.projectPath?.trim()) return sendJson(res, 400, { error: '请选择工程路径' });
       const projectPath = normalizeProjectInput(body.projectPath);
       if (!projectPath || !existsSync(projectPath)) {
@@ -2291,13 +2280,17 @@ const server = createServer(async (req, res) => {
         const checked = validateBoardPolicy(body.customPolicy);
         if (checked.ok && checked.policy) resolvedCustomPolicy = checked.policy;
       }
+      if (scan?.snapshot.boards?.length || (scan?.snapshot.coverage?.boardsTotal ?? 0) > 1) {
+        return sendJson(res, 400, { error: '修复规划需要单板网表，请单独扫描目标板。' });
+      }
       const plan = await executePlanFix({
         projectPath,
-        scanId: body.scanId,
+        scanId: scan?.scanId,
         policy: resolvedCustomPolicy,
         store,
         scanOptions: { enforceAllowedRoots: false },
       });
+      recheck();
       scannedProjectRoots.add(rootForImages);
       return sendJson(res, 200, { plan });
     }
@@ -2357,15 +2350,8 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/ai-review') {
-      const body = await readJsonBody<{
-        projectPath?: string;
-        scanId?: string;
-        sourceHash?: string;
-        modelConfig?: ModelConfigInput;
-      }>(req);
-      const scanKey = body.projectPath?.trim() ? getProjectCacheKey(body.projectPath) : '';
-      const scan = scanKey ? latestScansByProject.get(scanKey) : undefined;
-      assertCurrentScan(scan, body);
+      const body = validateRequest(reviewSchema, await readJsonBody(req));
+      const { scanKey, scan, recheck } = bindScan(body);
       if (!scan) {
         return sendJson(res, 400, { error: '请先完成工程扫描后再执行 AI 深度拓扑复核。' });
       }
@@ -2438,9 +2424,8 @@ const server = createServer(async (req, res) => {
           crossReviewProvider,
           crossReviewModelIdForCache: `${crossMeta.providerId}:${crossMeta.modelId}`,
         } : {}),
-      });
+      }).finally(recheck);
       signal.throwIfAborted();
-      if (latestScansByProject.get(scanKey) !== scan) return sendJson(res, 409, { error: '扫描已更新，请重新复核。' });
       reviews.set(scan, review);
       return sendJson(res, 200, mapDualEngineFindingsForUi(review, {
         provider: providerId,

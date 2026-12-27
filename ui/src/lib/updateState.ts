@@ -23,6 +23,7 @@ const messages = {
   project_missing: ['工程路径不存在', 'Project path not found.'],
   gerber_missing: ['Gerber 路径不存在', 'Gerber path not found.'],
   invalid_policy: ['请检查自定义策略', 'Check the custom policy.'],
+  stale_scan: ['扫描已更新，请重新选择当前扫描', 'Scan changed. Select the current scan again.'],
   source_changed: ['工程已变化，请重新扫描', 'Project changed. Scan again.'],
   scan_failed: ['请检查工程和扫描引擎后重试', 'Check the project and scan engine, then retry.'],
   scan_connection: ['无法连接扫描服务', 'Cannot reach the scan service.'],

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { copyTutorial } from '../ui/scripts/copyTutorial.ts';
+import { once } from 'node:events';
+import { scanConflict, scanRequest } from '../ui/src/lib/scanRequest.ts';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -112,12 +114,13 @@ describe('Stage 08: Real Workbench Server & Three-Stage UI Workflow', () => {
       cwd: REPO_ROOT,
       env: {
         ...process.env,
+        USERPROFILE: desktop, HOME: desktop,
         OHMWATCH_REPO_ROOT: resources,
         OHMWATCH_UI_PORT: String(PORT),
         OHMWATCH_ALLOWED_ROOTS: `${REPO_ROOT};${tmpdir()}`,
         OHMWATCH_SESSION_TOKEN: TEST_SESSION_TOKEN,
       },
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     });
     await waitForHealth();
   });
@@ -493,6 +496,89 @@ describe('Stage 08: Real Workbench Server & Three-Stage UI Workflow', () => {
       assert.notEqual(afterChange.scan.sourceHash, fresh.scan.sourceHash);
     } finally {
       rmSync(projectPath, { recursive: true, force: true });
+    }
+  });
+
+  it('sends both committed identity fields from each downstream UI request', () => {
+    const identity = { scanId: 'generation', sourceHash: 'hash' };
+    assert.deepEqual(scanRequest('board', identity), { projectPath: 'board', ...identity });
+    assert.equal(scanConflict('en', 409, 'source_changed'), 'Project changed. Scan again.');
+    assert.match(scanConflict('zh', 409, 'stale_scan')!, /扫描已更新/);
+    for (const [file, routes] of Object.entries({
+      App: ['plan', 'ai-review', 'datasheet/auto-resolve-cli'],
+      'components/DatasheetCompilerModal': ['datasheet/compile', 'datasheet/save', 'datasheet/validate'],
+      'components/workspace/PowerOnLabView': ['power-on/simulate'],
+      'components/workspace/PdnLab': ['power-on/pdn'],
+    })) {
+      const source = readFileSync(join(REPO_ROOT, 'ui/src', file + '.tsx'), 'utf8');
+      for (const route of routes) {
+        const request = source.split("fetch(apiUrl('/api/" + route + "')")[1]?.split('});')[0];
+        assert.match(request ?? '', /body: JSON\.stringify\([\s\S]*scanRequest\(projectPath, scan\)/, route);
+      }
+    }
+  });
+
+  it('pins downstream HTTP requests and in-flight reviews to committed scans and live sources', async () => {
+    const projectPath = join(desktop, 'downstream');
+    cpSync(CASE1_DIR, projectPath, { recursive: true });
+    const post = (route: string, fields: object) => fetch(BASE_URL + '/api/' + route, {
+      method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ projectPath, ...fields }),
+    });
+    async function check(response: Response, status: number, code?: string) {
+      const data = await response.json() as { error?: string; errorCode?: string; scan?: ExecuteScanResult; plan?: { baselineScanId: string } };
+      assert.equal(response.status, status, response.url + ' ' + data.error);
+      if (code) {
+        assert.ok(data.error);
+        assert.equal(data.errorCode, code, response.url);
+      }
+      return data;
+    }
+    async function scan() {
+      const { scan } = await check(await post('scan', { engine: 'offline' }), 200);
+      return { scanId: scan!.scanId, sourceHash: scan!.sourceHash };
+    }
+    const rawProfile = {
+      profileId: 'TEST-BOARD', partNumberRegex: 'TEST-BOARD', summary: 'Fixture',
+      voltageConstraints: { operatingRange: { min: 1, max: 3, source: 'fixture' } },
+    };
+    const modelConfig = { provider: 'ollama', model: 'fixture' };
+    const cases: [string, object, object][] = [
+      ['power-on/simulate', {}, { loadScale: [] }],
+      ['power-on/pdn', { conditions: {} }, { conditions: 1 }],
+      ['ai-review', { modelConfig }, { modelConfig: { ...modelConfig, model: {} } }],
+      ['datasheet/compile', { mode: 'deterministic', pdfBase64: 'YWJj' }, { pdfUrl: {} }],
+      ['datasheet/validate', { rawProfile }, { rawProfile: [] }],
+      ['datasheet/save', { rawProfile, saveToGlobal: false }, { saveToGlobal: 1 }],
+      ['datasheet/auto-resolve-cli', {}, { projectPath: [] }],
+      ['plan', {}, { customPolicy: [] }],
+    ];
+    const first = await scan();
+    for (const [route, payload, invalid] of cases) {
+      for (const id of [first, {}]) {
+        const data = await check(await post(route, { ...payload, ...id }), 200);
+        if (route === 'plan') assert.equal(data.plan?.baselineScanId, first.scanId);
+      }
+      for (const bad of [{ projectPath: 123 }, { scanId: [] }, { sourceHash: {} }, invalid]) {
+        await check(await post(route, { ...payload, ...bad }), 400, 'invalid_field');
+      }
+      for (const stale of [{ scanId: 'old' }, { sourceHash: 'other' }]) {
+        await check(await post(route, { ...payload, ...first, ...stale }), 409, 'stale_scan');
+      }
+    }
+    async function pausedReview(id: object, change: () => Promise<void>, code: string) {
+      const started = once(serverProc!, 'message', { signal: AbortSignal.timeout(10000) });
+      const pending = post('ai-review', { ...id, modelConfig: { ...modelConfig, model: 'paused' } });
+      assert.equal((await started)[0], 'review-started');
+      try { await change(); } finally { serverProc!.send('resume'); }
+      await check(await pending, 409, code);
+    }
+    let current = first;
+    await pausedReview(first, async () => { current = await scan(); }, 'stale_scan');
+    assert.notEqual(current.scanId, first.scanId);
+    await pausedReview({}, async () => { writeFileSync(join(projectPath, 'changed.txt'), 'drift'); }, 'source_changed');
+    for (const [route, payload] of cases) {
+      for (const id of [current, {}]) await check(await post(route, { ...payload, ...id }), 409, 'source_changed');
     }
   });
 
