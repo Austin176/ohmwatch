@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { assetChecksum, publishVerifiedUpdate, readOfficialUpdate, readUpdateBytes, type UpdateKind } from './releaseUpdate.ts';
+import { trustedMsiSigner } from './updateSignature.ts';
 import { clientSignal, configureTimeouts } from './httpLifecycle.ts';
 import { listProjectExamples } from './examples.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -13,7 +15,6 @@ import {
   getBoundedLru,
   HttpInputError,
   isSafeLocalWritePath,
-  parseSha256Sums,
   readBoundedJson,
   registeredFilePath,
   resolveViewerParentOrigin,
@@ -21,7 +22,7 @@ import {
   setBoundedLru,
 } from './requestGuard.ts';
 import { createHash, randomBytes } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, lstatSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, lstatSync, realpathSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { basename, extname, join, resolve, dirname, isAbsolute } from 'node:path';
 import { Readable } from 'node:stream';
@@ -144,7 +145,9 @@ const allowedOpenPaths = new Set<string>();
 const allowedExportFiles = new Set<string>();
 
 const APP_VERSION = '1.3.0';
-const GITHUB_RELEASES_API = 'https://api.github.com/repos/Austin176/ohmwatch/releases/latest';
+const downloadedInstallers = new Map<string, {
+  id: string; hash: string; size: number; signer: string;
+}>();
 const ALLOWED_RELEASE_DOWNLOAD_HOSTS = new Set([
   'github.com',
   'objects.githubusercontent.com',
@@ -1065,64 +1068,18 @@ const server = createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/api/update/check') {
       const runtimeMode = detectRuntimeMode();
       try {
-        const resp = await fetch(GITHUB_RELEASES_API, {
-          headers: {
-            Accept: 'application/vnd.github+json',
-            'User-Agent': `OhmWatch/${APP_VERSION}`,
-          },
-          signal: AbortSignal.timeout(5000),
-        });
-        if (!resp.ok) {
-          return sendJson(res, 200, {
-            ok: false,
-            offline: false,
-            currentVersion: APP_VERSION,
-            runtimeMode,
-            error: `GitHub Releases 返回 HTTP ${resp.status}`,
-          });
-        }
-        const data = (await resp.json()) as {
-          tag_name?: string;
-          name?: string;
-          body?: string;
-          html_url?: string;
-          published_at?: string;
-          assets?: Array<{ name?: string; browser_download_url?: string; size?: number }>;
-        };
-        const latestTag = String(data.tag_name ?? '').trim();
-        const latestVersion = latestTag.replace(/^v/i, '');
-        const hasUpdate = Boolean(latestVersion) && compareSemver(latestVersion, APP_VERSION) > 0;
-        const assets = Array.isArray(data.assets) ? data.assets : [];
-        const findAsset = (pred: (name: string) => boolean) => {
-          const hit = assets.find((a) => typeof a.name === 'string' && pred(a.name.toLowerCase()));
-          return hit?.browser_download_url
-            ? { name: hit.name!, url: hit.browser_download_url, size: Number(hit.size ?? 0) }
-            : null;
-        };
-        const msiAsset = findAsset((n) => n.endsWith('.msi') && n.includes('x64'));
-        const portableAsset = findAsset((n) => n.includes('portable') && n.endsWith('.zip'));
-        const sumsAsset = findAsset((n) => n === 'sha256sums.txt');
+        const release = await readOfficialUpdate(APP_VERSION);
         return sendJson(res, 200, {
           ok: true,
           currentVersion: APP_VERSION,
           runtimeMode,
-          hasUpdate,
-          latestVersion: latestVersion || APP_VERSION,
-          latestTag,
-          releaseName: data.name || latestTag,
-          releaseNotes: String(data.body ?? '').slice(0, 4000),
-          releaseUrl: data.html_url || 'https://github.com/Austin176/ohmwatch/releases/latest',
-          publishedAt: data.published_at ?? null,
-          assets: {
-            msi: msiAsset,
-            portable: portableAsset,
-            sha256Sums: sumsAsset,
-          },
+          hasUpdate: compareSemver(release.latestVersion, APP_VERSION) > 0,
+          ...release,
         });
       } catch (err) {
         return sendJson(res, 200, {
           ok: false,
-          offline: true,
+          offline: !(err instanceof HttpInputError),
           currentVersion: APP_VERSION,
           runtimeMode,
           error: err instanceof Error ? err.message : '离线或网络超时',
@@ -1132,107 +1089,80 @@ const server = createServer(async (req, res) => {
 
     if (req.method === 'POST' && url.pathname === '/api/update/download') {
       const body = await readJsonBody<{
-        kind?: 'msi' | 'portable';
+        kind?: UpdateKind;
+        tag?: string;
         downloadUrl?: string;
         sha256Url?: string | null;
         fileName?: string;
         destPath?: string;
       }>(req);
-      const kind = body.kind;
-      if (kind !== 'msi' && kind !== 'portable') {
-        return sendJson(res, 400, { error: '无效的更新包类型' });
+      const kind = body?.kind;
+      if (kind !== 'msi' && kind !== 'portable') throw new HttpInputError(400, '无效的更新包类型');
+      const release = await readOfficialUpdate(APP_VERSION);
+      if (body.tag !== release.latestTag || compareSemver(release.latestVersion, APP_VERSION) <= 0) {
+        throw new HttpInputError(409, '发布版本已变更或不是新版，请重新检查更新');
       }
-      const rawDlUrl = (body.downloadUrl ?? '').trim();
-      let dlUrl: URL;
-      try {
-        dlUrl = new URL(rawDlUrl);
-      } catch {
-        return sendJson(res, 400, { error: '无效的下载链接' });
-      }
-      if (
-        dlUrl.protocol !== 'https:' ||
-        dlUrl.hostname.toLowerCase() !== 'github.com' ||
-        !dlUrl.pathname.startsWith('/Austin176/ohmwatch/releases/download/')
-      ) {
-        return sendJson(res, 403, { error: '仅允许从官方 GitHub Release 下载更新包' });
-      }
-      const requiredExt = kind === 'msi' ? '.msi' : '.zip';
-      const safeFileName = basename((body.fileName ?? '').trim() || dlUrl.pathname.split('/').pop() || `OhmWatch-update${requiredExt}`)
-        .replace(/[^A-Za-z0-9._-]/g, '_');
-      if (!safeFileName.toLowerCase().endsWith(requiredExt)) {
-        return sendJson(res, 400, { error: `更新文件名必须以 ${requiredExt} 结尾` });
+      const asset = release.assets[kind];
+      const sums = release.assets.sha256Sums;
+      if (!asset || !sums) throw new HttpInputError(502, '正式发布缺少指定更新包或 SHA256SUMS.txt');
+      if ((body.downloadUrl !== undefined && body.downloadUrl !== asset.url) ||
+          (body.fileName !== undefined && body.fileName !== asset.name) ||
+          (body.sha256Url != null && body.sha256Url !== sums.url)) {
+        throw new HttpInputError(409, '更新文件与此版本的正式发布清单不一致');
       }
 
-      let destResolved: string;
-      if (kind === 'msi') {
-        const updatesDir = getUpdatesDir();
-        mkdirSync(updatesDir, { recursive: true });
-        destResolved = join(updatesDir, safeFileName);
-      } else {
-        const checked = isSafeLocalWritePath(body.destPath ?? '', ['.zip']);
-        if (!checked.ok) return sendJson(res, 400, { error: checked.error });
-        destResolved = checked.resolved;
+      const sumsLimit = 512 * 1024;
+      const expectedHash = assetChecksum(await readUpdateBytes(await fetchAllowedReleaseUrl(sums.url, sumsLimit), sumsLimit), asset.name);
+      const packageLimit = 250 * 1024 * 1024;
+      const bytes = await readUpdateBytes(await fetchAllowedReleaseUrl(asset.url, packageLimit), packageLimit);
+      const updatesDir = getUpdatesDir();
+      if (kind === 'msi') mkdirSync(updatesDir, { recursive: true });
+      const rawDestination = kind === 'msi' ? join(updatesDir, asset.name) : body.destPath;
+      const checkDestination = () => {
+        const checked = isSafeLocalWritePath(typeof rawDestination === 'string' ? rawDestination : '', [kind === 'msi' ? '.msi' : '.zip']);
+        if (!checked.ok) throw new HttpInputError(400, checked.error);
+        return checked.resolved;
+      };
+      const destination = checkDestination();
+      const signer = await publishVerifiedUpdate(destination, asset.name, bytes, expectedHash, kind, checkDestination);
+      let installId: string | undefined;
+      if (signer) {
+        installId = randomBytes(16).toString('hex');
+        setBoundedLru(downloadedInstallers, canonicalPathKey(destination), {
+          id: installId, hash: expectedHash, size: bytes.length, signer,
+        }, 16);
       }
-
-      let expectedHash: string | null = null;
-      if (body.sha256Url && body.sha256Url.trim()) {
-        const sumsUrl = new URL(body.sha256Url.trim());
-        if (
-          sumsUrl.protocol !== 'https:' ||
-          sumsUrl.hostname.toLowerCase() !== 'github.com' ||
-          !sumsUrl.pathname.startsWith('/Austin176/ohmwatch/releases/download/')
-        ) {
-          return sendJson(res, 403, { error: '仅允许从官方 GitHub Release 读取 SHA256SUMS.txt' });
-        }
-        const sumsResp = await fetchAllowedReleaseUrl(sumsUrl.href, 512 * 1024);
-        const sumsText = await sumsResp.text();
-        const sumsMap = parseSha256Sums(sumsText);
-        expectedHash = sumsMap.get(safeFileName.toLowerCase()) ?? sumsMap.get(basename(dlUrl.pathname).toLowerCase()) ?? null;
-      }
-
-      const maxBytes = 250 * 1024 * 1024;
-      const dlResp = await fetchAllowedReleaseUrl(dlUrl.href, maxBytes);
-      const ab = await dlResp.arrayBuffer();
-      if (ab.byteLength === 0 || ab.byteLength > maxBytes) {
-        return sendJson(res, 400, { error: '下载的更新文件为空或超过安全大小上限' });
-      }
-      const buf = Buffer.from(ab);
-      const actualHash = createHash('sha256').update(buf).digest('hex').toLowerCase();
-      if (expectedHash && actualHash !== expectedHash) {
-        try { if (existsSync(destResolved)) rmSync(destResolved, { force: true }); } catch { /* ignore */ }
-        return sendJson(res, 400, { error: '更新包 SHA-256 校验失败，已自动丢弃该文件' });
-      }
-      writeFileSync(destResolved, buf);
-      allowedOpenPaths.add(destResolved);
-      return sendJson(res, 200, {
-        ok: true,
-        savedPath: destResolved,
-        sha256: actualHash,
-        verified: Boolean(expectedHash),
-      });
+      allowedOpenPaths.add(destination);
+      return sendJson(res, 200, { ok: true, savedPath: destination, sha256: expectedHash, verified: true, installId });
     }
 
     if (req.method === 'POST' && url.pathname === '/api/update/install-msi') {
-      const body = await readJsonBody<{ msiPath?: string }>(req);
-      const raw = (body.msiPath ?? '').trim();
-      if (!raw) return sendJson(res, 400, { error: '缺少 msiPath' });
-      const resolved = resolve(stripWinLocalVerbatimPrefix(raw));
-      if (extname(resolved).toLowerCase() !== '.msi' || !existingPathWithin(resolved, getUpdatesDir())) {
-        return sendJson(res, 403, { error: '仅允许启动已校验的官方更新目录内的 MSI 安装包' });
+      const body = await readJsonBody<{ msiPath?: string; installId?: string }>(req);
+      if (typeof body?.msiPath !== 'string' || !body.msiPath.trim() || typeof body.installId !== 'string') {
+        throw new HttpInputError(400, '缺少已验证的 MSI 下载凭据');
       }
-      try {
-        const lst = lstatSync(resolved);
-        if (lst.isSymbolicLink() || !lst.isFile()) {
-          return sendJson(res, 400, { error: '安装包不是有效普通文件' });
+      const resolved = resolve(stripWinLocalVerbatimPrefix(body.msiPath.trim()));
+      const key = canonicalPathKey(resolved);
+      const record = downloadedInstallers.get(key);
+      if (process.platform !== 'win32' || extname(resolved).toLowerCase() !== '.msi' ||
+          !record || record.id !== body.installId || !existingPathWithin(resolved, getUpdatesDir())) {
+        throw new HttpInputError(403, '请先下载并验证正式发布的 MSI 安装包');
+      }
+      const matchesDownload = () => {
+        try {
+          return statSync(resolved).size === record.size && computeFileHash(resolved) === record.hash;
+        } catch {
+          return false;
         }
-      } catch {
-        return sendJson(res, 404, { error: '安装包不存在' });
+      };
+      if (!matchesDownload() || await trustedMsiSigner(resolved) !== record.signer ||
+          downloadedInstallers.get(key) !== record || !matchesDownload()) {
+        throw new HttpInputError(409, '安装前完整性或签名复核失败，请重新下载');
       }
-      if (process.platform !== 'win32') {
-        return sendJson(res, 400, { error: '仅 Windows 支持直接启动 MSI 安装器' });
-      }
-      const launch = await spawnDetached('msiexec.exe', ['/i', resolved]);
-      if (!launch.ok) return sendJson(res, 500, { error: `启动安装器失败：${launch.error}` });
+
+      downloadedInstallers.delete(key);
+      const launch = await spawnDetached(join(process.env.SystemRoot!, 'System32', 'msiexec.exe'), ['/i', resolved]);
+      if (!launch.ok) throw new HttpInputError(500, '启动安装器失败：' + launch.error);
       return sendJson(res, 200, { ok: true });
     }
 

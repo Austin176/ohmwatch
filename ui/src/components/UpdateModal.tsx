@@ -57,15 +57,17 @@ export function UpdateModal({
   const [downloading, setDownloading] = useState<'msi' | 'portable' | null>(null);
   const [installing, setInstalling] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-  const [downloaded, setDownloaded] = useState<{
+  const [lastDownload, setDownloaded] = useState<{
     kind: 'msi' | 'portable';
     savedPath: string;
+    tag?: string;
     verified: boolean;
-    sha256: string;
+    installId?: string;
   } | null>(null);
 
   if (!open || !info || !info.hasUpdate) return null;
 
+  const downloaded = lastDownload?.tag === info.latestTag ? lastDownload : null;
   const isPortable = info.runtimeMode === 'portable';
   const msiAsset = info.assets?.msi ?? null;
   const portableAsset = info.assets?.portable ?? null;
@@ -79,6 +81,7 @@ export function UpdateModal({
     }
     setErrorMsg('');
     setDownloading(kind);
+    setDownloaded(null);
     try {
       let destPath: string | undefined;
       if (kind === 'portable' && isTauriEnv()) {
@@ -98,6 +101,7 @@ export function UpdateModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           kind,
+          tag: info.latestTag,
           downloadUrl: asset.url,
           sha256Url: sumsUrl,
           fileName: asset.name,
@@ -111,8 +115,8 @@ export function UpdateModal({
       }
       const savedPath = String((data as { savedPath?: string }).savedPath || '');
       const verified = Boolean((data as { verified?: boolean }).verified);
-      const sha256 = String((data as { sha256?: string }).sha256 || '');
-      setDownloaded({ kind, savedPath, verified, sha256 });
+      const installId = typeof data.installId === 'string' ? data.installId : undefined;
+      setDownloaded({ kind, savedPath, tag: info.latestTag, verified, installId });
       onNotify(
         verified ? '更新包已下载并通过 SHA-256 完整性校验' : '更新包已下载完成',
         'ok',
@@ -125,14 +129,14 @@ export function UpdateModal({
   };
 
   const handleInstallMsi = async () => {
-    if (!downloaded || downloaded.kind !== 'msi') return;
+    if (!downloaded || downloaded.kind !== 'msi' || !downloaded.installId) return;
     setInstalling(true);
     setErrorMsg('');
     try {
       const resp = await fetch(apiUrl('/api/update/install-msi'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ msiPath: downloaded.savedPath }),
+        body: JSON.stringify({ msiPath: downloaded.savedPath, installId: downloaded.installId }),
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
@@ -230,7 +234,7 @@ export function UpdateModal({
                 </div>
               )}
               <div className="flex flex-wrap items-center gap-2 pt-1">
-                {downloaded.kind === 'msi' && (
+                {downloaded.kind === 'msi' && downloaded.installId && (
                   <button
                     type="button"
                     disabled={installing}

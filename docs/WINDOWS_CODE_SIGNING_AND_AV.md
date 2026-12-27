@@ -54,3 +54,11 @@ Every run of `npm run release:export` generates `AV_SUBMISSION_CHECKLIST.md` wit
 - **火绒安全误报反馈**: https://www.huorong.cn/ (`support@huorong.cn`)
 - **腾讯电脑管家误报申诉**: https://guanjia.qq.com/online_server/complain_url.html
 - **VirusTotal Scan**: https://www.virustotal.com/gui/home/upload
+
+## In-app Windows update policy
+
+The workbench resolves the selected version and its assets again from the official GitHub stable Release. Both MSI and Portable downloads require a matching SHA-256 entry in that release's `SHA256SUMS.txt`. For MSI, Windows must also report a valid embedded Authenticode signature from an approved signing certificate. The installer launch checks the download receipt, digest and signer again.
+
+Set the repository Actions variable `OHMWATCH_UPDATE_SIGNER_SHA256` to the approved signers' certificate SHA-256 fingerprints (hex, comma-separated). Each fingerprint is the SHA-256 digest of a DER-encoded signing certificate. The desktop build embeds the approved list. For certificate rotation, ship the new fingerprint to clients before using the new certificate to sign future updates.
+
+With no approved signer configured, the official Releases page remains available in the update dialog for manual installation of community packages. The same page remains available when the installed workbench cannot validate a release's signer.

@@ -25,6 +25,7 @@ await build({
   outExtension: { '.js': '.mjs' },
   bundle: true,
   platform: 'node',
+  define: { 'process.env.OHMWATCH_UPDATE_SIGNER_SHA256': JSON.stringify(process.env.OHMWATCH_UPDATE_SIGNER_SHA256 ?? '') },
   format: 'esm',
   target: 'node22',
   sourcemap: false,
