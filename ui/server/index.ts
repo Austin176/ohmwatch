@@ -230,6 +230,16 @@ async function runSerializedProjectScan<T>(projectKey: string, task: () => Promi
   }
 }
 
+async function commitProjectScan(scan: ExecuteScanResult, signal: AbortSignal, res: ServerResponse): Promise<void> {
+  // Let the HTTP transport deliver a disconnect before entering the synchronous commit.
+  await new Promise<void>((done) => setImmediate(done));
+  if (signal.aborted || res.destroyed) {
+    throw new Error('SCAN_CANCELLED: client cancelled before publishing scan.');
+  }
+  assertCurrentScan(scan, {});
+  persistScan(store, scan);
+}
+
 function isAllowedSystemPath(target: string): boolean {
   const resolved = resolve(stripWinLocalVerbatimPrefix(target));
   const key = canonicalPathKey(resolved);
@@ -2067,17 +2077,7 @@ const server = createServer(async (req, res) => {
             scanId: finalScan.scanId,
             projectPath: finalScan.projectPath,
           });
-          // Give the HTTP transport an opportunity to deliver a disconnect before committing.
-          await new Promise<void>(done => setImmediate(done));
-          if (signal.aborted || res.destroyed) {
-            throw new Error('SCAN_CANCELLED: client cancelled before publishing scan.');
-          }
-          const actualHash = statSync(finalScan.projectPath).isDirectory()
-            ? computeDirectoryHash(finalScan.projectPath) : computeFileHash(finalScan.projectPath);
-          if (actualHash !== finalScan.sourceHash) {
-            throw new HttpInputError(409, 'SOURCE_CHANGED_DURING_SCAN: project changed before publishing.');
-          }
-          persistScan(store, finalScan);
+          await commitProjectScan(finalScan, signal, res);
           setBoundedLru(latestScansByProject, projectCacheKey, finalScan, MAX_PROJECT_CACHE_ENTRIES);
           setBoundedLru(latestPoliciesByProject, projectCacheKey, activePolicy, MAX_PROJECT_CACHE_ENTRIES);
           scannedProjectRoots.add(rootForImages);
@@ -2502,14 +2502,19 @@ const server = createServer(async (req, res) => {
               const target = projectPath;
               const presetName: BoardPresetName | undefined =
                 body.presetName && isBoardPresetName(body.presetName) ? body.presetName : undefined;
-              const scan = await executeScan({
-                projectPath: target,
-                presetName,
-                store,
-                enforceAllowedRoots: false,
-                extraTrustedProfiles: getUserDatasheetProfiles(),
+              const scan = await runSerializedProjectScan(projectCacheKey, async () => {
+                const prepared = await executeScan({
+                  projectPath: target,
+                  presetName,
+                  store,
+                  signal,
+                  deferPersistence: true,
+                  enforceAllowedRoots: false,
+                  extraTrustedProfiles: getUserDatasheetProfiles(),
+                });
+                await commitProjectScan(prepared, signal, res);
+                return prepared;
               });
-              setBoundedLru(latestScansByProject, canonicalPathKey(target), scan, MAX_PROJECT_CACHE_ENTRIES);
               return {
                 scanId: scan.scanId,
                 projectId: scan.projectId,

@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:net';
+import { pathToFileURL } from 'node:url';
 import { join, resolve } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import type { ExecuteScanResult } from '../src/application/scan.ts';
@@ -107,7 +108,7 @@ describe('Stage 08: Real Workbench Server & Three-Stage UI Workflow', () => {
     const serverEntry = join(REPO_ROOT, 'ui', 'server', 'index.ts');
     PORT = await reserveAvailablePort();
     BASE_URL = `http://127.0.0.1:${PORT}`;
-    serverProc = spawn(process.execPath, [serverEntry], {
+    serverProc = spawn(process.execPath, ['--import', pathToFileURL(join(REPO_ROOT, 'tests/support/chat-scan-fixture.mjs')).href, serverEntry], {
       cwd: REPO_ROOT,
       env: {
         ...process.env,
@@ -404,6 +405,25 @@ describe('Stage 08: Real Workbench Server & Three-Stage UI Workflow', () => {
     // Server must remain healthy and serve subsequent requests
     const health = await fetch(`${BASE_URL}/api/health`);
     assert.equal(health.status, 200);
+  });
+
+  it('keeps a chat tool scan from replacing workbench evidence for the same project', async () => {
+    const post = (route: string, body: object) => fetch(BASE_URL + route, {
+      method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ projectPath: gerberDir, ...body }),
+    });
+    const original = await post('/api/scan', {});
+    assert.equal(original.status, 200);
+    const { scan } = await original.json() as { scan: ExecuteScanResult };
+    const chat = await post('/api/chat', {
+      modelConfig: { provider: 'ollama', model: 'fixture' },
+      messages: [{ id: 'fixture-user', role: 'user', parts: [{ type: 'text', text: 'Scan the project' }] }],
+    });
+    const stream = await chat.text();
+    assert.equal(chat.status, 200, stream);
+    assert.match(stream, /"type":"tool-output-available"/);
+    const report = await post('/api/report', { scanId: scan.scanId, sourceHash: scan.sourceHash });
+    assert.equal(report.status, 200, await report.text());
   });
 
   it('binds offline reuse and dependent operations to the committed scan and live source hash', async () => {
