@@ -195,7 +195,7 @@ export function EasyEdaViewerFrame({
         pendingAutoFitRef.current = false;
         return;
       }
-      postCmd('fit');
+      postCmd(stageModeRef.current === 'schematic' ? 'fitReadableSchematic' : 'fit');
     };
     const t1 = window.setTimeout(runFit, 60);
     const t2 = window.setTimeout(() => {
@@ -245,12 +245,14 @@ export function EasyEdaViewerFrame({
         pendingAutoFitRef.current = true;
         fittedZoomPctRef.current = 0;
         postCmd('open', { nodeId: target.nodeId });
+      } else if (pendingAutoFitRef.current && autoFitTimersRef.current.length === 0) {
+        scheduleAutoFit();
       }
       if (stage === 'pcb') {
         scheduleLayerQuery();
       }
     },
-    [postCmd, scheduleLayerQuery],
+    [postCmd, scheduleAutoFit, scheduleLayerQuery],
   );
 
   // Listen for viewer postMessage events

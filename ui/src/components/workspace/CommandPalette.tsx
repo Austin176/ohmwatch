@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Cpu,
@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import type { ThemePreference } from '../../lib/workbenchStorage.ts';
 import type { NavTab } from '../../types/workbench.ts';
+import { useI18n } from '../../lib/i18n.tsx';
 
 export interface CommandItem {
   id: string;
@@ -65,16 +66,33 @@ export function CommandPalette({
   onSetTheme,
   onOpenSettings,
 }: Props) {
+  const { t } = useI18n();
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const triggerRef = useRef<HTMLElement | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    if (open) {
-      setQuery('');
-      setActiveIndex(0);
-      requestAnimationFrame(() => inputRef.current?.focus());
-    }
+  const closeDialog = () => {
+    dialogRef.current?.close();
+    triggerRef.current?.focus({ preventScroll: true });
+    triggerRef.current = null;
+  };
+
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!open || !dialog) return;
+    setQuery('');
+    setActiveIndex(0);
+    triggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dialog.showModal();
+    inputRef.current?.focus();
+    return () => {
+      dialog.close();
+      triggerRef.current?.focus({ preventScroll: true });
+      triggerRef.current = null;
+    };
   }, [open]);
 
   const commands = useMemo<CommandItem[]>(() => {
@@ -137,35 +155,58 @@ export function CommandPalette({
 
   if (!open) return null;
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Escape') { e.preventDefault(); onClose(); }
-    else if (e.key === 'ArrowDown') { e.preventDefault(); setActiveIndex((i) => (filtered.length ? (i + 1) % filtered.length : 0)); }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); setActiveIndex((i) => (filtered.length ? (i - 1 + filtered.length) % filtered.length : 0)); }
-    else if (e.key === 'Enter' && filtered[activeIndex]) { e.preventDefault(); filtered[activeIndex].onSelect(); onClose(); }
+  const selectCommand = (item: CommandItem) => {
+    closeDialog();
+    onClose();
+    item.onSelect();
+  };
+
+  const handleSearchKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing || !filtered.length) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const step = e.key === 'ArrowDown' ? 1 : -1;
+      const next = (activeIndex + step + filtered.length) % filtered.length;
+      setActiveIndex(next);
+      listRef.current?.children[next]?.scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'Enter' && filtered[activeIndex]) {
+      e.preventDefault();
+      selectCommand(filtered[activeIndex]);
+    }
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Global Command Palette"
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/45 pt-[12vh] backdrop-blur-[3px]"
-      onClick={onClose}
+    <dialog
+      ref={dialogRef}
+      data-command-palette
+      aria-label={t('命令面板', 'Command palette')}
+      className="mx-auto mt-[12vh] w-[calc(100%_-_2rem)] max-w-[580px] overflow-hidden rounded-xl bg-transparent p-0 backdrop:bg-black/45 backdrop:backdrop-blur-[3px]"
+      onCancel={(e) => { e.preventDefault(); closeDialog(); onClose(); }}
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape' || e.nativeEvent.isComposing) return;
+        e.preventDefault();
+        e.stopPropagation();
+        closeDialog();
+        onClose();
+      }}
+      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
     >
-      <div className="liquid-glass-floating w-full max-w-[580px] overflow-hidden rounded-xl" onClick={(e) => e.stopPropagation()} onKeyDown={handleKeyDown}>
+      <div className="liquid-glass-floating flex max-h-[min(430px,80vh)] flex-col overflow-hidden rounded-xl">
         <div className="flex items-center gap-2.5 border-b border-[var(--border-subtle)] px-4 py-3">
           <Search className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
           <input
             ref={inputRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={handleSearchKey}
+            aria-label={t('搜索命令', 'Search commands')}
             placeholder="搜索工程、切换审查阶段、定位器件或执行命令..."
             className="w-full bg-transparent text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] focus:outline-none"
           />
           <kbd className="rounded border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">ESC</kbd>
         </div>
 
-        <div className="max-h-[380px] overflow-y-auto p-1.5">
+        <div ref={listRef} className="min-h-0 overflow-y-auto p-1.5">
           {filtered.length === 0 ? (
             <div className="py-10 text-center text-[12px] text-[var(--text-secondary)]">未匹配到相关命令、工程或器件</div>
           ) : (
@@ -176,7 +217,8 @@ export function CommandPalette({
                   key={item.id}
                   type="button"
                   onMouseEnter={() => setActiveIndex(idx)}
-                  onClick={() => { item.onSelect(); onClose(); }}
+                  onFocus={() => setActiveIndex(idx)}
+                  onClick={() => selectCommand(item)}
                   className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left transition-colors ${
                     selected ? 'bg-[var(--accent-soft)] text-[var(--text-primary)]' : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]'
                   }`}
@@ -200,6 +242,6 @@ export function CommandPalette({
           )}
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }

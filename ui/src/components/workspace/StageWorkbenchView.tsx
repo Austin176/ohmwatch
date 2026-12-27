@@ -395,10 +395,10 @@ export function StageWorkbenchView({
     setWaiversOpen(false);
   }, [stageMode, projectScan?.scanId, board?.boardId]);
 
-  // Defensively scope selectedFinding to the currently loaded scan/board so stale findings never leak across boards
+  // Only inspect evidence belonging to this stage and board.
   const scopedSelectedFinding = useMemo(
-    () => resolveScopedFinding(selectedFinding, scan?.findings ?? [], board?.boardId),
-    [selectedFinding, scan?.findings, board?.boardId],
+    () => resolveScopedFinding(selectedFinding, stageFindings, board?.boardId),
+    [selectedFinding, stageFindings, board?.boardId],
   );
 
   // The embedded viewer locates by designator only. Use the scoped canvas when references repeat.

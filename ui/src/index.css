@@ -716,8 +716,9 @@ button.bg-\[var\(--accent\)\].text-white:enabled:hover { background-color: #1844
 .dark .bg-\[var\(--warn\)\].text-white { background-color: #924500; }
 .app-header { column-gap: 12px; row-gap: 4px; }
 .app-header > :first-child { flex-shrink: 0; }
-.app-header > :last-child { flex-wrap: wrap; max-width: 100%; }
+.app-header > :last-child { flex-wrap: wrap; max-width: 100%; margin-inline-start: auto; }
 @media (max-width: 1499px) {
+  .app-header:has(.stage-nav) > :first-child { flex: 1 1 0; min-width: 130px; }
   .app-header .stage-nav { order: 1; flex-basis: 100%; }
 }
 .issue-panel { container-type: size; }
@@ -856,6 +857,7 @@ button.bg-\[var\(--accent\)\].text-white:enabled:hover { background-color: #1844
 .settings-sheet .animate-modal-enter { animation-duration: 200ms; animation-timing-function: ease-out; }
 .review-error { margin: 4px 8px; border-color: var(--danger); }
 .review-error strong { color: var(--danger); }
+.dark .review-error strong { color: color-mix(in srgb, var(--danger), var(--text-primary) 12%); }
 .start-card { border-radius: 20px; }
 :where(h1, h2, h3) { letter-spacing: -.02em; }
 :is(.glass-chrome, .review-stage) button {

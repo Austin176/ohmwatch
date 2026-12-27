@@ -783,6 +783,36 @@ const server = createServer(async (req, res) => {
       });
     };
 
+    // At 120%, an 8-unit pin label is about 10 CSS pixels even when
+    // only a region of the schematic fits in the pane.
+    const readableSchematicScale = 1.2;
+    const zoomSchematicToReadable = (centerX, centerY) => {
+      const { camera, canvasHost } = rb;
+      camera.zoomAt(canvasHost.clientWidth / 2, canvasHost.clientHeight / 2, readableSchematicScale / camera.scale);
+      camera.centerOn(centerX, centerY);
+      rb.userView = true;
+    };
+
+    const fitReadableSchematic = () => {
+      const { camera, canvasHost } = rb;
+      if (rb.docKind !== 'sch' || !camera || !canvasHost) return;
+      rb.fitCurrent();
+      if (camera.scale >= readableSchematicScale) return;
+      const centerX = (canvasHost.clientWidth / 2 - camera.tx) / camera.scale;
+      const centerY = (canvasHost.clientHeight / 2 - camera.ty) / camera.scale;
+      let anchorX = centerX, anchorY = centerY, nearest = Infinity;
+      for (const { bbox } of buildCompIndex().byDes.values()) {
+        const x = (bbox.minX + bbox.maxX) / 2;
+        const y = (bbox.minY + bbox.maxY) / 2;
+        const distance = Math.hypot(x - centerX, y - centerY);
+        if (distance >= nearest) continue;
+        nearest = distance;
+        anchorX = x;
+        anchorY = y;
+      }
+      zoomSchematicToReadable(anchorX, anchorY);
+    };
+
     const renderOverlay = () => {
       const host = rb.canvasHost;
       const layer = ensureLayer();
@@ -879,6 +909,7 @@ const server = createServer(async (req, res) => {
       rb.openNode = async (...args) => {
         const res = await origOpen(...args);
         focusBox = null;
+        if (rb.docLoaded) fitReadableSchematic();
         scheduleOverlay();
         return res;
       };
@@ -902,6 +933,9 @@ const server = createServer(async (req, res) => {
           activeMarkers = Array.isArray(d.markers) ? d.markers : [];
           activeDesignator = String(d.activeDesignator || '').toUpperCase();
           markersVisible = d.visible !== false;
+          scheduleOverlay();
+        } else if (d.cmd === 'fitReadableSchematic') {
+          fitReadableSchematic();
           scheduleOverlay();
         } else if (d.cmd === 'zoomIn' && rb.camera && rb.canvasHost) {
           rb.camera.zoomAt((rb.canvasHost.clientWidth || 800) / 2, (rb.canvasHost.clientHeight || 600) / 2, 1.28);
@@ -937,6 +971,9 @@ const server = createServer(async (req, res) => {
             const bh = Math.max(20, maxY - minY);
             const pad = Math.max(bw * 1.8, bh * 1.8, rb.docKind === 'pcb' ? 220 : 160);
             rb.camera.fit({ minX: minX - pad, minY: minY - pad, maxX: maxX + pad, maxY: maxY + pad }, 48);
+            if (rb.docKind === 'sch' && rb.camera.scale < readableSchematicScale) {
+              zoomSchematicToReadable((minX + maxX) / 2, (minY + maxY) / 2);
+            }
             focusBox = { minX, minY, maxX, maxY, until: Date.now() + 2400 };
             if (focusClearTimer) clearTimeout(focusClearTimer);
             focusClearTimer = setTimeout(() => { focusBox = null; scheduleOverlay(); }, 2450);

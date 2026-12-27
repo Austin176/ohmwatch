@@ -15,7 +15,7 @@
         "title": "OhmWatch — 硬件安全与 DFM 审查工作台",
         "width": 1400,
         "height": 880,
-        "minWidth": 860,
+        "minWidth": 800,
         "minHeight": 640,
         "resizable": true,
         "center": true,

@@ -132,6 +132,12 @@ import {
   type UserLibraryEntry,
 } from './types/workbench.ts';
 
+function tabForFinding(finding: Finding): NavTab {
+  if (finding.stage === 'GBR') return 'gerber';
+  if (finding.stage === 'PCB' || finding.stage === 'SYNC') return 'pcb';
+  return 'schematic';
+}
+
 export function App() {
   const { locale, toggleLocale, t } = useI18n();
   const [themePref, setThemePref] = useState<ThemePreference>(loadSavedTheme);
@@ -158,6 +164,7 @@ export function App() {
 
   const [recentProjects, setRecentProjects] = useState<string[]>(loadRecentProjects);
   const [openMenu, setOpenMenu] = useState(false);
+  const projectMenuTrigger = useRef<HTMLButtonElement>(null);
   const [manualPathInput, setManualPathInput] = useState(false);
   const [manualPathDraft, setManualPathDraft] = useState('');
   const [copilotOpen, setCopilotOpen] = useState(false);
@@ -165,7 +172,13 @@ export function App() {
   useEffect(() => {
     if ((copilotOpen || rightRailTab === 'ai') && !copilotEverOpened) setCopilotEverOpened(true);
   }, [copilotOpen, rightRailTab, copilotEverOpened]);
-  const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
+  const [activeTab, commitActiveTab] = useState<NavTab>('dashboard');
+  const setActiveTab = useCallback((tab: NavTab) => {
+    if (tab === activeTab) return;
+    setSelectedFinding(null);
+    setLocateRequest(null);
+    commitActiveTab(tab);
+  }, [activeTab]);
   useEffect(() => {
     if (activeTab === 'schematic' || activeTab === 'pcb' || activeTab === 'gerber' || activeTab === 'fullflow' || activeTab === 'poweron' || activeTab === 'bringup') {
       setLastWorkbenchStage(activeTab);
@@ -325,6 +338,7 @@ export function App() {
   useEffect(() => {
     const onGlobalKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        if (document.querySelector('dialog[open]:not([data-command-palette])')) return;
         e.preventDefault();
         setCommandOpen((v) => !v);
       }
@@ -538,7 +552,7 @@ export function App() {
         clearBoardTransientSelection();
         setScannedPath(cleanPath);
         setScan(nextScan);
-        if (data.standaloneGerber) setActiveTab('gerber');
+        if (data.standaloneGerber) commitActiveTab('gerber');
         setPowerOnModel(data.powerOnModel ?? null);
         setInvestigationPacket(data.investigationPacket ?? null);
         setAiFindings([]);
@@ -1082,7 +1096,7 @@ export function App() {
     return () => {
       if (unlisten) unlisten();
     };
-  }, [runScan]);
+  }, [runScan, setActiveTab]);
 
   const handleNativeBrowse = async (pickDirectory = false, forSimulation = false, gerber = false) => {
     if (!isTauriEnv()) return;
@@ -1266,6 +1280,7 @@ export function App() {
   const submitManualPath = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!manualPathDraft.trim()) return;
+    projectMenuTrigger.current?.focus({ preventScroll: true });
     setTutorialComparison(null);
     setOpenMenu(false);
     setManualPathInput(false);
@@ -1291,13 +1306,13 @@ export function App() {
   };
 
   const handleSelectFinding = (f: Finding | null) => {
+    if (f && activeTab !== 'schematic' && activeTab !== 'pcb' && activeTab !== 'gerber') {
+      setActiveTab(tabForFinding(f));
+    }
     setSelectedFinding(f);
     if (!f) return;
     setRightRailOpen(true);
     setRightRailTab('issues');
-    if (activeTab !== 'schematic' && activeTab !== 'pcb' && activeTab !== 'gerber') {
-      setActiveTab(f.stage === 'PCB' ? 'pcb' : f.stage === 'GBR' ? 'gerber' : 'schematic');
-    }
     if (f.designators[0] || f.nets[0]) {
       setLocateRequest({
         designator: f.designators[0],
@@ -1448,11 +1463,10 @@ export function App() {
         : t('跟随系统（点击切浅色）', 'System theme (click for Light)');
 
   const handleLocateTarget = (target: { designator?: string; net?: string; coord?: { x: number; y: number } }) => {
-    setLocateRequest({ ...target, nonce: Date.now() });
     if (activeTab !== 'schematic' && activeTab !== 'pcb' && activeTab !== 'gerber') {
-      const stage = selectedFinding?.stage;
-      setActiveTab(stage === 'PCB' ? 'pcb' : stage === 'GBR' ? 'gerber' : 'schematic');
+      setActiveTab(selectedFinding ? tabForFinding(selectedFinding) : 'schematic');
     }
+    setLocateRequest({ ...target, nonce: Date.now() });
   };
 
   return (
@@ -1486,9 +1500,10 @@ export function App() {
           </span>
           <span className="hidden text-[var(--text-tertiary)] sm:inline">/</span>
           <button
+            ref={projectMenuTrigger}
             type="button"
             onClick={() => setOpenMenu((v) => !v)}
-            className="inline-flex max-w-[160px] shrink items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] xl:max-w-[200px]"
+            className="inline-flex min-w-0 max-w-[160px] shrink items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] xl:max-w-[200px]"
             aria-expanded={openMenu}
             title={projectPath || t('打开或切换工程', 'Open or switch project')}
           >
@@ -2194,8 +2209,8 @@ export function App() {
                 activePolicy={activePolicy}
                 onLocateInEda={(des) => void handleLocateInEda(des)}
                 onJumpToFinding={(f) => {
+                  setActiveTab(tabForFinding(f));
                   setSelectedFinding(f);
-                  setActiveTab(f.stage === 'PCB' ? 'pcb' : f.stage === 'GBR' ? 'gerber' : 'schematic');
                 }}
                 onStartScan={() => {
                   if (projectPath.trim()) void runScan(projectPath);
@@ -2216,8 +2231,8 @@ export function App() {
               onUpdatePowerOnModel={setPowerOnModel}
               onLocateInEda={(des) => void handleLocateInEda(des)}
               onJumpToFinding={(f) => {
+                setActiveTab(tabForFinding(f));
                 setSelectedFinding(f);
-                setActiveTab(f.stage === 'PCB' ? 'pcb' : f.stage === 'GBR' ? 'gerber' : 'schematic');
               }}
               onAskAi={(prompt) => askAi(prompt)}
               onStartScan={() => {
