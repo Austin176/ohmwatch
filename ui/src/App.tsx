@@ -1877,6 +1877,8 @@ export function App() {
             <div className="ml-1 flex items-center gap-0.5 border-l border-[var(--border-subtle)] pl-1">
               <button
                 type="button"
+                aria-label="最小化"
+                title="最小化"
                 onClick={() => void handleWindowAction('minimize')}
                 className="flex h-7 w-7 items-center justify-center rounded text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
               >
@@ -1884,6 +1886,8 @@ export function App() {
               </button>
               <button
                 type="button"
+                aria-label="最大化"
+                title="最大化"
                 onClick={() => void handleWindowAction('maximize')}
                 className="flex h-7 w-7 items-center justify-center rounded text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
               >
@@ -1891,6 +1895,8 @@ export function App() {
               </button>
               <button
                 type="button"
+                aria-label="关闭"
+                title="关闭"
                 onClick={() => void handleWindowAction('close')}
                 className="flex h-7 w-7 items-center justify-center rounded text-[var(--text-secondary)] hover:bg-[#E81123] hover:text-white"
               >
