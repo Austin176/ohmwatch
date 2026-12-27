@@ -18,7 +18,7 @@ import {
   Sparkles,
   Upload,
 } from 'lucide-react';
-import { useI18n } from '../../lib/i18n.tsx';
+import { localizeFindingDisplay, useI18n } from '../../lib/i18n.tsx';
 import type { ExampleItem, Finding, NavTab, RunRecordSummary, ScanRecord } from '../../types/workbench.ts';
 import { ConclusionBadge, StageStatePill } from './StatusBadge.tsx';
 import { rigorBadgeClass, summarizeDashboardConclusions } from './autoLabDisplay.ts';
@@ -471,8 +471,8 @@ export function DashboardView({
             <strong>INCOMPLETE</strong> · {plainStatus('INCOMPLETE', locale).why} {plainStatus('INCOMPLETE', locale).next}
           </p>
         )}
-        {/* Unified 4-State Conclusion Breakdown (PASS / WARN(RISK) / FAIL / UNKNOWN isolated) */}
-        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+        {/* Finding counts exclude unverified stages */}
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(136px,1fr))] gap-2">
           {([
             {
               key: 'PASS' as const,
@@ -482,7 +482,7 @@ export function DashboardView({
             },
             {
               key: 'RISK' as const,
-              label: t('WARN / RISK 风险', 'WARN / RISK'),
+              label: t('RISK 风险', 'RISK'),
               count: conclusionSummary.risk,
               sub: t('需工程复核风险', 'Review risk'),
             },
@@ -501,19 +501,25 @@ export function DashboardView({
                   ? t(`另有 ${conclusionSummary.stageUnknown} 阶段未核实`, `+${conclusionSummary.stageUnknown} stage unverified`)
                   : t('缺证据/盲区待补', 'Unverified / gap'),
             },
+            {
+              key: 'NOT_APPLICABLE' as const,
+              label: t('N/A 不适用', 'N/A'),
+              count: conclusionSummary.na,
+              sub: t('不计入通过项', 'Excluded from passes'),
+            },
           ]).map((item) => (
             <button
               key={item.key}
               type="button"
               onClick={() => onNavigate('findings')}
-              className={`flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-left transition-colors hover:brightness-105 ${rigorBadgeClass(item.key)}`}
+              className={`relative flex items-start rounded-md border px-2 py-2 text-left transition-colors hover:brightness-105 ${rigorBadgeClass(item.key)}`}
             >
               <div className="min-w-0">
-                <div className="font-mono text-[10.5px] font-semibold tracking-wide">{item.label}</div>
-                <div className="mt-0.5 truncate text-[10px] opacity-80">{item.sub}</div>
-                {plain && (item.count > 0 || (item.key === 'UNKNOWN' && conclusionSummary.stageUnknown > 0)) && <div className="mt-1 text-left text-[11px] leading-relaxed">{plainStatus(item.key, locale).why} {plainStatus(item.key, locale).next}</div>}
+                <div className="pr-7 font-mono text-[10.5px] font-semibold">{item.label}</div>
+                <div className="mt-1 text-[10px] opacity-80">{item.sub}</div>
+                {plain && item.key !== 'NOT_APPLICABLE' && (item.count > 0 || (item.key === 'UNKNOWN' && conclusionSummary.stageUnknown > 0)) && <div className="mt-1 text-left text-[11px] leading-relaxed">{plainStatus(item.key, locale).why} {plainStatus(item.key, locale).next}</div>}
               </div>
-              <span className="shrink-0 font-mono text-[18px] font-bold tabular-nums leading-none">
+              <span className="absolute right-2 top-2 font-mono text-[16px] font-bold tabular-nums leading-none">
                 {item.count}
               </span>
             </button>
@@ -581,7 +587,7 @@ export function DashboardView({
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
                           <span className="font-mono text-[10.5px] font-semibold text-[var(--accent)]">{f.ruleId}</span>
-                          <span className="truncate text-[12px] font-medium text-[var(--text-primary)]">{f.title}</span>
+                          <span className="truncate text-[12px] font-medium text-[var(--text-primary)]">{localizeFindingDisplay(f, locale).title}</span>
                         </div>
                         <div className="mt-0.5 truncate font-mono text-[10.5px] text-[var(--text-tertiary)]">
                           {f.designators.slice(0, 4).join(', ') || t('板级', 'Board')} {f.nets.length ? `· ${f.nets.slice(0, 3).join(', ')}` : ''}

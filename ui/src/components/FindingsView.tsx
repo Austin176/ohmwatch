@@ -585,7 +585,7 @@ export function FindingsView(props: FindingsViewProps) {
                   </p>
                   {scan.reviewStatus && (scan.reviewStatus.collectionIssues.length > 0 || scan.reviewStatus.evidenceGaps.length > 0 || scan.reviewStatus.waivedCount > 0) && (
                     <details className="mt-2 text-xs text-[var(--text-secondary)]">
-                      <summary className="cursor-pointer">查看采集与证据缺口 · 豁免 {scan.reviewStatus.waivedCount} 项</summary>
+                      <summary className="cursor-pointer">{t(`查看采集与证据缺口 · 豁免 ${scan.reviewStatus.waivedCount} 项`, `Collection and evidence gaps · Waived: ${scan.reviewStatus.waivedCount}`)}</summary>
                       <p className="mt-1 break-all">采集：{scan.reviewStatus.collectionIssues.join(' · ') || '无已知缺口'}</p>
                       <p className="mt-1 break-all">证据：{scan.reviewStatus.evidenceGaps.join(' · ') || '无已知缺口'}</p>
                     </details>
@@ -1793,12 +1793,13 @@ export function FindingsView(props: FindingsViewProps) {
                 <span>{t(`工程建议与覆盖盲区（${lowNotices.length} 项：几何/工艺建议与未知电压覆盖声明）`, `Engineering Advisories & Coverage Notices (${lowNotices.length})`)}</span>
               </span>
               <span className="text-[11px] text-[var(--accent)]">
-                {showLowDrawer ? '收起' : '展开查看'}
+                {showLowDrawer ? t('收起', 'Collapse') : t('展开查看', 'Show details')}
               </span>
             </button>
             {showLowDrawer && (
               <div className="mt-2.5 space-y-2">
                 {lowNotices.map((f, idx) => {
+                  const localized = localizeFindingDisplay(f, locale);
                   const crossNote = matchCrossReviewNote(f);
                   const crossMeta = crossNote ? crossBadgeMeta(crossNote.assessment) : null;
                   return (
@@ -1807,7 +1808,7 @@ export function FindingsView(props: FindingsViewProps) {
                     className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] p-3"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-semibold text-[var(--text-primary)]">{f.title}</span>
+                      <span className="font-semibold text-[var(--text-primary)]">{localized.title}</span>
                       <div className="flex items-center gap-1.5">
                         {crossMeta && (
                           <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${crossMeta.cls}`}>
@@ -1822,18 +1823,18 @@ export function FindingsView(props: FindingsViewProps) {
                           onClick={() => submitWaiver(f, '已了解提示，忽略显示')}
                           className="rounded-lg border border-[var(--border-subtle)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                         >
-                          一键忽略
+                          {t('一键忽略', 'Waive')}
                         </button>
                       </div>
                     </div>
                     <PlainAdvice finding={f} locale={locale} />
-                    {f.evidence && (
+                    {localized.evidence && (
                       <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-secondary)]">
-                        {f.evidence}
+                        {localized.evidence}
                       </p>
                     )}
-                    {f.suggestion && (
-                      <p className="mt-1 text-[11px] text-[var(--ok)]">建议：{f.suggestion}</p>
+                    {localized.suggestion && (
+                      <p className="mt-1 text-[11px] text-[var(--ok)]">{t('建议：', 'Suggestion: ')}{localized.suggestion}</p>
                     )}
                     {crossNote && (
                       <div className="mt-2 space-y-1 rounded-xl border border-indigo-500/25 bg-indigo-500/8 px-3 py-2 text-[11px] text-[var(--text-primary)]">

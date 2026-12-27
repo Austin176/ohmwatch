@@ -356,7 +356,7 @@ export function SimulationPreflightCard(props: SimulationPreflightCardProps) {
   }, [bound.status, props.scan?.scanId]);
 
   const summary = bound.preflight ? summarizePreflight(bound.preflight) : null;
-  const scopeText = bound.preflight?.scope || SIM_PREFLIGHT_SCOPE;
+  const scopeText = bound.preflight?.scope || t(SIM_PREFLIGHT_SCOPE, 'Offline local DC/circuit preflight only. Board function and hardware remain unverified.');
 
   return (
     <section
@@ -381,11 +381,11 @@ export function SimulationPreflightCard(props: SimulationPreflightCardProps) {
               <span className="font-semibold text-[var(--text-primary)]">{scopeText}</span>
               <RigorBadge
                 state={bound.status === 'ready' ? 'UNKNOWN' : 'NOT_APPLICABLE'}
-                label={bound.status === 'ready' ? '功能: UNKNOWN' : t('未运行', 'NOT_RUN')}
+                label={bound.status === 'ready' ? t('功能: UNKNOWN', 'Function: UNKNOWN') : t('未运行', 'NOT_RUN')}
               />
             </div>
             <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
-              {SIM_PREFLIGHT_BOUNDARY_NOTE}
+              {t(SIM_PREFLIGHT_BOUNDARY_NOTE, 'Convergence applies only to the listed conditions. Unverified functions remain UNKNOWN.')}
               {bound.preflight?.reason ? ` · ${bound.preflight.reason}` : ''}
             </div>
           </div>

@@ -1862,7 +1862,7 @@ export function App() {
               title={t('Switch UI to English', '切换界面为简体中文')}
               className="flex h-7 items-center justify-center rounded px-1.5 font-mono text-[10.5px] font-semibold text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--accent)]"
             >
-              {locale === 'zh' ? 'EN' : '中'}
+              {locale === 'zh' ? 'EN' : 'ZH'}
             </button>
 
             <button

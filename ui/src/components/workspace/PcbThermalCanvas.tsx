@@ -280,52 +280,49 @@ export function PcbThermalCanvas({
       {...panZoom.handlers}
       onClick={() => onSelect(null)}
     >
-      {/* Top-left subtle watermark */}
-      <div
-        className="pointer-events-none absolute top-2.5 left-3 z-10 flex items-center gap-2 font-mono text-[10px] font-semibold uppercase tracking-wider"
-        style={{ color: textMuted, opacity: 0.85 }}
-      >
-        <span>{isExact ? t('PCB 真几何热成像', 'PCB EXACT THERMAL') : t('PCB 红外热成像', 'PCB THERMAL')}</span>
-        <span className="opacity-50">·</span>
-        <span>{`${mmW} × ${mmH} mm`}</span>
-        {isExact && pcb.pads && (
-          <>
-            <span className="opacity-50">·</span>
-            <span>{`${pcb.pads.length} PADS`}</span>
-          </>
+      <div className="pointer-events-none absolute top-2 right-3 left-3 z-10 @container flex flex-wrap items-center justify-between gap-1">
+        <div
+          className="flex min-w-0 items-center gap-2 overflow-hidden whitespace-nowrap font-mono text-[10px] font-semibold uppercase tracking-wider"
+          style={{ color: textMuted, opacity: 0.85 }}
+        >
+          <span>{isExact ? t('PCB 真几何热成像', 'PCB EXACT THERMAL') : t('PCB 红外热成像', 'PCB THERMAL')}</span>
+          <span className="hidden @[260px]:inline">{`· ${mmW} × ${mmH} mm`}</span>
+          {isExact && pcb.pads && (
+            <span className="hidden @[340px]:inline">{`· ${pcb.pads.length} PADS`}</span>
+          )}
+        </div>
+
+        {/* Top-right layer filter pill (for double-sided boards) */}
+        {pcb.hasBottomComponents && (
+          <div
+            data-pcb-interactive="true"
+            className="pointer-events-auto flex shrink-0 items-center gap-0.5 rounded-md border p-0.5 font-mono text-[9.5px]"
+            style={{
+              background: blueprintMode ? 'rgba(255,255,255,0.9)' : 'rgba(13,18,30,0.88)',
+              borderColor: blueprintMode ? '#CBD5E1' : '#263349',
+            }}
+          >
+            {([
+              { id: 'all' as LayerFilter, label: t('全层', 'ALL') },
+              { id: 'top' as LayerFilter, label: t('顶层', 'TOP') },
+              { id: 'bot' as LayerFilter, label: t('底层', 'BOT') },
+            ]).map((lf) => (
+              <button
+                key={lf.id}
+                type="button"
+                onClick={() => setLayerFilter(lf.id)}
+                className={`rounded px-1.5 py-0.5 font-semibold ${
+                  layerFilter === lf.id
+                    ? 'bg-[var(--accent)] text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {lf.label}
+              </button>
+            ))}
+          </div>
         )}
       </div>
-
-      {/* Top-right layer filter pill (for double-sided boards) */}
-      {pcb.hasBottomComponents && (
-        <div
-          data-pcb-interactive="true"
-          className="absolute top-2 right-14 z-10 flex items-center gap-0.5 rounded-md border p-0.5 font-mono text-[9.5px]"
-          style={{
-            background: blueprintMode ? 'rgba(255,255,255,0.9)' : 'rgba(13,18,30,0.88)',
-            borderColor: blueprintMode ? '#CBD5E1' : '#263349',
-          }}
-        >
-          {([
-            { id: 'all' as LayerFilter, label: t('全层', 'ALL') },
-            { id: 'top' as LayerFilter, label: t('顶层', 'TOP') },
-            { id: 'bot' as LayerFilter, label: t('底层', 'BOT') },
-          ]).map((lf) => (
-            <button
-              key={lf.id}
-              type="button"
-              onClick={() => setLayerFilter(lf.id)}
-              className={`rounded px-1.5 py-0.5 font-semibold ${
-                layerFilter === lf.id
-                  ? 'bg-[var(--accent)] text-white'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              {lf.label}
-            </button>
-          ))}
-        </div>
-      )}
 
       {/* Hover probe HUD */}
       {hoverInfo && (

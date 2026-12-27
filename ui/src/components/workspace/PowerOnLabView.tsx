@@ -326,9 +326,9 @@ export function PowerOnLabView({
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-main)]">
-      {/* COMPACT 38px UNIFIED INSTRUMENT BAR */}
-      <div className="flex h-9.5 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5">
-        <div className="flex min-w-0 items-center gap-1.5">
+      {/* Instrument controls */}
+      <div className="flex min-h-9.5 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 py-1 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={handleTogglePlay}
@@ -383,7 +383,7 @@ export function PowerOnLabView({
         </div>
 
         {/* Right: Telemetry badges + View Mode + Blueprint Toggle */}
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5 [&>*]:shrink-0">
           {viewMode !== 'pdn' && <span className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${verdictMeta.cls}`}>
             {verdict === 'NOMINAL' ? <ShieldCheck className="h-3 w-3" /> : <AlertTriangle className="h-3 w-3" />}
             {verdictMeta.label}
@@ -437,36 +437,36 @@ export function PowerOnLabView({
       {simError && <div role="alert" className="px-4 text-sm text-red-500">{simError}</div>}
       {viewMode === 'pdn' ? (scan && !scanning && <PdnLab key={scan.scanId + projectPath} projectPath={projectPath} scan={scan} rails={displayModel.rails} t={t} />) : (
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <div className="relative flex min-w-0 flex-1 overflow-hidden">
-          {(viewMode === 'topology' || viewMode === 'split') && (
-            <div className={`min-h-0 min-w-0 ${viewMode === 'split' ? 'w-[44%] shrink-0 border-r border-[var(--border-subtle)]' : 'flex-1'}`}>
-              <PowerTreeCanvas
-                model={displayModel}
-                activePhase={activePhase}
-                blueprintMode={blueprintMode}
-                locale={locale}
-                selection={selection}
-                onSelect={setSelection}
-              />
-            </div>
-          )}
-          {(viewMode === 'pcb' || viewMode === 'split') && (
-            <div className="min-h-0 min-w-0 flex-1">
-              <PcbThermalCanvas
-                model={displayModel}
-                activePhase={activePhase}
-                blueprintMode={blueprintMode}
-                locale={locale}
-                selection={selection}
-                onSelect={setSelection}
-                onSwitchToTopology={() => setViewMode('topology')}
-              />
-            </div>
-          )}
-
-          {/* FLOATING TRANSLUCENT WHAT-IF LAB DOCK */}
-          <div
-            className="absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-3 rounded-full border px-3.5 py-1.5 text-[10.5px] shadow-lg backdrop-blur-md"
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          <div className="flex min-h-0 flex-1">
+            {(viewMode === 'topology' || viewMode === 'split') && (
+              <div className={`min-h-0 min-w-0 ${viewMode === 'split' ? 'w-[44%] shrink-0 border-r border-[var(--border-subtle)]' : 'flex-1'}`}>
+                <PowerTreeCanvas
+                  model={displayModel}
+                  activePhase={activePhase}
+                  blueprintMode={blueprintMode}
+                  locale={locale}
+                  selection={selection}
+                  onSelect={setSelection}
+                />
+              </div>
+            )}
+            {(viewMode === 'pcb' || viewMode === 'split') && (
+              <div className="min-h-0 min-w-0 flex-1">
+                <PcbThermalCanvas
+                  model={displayModel}
+                  activePhase={activePhase}
+                  blueprintMode={blueprintMode}
+                  locale={locale}
+                  selection={selection}
+                  onSelect={setSelection}
+                  onSwitchToTopology={() => setViewMode('topology')}
+                />
+              </div>
+            )}
+          </div>
+          <footer
+            className="flex shrink-0 flex-wrap items-center justify-center gap-x-2 gap-y-1 border-t px-2 py-1.5 text-[10.5px]"
             style={{
               background: blueprintMode ? 'rgba(255,255,255,0.92)' : 'rgba(13,18,30,0.88)',
               borderColor: blueprintMode ? '#CBD5E1' : 'rgba(148,163,184,0.22)',
@@ -599,11 +599,11 @@ export function PowerOnLabView({
                 <RotateCcw className="h-2.5 w-2.5" />
               </button>
             )}
-          </div>
+          </footer>
         </div>
 
         {/* RIGHT PRECISION PROBE INSPECTOR (300px docked) */}
-        <aside className="flex w-[300px] shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-panel)]">
+        <aside className="flex w-[min(300px,40%)] shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-panel)]">
           <div className="flex shrink-0 items-center border-b border-[var(--border-subtle)] px-2 pt-1.5">
             <button
               type="button"
