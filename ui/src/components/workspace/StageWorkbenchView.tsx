@@ -153,7 +153,10 @@ export function StageWorkbenchView({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const railRef = useRef<HTMLDivElement>(null);
-  const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const rowRefs = useRef(new Map<string, HTMLButtonElement>());
+  const issuesTabRef = useRef<HTMLButtonElement>(null);
+  const evidenceRef = useRef<HTMLDivElement>(null);
+  const evidenceSplitterRef = useRef<HTMLDivElement>(null);
 
   // Fallback canvas state (Gerber or viewer error fallback)
   const [viewerFallback, setViewerFallback] = useState(false);
@@ -417,6 +420,14 @@ export function StageWorkbenchView({
   const selectedFp = scopedSelectedFinding ? findingFingerprint(scopedSelectedFinding) : '';
   const effectiveLocateNonce = (locateRequest?.nonce ?? 0) + internalLocateNonce;
 
+  const closeEvidence = useCallback(() => {
+    const focused = document.activeElement;
+    if (evidenceRef.current?.contains(focused) || evidenceSplitterRef.current === focused) {
+      (rowRefs.current.get(selectedFp) ?? issuesTabRef.current)?.focus();
+    }
+    onSelectFinding(null);
+  }, [onSelectFinding, selectedFp]);
+
   const focusFinding = useCallback(
     (f: Finding) => {
       onSelectFinding(f);
@@ -442,7 +453,7 @@ export function StageWorkbenchView({
         if (rowIgnoreFp) {
           setRowIgnoreFp(null);
         } else if (scopedSelectedFinding) {
-          onSelectFinding(null);
+          closeEvidence();
         }
         return;
       }
@@ -480,7 +491,7 @@ export function StageWorkbenchView({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [scanning, rightRailOpen, rightRailTab, visibleFindings, scopedSelectedFinding, selectedFp, rowIgnoreFp, onSelectFinding, focusFinding]);
+  }, [scanning, rightRailOpen, rightRailTab, visibleFindings, scopedSelectedFinding, selectedFp, rowIgnoreFp, closeEvidence, focusFinding]);
 
   // Drag-resize right rail width
   useEffect(() => {
@@ -941,13 +952,14 @@ export function StageWorkbenchView({
   );
 
   const handleCanvasSelect = useCallback(
-    (designator: string | null, label?: string) => {
+    (designator: string | null, label?: string, programmatic?: boolean) => {
       if (!designator) {
         setCanvasSelected(null);
         return;
       }
       const upper = designator.toUpperCase();
       setCanvasSelected({ designator: upper, label });
+      if (programmatic) return;
       setSelectedDesignator(upper);
       const match = stageFindings.find((f) => f.designators.some((d) => d.toUpperCase() === upper));
       if (match && rightRailTab === 'issues') {
@@ -1315,6 +1327,7 @@ export function StageWorkbenchView({
             <div className="flex h-9 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-1.5">
               <div className="flex items-center gap-0.5 text-[11px]">
                 <button
+                  ref={issuesTabRef}
                   type="button"
                   onClick={() => onRightRailTabChange('issues')}
                   aria-label={stageCountSummaryText}
@@ -1560,10 +1573,6 @@ export function StageWorkbenchView({
                       return (
                         <div
                           key={fp}
-                          ref={(el) => {
-                            if (el) rowRefs.current.set(fp, el);
-                            else rowRefs.current.delete(fp);
-                          }}
                           className="issue-row group"
                         >
                           <div className="flex items-start gap-2 px-2.5 py-2">
@@ -1586,6 +1595,10 @@ export function StageWorkbenchView({
                             </button>
 
                             <button
+                              ref={(el) => {
+                                if (el) rowRefs.current.set(fp, el);
+                                else rowRefs.current.delete(fp);
+                              }}
                               type="button"
                               onClick={() => focusFinding(f)}
                               aria-pressed={isActive}
@@ -1713,8 +1726,13 @@ export function StageWorkbenchView({
                               return (
                                 <button
                                   key={`adv-${fp}`}
+                                  ref={(el) => {
+                                    if (el) rowRefs.current.set(fp, el);
+                                    else rowRefs.current.delete(fp);
+                                  }}
                                   type="button"
                                   onClick={() => focusFinding(f)}
+                                  aria-pressed={isActive}
                                   className={`flex w-full items-start gap-2 px-2.5 py-1.5 text-left transition-colors ${
                                     isActive ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--surface-hover)]'
                                   }`}
@@ -1741,6 +1759,7 @@ export function StageWorkbenchView({
                 {scopedSelectedFinding && (
                   <>
                     <div
+                      ref={evidenceSplitterRef}
                       className="dock-splitter-y"
                       role="separator" tabIndex={0} aria-orientation="horizontal"
                       aria-label={en ? 'List height' : '列表高度'}
@@ -1758,14 +1777,14 @@ export function StageWorkbenchView({
                         setDraggingSplit(true);
                       }}
                     />
-                    <div className="min-h-0 flex-1 overflow-hidden">
+                    <div ref={evidenceRef} className="min-h-0 flex-1 overflow-hidden">
                       <FindingEvidenceDrawer
                         key={selectedFp}
                         finding={scopedSelectedFinding}
                         locale={locale}
                         checked={checkedSet.has(selectedFp)}
                         planning={planning}
-                        onClose={() => onSelectFinding(null)}
+                        onClose={closeEvidence}
                         onLocateTarget={(target) => {
                           onLocateTarget(target);
                           if (target.designator) setSelectedDesignator(target.designator.toUpperCase());

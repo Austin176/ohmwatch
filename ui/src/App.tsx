@@ -2,7 +2,7 @@ import { getVendorPreset } from '../../src/llm/vendorRegistry.ts';
 import { requestReport } from './lib/reportRequest.ts';
 import { preservePreviousReview } from './aiReviewState';
 import { exampleCategory, exampleTitle } from './lib/exampleDisplay.ts';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertOctagon,
   CheckCircle2,
@@ -165,8 +165,14 @@ export function App() {
   const [recentProjects, setRecentProjects] = useState<string[]>(loadRecentProjects);
   const [openMenu, setOpenMenu] = useState(false);
   const projectMenuTrigger = useRef<HTMLButtonElement>(null);
+  const projectMenuContent = useRef<HTMLDivElement>(null);
+  const auditTrigger = useRef<HTMLButtonElement>(null);
   const [manualPathInput, setManualPathInput] = useState(false);
   const [manualPathDraft, setManualPathDraft] = useState('');
+  const manualPathField = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    if (openMenu && manualPathInput) manualPathField.current?.focus();
+  }, [openMenu, manualPathInput]);
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [copilotEverOpened, setCopilotEverOpened] = useState(false);
   useEffect(() => {
@@ -603,6 +609,19 @@ export function App() {
     [clearBoardTransientSelection, policyMode, customPolicy, selectedStage, fabProfileId, simPreflightEnabled, scannedPath],
   );
 
+  const primaryAuditStage = activeTab === 'schematic' ? 'SCH'
+    : activeTab === 'pcb' ? 'PCB'
+      : activeTab === 'gerber' ? 'GBR' : 'ALL';
+  const runPrimaryAudit = useCallback(() => {
+    setSelectedStage(primaryAuditStage);
+    void runScan(projectPath, undefined, undefined, { stageOverride: primaryAuditStage });
+  }, [primaryAuditStage, projectPath, runScan]);
+
+  const retryScan = () => {
+    auditTrigger.current?.focus({ preventScroll: true });
+    retryScanRef.current?.();
+  };
+
   const handleSaveLcedaPath = useCallback(async (binPath: string) => {
     setLcedaSaving(true);
     setLcedaError('');
@@ -999,11 +1018,17 @@ export function App() {
 
       if (e.key === 'Escape') {
         setShortcutsOpen(false);
-        setOpenMenu(false);
+        if (openMenu) {
+          if (projectMenuContent.current?.contains(document.activeElement)) {
+            projectMenuTrigger.current?.focus({ preventScroll: true });
+          }
+          setOpenMenu(false);
+          setManualPathInput(false);
+        }
         setLightboxImg(null);
       } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !scanning && projectPath.trim()) {
         e.preventDefault();
-        void runScan(projectPath);
+        runPrimaryAudit();
       } else if (!isTyping && activeTab === 'findings' && filteredFindings.length > 0) {
         if (e.key.toLowerCase() === 'j' || e.key === 'ArrowDown') {
           e.preventDefault();
@@ -1021,7 +1046,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTab, filteredFindings, focusedIndex, projectPath, runScan, scanning]);
+  }, [activeTab, filteredFindings, focusedIndex, openMenu, projectPath, runPrimaryAudit, scanning]);
 
   const handleDeleteUserChip = async (profileId: string) => {
     try {
@@ -1502,7 +1527,10 @@ export function App() {
           <button
             ref={projectMenuTrigger}
             type="button"
-            onClick={() => setOpenMenu((v) => !v)}
+            onClick={() => {
+              if (openMenu) setManualPathInput(false);
+              setOpenMenu(!openMenu);
+            }}
             className="inline-flex min-w-0 max-w-[160px] shrink items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] xl:max-w-[200px]"
             aria-expanded={openMenu}
             title={projectPath || t('打开或切换工程', 'Open or switch project')}
@@ -1521,7 +1549,7 @@ export function App() {
                   setManualPathInput(false);
                 }}
               />
-              <div className="absolute top-9 left-0 z-40 w-80 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-panel)] p-1.5 text-xs shadow-xl">
+              <div ref={projectMenuContent} className="absolute top-9 left-0 z-40 w-80 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-panel)] p-1.5 text-xs shadow-xl">
                 {isTauriEnv() && (
                   <div className="space-y-0.5 border-b border-[var(--border-subtle)] pb-1.5">
                     <button
@@ -1570,6 +1598,7 @@ export function App() {
                   {manualPathInput && (
                     <form onSubmit={submitManualPath} className="mt-1 flex gap-1.5 px-1.5">
                       <input
+                        ref={manualPathField}
                         type="text"
                         value={manualPathDraft}
                         onChange={(e) => setManualPathDraft(e.target.value)}
@@ -1756,6 +1785,7 @@ export function App() {
           {projectPath.trim() && (
             scanning ? (
               <button
+                ref={auditTrigger}
                 type="button"
                 onClick={cancelScan}
                 className="inline-flex items-center gap-1 rounded border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--danger)]"
@@ -1765,19 +1795,9 @@ export function App() {
               </button>
             ) : (
               <button
+                ref={auditTrigger}
                 type="button"
-                onClick={() => {
-                  const stageOverride: ReviewStage | 'ALL' =
-                    activeTab === 'schematic'
-                      ? 'SCH'
-                      : activeTab === 'pcb'
-                        ? 'PCB'
-                        : activeTab === 'gerber'
-                          ? 'GBR'
-                          : 'ALL';
-                  setSelectedStage(stageOverride);
-                  void runScan(projectPath, undefined, undefined, { stageOverride });
-                }}
+                onClick={runPrimaryAudit}
                 aria-label={t('重新执行审查 (Ctrl+Enter)', 'Run audit (Ctrl+Enter)')}
                 title={t('重新执行审查 (Ctrl+Enter)', 'Run audit (Ctrl+Enter)')}
                 className="inline-flex items-center gap-1 rounded bg-[var(--accent)] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[var(--accent-hover)]"
@@ -2092,7 +2112,7 @@ export function App() {
                 ? <>
                   <div><strong>{t('本次扫描已取消。', 'Scan cancelled.')}</strong> {scanResultContext}</div>
                   <button type="button" className="rounded-md border border-[var(--warn-border)] bg-[var(--bg-panel)] px-3 py-1"
-                    onClick={() => retryScanRef.current?.()}>
+                    onClick={retryScan}>
                     {t('重新扫描', 'Run again')}
                   </button>
                 </>
@@ -2107,7 +2127,7 @@ export function App() {
                 <div className="break-words [overflow-wrap:anywhere]">{scanError}</div>
               </div>
               <button type="button" className="shrink-0 rounded-md border border-[var(--danger-border)] bg-[var(--bg-panel)] px-3 py-2"
-                onClick={() => retryScanRef.current?.()}>
+                onClick={retryScan}>
                 {t('重试扫描', 'Retry scan')}
               </button>
             </div>
@@ -2720,7 +2740,7 @@ export function App() {
         }))}
         onNavigate={setActiveTab}
         onStartScan={() => {
-          if (projectPath.trim()) void runScan(projectPath);
+          if (projectPath.trim()) void runScan(projectPath, undefined, undefined, { stageOverride: 'ALL' });
           else handleImportProject();
         }}
         onStopScan={cancelScan}

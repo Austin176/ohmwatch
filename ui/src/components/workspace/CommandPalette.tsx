@@ -28,7 +28,6 @@ export interface CommandItem {
   group: string;
   label: string;
   subtitle?: string;
-  shortcut?: string;
   icon: React.ReactNode;
   onSelect: () => void;
 }
@@ -69,6 +68,7 @@ export function CommandPalette({
   const { t } = useI18n();
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
+  const [keyboardSelection, setKeyboardSelection] = useState('');
   const dialogRef = useRef<HTMLDialogElement>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -85,6 +85,7 @@ export function CommandPalette({
     if (!open || !dialog) return;
     setQuery('');
     setActiveIndex(0);
+    setKeyboardSelection('');
     triggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     dialog.showModal();
     inputRef.current?.focus();
@@ -97,22 +98,22 @@ export function CommandPalette({
 
   const commands = useMemo<CommandItem[]>(() => {
     const base: CommandItem[] = [
-      { id: 'nav-dashboard', group: '工作区导航', label: '工程总览', shortcut: 'G D', icon: <LayoutDashboard className="h-4 w-4" />, onSelect: () => onNavigate('dashboard') },
-      { id: 'nav-projects', group: '工作区导航', label: '工程库与最近打开', shortcut: 'G P', icon: <FolderOpen className="h-4 w-4" />, onSelect: () => onNavigate('projects') },
-      { id: 'nav-sch', group: '审查工作台', label: '原理图工作台', shortcut: '1', icon: <Cpu className="h-4 w-4" />, onSelect: () => onNavigate('schematic') },
-      { id: 'nav-pcb', group: '审查工作台', label: 'PCB 物理审查', shortcut: '2', icon: <Layers className="h-4 w-4" />, onSelect: () => onNavigate('pcb') },
-      { id: 'nav-gbr', group: '审查工作台', label: 'Gerber 制造查看器', shortcut: '3', icon: <FileCode2 className="h-4 w-4" />, onSelect: () => onNavigate('gerber') },
-      { id: 'nav-fullflow', group: '审查工作台', label: '一致性与全链路审查', shortcut: '4', icon: <GitBranch className="h-4 w-4" />, onSelect: () => onNavigate('fullflow') },
-      { id: 'nav-poweron', group: '审查工作台', label: '虚拟上电与热成像实验台', shortcut: '5', icon: <Zap className="h-4 w-4 text-[var(--warn)]" />, onSelect: () => onNavigate('poweron') },
-      { id: 'nav-findings', group: '审查工作台', label: '全部问题报告', shortcut: '6', icon: <Activity className="h-4 w-4" />, onSelect: () => onNavigate('findings') },
+      { id: 'nav-dashboard', group: '工作区导航', label: '工程总览', icon: <LayoutDashboard className="h-4 w-4" />, onSelect: () => onNavigate('dashboard') },
+      { id: 'nav-projects', group: '工作区导航', label: '工程库与最近打开', icon: <FolderOpen className="h-4 w-4" />, onSelect: () => onNavigate('projects') },
+      { id: 'nav-sch', group: '审查工作台', label: '原理图工作台', icon: <Cpu className="h-4 w-4" />, onSelect: () => onNavigate('schematic') },
+      { id: 'nav-pcb', group: '审查工作台', label: 'PCB 物理审查', icon: <Layers className="h-4 w-4" />, onSelect: () => onNavigate('pcb') },
+      { id: 'nav-gbr', group: '审查工作台', label: 'Gerber 制造查看器', icon: <FileCode2 className="h-4 w-4" />, onSelect: () => onNavigate('gerber') },
+      { id: 'nav-fullflow', group: '审查工作台', label: '一致性与全链路审查', icon: <GitBranch className="h-4 w-4" />, onSelect: () => onNavigate('fullflow') },
+      { id: 'nav-poweron', group: '审查工作台', label: '虚拟上电与热成像实验台', icon: <Zap className="h-4 w-4 text-[var(--warn)]" />, onSelect: () => onNavigate('poweron') },
+      { id: 'nav-findings', group: '审查工作台', label: '全部问题报告', icon: <Activity className="h-4 w-4" />, onSelect: () => onNavigate('findings') },
       { id: 'nav-history', group: '工作区导航', label: '历史修复记录', icon: <History className="h-4 w-4" />, onSelect: () => onNavigate('history') },
       { id: 'nav-policy', group: '工作区导航', label: '板级策略与规则配置', icon: <SlidersHorizontal className="h-4 w-4" />, onSelect: () => onNavigate('policy') },
       scanning
-        ? { id: 'act-stop', group: '快捷操作', label: '停止当前审查', shortcut: 'Esc', icon: <Square className="h-4 w-4 text-[var(--danger)]" />, onSelect: onStopScan }
-        : { id: 'act-scan', group: '快捷操作', label: '开始全流程审查', shortcut: 'Ctrl+R', icon: <Play className="h-4 w-4 text-[var(--accent)]" />, onSelect: onStartScan },
-      { id: 'act-import-proj', group: '快捷操作', label: '导入工程 (.epro2 / .eprj3)', shortcut: 'Ctrl+O', icon: <FolderOpen className="h-4 w-4" />, onSelect: onImportProject },
+        ? { id: 'act-stop', group: '快捷操作', label: '停止当前审查', icon: <Square className="h-4 w-4 text-[var(--danger)]" />, onSelect: onStopScan }
+        : { id: 'act-scan', group: '快捷操作', label: '开始全流程审查', icon: <Play className="h-4 w-4 text-[var(--accent)]" />, onSelect: onStartScan },
+      { id: 'act-import-proj', group: '快捷操作', label: '导入工程 (.epro2 / .eprj3)', icon: <FolderOpen className="h-4 w-4" />, onSelect: onImportProject },
       { id: 'act-import-gbr', group: '快捷操作', label: '导入 Gerber / CAM 压缩包或目录', icon: <Upload className="h-4 w-4" />, onSelect: onImportGerber },
-      { id: 'act-settings', group: '系统与主题', label: '打开模型与系统设置', shortcut: 'Ctrl+,', icon: <Settings className="h-4 w-4" />, onSelect: onOpenSettings },
+      { id: 'act-settings', group: '系统与主题', label: '打开模型与系统设置', icon: <Settings className="h-4 w-4" />, onSelect: onOpenSettings },
       { id: 'theme-light', group: '系统与主题', label: '切换为浅色主题 (Light)', icon: <Sun className="h-4 w-4" />, onSelect: () => onSetTheme('light') },
       { id: 'theme-dark', group: '系统与主题', label: '切换为深色主题 (Dark)', icon: <Moon className="h-4 w-4" />, onSelect: () => onSetTheme('dark') },
       { id: 'theme-system', group: '系统与主题', label: '主题跟随操作系统 (System)', icon: <Monitor className="h-4 w-4" />, onSelect: () => onSetTheme('system') },
@@ -151,7 +152,10 @@ export function CommandPalette({
       .slice(0, 24);
   }, [commands, query]);
 
-  useEffect(() => { setActiveIndex(0); }, [query]);
+  useEffect(() => {
+    setActiveIndex(0);
+    setKeyboardSelection('');
+  }, [query]);
 
   if (!open) return null;
 
@@ -168,6 +172,7 @@ export function CommandPalette({
       const step = e.key === 'ArrowDown' ? 1 : -1;
       const next = (activeIndex + step + filtered.length) % filtered.length;
       setActiveIndex(next);
+      setKeyboardSelection(filtered[next].label);
       listRef.current?.children[next]?.scrollIntoView({ block: 'nearest' });
     } else if (e.key === 'Enter' && filtered[activeIndex]) {
       e.preventDefault();
@@ -205,6 +210,7 @@ export function CommandPalette({
           />
           <kbd className="rounded border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">ESC</kbd>
         </div>
+        <div role="status" className="sr-only">{keyboardSelection}</div>
 
         <div ref={listRef} className="min-h-0 overflow-y-auto p-1.5">
           {filtered.length === 0 ? (
@@ -216,6 +222,7 @@ export function CommandPalette({
                 <button
                   key={item.id}
                   type="button"
+                  aria-current={selected || undefined}
                   onMouseEnter={() => setActiveIndex(idx)}
                   onFocus={() => setActiveIndex(idx)}
                   onClick={() => selectCommand(item)}
@@ -232,9 +239,6 @@ export function CommandPalette({
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
                     <span className="text-[10px] text-[var(--text-tertiary)]">{item.group}</span>
-                    {item.shortcut && (
-                      <kbd className="rounded border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">{item.shortcut}</kbd>
-                    )}
                   </div>
                 </button>
               );

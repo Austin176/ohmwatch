@@ -57,7 +57,7 @@ interface Props {
   onDocumentsChange?: (docs: ViewerDocumentItem[], activeNodeId: string | null) => void;
   onLayersChange?: (layers: ViewerLayerItem[]) => void;
   onViewChange?: (info: { zoomPct: number; docNodeId: string | null; docKind: string | null }) => void;
-  onCanvasSelectDesignator?: (designator: string | null, label?: string) => void;
+  onCanvasSelectDesignator?: (designator: string | null, label?: string, programmatic?: boolean) => void;
   onMarkerClick?: (designator: string) => void;
   onFallbackToCanvas?: () => void;
 }
@@ -273,6 +273,7 @@ export function EasyEdaViewerFrame({
         docKind?: string | null;
         designator?: string | null;
         label?: string;
+        programmatic?: boolean;
       } | null;
       if (!data || data.source !== 'easyeda-viewer') return;
       const kind = data.event ?? data.type;
@@ -321,7 +322,7 @@ export function EasyEdaViewerFrame({
           docKind: data.docKind ?? null,
         });
       } else if (kind === 'canvas-select') {
-        cbRef.current.onCanvasSelectDesignator?.(data.designator ?? null, data.label);
+        cbRef.current.onCanvasSelectDesignator?.(data.designator ?? null, data.label, data.programmatic === true);
       } else if (kind === 'marker-click') {
         if (typeof data.designator === 'string' && data.designator) {
           cbRef.current.onMarkerClick?.(data.designator);

@@ -204,8 +204,8 @@ export function FindingEvidenceDrawer({
                   key={d}
                   type="button"
                   onClick={() => onLocateTarget({ designator: d })}
-                  aria-label={en ? 'Zoom to component' : '在图纸放大定位'}
-                  title={en ? 'Zoom to component' : '在图纸放大定位'}
+                  aria-label={en ? `Zoom to ${d}` : `在图纸放大定位 ${d}`}
+                  title={en ? `Zoom to ${d}` : `在图纸放大定位 ${d}`}
                   className="inline-flex items-center gap-0.5 rounded border border-[var(--accent-border)] bg-[var(--bg-panel)] px-1.5 py-[1px] font-mono text-[10.5px] font-semibold text-[var(--accent)] hover:bg-[var(--accent-soft)]"
                 >
                   <Crosshair className="h-2.5 w-2.5" />

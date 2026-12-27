@@ -731,6 +731,7 @@ const server = createServer(async (req, res) => {
     let markersVisible = true;
     let focusBox = null;
     let focusClearTimer = null;
+    let programmaticSelections = 0;
     let rafPending = false;
     let layerEl = null;
 
@@ -900,7 +901,11 @@ const server = createServer(async (req, res) => {
         }
         const { byId } = buildCompIndex();
         const info = byId.get(String(obj.id || ''));
-        post('canvas-select', { designator: info?.designator ?? null, label: info?.label ?? undefined });
+        post('canvas-select', {
+          designator: info?.designator ?? null,
+          label: info?.label ?? undefined,
+          programmatic: programmaticSelections > 0,
+        });
       };
     }
 
@@ -949,7 +954,12 @@ const server = createServer(async (req, res) => {
             .filter(Boolean);
           if (!list.length) return;
           activeDesignator = list[0];
-          await rb.selectByDesignators(list);
+          programmaticSelections++;
+          try {
+            await rb.selectByDesignators(list);
+          } finally {
+            programmaticSelections--;
+          }
           const { byDes } = buildCompIndex();
           let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, matched = 0;
           for (const des of list) {
