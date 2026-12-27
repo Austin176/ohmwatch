@@ -138,7 +138,7 @@ export async function inspectEprj3OnDisk(
   const schematicFiles = collectFilesByExt(rootDir, ['.esch2'], discoveryWarnings);
   if (discoveryWarnings.length) throw new Error(discoveryWarnings.join(', '));
   const pcbFiles = collectFilesByExt(rootDir, ['.epcb2']);
-  const formatChecks = runFormatValidate ? await Promise.all([...schematicFiles, ...pcbFiles].map(validateSourceFile)) : [];
+  const formatChecks = runFormatValidate ? await Promise.all([...schematicFiles, ...pcbFiles].map((file) => validateSourceFile(file))) : [];
   const parseStats = { malformedLines: 0 };
   const unannotatedComponents = scanUnannotatedComponentsFromEsch2(schematicFiles, parseStats);
   return {
@@ -241,11 +241,11 @@ export function supplementStagedGeometry(board: ProjectSnapshot, source?: Projec
   board.pcbDrillIssues = board.pcbDrillIssues.filter(i => i !== 'FOOTPRINT_DRILLS_UNAVAILABLE');
 }
 
-export async function collectSnapshotFromStagedEprj3(stagedEprj3File: string, manifest: Eprj3ManifestInfo): Promise<ProjectSnapshot> {
+export async function collectSnapshotFromStagedEprj3(stagedEprj3File: string, manifest: Eprj3ManifestInfo, signal?: AbortSignal): Promise<ProjectSnapshot> {
   let sessionId: string | undefined;
   try {
-    sessionId = (await openProjectSession(stagedEprj3File, true)).sessionId;
-    let snapshot = await collectProjectSnapshot(sessionId, { waitForReady: true });
+    sessionId = (await openProjectSession(stagedEprj3File, true, undefined, signal)).sessionId;
+    let snapshot = await collectProjectSnapshot(sessionId, { waitForReady: true, signal });
     if (snapshot.pcbDrillIssues?.includes('FOOTPRINT_DRILLS_UNAVAILABLE')) {
       let source: ProjectSnapshot | undefined;
       try { source = collectOfflineSnapshotFromProject(stagedEprj3File); }
@@ -269,22 +269,40 @@ export async function collectSnapshotFromStagedEprj3(stagedEprj3File: string, ma
 
 export async function collectSnapshotFromEprj3(
   inputPath: string,
-  options?: { stagingBaseDir?: string; validateFormat?: boolean; allowedRoots?: string[]; enforceAllowedRoots?: boolean; expectedSourceHash?: string },
+  options?: { stagingBaseDir?: string; validateFormat?: boolean; allowedRoots?: string[]; enforceAllowedRoots?: boolean; expectedSourceHash?: string; signal?: AbortSignal },
 ): Promise<{ snapshot: ProjectSnapshot; manifest: Eprj3ManifestInfo }> {
   const pathOpts: WorkspaceCopyOptions = {
     baseTmpDir: options?.stagingBaseDir, allowedRoots: options?.allowedRoots,
     enforceAllowedRoots: options?.enforceAllowedRoots ?? true, expectedSourceHash: options?.expectedSourceHash,
   };
+  options?.signal?.throwIfAborted();
   const manifest = await inspectEprj3OnDisk(inputPath, false, pathOpts);
   const staged = createIsolatedStageCopy(manifest.rootDir, pathOpts);
   try {
-    const formatPromise = (options?.validateFormat ?? true)
-      ? Promise.all([...manifest.schematicFiles, ...manifest.pcbFiles].map(validateSourceFile))
-      : Promise.resolve<FormatValidateResult[]>([]);
-    const [snapshot, formatChecks] = await Promise.all([collectSnapshotFromStagedEprj3(staged.eprj3File, manifest), formatPromise]);
-    manifest.formatChecks = formatChecks;
+    const snapshot = await collectAndValidateStagedEprj3(staged.eprj3File, manifest, options);
     return { snapshot, manifest };
   } finally {
     cleanupOwnedTempDir(staged.containerDir, options?.stagingBaseDir);
   }
+}
+
+export async function collectAndValidateStagedEprj3(
+  stagedFile: string,
+  manifest: Eprj3ManifestInfo,
+  { validateFormat = true, signal }: { validateFormat?: boolean; signal?: AbortSignal } = {},
+): Promise<ProjectSnapshot> {
+  const checks = validateFormat
+    ? [...manifest.schematicFiles, ...manifest.pcbFiles].map((file) => validateSourceFile(file, signal))
+    : [];
+  // Await every owned command, including the session's finally, before removing staging.
+  const [snapshot, ...formats] = await Promise.allSettled([
+    collectSnapshotFromStagedEprj3(stagedFile, manifest, signal),
+    ...checks,
+  ] as const);
+  if (snapshot.status === 'rejected') throw snapshot.reason;
+  manifest.formatChecks = formats.map((format) => {
+    if (format.status === 'rejected') throw format.reason;
+    return format.value;
+  });
+  return snapshot.value;
 }

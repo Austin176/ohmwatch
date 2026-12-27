@@ -121,12 +121,23 @@ async function ensureLcedaOwnerRunning(maxWaitMs = 35_000): Promise<boolean> {
   return inFlightOwnerLaunch;
 }
 
-export async function runLcedaCommand<T = unknown>(args: string[], timeoutMs = 60_000): Promise<LcedaEnvelope<T>> {
+export async function runLcedaCommand<T = unknown>(args: string[], timeoutMs = 60_000, signal?: AbortSignal): Promise<LcedaEnvelope<T>> {
+  signal?.throwIfAborted();
   let raw = '';
+  const command = execFileAsync(resolveLcedaBinary(), args, { timeout: timeoutMs, signal, maxBuffer: 10 * 1024 * 1024, windowsHide: true, env: buildCleanLcedaEnv() });
+  // execFile can reject on abort before its child closes.
+  const closed = signal && new Promise<void>((resolveClosed) => {
+    command.child.once('close', () => resolveClosed());
+  });
   try {
-    const { stdout, stderr } = await execFileAsync(resolveLcedaBinary(), args, { timeout: timeoutMs, maxBuffer: 10 * 1024 * 1024, windowsHide: true, env: buildCleanLcedaEnv() });
+    const { stdout, stderr } = await command;
+    signal?.throwIfAborted();
     raw = (stdout || stderr || '').trim();
   } catch (err: unknown) {
+    if (signal?.aborted) {
+      await closed;
+      signal.throwIfAborted();
+    }
     const e = err as { stdout?: string; stderr?: string };
     raw = (e.stdout || e.stderr || '').trim();
     if (!raw.includes('{')) throw err;
@@ -157,13 +168,17 @@ export async function closeHeadlessSessions(): Promise<void> {
   await Promise.allSettled(Array.from(headlessSessions, id => closeSession(id)));
 }
 
-export async function openProjectSession(eprj3FilePath?: string, headless = true, timeoutMs = 60_000): Promise<LcedaOpenedSession> {
+export async function openProjectSession(eprj3FilePath?: string, headless = true, timeoutMs = 60_000, signal?: AbortSignal): Promise<LcedaOpenedSession> {
+  signal?.throwIfAborted();
+  // Once dispatched, open must return its session ID so the caller can destroy it.
   const args = ['open', ...(eprj3FilePath ? ['--path', toPosixPath(eprj3FilePath)] : []), '--headless', String(headless)];
   let res = await runLcedaCommand<LcedaOpenedSession>(args, timeoutMs);
   if (isSpawnOwnerFailed(res)) {
+    signal?.throwIfAborted();
     if (!(await ensureLcedaOwnerRunning(35_000))) {
       throw new Error('无法自动拉起嘉立创 EDA 专业版（Windows 11 已移除 WMIC.exe，且后台拉起超时）。请先手动打开「嘉立创 EDA 专业版」客户端后再点击重试扫描。');
     }
+    signal?.throwIfAborted();
     res = await runLcedaCommand<LcedaOpenedSession>(args, timeoutMs);
   }
   if (!res.ok || !res.value?.sessionId) throw new Error(`Failed to open .eprj3 project: ${JSON.stringify(res.error ?? res)}`);
@@ -176,9 +191,9 @@ export async function closeSession(sessionId: string, destroy = true): Promise<v
   if (result?.ok) headlessSessions.delete(sessionId);
 }
 
-export async function validateSourceFile(filePath: string): Promise<FormatValidateResult> {
+export async function validateSourceFile(filePath: string, signal?: AbortSignal): Promise<FormatValidateResult> {
   const res = await runLcedaCommand<{ problems?: FormatValidateProblem[]; summary?: { error?: number; warning?: number; errorCount?: number } }>(
-    ['format', 'validate', '--file', toPosixPath(filePath), '--lenient', 'true', '--max-problems', '200'], 30_000,
+    ['format', 'validate', '--file', toPosixPath(filePath), '--lenient', 'true', '--max-problems', '200'], 30_000, signal,
   );
   const problems = Array.isArray(res.value?.problems) ? res.value.problems : [];
   const errorCount = res.value?.summary?.error ?? res.value?.summary?.errorCount ?? problems.filter((p) => p.severity === 'error').length;
@@ -200,11 +215,12 @@ export class LcedaInvokeError extends Error {
   isTimeout(): boolean { return this.kind === 'cli-timeout' || this.kind === 'node-timeout'; }
 }
 
-export async function invokeCode<T = unknown>(sessionId: string, code: string, timeoutMs = 60_000, opts?: { codeFile?: string }): Promise<T> {
+export async function invokeCode<T = unknown>(sessionId: string, code: string, timeoutMs = 60_000, opts?: { codeFile?: string; signal?: AbortSignal }): Promise<T> {
   let res: LcedaEnvelope<T>;
   try {
-    res = await runLcedaCommand<T>(buildInvokeArgs(sessionId, code, timeoutMs, opts), timeoutMs);
+    res = await runLcedaCommand<T>(buildInvokeArgs(sessionId, code, timeoutMs, opts), timeoutMs, opts?.signal);
   } catch (err) {
+    opts?.signal?.throwIfAborted();
     const killed = (err as { killed?: boolean })?.killed === true;
     throw new LcedaInvokeError(
       killed ? `LCEDA invoke terminated by Node timeout (${timeoutMs}ms); injected code may still be running inside editor` : err instanceof Error ? err.message : String(err),

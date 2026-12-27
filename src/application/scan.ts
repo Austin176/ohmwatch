@@ -158,7 +158,7 @@ export async function executeScan(options: ExecuteScanOptions): Promise<ExecuteS
     } else {
       const loaded = await collectSnapshotFromProject(target.recordPath, {
         stagingBaseDir: options.stagingBaseDir, allowedRoots: options.allowedRoots, enforceAllowedRoots: enforceRoots,
-        ...(!isArchive ? { expectedSourceHash: target.sourceHash } : {}),
+        expectedSourceHash: target.sourceHash, signal: options.signal,
       });
       snapshot = loaded.snapshot;
       formatValidationProblems = loaded.manifest.formatChecks.reduce((s, c) => s + c.problemCount, 0);

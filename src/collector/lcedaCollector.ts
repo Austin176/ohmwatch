@@ -671,12 +671,13 @@ export function buildLcedaCollectorScript(waitForReady = false): string {
   return [LCEDA_COLLECTOR_GUARD_SOURCE, ...(waitForReady ? [WAIT_FOR_PROJECT_READY_PRELUDE] : []), COLLECT_SCRIPT].join('\n');
 }
 
-export async function collectProjectSnapshot(sessionId: string, options?: { waitForReady?: boolean }): Promise<ProjectSnapshot> {
+export async function collectProjectSnapshot(sessionId: string, options?: { waitForReady?: boolean; signal?: AbortSignal }): Promise<ProjectSnapshot> {
+  options?.signal?.throwIfAborted();
   const scriptDir = createScratchDir(join(tmpdir(), 'ohmwatch-collect-'));
   try {
     const scriptFile = join(scriptDir, 'collect.js');
     writeFileSync(scriptFile, buildLcedaCollectorScript(options?.waitForReady ?? false), 'utf-8');
-    const result = await invokeCode<ProjectSnapshot | ProjectSnapshot[]>(sessionId, '', 150_000, { codeFile: scriptFile });
+    const result = await invokeCode<ProjectSnapshot | ProjectSnapshot[]>(sessionId, '', 150_000, { codeFile: scriptFile, signal: options?.signal });
     for (const board of Array.isArray(result) ? result : [result]) {
       // The CLI sends at most 20 examples per category. Recount complete geometry.
       if (board.pcbRouting && board.pcbVias?.length === board.pcbRouting.totalVias)
