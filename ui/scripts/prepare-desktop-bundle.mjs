@@ -1,90 +1,111 @@
-import { copyTutorial } from './copyTutorial.ts';
-import { copyFileSync, existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import { copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { buildSimulationWorker } from './build-simulation-worker.mjs';
+import { copyTutorial } from './copyTutorial.ts';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const UI_ROOT = resolve(__dirname, '..');
-const REPO_ROOT = resolve(UI_ROOT, '..');
-const RESOURCES_ROOT = join(UI_ROOT, 'src-tauri', 'resources');
-const SERVER_OUT_DIR = join(RESOURCES_ROOT, 'server');
-const RUNTIME_OUT_DIR = join(RESOURCES_ROOT, 'runtime');
-const EXAMPLES_OUT_DIR = join(RESOURCES_ROOT, 'examples');
+const UI_ROOT = fileURLToPath(new URL('../', import.meta.url));
+const sample = 'showcase/stm32f103-minidev';
+const walkthrough = 'DESIGN_AND_AUDIT_WALKTHROUGH.md';
+const requiredTutorial = [
+  walkthrough,
+  ...[1, 2].flatMap(n => [
+    `rev${n}/STM32F103_MiniDev_Rev${n}.eprj3`,
+    `rev${n}/pcb/pcb1.epcb2`,
+    `rev${n}/sch/Schematic1/p1.esch2`,
+    `rev${n}/sch/Schematic1/schematic1.ecfg`,
+    `gerber/STM32F103_MiniDev_Rev${n}_Gerber.zip`,
+  ]),
+  ...['01_rev1_schematic', '01b_rev1_schematic_canvas', '02_rev1_pcb_placement', '03_rev1_pcb_2d',
+    '03a_rev1_pcb_layout', '04_rev1_pcb_3d', '05_rev2_schematic', '05b_rev2_schematic_canvas',
+    '06_rev2_pcb_2d', '06a_rev2_pcb_placement', '06b_rev2_pcb_layout', '07_rev2_pcb_3d']
+    .map(name => `images/${name}.png`),
+];
 
-console.log('[OhmWatch Bundle] Preparing standalone desktop resources...');
-
-mkdirSync(SERVER_OUT_DIR, { recursive: true });
-mkdirSync(RUNTIME_OUT_DIR, { recursive: true });
-
-// 1. Bundle ui/server/index.ts + core engine into a single standalone ESM file
-const serverOutFile = join(SERVER_OUT_DIR, 'ohmwatch-server.mjs');
-await build({
-  entryPoints: { 'ohmwatch-server': join(UI_ROOT, 'server', 'index.ts'), tiWorker: join(UI_ROOT,'server','tiWorker.ts') },
-  outdir: SERVER_OUT_DIR,
-  outExtension: { '.js': '.mjs' },
-  bundle: true,
-  platform: 'node',
-  define: { 'process.env.OHMWATCH_UPDATE_SIGNER_SHA256': JSON.stringify(process.env.OHMWATCH_UPDATE_SIGNER_SHA256 ?? '') },
-  format: 'esm',
-  target: 'node22',
-  sourcemap: false,
-  minify: false,
-  treeShaking: true,
-  banner: {
-    js: [
-      'import { createRequire as __ohmCreateRequire } from "node:module";',
-      'const require = __ohmCreateRequire(import.meta.url);',
-    ].join('\n'),
-  },
-  logLevel: 'info',
-});
-console.log(`[OhmWatch Bundle] Server bundled -> ${serverOutFile}`);
-
-// The Python solver runs out of process relative to the bundled server.
-for (const file of ['solve.py', 'requirements.txt']) {
-  copyFileSync(join(REPO_ROOT, 'src', 'analyzer', 'pdn', file), join(SERVER_OUT_DIR, file));
+/** @param {string} path */
+function requireFile(path) {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat?.isFile() || !stat.size) throw new Error(`Missing or empty desktop resource: ${path}`);
+  return stat.size;
 }
 
-// A previous prepack may have bundled an older EDA parser. Build both from this checkout.
-await import('./build-simulation-worker.mjs');
-for (const file of ['simulationWorker.mjs', 'ngspice-licenses.txt']) {
-  copyFileSync(join(REPO_ROOT, 'dist', file), join(SERVER_OUT_DIR, file));
-}
-console.log(`[OhmWatch Bundle] Copied simulation preflight worker & licenses -> ${SERVER_OUT_DIR}`);
+export async function prepareDesktopBundle({
+  desktopDir = join(UI_ROOT, 'src-tauri'),
+  viewer = join(UI_ROOT, 'viewer/easyeda-viewer.html'),
+  tutorial = join(UI_ROOT, '..', sample),
+  runtime = process.execPath,
+  target = process.env.TAURI_ENV_TARGET_TRIPLE,
+} = {}) {
+  const root = resolve(desktopDir, 'resources');
+  rmSync(root, { recursive: true, force: true });
+  const server = join(root, 'server');
+  mkdirSync(server, { recursive: true });
 
-// 2. Copy portable Node runtime executable (zero Node dependency for end users)
-const runtimeBinName = process.platform === 'win32' ? 'node.exe' : 'node';
-const runtimeDest = join(RUNTIME_OUT_DIR, runtimeBinName);
-copyFileSync(process.execPath, runtimeDest);
-const sizeMb = (statSync(runtimeDest).size / (1024 * 1024)).toFixed(1);
-console.log(`[OhmWatch Bundle] Embedded Node runtime (${process.version}, ${sizeMb} MB) -> ${runtimeDest}`);
-
-// 3. Clear stale packaged benchmark fixtures from previous builds
-if (existsSync(EXAMPLES_OUT_DIR)) {
-  rmSync(EXAMPLES_OUT_DIR, { recursive: true, force: true });
-}
-// 3b. Copy full-flow tutorial showcase (STM32F103 MiniDev Rev1 buggy -> Rev2 0-finding reference)
-const SHOWCASE_SRC_DIR = join(REPO_ROOT, 'showcase', 'stm32f103-minidev');
-const SHOWCASE_OUT_DIR = join(RESOURCES_ROOT, 'showcase', 'stm32f103-minidev');
-if (existsSync(SHOWCASE_OUT_DIR)) {
-  rmSync(SHOWCASE_OUT_DIR, { recursive: true, force: true });
-}
-if (existsSync(SHOWCASE_SRC_DIR)) {
-  mkdirSync(SHOWCASE_OUT_DIR, { recursive: true });
-  copyTutorial(SHOWCASE_SRC_DIR, SHOWCASE_OUT_DIR);
-  const walkthrough = join(SHOWCASE_SRC_DIR, 'DESIGN_AND_AUDIT_WALKTHROUGH.md');
-  if (existsSync(walkthrough)) {
-    copyFileSync(walkthrough, join(SHOWCASE_OUT_DIR, 'DESIGN_AND_AUDIT_WALKTHROUGH.md'));
+  // Only the running Node binary is supported. Never silently ship a host runtime for a cross build.
+  const { platform, arch, version } = process;
+  const cpu = arch === 'x64' ? 'x86_64' : arch === 'arm64' ? 'aarch64' : '';
+  const os = platform === 'win32' ? 'pc-windows' : platform === 'darwin' ? 'apple-darwin' :
+    platform === 'linux' ? 'unknown-linux' : '';
+  if (!cpu || !os || (target && !(`${target}-`).startsWith(`${cpu}-${os}-`))) {
+    throw new Error(`Incompatible desktop target ${target} for Node ${platform}/${arch}`);
   }
-  console.log(`[OhmWatch Bundle] Copied tutorial showcase -> ${SHOWCASE_OUT_DIR}`);
+  requireFile(runtime);
+  if (runtime !== process.execPath) throw new Error('Expected Node runtime from process.execPath');
+  requireFile(viewer);
+  for (const file of requiredTutorial) requireFile(join(tutorial, file));
+
+  await build({
+    entryPoints: { 'ohmwatch-server': join(UI_ROOT, 'server', 'index.ts'), tiWorker: join(UI_ROOT,'server','tiWorker.ts') },
+    outdir: server,
+    outExtension: { '.js': '.mjs' },
+    bundle: true,
+    platform: 'node',
+    define: { 'process.env.OHMWATCH_UPDATE_SIGNER_SHA256': JSON.stringify(process.env.OHMWATCH_UPDATE_SIGNER_SHA256 ?? '') },
+    format: 'esm',
+    target: 'node22',
+    sourcemap: false,
+    minify: false,
+    treeShaking: true,
+    banner: {
+      js: [
+        'import { createRequire as __ohmCreateRequire } from "node:module";',
+        'const require = __ohmCreateRequire(import.meta.url);',
+      ].join('\n'),
+    },
+    logLevel: 'info',
+  });
+  await buildSimulationWorker(server);
+  for (const file of ['solve.py', 'requirements.txt']) {
+    copyFileSync(join(UI_ROOT, '../src/analyzer/pdn', file), join(server, file));
+  }
+
+  const binary = platform === 'win32' ? 'runtime/node.exe' : 'runtime/node';
+  mkdirSync(join(root, 'runtime'));
+  copyFileSync(runtime, join(root, binary));
+  mkdirSync(join(root, 'viewer'));
+  copyFileSync(viewer, join(root, 'viewer/easyeda-viewer.html'));
+  copyTutorial(tutorial, join(root, sample));
+  copyFileSync(join(tutorial, walkthrough), join(root, sample, walkthrough));
+
+  const required = [
+    binary, 'viewer/easyeda-viewer.html', 'server/ohmwatch-server.mjs', 'server/tiWorker.mjs',
+    'server/simulationWorker.mjs', 'server/ngspice-licenses.txt', 'server/solve.py', 'server/requirements.txt',
+    ...requiredTutorial.map(file => `${sample}/${file}`),
+  ];
+  for (const file of required) requireFile(join(root, file));
+  const files = readdirSync(root, { recursive: true, encoding: 'utf8' })
+    .filter(path => !lstatSync(join(root, path)).isDirectory())
+    .map(path => path.replaceAll('\\', '/')).sort().map(path => ({
+      path, bytes: requireFile(join(root, path)),
+      sha256: createHash('sha256').update(readFileSync(join(root, path))).digest('hex'),
+    }));
+  const manifest = { platform, arch, node: { version, arch, source: runtime }, files };
+  writeFileSync(join(root, 'bundle-manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
+  return manifest;
 }
 
-// 4. Copy embedded Apache-2.0 EasyEDA Pro official offline viewer HTML
-const viewerSrc = join(UI_ROOT, 'viewer', 'easyeda-viewer.html');
-const viewerOutDir = join(RESOURCES_ROOT, 'viewer');
-if (existsSync(viewerSrc)) {
-  mkdirSync(viewerOutDir, { recursive: true });
-  copyFileSync(viewerSrc, join(viewerOutDir, 'easyeda-viewer.html'));
-  console.log(`[OhmWatch Bundle] Copied official EasyEDA viewer -> ${join(viewerOutDir, 'easyeda-viewer.html')}`);
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await prepareDesktopBundle();
 }

@@ -14,5 +14,5 @@
     "noEmit": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["src", "server", "scripts"]
+  "include": ["src", "server", "scripts", "../scripts/export-release-artifacts.mjs"]
 }

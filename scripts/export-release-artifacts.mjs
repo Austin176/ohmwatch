@@ -23,10 +23,12 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const REPO_ROOT = resolve(__dirname, '..');
 
+/** @param {string} value */
 export function escapePowerShellSingleQuoted(value) {
   return String(value).replace(/'/g, "''");
 }
 
+/** @param {string} sourceDir @param {string} destinationZip */
 export function buildCompressArchiveCommand(sourceDir, destinationZip) {
   const escapedSource = escapePowerShellSingleQuoted(sourceDir);
   const escapedDest = escapePowerShellSingleQuoted(destinationZip);
@@ -40,6 +42,7 @@ export function getReleaseCapabilityCounts() {
   };
 }
 
+/** @param {string} filePath */
 function sha256File(filePath) {
   const hash = createHash('sha256');
   hash.update(readFileSync(filePath));
@@ -75,6 +78,7 @@ function findSignTool() {
   return null;
 }
 
+/** @param {string} filePath */
 function maybeSignFile(filePath) {
   const pfx = process.env.OHMWATCH_SIGN_PFX?.trim();
   const pfxPass = process.env.OHMWATCH_SIGN_PASSWORD ?? '';
@@ -99,6 +103,7 @@ function maybeSignFile(filePath) {
   return true;
 }
 
+/** @param {string} filePath */
 function inspectAuthenticode(filePath) {
   if (process.platform !== 'win32') return { signed: false, status: 'non-windows', subject: null };
   try {
@@ -123,19 +128,46 @@ function inspectAuthenticode(filePath) {
   }
 }
 
+const pkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'));
+const version = String(pkg.version || '').trim();
+if (!version) throw new Error('Missing version in package.json');
+
+/** @param {string} path */
+function inspectArtifact(path) {
+  if (!path.endsWith('.zip')) return inspectAuthenticode(path);
+  // SignPath can replace the entire archive. Inspect only the executable at its root.
+  const dir = mkdtempSync(join(tmpdir(), 'ohmwatch-signature-'));
+  try {
+    const exe = join(dir, 'OhmWatch.exe');
+    execFileSync('powershell.exe', ['-NoProfile', '-Command', `
+      $ErrorActionPreference = 'Stop'
+      Add-Type -AssemblyName System.IO.Compression.FileSystem
+      $zip = [IO.Compression.ZipFile]::OpenRead('${escapePowerShellSingleQuoted(path)}')
+      try {
+        $entries = @($zip.Entries | Where-Object { $_.FullName -eq 'OhmWatch.exe' })
+        if ($entries.Count -ne 1) { throw 'Expected one portable OhmWatch.exe' }
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($entries[0], '${escapePowerShellSingleQuoted(exe)}')
+      } finally { $zip.Dispose() }
+    `]);
+    return inspectAuthenticode(exe);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 function main() {
   const cleanBuild = process.argv.includes('--clean-build');
   const includeNsis = process.argv.includes('--include-nsis');
-  const pkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'));
-  const version = String(pkg.version || '').trim();
-  if (!version) throw new Error('Missing version in package.json');
-
   const releaseRoot = process.env.OHMWATCH_RELEASE_DIR
     ? resolve(process.env.OHMWATCH_RELEASE_DIR)
     : resolve(REPO_ROOT, '..', 'ohmwatch-release-artifacts');
 
   const versionDir = join(releaseRoot, `v${version}`);
   const winDir = join(versionDir, 'windows-x64');
+  if (process.argv.includes('--refresh-metadata')) {
+    refreshReleaseMetadata(winDir);
+    return;
+  }
   mkdirSync(winDir, { recursive: true });
 
   const tauriTarget = join(REPO_ROOT, 'ui', 'src-tauri', 'target', 'release');
@@ -155,39 +187,16 @@ function main() {
   copyFileSync(msiSrc, msiDest);
   maybeSignFile(msiDest);
 
-  const msiHash = sha256File(msiDest);
-  const msiSig = inspectAuthenticode(msiDest);
-
-  const artifacts = [
-    {
-      file: `OhmWatch_${version}_x64_en-US.msi`,
-      type: 'msi-installer',
-      bytes: statSync(msiDest).size,
-      sha256: msiHash,
-      signed: msiSig.signed,
-      signatureStatus: msiSig.status,
-    },
-  ];
-
   // NSIS is opt-in only because unsigned NSIS stubs trigger higher AV heuristic false positives
-  if (includeNsis && existsSync(nsisSrc)) {
+  if (includeNsis) {
     const setupDest = join(winDir, 'OhmWatch-Setup.exe');
     copyFileSync(nsisSrc, setupDest);
     maybeSignFile(setupDest);
-    const setupHash = sha256File(setupDest);
-    const setupSig = inspectAuthenticode(setupDest);
-    artifacts.push({
-      file: 'OhmWatch-Setup.exe',
-      type: 'nsis-installer',
-      bytes: statSync(setupDest).size,
-      sha256: setupHash,
-      signed: setupSig.signed,
-      signatureStatus: setupSig.status,
-    });
+  } else if (existsSync(join(winDir, 'OhmWatch-Setup.exe'))) {
+    throw new Error('Stale NSIS installer in release directory');
   }
 
   // Build portable zip in OS temp directory (outside repo)
-  let exeSig = { signed: false, status: 'NotSigned', subject: null };
   const stageDir = mkdtempSync(join(tmpdir(), `ohmwatch-portable-${version}-`));
   try {
     const appDir = join(stageDir, `OhmWatch-${version}-windows-x64`);
@@ -195,11 +204,8 @@ function main() {
     const stagedExe = join(appDir, 'OhmWatch.exe');
     copyFileSync(desktopExeSrc, stagedExe);
     maybeSignFile(stagedExe);
-    exeSig = inspectAuthenticode(stagedExe);
 
-    if (existsSync(tauriResources)) {
-      cpSync(tauriResources, join(appDir, 'resources'), { recursive: true });
-    }
+    cpSync(tauriResources, join(appDir, 'resources'), { recursive: true });
     for (const doc of ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'README.md', 'README.zh-CN.md']) {
       const src = join(REPO_ROOT, doc);
       if (existsSync(src)) copyFileSync(src, join(appDir, doc));
@@ -218,17 +224,38 @@ function main() {
     rmSync(stageDir, { recursive: true, force: true });
   }
 
-  const portableHash = sha256File(portableDest);
-  artifacts.push({
-    file: 'OhmWatch-Portable.zip',
-    type: 'portable-zip',
-    bytes: statSync(portableDest).size,
-    sha256: portableHash,
-    signed: exeSig.signed,
-    signatureStatus: exeSig.status,
-  });
+  refreshReleaseMetadata(winDir);
+  if (cleanBuild) {
+    for (const p of [join(REPO_ROOT, 'ui', 'src-tauri', 'target'), tauriResources]) {
+      if (existsSync(p)) rmSync(p, { recursive: true, force: true });
+    }
+  }
 
-  const allSigned = msiSig.signed && exeSig.signed;
+}
+
+/** @param {string} winDir */
+export function refreshReleaseMetadata(winDir, inspect = inspectArtifact) {
+  const versionDir = dirname(winDir);
+  const types = new Map([
+    [`OhmWatch_${version}_x64_en-US.msi`, 'msi-installer'],
+    ['OhmWatch-Portable.zip', 'portable-zip'],
+  ]);
+  if (existsSync(join(winDir, 'OhmWatch-Setup.exe'))) types.set('OhmWatch-Setup.exe', 'nsis-installer');
+  for (const file of readdirSync(winDir)) {
+    if (/\.(msi|exe|zip)$/i.test(file) && !types.has(file)) throw new Error(`Unexpected release artifact: ${file}`);
+  }
+  const artifacts = Array.from(types, ([file, type]) => {
+    const path = join(winDir, file);
+    const bytes = statSync(path).size;
+    if (!bytes) throw new Error(`Empty release artifact: ${file}`);
+    const sig = inspect(path);
+    return { file, type, bytes, sha256: sha256File(path), signed: sig.signed,
+      signatureStatus: sig.status, signerSubject: sig.subject };
+  });
+  const allSigned = artifacts.every(a => a.signed);
+  const signing = allSigned ? 'Signed (Authenticode verified)'
+    : artifacts.every(a => a.signatureStatus === 'NotSigned') ? 'Unsigned community build'
+    : 'Partial or unverified signatures';
   const sumsContent = artifacts.map((a) => `${a.sha256}  ${a.file}`).join('\n') + '\n';
   writeFileSync(join(winDir, 'SHA256SUMS.txt'), sumsContent, 'utf8');
 
@@ -242,7 +269,8 @@ function main() {
     builtAt: new Date().toISOString(),
     nodeVersion: process.version,
     signed: allSigned,
-    signerSubject: msiSig.subject || exeSig.subject || null,
+    signing,
+    signerSubject: artifacts.find(a => a.signed)?.signerSubject ?? null,
     artifacts,
   };
   writeFileSync(join(winDir, 'release-manifest.json'), JSON.stringify(manifest, null, 2) + '\n', 'utf8');
@@ -287,20 +315,12 @@ function main() {
     '## Windows x64 Artifacts (`windows-x64/`)',
     ...artifacts.map((a) => `- \`${a.file}\` (${(a.bytes / 1048576).toFixed(2)} MiB, signed=\`${a.signed}\`) — SHA-256: \`${a.sha256}\``),
     '',
-    allSigned
-      ? '- Binaries are Authenticode-signed with SHA-256 RFC3161 timestamping.'
-      : '- These local artifacts are unsigned. Run `.github/workflows/release-windows.yml` with SignPath Foundation / Azure Trusted Signing / OV-EV PFX secrets to publish signed builds without SmartScreen warnings.',
+    `- ${signing}. Portable signature status refers to OhmWatch.exe inside the ZIP.`,
     '',
   ].join('\n');
   writeFileSync(releaseNotesPath, notes, 'utf8');
 
-  if (cleanBuild) {
-    for (const p of [join(REPO_ROOT, 'ui', 'src-tauri', 'target'), tauriResources]) {
-      if (existsSync(p)) rmSync(p, { recursive: true, force: true });
-    }
-  }
-
-  console.log('RELEASE_EXPORT_OK', JSON.stringify({ versionDir, winDir, cleanBuild, signed: allSigned, artifacts }));
+  console.log('RELEASE_EXPORT_OK', JSON.stringify({ versionDir, winDir, signed: allSigned, artifacts }));
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === __filename) {
