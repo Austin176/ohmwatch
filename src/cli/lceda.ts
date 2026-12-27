@@ -164,8 +164,67 @@ export function selectInteractiveSession(sessions: readonly LcedaSession[]): Lce
 }
 
 const headlessSessions = new Set<string>();
+const scanSessions = new Map<string, LcedaOpenedSession>();
+const closingScans = new WeakMap<LcedaOpenedSession, Promise<void>>();
+
+export async function openScanSession(path?: string, signal?: AbortSignal): Promise<LcedaOpenedSession> {
+  const session = await openProjectSession(path, true, 60_000, signal);
+  headlessSessions.delete(session.sessionId);
+  scanSessions.set(session.sessionId, session);
+  return session;
+}
+
+async function destroyScanSession(session: LcedaOpenedSession): Promise<void> {
+  const { sessionId, renderId } = session;
+  let reason = 'ownership unconfirmed';
+  try {
+    // Recheck identity before every destroy, including after an ambiguous timeout.
+    for (let attempt = 0; ; attempt++) {
+      const list = await runLcedaCommand<LcedaSession[]>(['session', 'list'], 3000);
+      if (list.ok !== true || !Array.isArray(list.value) || list.value.some(row => typeof row?.sessionId !== 'string' || !row.sessionId)) break;
+      const matches = list.value.filter(row => row.sessionId === sessionId);
+      if (!matches.length) return;
+      const current = matches[0];
+      if (scanSessions.get(sessionId) !== session || matches.length !== 1 ||
+          session.headless !== true || current.headless !== true || current.status !== 'alive' ||
+          !Number.isSafeInteger(renderId) || current.renderId !== renderId ||
+          (session.path && (!current.path || toPosixPath(current.path) !== toPosixPath(session.path)))) break;
+      if (attempt === 2) break; // Final read only.
+      let code: unknown;
+      try {
+        const result = await runLcedaCommand(['session', 'close', '--session', sessionId, '--destroy'], 5000);
+        if (result.ok === true) return;
+        code = result.error?.code;
+      } catch (error) {
+        const failure = error as NodeJS.ErrnoException & { killed?: boolean };
+        code = failure.killed ? 'ETIMEDOUT' : failure.code;
+      }
+      reason = 'close failed';
+      if (!['EBUSY', 'EAGAIN', 'ETIMEDOUT', 'ECONNRESET', 'TIMEOUT', 'REQUEST_TIMEOUT', 'SESSION_BUSY'].includes(String(code))) break;
+      if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 100));
+    }
+  } catch {
+    reason = 'session list unavailable';
+  } finally {
+    if (scanSessions.get(sessionId) === session) scanSessions.delete(sessionId);
+  }
+  console.warn(`[OhmWatch] LCEDA cleanup unconfirmed (${reason}) for ${JSON.stringify(sessionId)}. ` +
+    'Run lceda-pro session list, verify ownership and close only the matching scan session.');
+}
+
+export function closeScanSession(session: LcedaOpenedSession): Promise<void> {
+  const pending = closingScans.get(session);
+  if (pending) return pending;
+  const closing = destroyScanSession(session);
+  closingScans.set(session, closing);
+  return closing;
+}
+
 export async function closeHeadlessSessions(): Promise<void> {
-  await Promise.allSettled(Array.from(headlessSessions, id => closeSession(id)));
+  await Promise.allSettled([
+    ...Array.from(headlessSessions, id => closeSession(id)),
+    ...Array.from(scanSessions.values(), closeScanSession),
+  ]);
 }
 
 export async function openProjectSession(eprj3FilePath?: string, headless = true, timeoutMs = 60_000, signal?: AbortSignal): Promise<LcedaOpenedSession> {

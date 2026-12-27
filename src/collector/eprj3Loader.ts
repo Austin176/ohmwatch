@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { closeSession, openProjectSession, validateSourceFile, type FormatValidateResult } from '../cli/lceda.ts';
+import { closeScanSession, openScanSession, validateSourceFile, type FormatValidateResult } from '../cli/lceda.ts';
 import { cleanupOwnedTempDir, createIsolatedStageCopy, resolveTrustedProjectPath, type WorkspaceCopyOptions } from '../security/workspace.ts';
 import { collectOfflineSnapshotFromProject } from './offlineEdaParser.ts';
 import { combineBoardSnapshots, collectProjectSnapshot, summarizeViaIssues, type ProjectSnapshot } from './lcedaCollector.ts';
@@ -242,10 +242,9 @@ export function supplementStagedGeometry(board: ProjectSnapshot, source?: Projec
 }
 
 export async function collectSnapshotFromStagedEprj3(stagedEprj3File: string, manifest: Eprj3ManifestInfo, signal?: AbortSignal): Promise<ProjectSnapshot> {
-  let sessionId: string | undefined;
+  const session = await openScanSession(stagedEprj3File, signal);
   try {
-    sessionId = (await openProjectSession(stagedEprj3File, true, undefined, signal)).sessionId;
-    let snapshot = await collectProjectSnapshot(sessionId, { waitForReady: true, signal });
+    let snapshot = await collectProjectSnapshot(session.sessionId, { waitForReady: true, signal });
     if (snapshot.pcbDrillIssues?.includes('FOOTPRINT_DRILLS_UNAVAILABLE')) {
       let source: ProjectSnapshot | undefined;
       try { source = collectOfflineSnapshotFromProject(stagedEprj3File); }
@@ -263,7 +262,7 @@ export async function collectSnapshotFromStagedEprj3(stagedEprj3File: string, ma
     (snapshot as ProjectSnapshot & { unannotatedSourceComponents?: UnannotatedSourceComponent[] }).unannotatedSourceComponents = manifest.unannotatedComponents;
     return snapshot;
   } finally {
-    if (sessionId) await closeSession(sessionId, true);
+    await closeScanSession(session);
   }
 }
 

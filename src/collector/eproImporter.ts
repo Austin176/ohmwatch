@@ -5,7 +5,7 @@ import { zipEntries, readZipEntry, MAX_EPRU_ENTRY_BYTES } from './epro2Schema.ts
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { closeSession, invokeCode, openProjectSession, toPosixPath } from '../cli/lceda.ts';
+import { closeScanSession, invokeCode, openScanSession, toPosixPath } from '../cli/lceda.ts';
 import {
   assertNoSymlinksRecursive, cleanupOwnedTempDir, computeFileHash, createOwnedStageContainer,
   resolveTrustedProjectPath, verifyFileUnchanged, type WorkspaceCopyOptions,
@@ -94,7 +94,8 @@ async function defaultHeadlessLcedaArchiveImporter(params: Parameters<EproArchiv
   const bytes = readFileSync(params.archiveFile);
   assertArchiveHash(createHash('sha256').update(bytes).digest('hex'), sourceHash);
   const b64 = bytes.toString('base64');
-  const sid = (await openProjectSession(undefined, true, 60_000, params.signal)).sessionId;
+  const session = await openScanSession(undefined, params.signal);
+  const sid = session.sessionId;
   try {
     await invokeCode(sid, 'globalThis.__owImportChunks = []; return true;', 30_000, { signal: params.signal });
     const chunkScriptPath = join(params.scriptWorkDir, 'chunk-upload.js');
@@ -116,7 +117,7 @@ async function defaultHeadlessLcedaArchiveImporter(params: Parameters<EproArchiv
     `, 'utf-8');
     await invokeCode(sid, '', 120_000, { codeFile: importScriptPath, signal: params.signal });
   } finally {
-    await closeSession(sid, true);
+    await closeScanSession(session);
   }
 }
 

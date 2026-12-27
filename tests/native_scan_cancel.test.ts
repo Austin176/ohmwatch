@@ -20,15 +20,19 @@ test('native scan abort drains owned CLI processes and allows a clean retry', { 
   writeFileSync(fixture, `
     const fs = require('node:fs');
     const [state, mode, ...args] = process.argv.slice(2);
-    const sessions = JSON.parse(fs.readFileSync(state, 'utf8'));
+    const sessions = () => JSON.parse(fs.readFileSync(state, 'utf8'));
     const reply = value => console.log(JSON.stringify({ok: true, value}));
     if (args[0] === 'open') {
-      fs.writeFileSync(state, JSON.stringify([...sessions, 'owned']));
-      reply({sessionId:'owned'});
+      fs.writeFileSync(state, JSON.stringify([...sessions(), 'owned']));
+      reply({sessionId:'owned', renderId:7, headless:true, path:args[2] ?? null});
+    } else if (args[1] === 'list') {
+      reply(sessions().map(sessionId => ({sessionId, status:'alive', headless:true, renderId:7, path:mode})));
     } else if (args[0] === 'session' && args[1] === 'close') {
       if (!args.includes('--destroy')) process.exit(2);
-      fs.writeFileSync(state, JSON.stringify(sessions.filter(id => id !== args[3])));
+      fs.writeFileSync(state, JSON.stringify(sessions().filter(id => id !== args[3])));
       reply(null);
+    } else if (args[0] === 'invoke' && mode === 'broken') {
+      console.log(JSON.stringify({ok:false,error:{code:'SCAN_FIXTURE_FAILURE'}}));
     } else if (mode === 'hold') {
       console.log('entered');
       setInterval(() => {}, 1000);
@@ -46,9 +50,25 @@ test('native scan abort drains owned CLI processes and allows a clean retry', { 
   const originalExecFile = cp.execFile;
   const run = promisify(originalExecFile);
   let mode = 'hold';
+  let projectPath = '';
+  let failure = '';
+  const targets: string[] = [];
+  const warnings: string[] = [];
+  t.mock.method(console, 'warn', (...args: unknown[]) => warnings.push(args.join(' ')));
   const held: { command: string; pid?: number; entered: Promise<unknown>; closed: boolean }[] = [];
   const runFixture = (_file: string, args: string[], options: Parameters<typeof run>[2]) => {
-    const command = run(process.execPath, [fixture, sessionsPath, mode, ...args], options);
+    if (args[0] === 'open') projectPath = args[2] ?? '';
+    if (args[1] === 'close') {
+      targets.push(args[3]!);
+      if (failure === 'busy' && targets.length === 1) return Promise.resolve({ stdout: '{"ok":false,"error":{"code":"SESSION_BUSY"}}' });
+      if (failure === 'denied') return Promise.resolve({ stdout: '{"ok":false,"error":{"code":"ACCESS_DENIED"}}' });
+      if (failure === 'timeout') return Promise.reject(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }));
+    }
+    if (args[1] === 'list' && failure === 'gone') writeFileSync(sessionsPath, JSON.stringify(['external']));
+    if (args[1] === 'list' && failure === 'reused') return Promise.resolve({
+      stdout: JSON.stringify({ ok: true, value: [{ sessionId: 'owned', renderId: 8, status: 'alive', headless: true, path: projectPath }] }),
+    });
+    const command = run(process.execPath, [fixture, sessionsPath, args[1] === 'list' ? projectPath : mode, ...args], options);
     if (mode === 'hold' && ['invoke', 'format'].includes(args[0]!)) {
       const entry = {
         command: args[0]!, pid: command.child.pid, closed: false,
@@ -73,6 +93,7 @@ test('native scan abort drains owned CLI processes and allows a clean retry', { 
     else process.env.LCEDA_PRO_BIN = originalBin;
     rmSync(root, { recursive: true, force: true });
   });
+  const { closeHeadlessSessions } = await import('../src/cli/lceda.ts');
   const { executeScan } = await import('../src/application/scan.ts');
   const { WorkflowStore } = await import('../src/security/approval.ts');
   const { computeDirectoryHash } = await import('../src/security/integrity.ts');
@@ -81,7 +102,10 @@ test('native scan abort drains owned CLI processes and allows a clean retry', { 
   const controller = new AbortController();
   const options = { projectPath: project, stagingBaseDir, store, enforceAllowedRoots: false, forceRescan: true };
   try {
-    const pending = assert.rejects(executeScan({ ...options, signal: controller.signal }), { name: 'AbortError' });
+    const pending = executeScan({ ...options, signal: controller.signal }).then(
+      () => { throw new Error('Expected scan cancellation'); },
+      error => error,
+    );
     const deadline = Date.now() + 6000;
     while (!held.some(({ command }) => command === 'invoke') && Date.now() < deadline) {
       await new Promise((done) => setTimeout(done, 10));
@@ -89,8 +113,12 @@ test('native scan abort drains owned CLI processes and allows a clean retry', { 
     assert.ok(held.some(({ command }) => command === 'invoke'));
     assert.ok(held.some(({ command }) => command === 'format'));
     await Promise.all(held.map(({ entered }) => entered));
+    failure = 'busy';
     controller.abort();
-    await pending;
+    const [cancelled] = await Promise.all([pending, closeHeadlessSessions()]);
+    assert.equal(cancelled.name, 'AbortError');
+    assert.deepEqual(targets, ['owned', 'owned']);
+    assert.equal(warnings.length, 0);
     assert.ok(held.every(({ closed }) => closed));
     for (const { pid } of held) assert.throws(() => process.kill(pid!, 0), { code: 'ESRCH' });
     assert.deepEqual(JSON.parse(readFileSync(sessionsPath, 'utf8')), ['external']);
@@ -99,12 +127,26 @@ test('native scan abort drains owned CLI processes and allows a clean retry', { 
     assert.equal(existsSync(store.auditLogPath), false);
 
     mode = 'complete';
+    failure = '';
     const retry = await executeScan({ ...options, signal: AbortSignal.timeout(5000) });
     assert.equal(retry.sourceHash, hash);
     assert.equal(computeDirectoryHash(project), hash);
     assert.deepEqual(JSON.parse(readFileSync(sessionsPath, 'utf8')), ['external']);
     assert.deepEqual(readdirSync(stagingBaseDir), []);
     assert.equal(readdirSync(store.scansDir).length, 1);
+
+    for (const [kind, attempts] of [['gone', 0], ['reused', 0], ['denied', 1], ['timeout', 2]] as const) {
+      failure = kind;
+      targets.length = warnings.length = 0;
+      mode = 'broken';
+      await assert.rejects(executeScan(options), /SCAN_FIXTURE_FAILURE/);
+      await closeHeadlessSessions();
+      assert.deepEqual(targets, Array(attempts).fill('owned'), kind);
+      assert.deepEqual(JSON.parse(readFileSync(sessionsPath, 'utf8')), kind === 'gone' ? ['external'] : ['external', 'owned']);
+      assert.equal(warnings.length, kind === 'gone' ? 0 : 1);
+      if (kind !== 'gone') assert.match(warnings[0]!, /owned.*lceda-pro session list/);
+      writeFileSync(sessionsPath, JSON.stringify(['external']));
+    }
   } finally {
     controller.abort();
   }
