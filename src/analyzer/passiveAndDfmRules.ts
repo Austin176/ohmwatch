@@ -34,6 +34,7 @@ export interface PassiveAndDfmContext {
   policy?: BoardPolicy;
   circuitContext?: CircuitContext;
   evaluated?: Set<string>;
+  onUnknownRail?: (net: string, component: ProjectComponent) => void;
   bumpSkipped?: (ruleId: string) => void;
   includeSch?: boolean;
   includePcb?: boolean;
@@ -57,12 +58,26 @@ export function runPassiveAndDfmRules(ctx: PassiveAndDfmContext): void {
   if (includeSch) {
     // Rule 5: ELEC-LED-CURRENT-LIMIT
     for (const c of snapshot.components) {
-      if (!isLed(c) || c.pins.length !== 2) continue;
+      if (!isPopulated(c) || !isLed(c) || c.pins.length !== 2) continue;
       const connectedNets = c.pins.map((p) => p.net).filter(Boolean);
       if (connectedNets.length < 2) continue;
-      const hasPower = connectedNets.some((n) => resolveVoltage(n) !== null);
+      const powerNet = connectedNets.find((n) => isPositivePowerRailNet(n) || resolveVoltage(n) !== null);
+      const hasPower = powerNet !== undefined;
       const hasGnd = connectedNets.some((n) => GROUND_NET_RE.test(n.trim()));
       const label = formatCompLabel(c);
+      const unknownRails = connectedNets.filter(n => isPositivePowerRailNet(n) && resolveVoltage(n) === null);
+      for (const net of unknownRails) ctx.onUnknownRail?.(net, c);
+      if (unknownRails.length) {
+        findings.push({
+          ruleId: 'ELEC-LED-CURRENT-LIMIT', category: 'electrical', severity: 'high', conclusion: 'UNKNOWN',
+          title: hasGnd ? 'LED 直连电源与地，缺少串联限流电阻，电流无法核实' : 'LED 电源轨电压未知，限流无法核实',
+          designators: [label], componentIds: COMP_IDS(c), nets: connectedNets,
+          evidence: `LED ${label} 接入 ${connectedNets.join(' 与 ')}。${hasGnd ? '两端直连电源与地，回路中未串联限流电阻。' : ''}${unknownRails.join('、')} 的电压未知，无法核实电流和电阻功耗。`,
+          suggestion: '先明确电源电压，再依据 LED 正向压降、目标电流和功耗核对限流设计。',
+          autoFixable: false, reviewStatus: 'REVIEW_REQUIRED',
+        });
+        continue;
+      }
       if (hasPower && hasGnd) {
         findings.push({
           ruleId: 'ELEC-LED-CURRENT-LIMIT', category: 'electrical', severity: 'high',

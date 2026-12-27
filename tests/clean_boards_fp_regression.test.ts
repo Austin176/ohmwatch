@@ -45,11 +45,20 @@ function assertBoardClean(
   name: string,
   snap: ProjectSnapshot,
   policy?: ReturnType<typeof profileBoardFromSnapshot>['suggestedPolicy'],
+  expectedUnknownSupply?: { designator: string; net: string },
 ): void {
   const { findings, coverage } = runDeterministicAuditWithCoverage(snap, {
     policy,
   });
-  const actionable = findings.filter((f) => f.ruleId !== 'ELEC-POWER-COVERAGE-NOTICE');
+  const expectedUnknownFindings = expectedUnknownSupply ? findings.filter(f =>
+    f.conclusion === 'UNKNOWN' &&
+    (f.ruleId === 'ELEC-POWER-VOLTAGE-RANGE' || f.ruleId === 'ELEC-CROSS-VOLTAGE-DOMAIN') &&
+    f.designators.length === 1 && f.designators[0] === expectedUnknownSupply.designator &&
+    f.nets.length === 1 && f.nets[0] === expectedUnknownSupply.net) : [];
+  if (expectedUnknownSupply) {
+    assert.deepEqual(expectedUnknownFindings.map(f => f.ruleId).sort(), ['ELEC-CROSS-VOLTAGE-DOMAIN', 'ELEC-POWER-VOLTAGE-RANGE']);
+  }
+  const actionable = findings.filter(f => f.ruleId !== 'ELEC-POWER-COVERAGE-NOTICE' && !expectedUnknownFindings.includes(f));
   assert.equal(
     actionable.length,
     0,
@@ -601,7 +610,7 @@ test('Clean Board 5: TI C2000 F280049CPZS + Dual-Supply TJA1051TK/3/1J (VIO=VCC)
       ],
     },
   ]);
-  assertBoardClean('Board5', snap);
+  assertBoardClean('Board5', snap, undefined, { designator: 'U9', net: 'VCC' });
 });
 
 test('Clean Board 6: 24V Industrial Buck (MP1584 -> 5V -> AMS1117-3.3) + 50V Caps + KF301 + BSMD1206 Fuse + SMBJ24CA', () => {

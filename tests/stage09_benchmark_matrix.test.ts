@@ -243,7 +243,7 @@ function createCleanThreeStageSnapshot(gerberDir: string): ProjectSnapshot {
 }
 
 describe('Stage 09: 5-Scenario Special Matrix & Honest Benchmark Metrics (Synthetic/Controlled)', () => {
-  it('Scenario 5 (All 3 Stages Clean): SCH/PCB/GBR/SYNC all PASS without guaranteeing fabrication', () => {
+  it('Scenario 5 (All 3 Stages Clean): missing CAM net continuity evidence keeps release incomplete', () => {
     const dir = mkdtempSync(join(tmpdir(), 'ow-s09-clean-'));
     try {
       writeCleanGerberSet(dir);
@@ -251,7 +251,9 @@ describe('Stage 09: 5-Scenario Special Matrix & Honest Benchmark Metrics (Synthe
       const res = runDeterministicAuditWithCoverage(snap, { fabProfileId: 'jlcpcb-fr4' });
       assert.equal(res.coverage.stageSummaries?.SCH?.conclusion, 'PASS');
       assert.equal(res.coverage.stageSummaries?.PCB?.conclusion, 'PASS');
-      assert.equal(res.coverage.stageSummaries?.GBR?.conclusion, 'PASS');
+      assert.equal(res.coverage.stageSummaries?.GBR?.conclusion, 'UNKNOWN');
+      assert.equal(res.coverage.ruleEvaluations?.find(r => r.ruleId === 'GBR-NET-OPEN')?.conclusion, 'UNKNOWN');
+      assert.equal(res.coverage.overallReleaseVerdict?.status, 'INCOMPLETE');
       assert.equal(res.coverage.stageSummaries?.SYNC?.conclusion, 'PASS');
       assert.equal(res.coverage.overallReleaseVerdict?.guaranteesFabricationSuccess, false);
     } finally {

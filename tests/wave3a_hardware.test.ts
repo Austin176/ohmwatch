@@ -64,7 +64,7 @@ test('B06 DNP and absent input capacitance, incomplete netlist and independent L
     assert.equal(counts(parts).PASS, 0);
   }
   assert.ok(counts([a], true).UNKNOWN);
-  const both = counts([a, cap(1, 'VIN', 'GND'), ldo(2, 'VCC'), cap(2, 'VCC', 'GND', '?')]);
+  const both = counts([ldo(1, '+5V'), cap(1, '+5V', 'GND'), ldo(2, 'VCC'), cap(2, 'VCC', 'GND', '?')]);
   assert.equal(both.PASS, 1);
   assert.equal(both.UNKNOWN, 1);
   assert.equal(both.FAIL, 0);

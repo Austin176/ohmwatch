@@ -70,8 +70,7 @@ export interface PowerRuleRunContext {
   trustedProfiles: DatasheetConstraintProfile[];
   netToComponents: Map<string, ProjectComponent[]>;
   findings: AuditFinding[];
-  unknownVoltagePowerNets: Set<string>;
-  unknownVoltageDevices: Set<string>;
+  onUnknownRail?: (net: string, component: ProjectComponent) => void;
   unknownSupplySpecsSet: Set<string>;
   unknownCapRatedSet: Set<string>;
   unknownMinVoltageSet: Set<string>;
@@ -87,7 +86,7 @@ const COMP_IDS = (c: ProjectComponent) => (c.uniqueId ? [c.uniqueId] : undefined
 export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
   const {
     snapshot, trustedProfiles, netToComponents, findings,
-    unknownVoltagePowerNets, unknownVoltageDevices, unknownSupplySpecsSet,
+    unknownSupplySpecsSet,
     unknownCapRatedSet, unknownMinVoltageSet, bumpSkipped, policy, circuitContext,
   } = ctx;
 
@@ -233,11 +232,15 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
       findings.push({ ruleId: 'ELEC-POWER-VOLTAGE-RANGE', category: 'electrical', severity, title, designators: [label], componentIds: COMP_IDS(c), nets: [net], evidence, suggestion, autoFixable: false, reviewStatus: 'CONFIRMED' });
     };
     const hasCorePositivePin = instPins.some((p) => supplyPin.test(p.name.trim()) && !IO_SUPPLY_PIN_RE.test(p.name.trim()));
+    const unknownSupplies = new Set<string>();
     for (const p of c.pins) {
       if (!p.net || !supplyPin.test(p.name.trim())) continue;
       const netV = resolveVoltage(p.net);
       if (netV === null) {
-        if (!GROUND_NET_RE.test(p.net.trim())) { unknownVoltagePowerNets.add(p.net); unknownVoltageDevices.add(label); }
+        if (!GROUND_NET_RE.test(p.net.trim())) {
+          unknownSupplies.add(p.net.trim());
+          ctx.onUnknownRail?.(p.net, c);
+        }
         continue;
       }
       if (absMax || opRange) ctx.evaluated?.add('ELEC-POWER-VOLTAGE-RANGE');
@@ -280,6 +283,19 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
           `[${discRails.source}] 器件 ${label} 仅支持离散供电档位 ${railsStr.join(' / ')}，但其电源引脚 ${p.name} 接入了 ${p.net} (${netV}V)。`,
           `请改接至规格书允许的离散电源档位（${railsStr.join(' 或 ')}），切勿取档位包络中间值。`);
       }
+    }
+
+    if (unknownSupplies.size) {
+      const nets = [...unknownSupplies];
+      const ids = ['ELEC-POWER-VOLTAGE-RANGE'];
+      if (isIcOrActive(c)) ids.push('ELEC-CROSS-VOLTAGE-DOMAIN');
+      for (const ruleId of ids) findings.push({
+        ruleId, category: 'electrical', severity: 'low', conclusion: 'UNKNOWN',
+        title: `${label} 的供电电压未知，无法核实${ruleId === ids[0] ? '供电范围' : '跨电压域兼容性'}`,
+        evidence: `${label} 的供电引脚连接至 ${nets.join('、')}，缺少电压证据。`,
+        suggestion: '明确上述电源轨的实际工作电压后复查。',
+        designators: [label], componentIds: COMP_IDS(c), nets, autoFixable: false,
+      });
     }
 
     // Build IC voltage domain map for Rule 3 & Rule 11c (aggregating multi-unit pins on the same uniqueId::designator)
@@ -473,6 +489,17 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
       const pot = resolvePotential(p.net);
       if (pot !== null) known.push({ net: p.net, v: pot });
       else unknownNets.push(p.net);
+    }
+    if (unknownNets.some(isPositivePowerRailNet)) {
+      findings.push({
+        ruleId: 'DERATE-CAP-VOLTAGE', category: 'derating', severity: 'low', conclusion: 'UNKNOWN',
+        title: `${label} 的电源轨电压未知，无法核实电容耐压降额`,
+        evidence: `电容 ${label}（耐压 ${ratedV}V）缺少 ${unknownNets.join('、')} 的电势，无法计算两端压差。`,
+        suggestion: '明确电源电压后核对两端最大压差及电容耐压。',
+        designators: [label], componentIds: COMP_IDS(c), nets: c.pins.map(p => p.net).filter(Boolean),
+        autoFixable: false,
+      });
+      continue;
     }
     if (known.length >= 2) {
       ctx.evaluated?.add('DERATE-CAP-VOLTAGE');

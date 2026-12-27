@@ -14,7 +14,8 @@ import { bindFindingEvidence, findingKey } from './findingEvidence.ts';
 import { automatic, definitions } from './engineering/catalog.ts';
 import { runEngineering, type EngineeringResult } from './engineering/run.ts';
 import { buildCircuitContext } from './circuitContext.ts';
-import { isIcOrActive } from './componentClassifiers.ts';
+import { formatCompLabel, isIcOrActive, isPopulated } from './componentClassifiers.ts';
+import { isPositivePowerRailNet } from './netParsers.ts';
 import { ALL_SYNC_RULE_IDS, runCrossStageSyncRules, type SyncRuleExecutionResult } from './crossStageSyncRules.ts';
 import { ALL_GERBER_RULE_IDS, runGerberRules, type GerberRuleExecutionResult } from './gerberRules.ts';
 import { auditI2cPullups, I2C_MISSING, I2C_SIZING } from './i2cPullups.ts';
@@ -73,8 +74,13 @@ export function runDeterministicAuditWithCoverage(
 ): { findings: AuditFinding[]; coverage: AuditCoverage } {
   if (snapshot.boards?.length) return auditBoards(snapshot, options, runDeterministicAuditWithCoverage);
   const findings: AuditFinding[] = [];
-  const unknownVoltagePowerNets = new Set<string>();
-  const unknownVoltageDevices = new Set<string>();
+  const unknownRails = new Map<string, Set<ProjectSnapshot['components'][number]>>();
+  const onUnknownRail = (net: string, comp: ProjectSnapshot['components'][number]) => {
+    const name = net.trim();
+    let users = unknownRails.get(name);
+    if (!users) unknownRails.set(name, users = new Set());
+    users.add(comp);
+  };
   const unknownSupplySpecsSet = new Set<string>();
   const unknownCapRatedSet = new Set<string>();
   const unknownMinVoltageSet = new Set<string>();
@@ -144,29 +150,81 @@ export function runDeterministicAuditWithCoverage(
         runPowerAndProtocolRules({
           onTerminationPass: () => measuredPasses.set(termination, measuredPasses.get(termination)! + 1),
           snapshot, trustedProfiles, netToComponents, findings,
-          unknownVoltagePowerNets, unknownVoltageDevices, unknownSupplySpecsSet,
+          onUnknownRail, unknownSupplySpecsSet,
           unknownCapRatedSet, unknownMinVoltageSet, bumpSkipped, policy: options?.policy, circuitContext, evaluated,
         });
-        runPassiveAndDfmRules({ snapshot, netlistAvailable, netToComponents, findings, policy: options?.policy, circuitContext, bumpSkipped, evaluated, includeSch: true, includePcb: false });
+        runPassiveAndDfmRules({ snapshot, netlistAvailable, netToComponents, findings, policy: options?.policy, circuitContext, bumpSkipped, evaluated, onUnknownRail, includeSch: true, includePcb: false });
         runRoutingRules(snapshot, findings, { policy: options?.policy, trustedProfiles, circuitContext, evaluated, uncertain, includePcb: false, includeSch: true });
-        if (unknownVoltagePowerNets.size > 0) {
-          const netsList = Array.from(unknownVoltagePowerNets).sort();
-          findings.push({
-            ruleId: 'ELEC-POWER-COVERAGE-NOTICE', category: 'electrical', severity: 'low', authority: 'L2', conclusion: 'UNKNOWN',
-            title: `电压推断覆盖率提示：${netsList.length} 个电源网络电压未知，相关过压/欠压与跨电压域规则未评估`,
-            designators: Array.from(unknownVoltageDevices).sort(), nets: netsList,
-            evidence: `检测到正电源引脚连接至未包含电压数值的网络（${netsList.join(', ')}），静态命名解析无法确定其电压，因此 ELEC-POWER-VOLTAGE-RANGE 与 ELEC-CROSS-VOLTAGE-DOMAIN 未覆盖这些网络（请勿将未告警视为已验证安全）。`,
-            suggestion: '建议采用显式含电压值的电源网络命名（如 +3V3、VCC_5V、VIN_12V），或人工核对上述电源轨电压范围与跨电压域电平兼容。',
-            autoFixable: false, reviewStatus: 'REVIEW_REQUIRED',
-          });
+        const ldosWithoutVin = new Map<ProjectSnapshot['components'][number], { net: string; needsCin: boolean }>();
+        for (const comp of snapshot.components) {
+          if (!isPopulated(comp)) continue;
+          const ldo = matchDatasheetProfile(comp, profiles)?.linearRegulator;
+          if (!ldo) continue;
+          const vin = new RegExp(ldo.vinPinRegex, 'i');
+          const net = comp.pins.find(p => p.net && vin.test(p.name))?.net.trim();
+          if (!net || circuitContext.resolveNetVoltage(net) !== null) continue;
+          ldosWithoutVin.set(comp, { net, needsCin: Boolean(ldo.minInputCapUf) });
+          onUnknownRail(net, comp);
         }
-        findings.push(...runCrossDatasheetChecks(snapshot, profiles, {
-          circuitContext, policy: options?.policy, evaluated,
+        const datasheetOptions = { circuitContext, policy: options?.policy, evaluated };
+        const datasheetFindings = runCrossDatasheetChecks(snapshot, profiles, {
+          ...datasheetOptions,
           onInputCap(status) {
             if (status === 'UNKNOWN') unknownInputCaps++;
             else measuredPasses.set(inputCapRule, (measuredPasses.get(inputCapRule) ?? 0) + 1);
           },
-        }));
+        });
+        findings.push(...datasheetFindings);
+        if (ldosWithoutVin.size) {
+          // The executor exposes nominal Cin telemetry without a component ID.
+          // Reuse that check to remove only the counts for unresolved VINs.
+          // Keep findings from the full snapshot so peer-dependent rules see every part.
+          runCrossDatasheetChecks({ ...snapshot, components: [...ldosWithoutVin.keys()] }, profiles, {
+            circuitContext, policy: options?.policy,
+            onInputCap(status) {
+              if (status === 'UNKNOWN') unknownInputCaps--;
+              else measuredPasses.set(inputCapRule, (measuredPasses.get(inputCapRule) ?? 0) - 1);
+            },
+          });
+          for (const [comp, { net, needsCin }] of ldosWithoutVin) {
+            const label = formatCompLabel(comp);
+            const cinFailed = datasheetFindings.some(f => f.ruleId === inputCapRule &&
+              (comp.uniqueId ? f.componentIds?.includes(comp.uniqueId) : f.designators[0] === label && f.nets.includes(net)));
+            const checks = [
+              ['DS-LDO-DROPOUT-UNDERVOLT', '稳压压差'],
+              ['DS-LDO-THERMAL-DISSIPATION', '输入压差引起的热耗散'],
+            ];
+            if (needsCin && !cinFailed) checks.push([inputCapRule, '输入电容有效容值与耐压']);
+            for (const [ruleId, check] of checks) findings.push({
+              ruleId, category: 'electrical', severity: 'low', conclusion: 'UNKNOWN',
+              title: `${label} 的 VIN 电压未知，无法核实${check}`,
+              evidence: `${label} 的 VIN 接 ${net}，缺少电压证据。`,
+              suggestion: '明确输入电压后核对该项规格书要求。',
+              designators: [label], componentIds: comp.uniqueId ? [comp.uniqueId] : undefined,
+              nets: [net], autoFixable: false,
+            });
+          }
+        }
+        for (const comp of snapshot.components) {
+          if (!isPopulated(comp)) continue;
+          for (const p of comp.pins) {
+            const net = p.net.trim();
+            if (isPositivePowerRailNet(net) && /^(?:VCC|VDD|VIN|VOUT|VBUS|VUSB|VBAT|VSYS|PWR)(?:$|[_+\-])/i.test(p.name.trim()) &&
+                circuitContext.resolveNetVoltage(net) === null) onUnknownRail(net, comp);
+          }
+        }
+        for (const [net, components] of [...unknownRails].sort(([a], [b]) => a.localeCompare(b))) {
+          const peers = netToComponents.get(net) ?? [];
+          const users = [...new Set([...components, ...peers.filter(isPopulated)])];
+          findings.push({
+            ruleId: 'ELEC-POWER-COVERAGE-NOTICE', category: 'electrical', severity: 'low', authority: 'L2', conclusion: 'UNKNOWN',
+            title: `需要明确电源网 ${net} 的工作电压`,
+            designators: [...new Set(users.map(formatCompLabel))].sort(), nets: [net],
+            evidence: `网络 ${net} 缺少可信电压证据，依赖该电压的结论无法验证。`,
+            suggestion: '任选一项：确认实际电压后改为含值网名（如 +5V 或 VCC_5V）；在项目策略 operatingConditions.railVoltages 声明该网的工作电压；人工核对原理图、供电规格或测量结果。',
+            autoFixable: false, reviewStatus: 'REVIEW_REQUIRED',
+          });
+        }
         evaluateEngineering('SCH');
       } catch (err) {
         stageStates.SCH = 'ERROR';
@@ -346,7 +404,6 @@ export function runDeterministicAuditWithCoverage(
       if (rec.stage === 'SCH') rec.counts.NOT_APPLICABLE = 1;
     }
   } else if (stageStates.SCH === 'COMPLETED') {
-    if (unknownVoltagePowerNets.size > 0) ensureEval('ELEC-POWER-COVERAGE-NOTICE').counts.UNKNOWN += unknownVoltagePowerNets.size;
     if (unknownCapRatedSet.size > 0) ensureEval('DERATE-CAP-VOLTAGE').counts.UNKNOWN += unknownCapRatedSet.size;
     if (unknownSupplySpecsSet.size > 0) ensureEval('ELEC-POWER-VOLTAGE-RANGE').counts.UNKNOWN += unknownSupplySpecsSet.size;
     const drc = ensureEval('ELEC-SCH-DRC-ERROR').counts;
@@ -512,7 +569,7 @@ export function runDeterministicAuditWithCoverage(
     SCH: buildStageSummary('SCH'), PCB: buildStageSummary('PCB'), GBR: buildStageSummary('GBR'), SYNC: buildStageSummary('SYNC'),
   };
   const missingOperatingConditions: string[] = [];
-  if (unknownVoltagePowerNets.size > 0) missingOperatingConditions.push(`railVoltages: ${Array.from(unknownVoltagePowerNets).sort().join(', ')}`);
+  if (unknownRails.size > 0) missingOperatingConditions.push(`railVoltages: ${[...unknownRails.keys()].sort().join(', ')}`);
   if (unknownCapRatedSet.size > 0) missingOperatingConditions.push(`capacitorRatedVoltage: ${Array.from(unknownCapRatedSet).sort().join(', ')}`);
   for (const r of engineeringResults) {
     if (r.conclusion === 'UNKNOWN' && ensureEval(r.ruleId).lifecycle !== 'SHADOW')
@@ -560,7 +617,7 @@ export function runDeterministicAuditWithCoverage(
     : options?.fabProfileId ? { fabProfileId: options.fabProfileId } : {};
 
   const coverage: AuditCoverage = {
-    unknownRailNets: Array.from(unknownVoltagePowerNets).sort(),
+    unknownRailNets: [...unknownRails.keys()].sort(),
     unknownSupplySpecs: Array.from(unknownSupplySpecsSet).sort(),
     unknownCapRated: Array.from(unknownCapRatedSet).sort(),
     ...(unknownMinVoltageSet.size > 0 ? { unknownMinVoltage: Array.from(unknownMinVoltageSet).sort() } : {}),
