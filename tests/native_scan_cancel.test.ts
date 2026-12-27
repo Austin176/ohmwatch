@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
 
@@ -14,6 +14,7 @@ test('native scan abort drains owned CLI processes and allows a clean retry', { 
   const stagingBaseDir = join(root, 'stages');
   const fixture = join(root, 'fake-cli.cjs');
   const sessionsPath = join(root, 'sessions.json');
+  const sources = [join('sch', 'Schematic1', 'p1.esch2'), join('pcb', 'pcb1.epcb2')];
   cpSync(resolve('examples/case1-555-charger'), project, { recursive: true });
   mkdirSync(stagingBaseDir);
   writeFileSync(sessionsPath, JSON.stringify(['external']));
@@ -22,6 +23,15 @@ test('native scan abort drains owned CLI processes and allows a clean retry', { 
     const [state, mode, ...args] = process.argv.slice(2);
     const sessions = () => JSON.parse(fs.readFileSync(state, 'utf8'));
     const reply = value => console.log(JSON.stringify({ok: true, value}));
+    if (mode === 'isolation' && ['open', 'format'].includes(args[0])) {
+      const path = require('node:path');
+      const opening = args[0] === 'open';
+      const input = path.resolve(args[opening ? 2 : 3]);
+      const files = opening ? ${JSON.stringify(sources)}.map(name => path.join(path.dirname(input), name)) : [input];
+      if (opening) fs.readFileSync(input);
+      const reads = files.map(file => [file, fs.readFileSync(file, 'base64')]);
+      fs.writeFileSync(state + path.extname(input), JSON.stringify({input, reads}));
+    }
     if (args[0] === 'open') {
       fs.writeFileSync(state, JSON.stringify([...sessions(), 'owned']));
       reply({sessionId:'owned', renderId:7, headless:true, path:args[2] ?? null});
@@ -37,7 +47,7 @@ test('native scan abort drains owned CLI processes and allows a clean retry', { 
       console.log('entered');
       setInterval(() => {}, 1000);
     } else if (args[0] === 'format') {
-      reply({problems: []});
+      reply({problems: mode === 'isolation' ? [{severity:'warning'}] : []});
     } else {
       reply({
         projectName:'fixture', capturedAt:new Date().toISOString(), components:[], nets:[],
@@ -52,11 +62,17 @@ test('native scan abort drains owned CLI processes and allows a clean retry', { 
   let mode = 'hold';
   let projectPath = '';
   let failure = '';
+  let sourceChanged = false;
   const targets: string[] = [];
   const warnings: string[] = [];
   t.mock.method(console, 'warn', (...args: unknown[]) => warnings.push(args.join(' ')));
   const held: { command: string; pid?: number; entered: Promise<unknown>; closed: boolean }[] = [];
   const runFixture = (_file: string, args: string[], options: Parameters<typeof run>[2]) => {
+    // The copy and integrity checks have finished, but neither child has started.
+    if (mode === 'isolation' && !sourceChanged && ['format', 'open'].includes(args[0]!)) {
+      for (const name of sources) writeFileSync(join(project, name), 'changed after staging');
+      sourceChanged = true;
+    }
     if (args[0] === 'open') projectPath = args[2] ?? '';
     if (args[1] === 'close') {
       targets.push(args[3]!);
@@ -147,6 +163,30 @@ test('native scan abort drains owned CLI processes and allows a clean retry', { 
       if (kind !== 'gone') assert.match(warnings[0]!, /owned.*lceda-pro session list/);
       writeFileSync(sessionsPath, JSON.stringify(['external']));
     }
+
+    await t.test('format and open read the same staged bytes after source edits', async () => {
+      mode = 'isolation';
+      failure = '';
+      const { collectSnapshotFromEprj3 } = await import('../src/collector/eprj3Loader.ts');
+      const original = sources.map(name => readFileSync(join(project, name), 'base64'));
+      const { manifest } = await collectSnapshotFromEprj3(project, options);
+      assert.ok(sourceChanged);
+      const evidence = (ext: string) => JSON.parse(readFileSync(sessionsPath + ext, 'utf8'));
+      const opened = evidence('.eprj3');
+      const stagedRoot = dirname(opened.input);
+      assert.equal(dirname(dirname(stagedRoot)), stagingBaseDir);
+      const expected = sources.map((name, i) => [join(stagedRoot, name), original[i]]);
+      assert.deepEqual(opened.reads, expected);
+      for (const [i, ext] of ['.esch2', '.epcb2'].entries()) {
+        const checked = evidence(ext);
+        assert.equal(checked.input, expected[i]![0]);
+        assert.deepEqual(checked.reads, [expected[i]]);
+      }
+      assert.deepEqual(manifest.formatChecks.map(c => c.file), sources.map(name => join(project, name)));
+      assert.deepEqual(manifest.formatChecks.map(c => c.warningCount), [1, 1]);
+      assert.deepEqual(readdirSync(stagingBaseDir), []);
+      assert.deepEqual(JSON.parse(readFileSync(sessionsPath, 'utf8')), ['external']);
+    });
   } finally {
     controller.abort();
   }

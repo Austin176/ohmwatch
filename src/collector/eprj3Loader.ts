@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { closeScanSession, openScanSession, validateSourceFile, type FormatValidateResult } from '../cli/lceda.ts';
 import { cleanupOwnedTempDir, createIsolatedStageCopy, resolveTrustedProjectPath, type WorkspaceCopyOptions } from '../security/workspace.ts';
 import { collectOfflineSnapshotFromProject } from './offlineEdaParser.ts';
@@ -290,9 +290,14 @@ export async function collectAndValidateStagedEprj3(
   manifest: Eprj3ManifestInfo,
   { validateFormat = true, signal }: { validateFormat?: boolean; signal?: AbortSignal } = {},
 ): Promise<ProjectSnapshot> {
-  const checks = validateFormat
-    ? [...manifest.schematicFiles, ...manifest.pcbFiles].map((file) => validateSourceFile(file, signal))
-    : [];
+  const stagedRoot = dirname(stagedFile);
+  const files = validateFormat ? [...manifest.schematicFiles, ...manifest.pcbFiles] : [];
+  const checks = files.map(async (file) => {
+    const stagedPath = join(stagedRoot, relative(manifest.rootDir, file));
+    const result = await validateSourceFile(stagedPath, signal);
+    // Keep the source path in reports after the temporary copy is removed.
+    return { ...result, file };
+  });
   // Await every owned command, including the session's finally, before removing staging.
   const [snapshot, ...formats] = await Promise.allSettled([
     collectSnapshotFromStagedEprj3(stagedFile, manifest, signal),
