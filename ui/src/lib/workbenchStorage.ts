@@ -337,7 +337,7 @@ export function buildMarkdownReport(scan: ScanRecord, presetName: string): strin
  * Thin adapter delegating offline single-file interactive HTML report generation
  * to the shared pure-TS renderer in `src/report/interactiveHtml.ts`.
  */
-export const WORKBENCH_APP_VERSION = '1.2.0';
+export const WORKBENCH_APP_VERSION = '1.3.0';
 
 export function buildInteractiveHtmlReport(scan: ScanRecord, presetName: string): string {
   const counts = { critical: 0, high: 0, medium: 0, low: 0 };

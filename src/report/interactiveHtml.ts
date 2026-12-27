@@ -1183,7 +1183,7 @@ function buildReportPayload(
     schemaVersion: '1b-1',
     meta: {
       tool: clean(report.tool || 'OhmWatch'),
-      version: clean(report.version || '1.2.0'),
+      version: clean(report.version || '1.3.0'),
       mode: clean(report.mode || 'offline-readonly'),
       projectName,
       capturedAt: clean(proj.capturedAt || ''),
