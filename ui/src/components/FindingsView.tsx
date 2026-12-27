@@ -1334,42 +1334,6 @@ export function FindingsView(props: FindingsViewProps) {
           </div>
         )}
 
-        {props.scanCancelled && !scanning && (
-          <div className="animate-view-enter flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--warn-border)] bg-[var(--warn-soft)] p-3.5 text-xs text-[var(--warn)]">
-            <div className="flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 shrink-0" />
-              <span>{t('本次扫描已取消（状态：CANCELLED），不会覆盖已有有效结果。', 'Scan cancelled (CANCELLED). Previous valid results were not overwritten.')}</span>
-            </div>
-            {props.onForceRescan && (
-              <button
-                type="button"
-                onClick={props.onForceRescan}
-                className="fluent-press rounded-xl border border-[var(--warn-border)] bg-[var(--surface-card-solid)] px-3 py-1 text-[11px] font-semibold text-[var(--text-primary)] hover:text-[var(--accent)]"
-              >
-                {t('重新扫描', 'Retry Scan')}
-              </button>
-            )}
-          </div>
-        )}
-
-        {scanError && (
-          <div className="animate-view-enter flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--danger-border)] bg-[var(--danger-soft)] p-3.5 text-xs text-[var(--danger)]">
-            <div className="flex items-center gap-2">
-              <AlertOctagon className="h-4 w-4 shrink-0" />
-              <span>{scanError}</span>
-            </div>
-            {props.onForceRescan && props.projectPath && (
-              <button
-                type="button"
-                onClick={props.onForceRescan}
-                className="fluent-press rounded-xl border border-[var(--danger-border)] bg-[var(--surface-card-solid)] px-3 py-1 text-[11px] font-semibold text-[var(--text-primary)] hover:text-[var(--accent)]"
-              >
-                {t('重试扫描', 'Retry')}
-              </button>
-            )}
-          </div>
-        )}
-
         {!scan && !scanning && !scanError && !props.scanCancelled && (
           <HeroWorkbench
             examples={examples}

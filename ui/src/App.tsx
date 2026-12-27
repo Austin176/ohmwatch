@@ -159,6 +159,7 @@ export function App() {
   const [recentProjects, setRecentProjects] = useState<string[]>(loadRecentProjects);
   const [openMenu, setOpenMenu] = useState(false);
   const [manualPathInput, setManualPathInput] = useState(false);
+  const [manualPathDraft, setManualPathDraft] = useState('');
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [copilotEverOpened, setCopilotEverOpened] = useState(false);
   useEffect(() => {
@@ -191,6 +192,7 @@ export function App() {
   const [scanError, setScanError] = useState('');
   const scanEpochRef = useRef(0);
   const scanAbortRef = useRef<AbortController | null>(null);
+  const retryScanRef = useRef<(() => void) | null>(null);
   const [scan, setScan] = useState<ScanRecord | null>(null);
   const [powerOnModel, setPowerOnModel] = useState<PowerOnSimulationModel | null>(null);
   const [scanDiff, setScanDiff] = useState<ScanDiffSummary | null>(null);
@@ -424,8 +426,7 @@ export function App() {
     scanEpochRef.current++;
     setScanning(false);
     setScanCancelled(true);
-    showToast(t('已取消当前扫描', 'Scan cancelled'));
-  }, [showToast, t]);
+  }, []);
 
   const clearBoardTransientSelection = useCallback(() => {
     setSelectedFinding(null);
@@ -447,7 +448,7 @@ export function App() {
         engine?: 'offline' | 'lceda';
         simPreflight?: boolean;
       },
-    ) => {
+    ): Promise<void> => {
       const cleanPath = targetPath.trim();
       if (!cleanPath) return;
       // Abort any previous in-flight scan so stale async results can never bleed into the new project
@@ -463,14 +464,41 @@ export function App() {
       const effectiveStage = opts?.stageOverride ?? selectedStage;
       const effectiveFab = opts?.fabProfileOverride !== undefined ? opts.fabProfileOverride : fabProfileId;
       const effectiveSimPreflight = opts?.simPreflight ?? simPreflightEnabled;
+      retryScanRef.current = () => void runScan(cleanPath, effectiveMode, effectiveCustom, {
+        engine: opts?.engine,
+        stageOverride: effectiveStage,
+        fabProfileOverride: effectiveFab,
+        simPreflight: effectiveSimPreflight,
+        forceFullRescan: true,
+      });
       aiReviewEpoch.current++;
-    reviewController.current?.abort();
-    setAiReviewing(false);
+      reviewController.current?.abort();
+      setAiReviewing(false);
+      setProjectPath(cleanPath);
+      if (cleanPath !== scannedPath) {
+        setScannedPath('');
+        setScan(null);
+        setScanDiff(null);
+        setImages([]);
+        setCoverage(null);
+        setPowerOnModel(null);
+        setBoardProfile(null);
+        setActivePolicy(null);
+        setAppliedPolicySource('auto-profiled');
+        setInvestigationPacket(null);
+        setCheckedFingerprints([]);
+        setAiFindings([]);
+        setCrossReviewNotes([]);
+        setAiToolCalls([]);
+        setAiReviewStats(null);
+        setLastScanReusedSnapshot(false);
+      }
       clearBoardTransientSelection();
       setScanning(true);
       setScanCancelled(false);
       setScanError('');
       setActivePlan(null);
+      setPlanning(false);
       try {
         const resp = await fetch(apiUrl('/api/scan'), {
           method: 'POST',
@@ -558,7 +586,7 @@ export function App() {
         }
       }
     },
-    [clearBoardTransientSelection, policyMode, customPolicy, selectedStage, fabProfileId, simPreflightEnabled],
+    [clearBoardTransientSelection, policyMode, customPolicy, selectedStage, fabProfileId, simPreflightEnabled, scannedPath],
   );
 
   const handleSaveLcedaPath = useCallback(async (binPath: string) => {
@@ -790,8 +818,8 @@ export function App() {
 
   const handleCreatePlan = async () => {
     if (!projectPath.trim()) return;
+    const scanEpoch = scanEpochRef.current;
     setPlanning(true);
-    setScanError('');
     try {
       const resp = await fetch(apiUrl('/api/plan'), {
         method: 'POST',
@@ -804,15 +832,18 @@ export function App() {
         }),
       });
       const data = await resp.json();
+      if (scanEpoch !== scanEpochRef.current) return;
       if (!resp.ok) {
-        setScanError(data.error || '生成修复计划失败');
+        showToast(data.error || t('生成修复计划失败', 'Could not build the repair plan'), undefined, 'error');
         return;
       }
       setActivePlan(data.plan);
     } catch (err) {
-      setScanError(err instanceof Error ? err.message : String(err));
+      if (scanEpoch === scanEpochRef.current) {
+        showToast(err instanceof Error ? err.message : String(err), undefined, 'error');
+      }
     } finally {
-      setPlanning(false);
+      if (scanEpoch === scanEpochRef.current) setPlanning(false);
     }
   };
 
@@ -1039,7 +1070,6 @@ export function App() {
             const dropped = event.payload.paths?.[0];
             if (dropped) {
               setTutorialComparison(null);
-              setProjectPath(dropped);
               setActiveTab('schematic');
               void runScan(dropped);
             }
@@ -1068,7 +1098,6 @@ export function App() {
       });
       if (typeof selected === 'string' && selected) {
         setTutorialComparison(null);
-        setProjectPath(selected);
         if (forSimulation) {
           void runScan(selected, undefined, undefined, {engine:'offline',forceFullRescan:true,stageOverride:'ALL'});
           return;
@@ -1082,7 +1111,7 @@ export function App() {
         void runScan(selected);
       }
     } catch (error) {
-      setScanError(String(error));
+      showToast(String(error), undefined, 'error');
     }
   };
 
@@ -1159,6 +1188,9 @@ export function App() {
     if (!projectPath.trim()) return '';
     return projectPath.split(/[/\\]/).filter(Boolean).pop() || projectPath;
   }, [scan, projectPath]);
+  const scanResultContext = scan
+    ? t('当前显示该工程上次完成的审查结果。', 'Showing the last completed audit for this project.')
+    : t('当前工程暂无审查结果。', 'This project has no audit results yet.');
 
   const handleTryDemo = () => {
     const preferred =
@@ -1167,7 +1199,6 @@ export function App() {
       examples[0];
     if (!preferred) return;
     setTutorialComparison(null);
-    setProjectPath(preferred.path);
     setOpenMenu(false);
     setActiveTab('schematic');
     void runScan(preferred.path);
@@ -1218,7 +1249,6 @@ export function App() {
         });
       }
       setSelectedFinding(null);
-      setProjectPath(repairedPath);
       if (activeTab !== 'schematic' && activeTab !== 'pcb' && activeTab !== 'gerber' && activeTab !== 'findings') {
         setActiveTab('schematic');
       }
@@ -1227,12 +1257,27 @@ export function App() {
     [activeExample, activeTab, currentBoardName, projectPath, runScan, scan],
   );
 
+  const openManualPath = () => {
+    setManualPathDraft(projectPath);
+    setOpenMenu(true);
+    setManualPathInput(true);
+  };
+
+  const submitManualPath = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!manualPathDraft.trim()) return;
+    setTutorialComparison(null);
+    setOpenMenu(false);
+    setManualPathInput(false);
+    setActiveTab('schematic');
+    void runScan(manualPathDraft);
+  };
+
   const handleImportProject = () => {
     if (isTauriEnv()) {
       void handleNativeBrowse(false);
     } else {
-      setOpenMenu(true);
-      setManualPathInput(true);
+      openManualPath();
     }
   };
 
@@ -1241,8 +1286,7 @@ export function App() {
     if (isTauriEnv()) {
       gerberPicker.current?.showModal();
     } else {
-      setOpenMenu(true);
-      setManualPathInput(true);
+      openManualPath();
     }
   };
 
@@ -1499,45 +1543,32 @@ export function App() {
                 <div className="py-1">
                   <button
                     type="button"
-                    onClick={() => setManualPathInput((v) => !v)}
+                    onClick={() => {
+                      if (manualPathInput) setManualPathInput(false);
+                      else openManualPath();
+                    }}
                     className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
                   >
                     <span>{t('手动粘贴工程路径...', 'Paste project path...')}</span>
                     <ChevronRight className={`h-3.5 w-3.5 transition-transform ${manualPathInput ? 'rotate-90' : ''}`} />
                   </button>
                   {manualPathInput && (
-                    <div className="mt-1 flex gap-1.5 px-1.5">
+                    <form onSubmit={submitManualPath} className="mt-1 flex gap-1.5 px-1.5">
                       <input
                         type="text"
-                        value={projectPath}
-                        onChange={(e) => setProjectPath(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' && projectPath.trim()) {
-                            setTutorialComparison(null);
-                            setOpenMenu(false);
-                            setManualPathInput(false);
-                            setActiveTab('schematic');
-                            void runScan(projectPath);
-                          }
-                        }}
+                        value={manualPathDraft}
+                        onChange={(e) => setManualPathDraft(e.target.value)}
+                        aria-label={t('本地工程或 Gerber 路径', 'Local board or Gerber path')}
                         placeholder={t('粘贴 .epro2 或工程目录路径', 'Paste .epro2 or folder path')}
-                        className="flex-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel-subtle)] px-2 py-1 font-mono text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                        className="min-w-0 flex-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel-subtle)] px-2 py-1 font-mono text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                       />
                       <button
-                        type="button"
-                        onClick={() => {
-                          if (!projectPath.trim()) return;
-                          setTutorialComparison(null);
-                          setOpenMenu(false);
-                          setManualPathInput(false);
-                          setActiveTab('schematic');
-                          void runScan(projectPath);
-                        }}
+                        type="submit"
                         className="rounded bg-[var(--accent)] px-2.5 py-1 text-[11px] font-medium text-white"
                       >
                         {t('打开', 'Open')}
                       </button>
-                    </div>
+                    </form>
                   )}
                 </div>
 
@@ -1552,7 +1583,6 @@ export function App() {
                         type="button"
                         onClick={() => {
                           setTutorialComparison(null);
-                          setProjectPath(rp);
                           setOpenMenu(false);
                           setActiveTab('schematic');
                           void runScan(rp);
@@ -1576,7 +1606,6 @@ export function App() {
                         type="button"
                         onClick={() => {
                           setTutorialComparison(null);
-                          setProjectPath(ex.path);
                           setOpenMenu(false);
                           setActiveTab('schematic');
                           void runScan(ex.path);
@@ -2035,6 +2064,39 @@ export function App() {
 
         {/* Main Content Viewport */}
         <section className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-main)]">
+          <div
+            role="status"
+            data-scan-feedback="status"
+            className={scanCancelled && !scanning
+              ? 'mx-2 my-1 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--warn-border)] bg-[var(--warn-soft)] px-3 py-2 text-xs text-[var(--text-primary)]'
+              : 'sr-only'}
+          >
+            {scanning
+              ? t('正在审查工程。', 'Reviewing the project.')
+              : scanCancelled
+                ? <>
+                  <div><strong>{t('本次扫描已取消。', 'Scan cancelled.')}</strong> {scanResultContext}</div>
+                  <button type="button" className="rounded-md border border-[var(--warn-border)] bg-[var(--bg-panel)] px-3 py-1"
+                    onClick={() => retryScanRef.current?.()}>
+                    {t('重新扫描', 'Run again')}
+                  </button>
+                </>
+                : scan && !scanError
+                  ? t('扫描完成。可查看各阶段结果。', 'Scan complete. Stage results are available.')
+                  : null}
+          </div>
+          {!scanning && scanError && (
+            <div role="alert" data-scan-feedback="error" className="glass-chrome review-error flex max-h-32 shrink-0 flex-wrap items-center gap-2 overflow-auto rounded-lg border bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--text-primary)]">
+              <div className="min-w-0 flex-1">
+                <strong>{t('本次扫描失败。', 'Scan failed.')}</strong> {scanResultContext}
+                <div className="break-words [overflow-wrap:anywhere]">{scanError}</div>
+              </div>
+              <button type="button" className="shrink-0 rounded-md border border-[var(--danger-border)] bg-[var(--bg-panel)] px-3 py-2"
+                onClick={() => retryScanRef.current?.()}>
+                {t('重试扫描', 'Retry scan')}
+              </button>
+            </div>
+          )}
           {(isWorkbenchTab || activeTab === 'findings' || activeTab === 'fullflow' || activeTab === 'poweron') && (
             <TutorialFlowBanner
               activeExample={activeExample}
@@ -2057,7 +2119,6 @@ export function App() {
                 if (pairedBuggyExample) {
                   setTutorialComparison(null);
                   setSelectedFinding(null);
-                  setProjectPath(pairedBuggyExample.path);
                   void runScan(pairedBuggyExample.path);
                 }
               }}
@@ -2079,7 +2140,6 @@ export function App() {
               onNavigate={setActiveTab}
               onSelectProject={(rp) => {
                 setTutorialComparison(null);
-                setProjectPath(rp);
                 setActiveTab('schematic');
                 void runScan(rp);
               }}
@@ -2112,7 +2172,6 @@ export function App() {
 
           <div className={activeTab === 'circuit' ? 'flex min-h-0 flex-1' : 'hidden'}>
             <CircuitLab modelConfig={modelConfig} scan={scan && scannedPath===projectPath&&!scanError?{...scan,projectPath:scannedPath}:null} theme={theme} scanning={scanning} scanError={scanError} browse={isTauriEnv()?()=>void handleNativeBrowse(false,true):undefined} onImport={path=>{
-              setProjectPath(path);
               void runScan(path,undefined,undefined,{engine:'offline',forceFullRescan:true,stageOverride:'ALL'});
             }}/>
           </div>
@@ -2168,20 +2227,6 @@ export function App() {
             />
           )}
 
-          {isWorkbenchTab && !scanning && scanError && (
-            <div role="alert" className="glass-chrome review-error flex max-h-32 shrink-0 items-center gap-3 overflow-auto border-b border-[var(--danger-border)] bg-[var(--danger-soft)] p-3 text-xs">
-              <div className="min-w-0 break-words">
-                <strong>{t('操作失败，请检查工程路径和文件权限。', 'Operation failed. Check the project path and permissions.')}</strong>
-                <div>{scanError}</div>
-              </div>
-              {projectPath && (
-                <button type="button" className="ml-auto shrink-0 rounded-md border px-3 py-2"
-                  onClick={() => void runScan(projectPath, undefined, undefined, { forceFullRescan: true })}>
-                  {t('重试扫描', 'Retry scan')}
-                </button>
-              )}
-            </div>
-          )}
           {isWorkbenchTab && (
             <StageWorkbenchView
               stageMode={activeTab}
@@ -2332,14 +2377,10 @@ export function App() {
               onExportMarkdown={() => void handleExportMarkdown()}
               onExportHtml={() => void handleExportHtml()}
               onNativeBrowse={(dir) => void handleNativeBrowse(dir)}
-              onOpenManualPath={() => {
-                setOpenMenu(true);
-                setManualPathInput(true);
-              }}
+              onOpenManualPath={openManualPath}
               onTryDemo={handleTryDemo}
               onSelectRecentProject={(rp) => {
                 setTutorialComparison(null);
-                setProjectPath(rp);
                 void runScan(rp);
               }}
               onAskAi={askAi}
@@ -2671,7 +2712,6 @@ export function App() {
         onImportProject={handleImportProject}
         onImportGerber={handleImportGerber}
         onSelectProject={(rp) => {
-          setProjectPath(rp);
           setActiveTab('schematic');
           void runScan(rp);
         }}

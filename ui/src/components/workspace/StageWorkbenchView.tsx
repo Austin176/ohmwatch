@@ -964,7 +964,7 @@ export function StageWorkbenchView({
 
   if (scanning) {
     return (
-      <section role="status" aria-busy="true" className="glass-chrome scan-card m-auto w-full max-w-lg p-8">
+      <section aria-busy="true" className="glass-chrome scan-card m-auto w-full max-w-lg p-8">
         <h2 className="text-base font-semibold">{en ? 'Reviewing the board…' : '正在审查工程…'}</h2>
         <p className="mt-2 text-sm text-[var(--text-secondary)]">{en ? 'Findings will appear when the scan finishes.' : '扫描完成后，这里将显示问题和定位证据。'}</p>
         <div aria-hidden="true" className="mt-6 space-y-3 motion-safe:animate-pulse">
