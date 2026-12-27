@@ -406,6 +406,45 @@ describe('Stage 08: Real Workbench Server & Three-Stage UI Workflow', () => {
     assert.equal(health.status, 200);
   });
 
+  it('binds offline reuse and dependent operations to the committed scan and live source hash', async () => {
+    const projectPath = mkdtempSync(join(tmpdir(), 'ohmwatch-desktop-scan-'));
+    try {
+      cpSync(CASE1_DIR, projectPath, { recursive: true });
+      const post = (route: string, body: object) => fetch(BASE_URL + route, {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ projectPath, ...body }),
+      });
+      const scan = async (reuseSnapshot: boolean) => {
+        const result = await post('/api/scan', { engine: 'offline', reuseSnapshot });
+        assert.equal(result.status, 200);
+        return result.json() as Promise<{ scan: ExecuteScanResult; reusedSnapshot: boolean }>;
+      };
+      const first = await scan(false);
+      assert.equal(first.reusedSnapshot, false);
+      const reused = await scan(true);
+      assert.equal(reused.reusedSnapshot, true);
+      assert.equal(reused.scan.sourceHash, first.scan.sourceHash);
+      const fresh = await scan(false);
+      assert.equal(fresh.reusedSnapshot, false);
+      assert.notEqual(fresh.scan.scanId, reused.scan.scanId);
+
+      const failed = await post('/api/scan', { engine: 'offline', gerberPath: join(projectPath, 'missing.zip') });
+      assert.equal(failed.status, 400);
+      const stale = await post('/api/power-on/simulate', { scanId: reused.scan.scanId, sourceHash: reused.scan.sourceHash });
+      assert.equal(stale.status, 409);
+      const current = { scanId: fresh.scan.scanId, sourceHash: fresh.scan.sourceHash };
+      assert.equal((await post('/api/power-on/simulate', current)).status, 200);
+      writeFileSync(join(projectPath, 'source-freshness.txt'), 'changed between requests');
+      assert.equal((await post('/api/power-on/simulate', current)).status, 409);
+      const afterChange = await scan(true);
+      assert.equal(afterChange.reusedSnapshot, false);
+      assert.notEqual(afterChange.scan.sourceHash, fresh.scan.sourceHash);
+    } finally {
+      rmSync(projectPath, { recursive: true, force: true });
+    }
+  });
+
   it('preserves scan.coverage.unknownRailNets in /api/report Markdown exports', async () => {
     const tmpProj = mkdtempSync(join(tmpdir(), 'ohmwatch-stage08-cov-'));
     try {

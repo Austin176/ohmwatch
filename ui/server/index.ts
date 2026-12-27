@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assetChecksum, publishVerifiedUpdate, readOfficialUpdate, readUpdateBytes, type UpdateKind } from './releaseUpdate.ts';
 import { trustedMsiSigner } from './updateSignature.ts';
+import type { ScanRequest } from '../src/types/scanRequest.ts';
 import { clientSignal, configureTimeouts } from './httpLifecycle.ts';
 import { listProjectExamples } from './examples.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -38,9 +39,8 @@ import { lookupDevicesWithStatus } from '../../src/datasheet/cliDeviceLookup.ts'
 import { transientDeck, savedModel, verifyAndSave, lookupSchema, jobSchema, currentPrompt } from './boardModels.ts';
 
 import { MCP_TOOL_DEFINITIONS } from '../../src/agent/toolRegistry.ts';
-import { executeScan, isStandaloneGerberTarget, withoutGerberAttachment, type ExecuteScanResult } from '../../src/application/scan.ts';
+import { executeScan, isStandaloneGerberTarget, persistScan, type ExecuteScanResult } from '../../src/application/scan.ts';
 import { runSimulationPreflight, type SimulationPreflight } from '../../src/application/simulationPreflight.ts';
-import { collectOfflineSnapshotFromProject } from '../../src/collector/offlineEdaParser.ts';
 import { BUILTIN_FAB_PROFILES } from '../../src/gerber/processProfile.ts';
 import { renderScanMarkdown } from '../../src/report/markdown.ts';
 import { renderInteractiveHtmlReport } from '../../src/report/interactiveHtml.ts';
@@ -193,6 +193,22 @@ function canonicalPathKey(p: string): string {
 
 function getProjectCacheKey(rawPath: string): string {
   return canonicalPathKey(normalizeProjectInput(rawPath));
+}
+
+function assertCurrentScan(scan: CachedScanResult | undefined, identity: { scanId?: string; sourceHash?: string }) {
+  if ((identity.scanId !== undefined && scan?.scanId !== identity.scanId) ||
+      (identity.sourceHash !== undefined && scan?.sourceHash !== identity.sourceHash)) {
+    throw new HttpInputError(409, 'Scan changed / 扫描已更新，请重新选择当前扫描');
+  }
+  if (!scan) return;
+  let actualHash: string | undefined;
+  try {
+    actualHash = statSync(scan.projectPath).isDirectory()
+      ? computeDirectoryHash(scan.projectPath) : computeFileHash(scan.projectPath);
+  } catch { /* A missing or unreadable source cannot be used as current evidence. */ }
+  if (actualHash !== scan.sourceHash) {
+    throw new HttpInputError(409, 'Source changed / 工程源文件已变更，请重新扫描');
+  }
 }
 
 async function runSerializedProjectScan<T>(projectKey: string, task: () => Promise<T>): Promise<T> {
@@ -1486,9 +1502,10 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/datasheet/auto-resolve-cli') {
-      const body = await readJsonBody<{ projectPath?: string }>(req);
+      const body = await readJsonBody<{ projectPath?: string; scanId?: string; sourceHash?: string }>(req);
       const scanKey = body.projectPath?.trim() ? getProjectCacheKey(body.projectPath) : '';
       const scan = scanKey ? latestScansByProject.get(scanKey) : undefined;
+      assertCurrentScan(scan, body);
       if (!scan) {
         return sendJson(res, 400, { error: '请先扫描工程后再执行 CLI 缺口补全。' });
       }
@@ -1897,20 +1914,11 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/scan') {
-      const body = await readJsonBody<{
-        projectPath?: string;
-        gerberPath?: string;
-        fabProfileId?: string;
-        policyMode?: 'auto' | 'custom';
-        presetName?: string;
-        customPolicy?: unknown;
-        stages?: Array<'SCH' | 'PCB' | 'GBR' | 'SYNC'>;
-        reuseSnapshot?: boolean;
-        forceFullRescan?: boolean;
-        engine?: 'offline' | 'lceda';
-        simPreflight?: boolean;
-      }>(req);
-      if (!body.projectPath?.trim()) return sendJson(res, 400, { error: '请选择工程路径或 Gerber 目录' });
+      const body = await readJsonBody<ScanRequest>(req);
+      if (body?.engine !== undefined && body.engine !== 'offline' && body.engine !== 'lceda') {
+        throw new HttpInputError(400, 'Unknown scan engine / 未知扫描引擎');
+      }
+      if (typeof body?.projectPath !== 'string' || !body.projectPath.trim()) return sendJson(res, 400, { error: '请选择工程路径或 Gerber 目录' });
       const projectPath = normalizeProjectInput(body.projectPath);
       if (!projectPath || !existsSync(projectPath)) {
         return sendJson(res, 400, { error: `工程路径不存在: ${body.projectPath}` });
@@ -1968,63 +1976,28 @@ const server = createServer(async (req, res) => {
               ? { ...p, rules: { ...p.rules, smtExtendedCheck: false } }
               : p;
 
-          const requestedEngine: 'offline' | 'lceda' = body.engine === 'lceda' ? 'lceda' : 'offline';
-          const currentHashForReuse =
-            !standaloneGerber && cachedScan && !body.forceFullRescan
-              ? (statSync(projectPath).isDirectory()
-                  ? computeDirectoryHash(projectPath)
-                  : computeFileHash(projectPath))
-              : null;
-          const canReuseSessionSnapshot = Boolean(
-            cachedScan &&
-              currentHashForReuse &&
-              cachedScan.sourceHash === currentHashForReuse &&
-              (requestedEngine === 'offline' ? cachedScan.snapshot.nativeDrcExecuted === false : cachedScan.edaExecuted) &&
-              !cachedScan.snapshot.pcbDrcApiFailures?.length &&
-              cachedScan.snapshot.pcbDrcState !== 'error' &&
-              cachedScan.snapshot.pcbDrcState !== 'apiFailed',
-          );
-          if (canReuseSessionSnapshot) canReuseSnapshot = true;
-
-          let offlineSnapshotProvider: (() => Promise<ScanRecord['snapshot']>) | undefined;
-          if (!standaloneGerber && !canReuseSessionSnapshot && requestedEngine === 'offline') {
-            try {
-              const offlineSnap = collectOfflineSnapshotFromProject(projectPath);
-              if (
-                offlineSnap.components.length > 0 ||
-                offlineSnap.schDocumentState === 'available' ||
-                (offlineSnap.pcbTraceSegments?.length ?? 0) > 0 ||
-                (offlineSnap.pcbPads?.length ?? 0) > 0
-              ) {
-                offlineSnapshotProvider = async () => offlineSnap;
-              }
-            } catch {
-              // Fallback to local lceda-pro.exe if legacy binary archive cannot be parsed offline
-            }
-          }
-
-          let scan = await executeScan({
+          const offline = body.engine !== 'lceda';
+          const allowReuse = body.reuseSnapshot !== false && !body.forceFullRescan;
+          const scanOptions = {
             projectPath,
             gerberPath,
             fabProfileId,
-            policy: effectivePolicyOverride ? applyGlobalSmtPref(effectivePolicyOverride) : undefined,
-            presetName,
             stages: body.stages,
             signal,
             store,
+            offline,
+            deferPersistence: true,
             enforceAllowedRoots: false,
             extraTrustedProfiles: getUserDatasheetProfiles(),
-            ...(canReuseSessionSnapshot && cachedScan
-              ? { snapshotProvider: async () => withoutGerberAttachment(cachedScan.snapshot) }
-              : offlineSnapshotProvider
-                ? { snapshotProvider: offlineSnapshotProvider }
-                : cachedScan && !body.forceFullRescan && !gerberPath && !standaloneGerber
-                  ? { cachedScan }
-                  : {}),
-            forceRescan: Boolean(body.forceFullRescan || (!canReuseSessionSnapshot && !offlineSnapshotProvider && (gerberPath || standaloneGerber))),
-            onSnapshotReuse: (reused) => {
-              if (reused) canReuseSnapshot = true;
-            },
+          };
+          let scan = await executeScan({
+            ...scanOptions,
+            policy: effectivePolicyOverride ? applyGlobalSmtPref(effectivePolicyOverride) : undefined,
+            presetName,
+            cachedScan: allowReuse ? cachedScan : undefined,
+            reuseOfflineSnapshot: allowReuse,
+            forceRescan: !allowReuse || !cachedScan,
+            onSnapshotReuse: reused => { canReuseSnapshot = reused; },
           });
 
           const boardProfile = profileBoardFromSnapshot(scan.snapshot);
@@ -2044,19 +2017,11 @@ const server = createServer(async (req, res) => {
             appliedPolicySource === 'auto-profiled' &&
             (boardProfile.recommendedPreset !== 'mcu-mainboard' || learned.globalPreferences.hideSmtExtendedByDefault)
           ) {
-            const firstSnapshot = scan.snapshot;
             scan = await executeScan({
-              projectPath,
-              gerberPath,
-              fabProfileId,
+              ...scanOptions,
               policy: applyGlobalSmtPref(boardProfile.suggestedPolicy),
-              stages: body.stages,
-              signal,
-              store,
-              enforceAllowedRoots: false,
-              extraTrustedProfiles: getUserDatasheetProfiles(),
-              // Never re-invoke LCEDA Pro on the immediate policy re-evaluation pass; reuse the snapshot just collected ms ago.
-              snapshotProvider: async () => firstSnapshot,
+              collectedScan: scan,
+              forceRescan: true,
             });
           }
 
@@ -2073,11 +2038,10 @@ const server = createServer(async (req, res) => {
           }
 
           finalScan = { ...finalScan, appliedPolicySource };
-          setBoundedLru(latestScansByProject, projectCacheKey, finalScan, MAX_PROJECT_CACHE_ENTRIES);
+
           const images = standaloneGerber ? [] : findProjectImages(projectPath);
           if (!standaloneGerber && matchedExample?.schematicPath) images.unshift(matchedExample.schematicPath);
-          scannedProjectRoots.add(rootForImages);
-          for (const path of images) registeredImages.set(path, realpathSync(path));
+          const imageEntries = images.map(path => [path, realpathSync(path)] as const);
           const datasheetCoverage = computeDatasheetCoverage(finalScan);
           const activePolicy = applyGlobalSmtPref(
             effectivePolicyOverride ??
@@ -2086,7 +2050,7 @@ const server = createServer(async (req, res) => {
                 : effectiveBefore.policy),
           );
 
-          setBoundedLru(latestPoliciesByProject, projectCacheKey, activePolicy, MAX_PROJECT_CACHE_ENTRIES);
+
           const powerOnModel = finalScan.snapshot.boards?.length ? null : computePowerOnForScan(finalScan, activePolicy);
           const scanProjectRoot = statSync(finalScan.projectPath).isDirectory() ? finalScan.projectPath : dirname(finalScan.projectPath);
           const scanTrustedProfiles = [
@@ -2103,6 +2067,21 @@ const server = createServer(async (req, res) => {
             scanId: finalScan.scanId,
             projectPath: finalScan.projectPath,
           });
+          // Give the HTTP transport an opportunity to deliver a disconnect before committing.
+          await new Promise<void>(done => setImmediate(done));
+          if (signal.aborted || res.destroyed) {
+            throw new Error('SCAN_CANCELLED: client cancelled before publishing scan.');
+          }
+          const actualHash = statSync(finalScan.projectPath).isDirectory()
+            ? computeDirectoryHash(finalScan.projectPath) : computeFileHash(finalScan.projectPath);
+          if (actualHash !== finalScan.sourceHash) {
+            throw new HttpInputError(409, 'SOURCE_CHANGED_DURING_SCAN: project changed before publishing.');
+          }
+          persistScan(store, finalScan);
+          setBoundedLru(latestScansByProject, projectCacheKey, finalScan, MAX_PROJECT_CACHE_ENTRIES);
+          setBoundedLru(latestPoliciesByProject, projectCacheKey, activePolicy, MAX_PROJECT_CACHE_ENTRIES);
+          scannedProjectRoots.add(rootForImages);
+          for (const [path, real] of imageEntries) registeredImages.set(path, real);
           return {
             scan: finalScan,
             images,
@@ -2124,13 +2103,12 @@ const server = createServer(async (req, res) => {
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         if (signal.aborted || msg.includes('SCAN_CANCELLED')) {
-          if (!res.headersSent) {
+          if (!res.headersSent && !res.destroyed) {
             return sendJson(res, 499, { cancelled: true, error: '扫描已取消' });
           }
           return;
         }
-        // Drop stale cached scan/preflight when a subsequent scan fails.
-        latestScansByProject.delete(projectCacheKey);
+        if (msg.includes('SOURCE_CHANGED_DURING_SCAN')) throw new HttpInputError(409, msg);
         throw err;
       }
     }
@@ -2153,6 +2131,8 @@ const server = createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/power-on/simulate') {
       const body = await readJsonBody<{
         projectPath?: string;
+        scanId?: string;
+        sourceHash?: string;
         ambientTempC?: number;
         loadScale?: number;
         railVoltageOverrides?: Record<string, number>;
@@ -2161,6 +2141,7 @@ const server = createServer(async (req, res) => {
       }>(req);
       const scanKey = body.projectPath?.trim() ? getProjectCacheKey(body.projectPath) : '';
       const scan = scanKey ? latestScansByProject.get(scanKey) : undefined;
+      assertCurrentScan(scan, body);
       if (!scan) {
         return sendJson(res, 404, { error: '请先执行扫描后再运行虚拟上电仿真。' });
       }
@@ -2362,17 +2343,18 @@ const server = createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/ai-review') {
       const body = await readJsonBody<{
         projectPath?: string;
+        scanId?: string;
+        sourceHash?: string;
         modelConfig?: ModelConfigInput;
       }>(req);
       const scanKey = body.projectPath?.trim() ? getProjectCacheKey(body.projectPath) : '';
       const scan = scanKey ? latestScansByProject.get(scanKey) : undefined;
+      assertCurrentScan(scan, body);
       if (!scan) {
         return sendJson(res, 400, { error: '请先完成工程扫描后再执行 AI 深度拓扑复核。' });
       }
       if (scan.snapshot.boards?.length) return sendJson(res, 400, { error: 'AI 拓扑复核需要单板网表，请单独扫描目标板。' });
       const cfg: ModelConfigInput = body.modelConfig ?? { provider: 'deepseek', model: 'deepseek-flash' };
-      const currentHash = statSync(scan.projectPath).isDirectory() ? computeDirectoryHash(scan.projectPath) : computeFileHash(scan.projectPath);
-      if (currentHash !== scan.sourceHash) return sendJson(res, 409, { error: '工程已变更，请重新扫描再执行 AI 复核。' });
 
       const { providerId, modelId, endpoint } = resolveReviewProviderMeta(cfg, FALLBACK_CATALOG);
       const primaryBudget = resolveAdaptiveAiReviewBudget({ providerId, modelId });

@@ -1,3 +1,4 @@
+import type { ScanRequest } from './types/scanRequest.ts';
 import { getVendorPreset } from '../../src/llm/vendorRegistry.ts';
 import { requestReport } from './lib/reportRequest.ts';
 import { preservePreviousReview } from './aiReviewState';
@@ -534,7 +535,7 @@ export function App() {
             forceFullRescan: opts?.forceFullRescan,
             engine: opts?.engine,
             simPreflight: effectiveSimPreflight,
-          }),
+          } satisfies ScanRequest),
         });
         if (myEpoch !== scanEpochRef.current) return;
         const data = await resp.json();
@@ -749,16 +750,18 @@ export function App() {
   );
 
   const handleAutoResolveGapsViaCli = useCallback(async () => {
-    if (!projectPath.trim()) return;
+    if (!projectPath.trim() || !scan || projectPath !== scannedPath) return;
+    const parentEpoch = scanEpochRef.current;
     setResolvingGaps(true);
     setResolveGapsMsg('');
     try {
       const resp = await fetch(apiUrl('/api/datasheet/auto-resolve-cli'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ projectPath }),
+        body: JSON.stringify({ projectPath, scanId: scan.scanId, sourceHash: scan.sourceHash }),
       });
       const data = await resp.json();
+      if (parentEpoch !== scanEpochRef.current) return;
       if (!resp.ok) {
         setResolveGapsMsg(data.error || 'CLI 补全失败');
         return;
@@ -770,7 +773,11 @@ export function App() {
           `已通过 lceda-pro CLI 自动补全 ${okCount} 颗芯片并写入全局库${failCount > 0 ? `（另有 ${failCount} 颗可在芯片手册库上传 PDF 补全）` : ''}，正在自动复扫...`,
         );
         await loadUserLibrary();
-        await runScan(projectPath, undefined, undefined, { reuseSnapshot: true });
+        if (parentEpoch !== scanEpochRef.current) return;
+        const rescan = runScan(projectPath, undefined, undefined, { reuseSnapshot: true });
+        const rescanEpoch = scanEpochRef.current;
+        await rescan;
+        if (rescanEpoch !== scanEpochRef.current) return;
         setResolveGapsMsg(
           `已通过 lceda-pro CLI 自动补全 ${okCount} 颗芯片并写入全局库${failCount > 0 ? `（另有 ${failCount} 颗可在芯片手册库上传 PDF 补全）` : ''}，已自动完成复扫。`,
         );
@@ -780,14 +787,15 @@ export function App() {
         );
       }
     } catch (err) {
+      if (parentEpoch !== scanEpochRef.current) return;
       setResolveGapsMsg(err instanceof Error ? err.message : 'CLI 补全失败');
     } finally {
       setResolvingGaps(false);
     }
-  }, [loadUserLibrary, projectPath, runScan]);
+  }, [loadUserLibrary, projectPath, runScan, scan, scannedPath]);
 
   const handleRunAiReview = useCallback(async () => {
-    if (!projectPath.trim()) return;
+    if (!projectPath.trim() || !scan || projectPath !== scannedPath) return;
     if (!hasApiKey && !modelConfig.envKey) {
       setSettingsOpen(true);
       showToast('请先配置模型 Key 或本地 Ollama 再开启 AI 拓扑复核');
@@ -802,7 +810,7 @@ export function App() {
         signal: controller.signal,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ projectPath, modelConfig }),
+        body: JSON.stringify({ projectPath, modelConfig, scanId: scan.scanId, sourceHash: scan.sourceHash }),
       });
       const data = await resp.json();
       if (reviewEpoch !== aiReviewEpoch.current) return;
@@ -847,7 +855,7 @@ export function App() {
     } finally {
       if (reviewEpoch === aiReviewEpoch.current) setAiReviewing(false);
     }
-  }, [hasApiKey, modelConfig, projectPath, showToast, aiReviewStats]);
+  }, [hasApiKey, modelConfig, projectPath, showToast, aiReviewStats, scan, scannedPath]);
 
   const handleCreatePlan = async () => {
     if (!projectPath.trim()) return;
