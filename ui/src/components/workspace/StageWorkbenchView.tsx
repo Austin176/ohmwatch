@@ -3,6 +3,7 @@ import { netKind, overviewLimit, schematicLayout, topologyHit } from '../../lib/
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Ban,
+  Crosshair,
   Check,
   Cpu,
   Eye,
@@ -112,6 +113,7 @@ export function StageWorkbenchView({
   locale = 'zh',
   projectPath,
   scan: projectScan,
+  scanning,
   planning = false,
   selectedFinding,
   locateRequest,
@@ -433,7 +435,7 @@ export function StageWorkbenchView({
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      if (!rightRailOpen || rightRailTab !== 'issues') return;
+      if (scanning || document.querySelector('dialog[open]') || !rightRailOpen || rightRailTab !== 'issues') return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
 
       if (e.key === 'Escape') {
@@ -478,7 +480,7 @@ export function StageWorkbenchView({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [rightRailOpen, rightRailTab, visibleFindings, scopedSelectedFinding, selectedFp, rowIgnoreFp, onSelectFinding, focusFinding]);
+  }, [scanning, rightRailOpen, rightRailTab, visibleFindings, scopedSelectedFinding, selectedFp, rowIgnoreFp, onSelectFinding, focusFinding]);
 
   // Drag-resize right rail width
   useEffect(() => {
@@ -783,6 +785,7 @@ export function StageWorkbenchView({
     ro.observe(wrap);
     return () => ro.disconnect();
   }, [
+    scanning,
     useOfficialViewer,
     theme,
     stageMode,
@@ -947,9 +950,23 @@ export function StageWorkbenchView({
     ? stageFindings.filter((f) => f.designators.some((d) => d.toUpperCase() === canvasSelected.designator)).length
     : 0;
 
+  if (scanning) {
+    return (
+      <section role="status" aria-busy="true" className="m-auto w-full max-w-lg p-8">
+        <h2 className="text-base font-semibold">{en ? 'Reviewing the board…' : '正在审查工程…'}</h2>
+        <p className="mt-2 text-sm text-[var(--text-secondary)]">{en ? 'Findings will appear when the scan finishes.' : '扫描完成后，这里将显示问题和定位证据。'}</p>
+        <div aria-hidden="true" className="mt-6 space-y-3 motion-safe:animate-pulse">
+          <div className="h-32 rounded-lg bg-[var(--border-subtle)]" />
+          <div className="h-3 w-4/5 rounded bg-[var(--border-subtle)]" />
+          <div className="h-3 w-3/5 rounded bg-[var(--border-subtle)]" />
+        </div>
+      </section>
+    );
+  }
+
   return (
-    <div className="flex h-full min-h-0 w-full overflow-hidden bg-[var(--bg-main)]">
-      {/* Main Left Canvas Area (70%+ full height) + 28px CAD Status Bar */}
+    <div className="review-stage flex h-full min-h-0 w-full overflow-hidden bg-[var(--bg-main)]">
+      {/* Board preview */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {topology && hasRenderableData && (
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--border-subtle)] px-3 py-2 text-[11px] text-[var(--text-secondary)]">
@@ -999,6 +1016,16 @@ export function StageWorkbenchView({
           ) : hasRenderableData ? (
             <canvas
               ref={canvasRef}
+              tabIndex={0}
+              aria-label={en ? 'Board preview. Use arrow keys to pan.' : '板卡预览，可用方向键平移'}
+              onKeyDown={(event) => {
+                const dx = event.key === 'ArrowLeft' ? 24 : event.key === 'ArrowRight' ? -24 : 0;
+                const dy = event.key === 'ArrowUp' ? 24 : event.key === 'ArrowDown' ? -24 : 0;
+                if (!dx && !dy) return;
+                event.preventDefault();
+                event.stopPropagation();
+                setPan(p => ({ x: p.x + dx, y: p.y + dy }));
+              }}
               onClick={topology ? selectTopology : undefined}
               onMouseDown={handleCanvasMouseDown}
               onMouseMove={handleCanvasMouseMove}
@@ -1052,8 +1079,8 @@ export function StageWorkbenchView({
           )}
         </div>
 
-        {/* 28px Slim Bottom CAD Status Bar (Zero floating overlays on canvas) */}
-        <div className="flex h-7 shrink-0 items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-2 text-[11px] select-none">
+        {/* Preview controls */}
+        <div className="preview-tools order-first flex flex-wrap shrink-0 items-center justify-between gap-2 py-1 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-2 text-[11px] select-none">
           <div className="flex min-w-0 items-center gap-1">
             {boards && board && (
               <select
@@ -1080,6 +1107,7 @@ export function StageWorkbenchView({
                           ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
                           : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]'
                       }`}
+                      aria-label={doc.title}
                       title={doc.title}
                     >
                       {doc.title}
@@ -1095,6 +1123,7 @@ export function StageWorkbenchView({
                 <button
                   type="button"
                   onClick={() => handleZoomAction('out')}
+                  aria-label={en ? 'Zoom out' : '缩小'}
                   title={en ? 'Zoom out' : '缩小'}
                   className="rounded p-0.5 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
                 >
@@ -1106,6 +1135,7 @@ export function StageWorkbenchView({
                 <button
                   type="button"
                   onClick={() => handleZoomAction('in')}
+                  aria-label={en ? 'Zoom in' : '放大'}
                   title={en ? 'Zoom in' : '放大'}
                   className="rounded p-0.5 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
                 >
@@ -1114,11 +1144,19 @@ export function StageWorkbenchView({
                 <button
                   type="button"
                   onClick={() => handleZoomAction('fit')}
+                  aria-label={en ? 'Fit to window (or double-click canvas)' : '适应窗口（也可双击空白画布）'}
                   title={en ? 'Fit to window (or double-click canvas)' : '适应窗口（也可双击空白画布）'}
                   className="ml-0.5 inline-flex items-center gap-1 rounded px-1.5 py-[1px] text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
                 >
                   <Maximize2 className="h-3 w-3" />
                   <span>{en ? 'Fit' : '适应窗口'}</span>
+                </button>
+                <button type="button" disabled={!scopedSelectedFinding}
+                  aria-label={en ? 'Locate selected issue' : '定位选中问题'}
+                  title={en ? 'Locate selected issue' : '定位选中问题'}
+                  className="rounded p-1 text-[var(--accent)] hover:bg-[var(--surface-hover)]"
+                  onClick={() => scopedSelectedFinding && focusFinding(scopedSelectedFinding)}>
+                  <Crosshair className="h-4 w-4" />
                 </button>
               </div>
             )}
@@ -1136,6 +1174,7 @@ export function StageWorkbenchView({
                     ? 'bg-[var(--accent)] text-white'
                     : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]'
                 }`}
+                aria-label={en ? 'Measure distance' : '两点测距'}
                 title={en ? 'Measure distance' : '两点测距'}
               >
                 <Ruler className="h-3 w-3" />
@@ -1161,6 +1200,7 @@ export function StageWorkbenchView({
                 type="button"
                 onClick={() => handleMarkerClick(canvasSelected.designator)}
                 className="inline-flex items-center gap-1 rounded bg-[var(--accent-soft)] px-1.5 py-[1px] font-mono text-[10px] text-[var(--accent)] hover:brightness-110"
+                aria-label={canvasSelected.label || canvasSelected.designator}
                 title={canvasSelected.label || canvasSelected.designator}
               >
                 <span>{canvasSelected.designator}</span>
@@ -1236,6 +1276,15 @@ export function StageWorkbenchView({
         <>
           <div
             className="dock-splitter-x"
+            role="separator" tabIndex={0} aria-orientation="vertical"
+            aria-label={en ? 'Issues panel width' : '问题栏宽度'}
+            aria-valuemin={320} aria-valuemax={580} aria-valuenow={railWidth}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+                e.preventDefault();
+                setRailWidth(w => Math.max(320, Math.min(580, w + (e.key === 'ArrowLeft' ? 16 : -16))));
+              }
+            }}
             data-dragging={draggingRail}
             onMouseDown={(e) => {
               e.preventDefault();
@@ -1253,6 +1302,7 @@ export function StageWorkbenchView({
                 <button
                   type="button"
                   onClick={() => onRightRailTabChange('issues')}
+                  aria-label={stageCountSummaryText}
                   title={stageCountSummaryText}
                   className={`inline-flex items-center gap-1.5 rounded px-2 py-1 font-medium transition-colors ${
                     rightRailTab === 'issues'
@@ -1323,6 +1373,7 @@ export function StageWorkbenchView({
               <button
                 type="button"
                 onClick={onToggleRightRail}
+                aria-label={en ? 'Collapse panel' : '收起右侧工作栏'}
                 title={en ? 'Collapse panel' : '收起右侧工作栏'}
                 className="rounded p-1 text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
               >
@@ -1332,11 +1383,11 @@ export function StageWorkbenchView({
 
             {/* TAB 1: Issues & Master-Detail Triage */}
             {rightRailTab === 'issues' && (
-              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+              <div className="issue-panel flex min-h-0 flex-1 flex-col overflow-hidden">
                 {/* Compact Filter + Progress + Auto-Fix + Waivers Strip */}
-                <div className="shrink-0 space-y-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-panel-subtle)] px-2.5 py-2 text-[10.5px]">
+                <div className="review-filters shrink-0 space-y-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-panel-subtle)] px-2.5 py-2 text-[10.5px]">
                   {projectScan && (
-                    <div className="truncate font-mono text-[10px] text-[var(--text-secondary)]" title={stageCountSummaryText}>
+                    <div className="font-semibold text-[13px] text-[var(--text-primary)]" title={stageCountSummaryText}>
                       {stageCountSummaryText}
                     </div>
                   )}
@@ -1363,6 +1414,7 @@ export function StageWorkbenchView({
                       return (
                         <button
                           key={k}
+                          aria-pressed={active}
                           type="button"
                           onClick={() => setIssueFilter(k)}
                           className={`inline-flex items-center gap-1 rounded border px-1.5 py-[2px] font-mono font-medium transition-colors ${stateCls}`}
@@ -1464,7 +1516,7 @@ export function StageWorkbenchView({
 
                 {/* Master List (Top Half) */}
                 <div
-                  style={scopedSelectedFinding ? { height: `${splitPct}%` } : undefined}
+                  style={scopedSelectedFinding ? { height: `${splitPct}%`, maxHeight: 'max(60px, 100% - 256px)' } : undefined}
                   className={scopedSelectedFinding ? 'shrink-0 overflow-y-auto divide-y divide-[var(--border-subtle)]' : 'min-h-0 flex-1 overflow-y-auto divide-y divide-[var(--border-subtle)]'}
                 >
                   {visibleFindings.length === 0 && advisoryDrawerFindings.length === 0 ? (
@@ -1506,6 +1558,7 @@ export function StageWorkbenchView({
                                 e.stopPropagation();
                                 onToggleChecked(fp);
                               }}
+                              aria-label={isChecked ? (en ? 'Unmark fixed' : '取消已改好') : (en ? 'Mark fixed' : '标记已改好')}
                               title={isChecked ? (en ? 'Unmark fixed' : '取消已改好') : (en ? 'Mark fixed' : '标记已改好')}
                               className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
                                 isChecked
@@ -1519,7 +1572,10 @@ export function StageWorkbenchView({
                             <button
                               type="button"
                               onClick={() => focusFinding(f)}
-                              className="min-w-0 flex-1 text-left"
+                              aria-pressed={isActive}
+                              aria-label={`${en ? 'Inspect' : '查看证据'} · ${loc.title} · ${f.ruleId} · ${f.designators.join(', ')}`}
+                              title={loc.title}
+                              className="issue-link min-w-0 flex-1 text-left"
                             >
                               <div className="flex items-center gap-1.5">
                                 {aiInferred ? (
@@ -1538,10 +1594,11 @@ export function StageWorkbenchView({
                                 </span>
                               </div>
                               <div className="mt-0.5 flex items-center justify-between gap-2 font-mono text-[10px] text-[var(--text-tertiary)]">
-                                <span className="truncate">{f.ruleId}</span>
-                                <span className="shrink-0">
+                                <span className="truncate" title={f.ruleId}>{f.ruleId}</span>
+                                <span className="ml-auto max-w-[45%] truncate font-semibold text-[var(--text-primary)]" title={f.designators.join(', ') || f.gerberLayers?.join(', ')}>
                                   {f.designators.slice(0, 3).join(', ') || f.gerberLayers?.[0] || (en ? 'Board' : '板级')}
                                 </span>
+                                <MapPin aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
                               </div>
                             </button>
 
@@ -1553,6 +1610,7 @@ export function StageWorkbenchView({
                                 setRowIgnoreFp((prev) => (prev === fp ? null : fp));
                                 setRowIgnoreReason('');
                               }}
+                              aria-label={en ? 'Ignore / False positive' : '一键忽略 / 误判'}
                               title={en ? 'Ignore / False positive' : '一键忽略 / 误判'}
                               className={`mt-0.5 shrink-0 rounded p-1 transition-colors ${
                                 isIgnoreOpen
@@ -1614,9 +1672,10 @@ export function StageWorkbenchView({
                       );
                     })}
                     {advisoryDrawerFindings.length > 0 && (
-                      <div className="bg-[var(--bg-panel-subtle)]/60">
+                      <div className="bg-[var(--bg-panel-subtle)]">
                         <button
                           type="button"
+                          aria-expanded={showAdvisoriesDrawer}
                           onClick={() => setShowAdvisoriesDrawer((v) => !v)}
                           className="flex w-full items-center justify-between px-2.5 py-2 text-left text-[10.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
                         >
@@ -1667,6 +1726,16 @@ export function StageWorkbenchView({
                   <>
                     <div
                       className="dock-splitter-y"
+                      role="separator" tabIndex={0} aria-orientation="horizontal"
+                      aria-label={en ? 'List height' : '列表高度'}
+                      aria-valuemin={22} aria-valuemax={72} aria-valuenow={splitPct}
+                      onKeyDown={(e) => {
+                        if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+                          e.stopPropagation();
+                          e.preventDefault();
+                          setSplitPct(v => Math.max(22, Math.min(72, v + (e.key === 'ArrowUp' ? -4 : 4))));
+                        }
+                      }}
                       data-dragging={draggingSplit}
                       onMouseDown={(e) => {
                         e.preventDefault();
@@ -1767,6 +1836,7 @@ export function StageWorkbenchView({
                         return (
                           <button
                             key={c.designator}
+                            aria-label={[c.designator, c.partNumber, c.value, c.displayName].filter(Boolean).join(' · ')}
                             title={[c.designator, c.partNumber, c.value, c.displayName].filter(Boolean).join(' · ')}
                             type="button"
                             onClick={() => {

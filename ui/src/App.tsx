@@ -949,6 +949,7 @@ export function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
+      if (document.querySelector('dialog[open]')) return;
       const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 
       if (e.key === 'Escape') {
@@ -1431,7 +1432,7 @@ export function App() {
       <header
         data-tauri-drag-region
         onDoubleClick={() => void handleWindowAction('maximize')}
-        className="relative z-30 flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-2.5 select-none"
+        className="app-header relative z-30 flex min-h-11 flex-wrap py-1 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-2.5 select-none"
       >
         {/* Left: Logo + Board Switcher Dropdown */}
         <div className="relative flex min-w-0 items-center gap-2" data-tauri-drag-region>
@@ -1439,11 +1440,12 @@ export function App() {
           <span className="hidden text-[12.5px] font-semibold tracking-tight text-[var(--text-primary)] sm:inline">
             OhmWatch
           </span>
-          <span className="hidden text-[var(--border-strong)] sm:inline">/</span>
+          <span className="hidden text-[var(--text-tertiary)] sm:inline">/</span>
           <button
             type="button"
             onClick={() => setOpenMenu((v) => !v)}
             className="inline-flex max-w-[160px] shrink items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] xl:max-w-[200px]"
+            aria-expanded={openMenu}
             title={projectPath || t('打开或切换工程', 'Open or switch project')}
           >
             <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
@@ -1595,9 +1597,9 @@ export function App() {
         </div>
 
         {/* Center: Stage Segmented Bar (when on Workbench/FullFlow) or Section Title */}
-        <div className="flex shrink-0 items-center gap-1">
+        <div className={isStageOrFlowTab ? "stage-nav flex min-w-0 justify-center" : "flex items-center gap-1"}>
           {isStageOrFlowTab ? (
-            <div className="flex items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-main)] p-0.5">
+            <div className="flex flex-wrap justify-center items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-main)] p-0.5">
               {([
                 { id: 'schematic' as NavTab, label: getStageTabLabel('SCH', locale), sum: scan?.stageSummaries?.SCH, icon: Cpu },
                 { id: 'pcb' as NavTab, label: getStageTabLabel('PCB', locale), sum: scan?.stageSummaries?.PCB, icon: Layers },
@@ -1613,6 +1615,7 @@ export function App() {
                   <button
                     key={s.id}
                     type="button"
+                    aria-pressed={active}
                     onClick={() => setActiveTab(s.id)}
                     className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-1 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
                       active
@@ -1678,7 +1681,7 @@ export function App() {
         <div className="relative flex shrink-0 items-center gap-1">
           {projectPath.trim() && (
             <label
-              className="hidden cursor-pointer items-center gap-1 whitespace-nowrap rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[10.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-border)] hover:text-[var(--text-primary)] lg:inline-flex"
+              className="inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[10.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-border)] hover:text-[var(--text-primary)]"
               title={t('仅跑局部直流/工作点预检，默认关闭，不拖慢普通扫描', 'Run local DC/OP preflight only; off by default')}
             >
               <input
@@ -1697,8 +1700,9 @@ export function App() {
               type="button"
               onClick={() => void runScan(projectPath, undefined, undefined, { forceFullRescan: true, engine: 'lceda' })}
               disabled={scanning}
+              aria-label={t('调用本机嘉立创 EDA 专业版执行官方 DRC 复核', 'Run native EasyEDA Pro DRC')}
               title={t('调用本机嘉立创 EDA 专业版执行官方 DRC 复核', 'Run native EasyEDA Pro DRC')}
-              className="hidden items-center gap-1 whitespace-nowrap rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-border)] hover:text-[var(--text-primary)] disabled:opacity-50 xl:inline-flex"
+              className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-border)] hover:text-[var(--text-primary)] disabled:opacity-50"
             >
               <ShieldCheck className="h-3.5 w-3.5 text-[var(--accent)]" />
               <span>{t('官方 DRC', 'DRC')}</span>
@@ -1730,6 +1734,7 @@ export function App() {
                   setSelectedStage(stageOverride);
                   void runScan(projectPath, undefined, undefined, { stageOverride });
                 }}
+                aria-label={t('重新执行审查 (Ctrl+Enter)', 'Run audit (Ctrl+Enter)')}
                 title={t('重新执行审查 (Ctrl+Enter)', 'Run audit (Ctrl+Enter)')}
                 className="inline-flex items-center gap-1 rounded bg-[var(--accent)] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[var(--accent-hover)]"
               >
@@ -1763,6 +1768,7 @@ export function App() {
             <button
               type="button"
               onClick={() => setCommandOpen(true)}
+              aria-label={t('命令面板 (Ctrl+K)', 'Command Palette (Ctrl+K)')}
               title={t('命令面板 (Ctrl+K)', 'Command Palette (Ctrl+K)')}
               className="flex h-7 items-center gap-1 rounded px-1.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
             >
@@ -1776,6 +1782,7 @@ export function App() {
               type="button"
               data-testid="locale-toggle"
               onClick={toggleLocale}
+              aria-label={t('Switch UI to English', '切换界面为简体中文')}
               title={t('Switch UI to English', '切换界面为简体中文')}
               className="flex h-7 items-center justify-center rounded px-1.5 font-mono text-[10.5px] font-semibold text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--accent)]"
             >
@@ -1795,6 +1802,7 @@ export function App() {
             <button
               type="button"
               onClick={() => setShortcutsOpen((v) => !v)}
+              aria-label={t('键盘快捷键速查', 'Keyboard Shortcuts')}
               title={t('键盘快捷键速查', 'Keyboard Shortcuts')}
               className={`flex h-7 w-7 items-center justify-center rounded ${
                 shortcutsOpen
@@ -1811,6 +1819,8 @@ export function App() {
                 if (isWorkbenchTab) setRightRailOpen((v) => !v);
                 else setCopilotOpen((v) => !v);
               }}
+              aria-label={isWorkbenchTab ? t('问题与证据栏', 'Issues and evidence') : t('AI 助手', 'AI copilot')}
+              aria-expanded={isWorkbenchTab ? rightRailOpen : copilotOpen}
               title={
                 isWorkbenchTab
                   ? (rightRailOpen ? t('收起右侧工作栏', 'Collapse right panel') : t('展开右侧工作栏', 'Expand right panel'))
@@ -1934,6 +1944,7 @@ export function App() {
                   key={item.id}
                   type="button"
                   onClick={item.onClick}
+                  aria-label={item.label}
                   title={item.label}
                   className={`relative flex h-9 w-9 items-center justify-center rounded-md transition-colors ${
                     item.active
@@ -1965,6 +1976,7 @@ export function App() {
             <button
               type="button"
               onClick={() => setActiveTab('history')}
+              aria-label={t('历史与修复记录', 'History & Repairs')}
               title={t('历史与修复记录', 'History & Repairs')}
               className={`relative flex h-9 w-9 items-center justify-center rounded-md transition-colors ${
                 activeTab === 'history'
@@ -1977,6 +1989,7 @@ export function App() {
             <button
               type="button"
               onClick={() => setActiveTab('policy')}
+              aria-label={t('策略与规则设置', 'Policy & Settings')}
               title={t('策略与规则设置', 'Policy & Settings')}
               className={`relative flex h-9 w-9 items-center justify-center rounded-md transition-colors ${
                 activeTab === 'policy'
@@ -1989,6 +2002,7 @@ export function App() {
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
+              aria-label={t('AI 模型设置（可选）', 'AI Model Settings (Optional)')}
               title={t('AI 模型设置（可选）', 'AI Model Settings (Optional)')}
               className="flex h-9 w-9 items-center justify-center rounded-md text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
             >
@@ -2148,6 +2162,20 @@ export function App() {
             />
           )}
 
+          {isWorkbenchTab && !scanning && scanError && (
+            <div role="alert" className="flex max-h-32 shrink-0 items-center gap-3 overflow-auto border-b border-[var(--danger-border)] bg-[var(--danger-soft)] p-3 text-xs">
+              <div className="min-w-0 break-words">
+                <strong>{t('操作失败，请检查工程路径和文件权限。', 'Operation failed. Check the project path and permissions.')}</strong>
+                <div>{scanError}</div>
+              </div>
+              {projectPath && (
+                <button type="button" className="ml-auto shrink-0 rounded-md border px-3 py-2"
+                  onClick={() => void runScan(projectPath, undefined, undefined, { forceFullRescan: true })}>
+                  {t('重试扫描', 'Retry scan')}
+                </button>
+              )}
+            </div>
+          )}
           {isWorkbenchTab && (
             <StageWorkbenchView
               stageMode={activeTab}

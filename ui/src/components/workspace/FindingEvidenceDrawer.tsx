@@ -118,7 +118,7 @@ export function FindingEvidenceDrawer({
   };
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-[var(--bg-panel)]">
+    <div className="flex h-full flex-col overflow-y-auto [overflow-wrap:anywhere] bg-[var(--bg-panel)]">
       {/* Compact Header */}
       <div className="flex shrink-0 items-start justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-2">
         <div className="min-w-0">
@@ -135,6 +135,7 @@ export function FindingEvidenceDrawer({
         <button
           type="button"
           onClick={onClose}
+          aria-label={en ? 'Close detail (Esc)' : '关闭详情 (Esc)'}
           title={en ? 'Close detail (Esc)' : '关闭详情 (Esc)'}
           className="shrink-0 rounded p-0.5 text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
         >
@@ -143,7 +144,7 @@ export function FindingEvidenceDrawer({
       </div>
 
       {/* Scrollable Body: Fix First, then Anchors & Evidence */}
-      <div className="flex-1 space-y-2.5 overflow-y-auto px-3 py-2.5 text-[11.5px]">
+      <div className="min-h-24 flex-1 space-y-2 overflow-y-auto px-3 py-2 text-[length:var(--type-body)]">
         {/* Prominent HOW TO FIX Card */}
         <div className="rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] p-2.5">
           <div className="flex items-center justify-between gap-2">
@@ -203,6 +204,7 @@ export function FindingEvidenceDrawer({
                   key={d}
                   type="button"
                   onClick={() => onLocateTarget({ designator: d })}
+                  aria-label={en ? 'Zoom to component' : '在图纸放大定位'}
                   title={en ? 'Zoom to component' : '在图纸放大定位'}
                   className="inline-flex items-center gap-0.5 rounded border border-[var(--accent-border)] bg-[var(--bg-panel)] px-1.5 py-[1px] font-mono text-[10.5px] font-semibold text-[var(--accent)] hover:bg-[var(--accent-soft)]"
                 >
@@ -380,6 +382,7 @@ export function FindingEvidenceDrawer({
             <button
               type="button"
               onClick={() => setIgnoreOpen((v) => !v)}
+              aria-label={en ? 'Ignore or mark false positive (I)' : '忽略或标记误判 (I)'}
               title={en ? 'Ignore or mark false positive (I)' : '忽略或标记误判 (I)'}
               className={`inline-flex items-center gap-1 rounded border px-2.5 py-1 text-[11px] font-medium transition-colors ${
                 ignoreOpen
@@ -398,6 +401,7 @@ export function FindingEvidenceDrawer({
             onClick={() =>
               onCopyEvidence(`[${finding.ruleId}] ${finding.title}\nEvidence: ${finding.evidence ?? ''}\nSuggestion: ${finding.suggestion ?? ''}`)
             }
+            aria-label={en ? 'Copy evidence' : '复制证据'}
             title={en ? 'Copy evidence' : '复制证据'}
             className="rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5 text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
           >
@@ -406,6 +410,7 @@ export function FindingEvidenceDrawer({
           <button
             type="button"
             onClick={() => onFeedback(finding)}
+            aria-label={en ? 'Detailed feedback' : '提交详细误报反馈'}
             title={en ? 'Detailed feedback' : '提交详细误报反馈'}
             className="rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5 text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
           >

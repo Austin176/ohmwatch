@@ -1,5 +1,5 @@
 import { getVendorPreset, type VendorProtocol } from '../../../src/llm/vendorRegistry.ts';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Check, Globe, KeyRound, Loader2, RefreshCw, Search, Wrench, X, Zap } from 'lucide-react';
 import { apiUrl } from '../lib/api.ts';
 import { useI18n } from '../lib/i18n.tsx';
@@ -130,6 +130,18 @@ export function ModelSettingsModal({
     );
   }, [activeProvider, modelQuery]);
 
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const element = dialog.current;
+    if (!open || !element) return;
+    const trigger = document.activeElement;
+    element.showModal();
+    return () => {
+      element.close();
+      if (trigger instanceof HTMLElement) trigger.focus({ preventScroll: true });
+    };
+  }, [open]);
+
   if (!open) return null;
 
   const selectProvider = (p: CatalogProvider) => {
@@ -145,7 +157,8 @@ export function ModelSettingsModal({
   };
 
   return (
-    <div className="animate-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 backdrop-blur-md">
+    <dialog ref={dialog} aria-label={t('模型接入', 'Model settings')} onCancel={onClose}
+      className="m-auto w-full max-w-3xl bg-transparent p-0 text-[var(--text-primary)] backdrop:bg-black/30 backdrop:backdrop-blur-md">
       <div
         className="liquid-glass-floating animate-modal-enter flex max-h-[86vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl"
         style={{ boxShadow: 'var(--shadow-modal)' }}
@@ -178,6 +191,7 @@ export function ModelSettingsModal({
               {t('同步 models.dev', 'Sync models.dev')}
             </button>
             <button
+              aria-label={t('关闭设置', 'Close settings')}
               onClick={onClose}
               className="rounded-lg p-1.5 text-[var(--text-tertiary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
             >
@@ -229,7 +243,7 @@ export function ModelSettingsModal({
           </div>
 
           {/* Models + Credentials */}
-          <div className="col-span-8 flex min-h-0 flex-col p-4">
+          <div className="col-span-8 flex min-h-0 flex-col overflow-y-auto p-4">
             <div className="mb-3 grid grid-cols-2 gap-3 text-xs">
               <div>
                 <label className="mb-1 block font-medium text-[var(--text-secondary)]">
@@ -370,7 +384,7 @@ export function ModelSettingsModal({
               />
             </div>
 
-            <div className="flex-1 space-y-1 overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-2">
+            <div className="min-h-28 flex-1 space-y-1 overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-2">
               {filteredModels.map((m) => {
                 const selected = m.id === draft.model;
                 return (
@@ -469,6 +483,6 @@ export function ModelSettingsModal({
           </div>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }

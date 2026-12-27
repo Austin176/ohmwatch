@@ -91,7 +91,7 @@ export function DashboardView({
           <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--border-subtle)] pb-4">
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-[19px] font-semibold tracking-tight text-[var(--text-primary)]">
+                <h1 className="text-[length:var(--type-page)] font-semibold tracking-tight text-[var(--text-primary)]">
                   {boardName}
                 </h1>
                 <span className="inline-flex items-center gap-1 rounded-full border border-[var(--ok-border)] bg-[var(--ok-soft)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--ok)]">
@@ -99,7 +99,7 @@ export function DashboardView({
                   {t('100% 离线免密钥', '100% Offline · No API Key')}
                 </span>
               </div>
-              <p className="mt-1 text-[12px] text-[var(--text-secondary)]">
+              <p className="mt-1 text-[length:var(--type-body)] text-[var(--text-secondary)]">
                 {t(
                   '选择内置教学样板秒级体验，或直接导入本地工程进行原理图 → PCB → Gerber → 一致性只读审查。',
                   'Try a built-in tutorial board in one click, or import a local project for read-only SCH → PCB → Gerber → Consistency audit.',
@@ -128,9 +128,9 @@ export function DashboardView({
           </div>
 
           {/* Primary Quick-Start Hero Row: Quick Import + Built-in Tutorial Boards */}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          <div className="grid grid-cols-1 gap-4 min-[780px]:grid-cols-12">
             {/* Built-in Tutorial & Benchmark Boards (Top Primary Card) */}
-            <section className="flex flex-col justify-between rounded-lg border border-[var(--accent-border)] bg-[var(--bg-panel)] p-5 shadow-2xs lg:col-span-7">
+            <section className="flex flex-col justify-between rounded-lg border border-[var(--accent-border)] bg-[var(--bg-panel)] p-4 shadow-2xs min-[780px]:col-span-7">
               <div>
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -170,7 +170,7 @@ export function DashboardView({
                           >
                             <div className="min-w-0">
                               <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="text-[13px] font-semibold text-[var(--text-primary)]">
+                                <span className="text-[length:var(--type-section)] font-semibold text-[var(--text-primary)]">
                                   {exampleTitle(ex, t)}
                                 </span>
                                 {ex.recommended && (
@@ -200,7 +200,7 @@ export function DashboardView({
             </section>
 
             {/* Quick Local Import Card (100% Offline, No Key) */}
-            <section className="flex flex-col justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-5 shadow-2xs lg:col-span-5">
+            <section className="flex flex-col justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-5 shadow-2xs min-[780px]:col-span-5">
               <div>
                 <div className="flex items-center gap-2">
                   <span className="flex h-7 w-7 items-center justify-center rounded-md bg-[var(--ok-soft)] text-[var(--ok)]">
