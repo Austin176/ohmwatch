@@ -1909,17 +1909,34 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/locate') {
-      const body = await readJsonBody<{ projectPath?: string; designator?: string; net?: string }>(req);
-      const designator = body.designator?.trim();
-      const net = body.net?.trim();
-      if (!designator && !net) {
-        throw new HttpInputError(400, '请提供需要定位的器件位号（designator）或网络名（net）。');
+      const body = await readJsonBody<Record<string, unknown>>(req);
+      const fields = ['projectPath', 'designator', 'net', 'scanId', 'sourceHash', 'boardId',
+        'boardName', 'pageId', 'pageName', 'primitiveId', 'sessionId'] as const;
+      const input: Partial<Record<typeof fields[number], string>> = {};
+      for (const field of fields) {
+        const value = body?.[field];
+        if (value === undefined) continue;
+        if (typeof value !== 'string' || !value.trim() || value.includes('\0')) {
+          return sendJson(res, 400, { error: 'Invalid locate field', code: 'invalid_field', field });
+        }
+        input[field] = value.trim();
       }
-      const result = await locateComponentInLceda({
-        projectPath: body.projectPath,
-        designator,
-        net,
-      });
+      const { projectPath, scanId, sourceHash, ...target } = input;
+      if (!projectPath || (!target.designator && !target.net)) {
+        return sendJson(res, 400, { error: 'Missing project or target', code: 'missing_target' });
+      }
+      const path = normalizeProjectInput(projectPath);
+      if (scanId || sourceHash) {
+        const scan = latestScansByProject.get(getProjectCacheKey(path));
+        try {
+          assertCurrentScan(scan, { scanId, sourceHash });
+        } catch (err) {
+          if (!(err instanceof HttpInputError) || err.status !== 409) throw err;
+          return sendJson(res, 409, { error: err.message, code: 'stale_scan', located: false,
+            selected: false, zoomed: false });
+        }
+      }
+      const result = await locateComponentInLceda({ projectPath: path, ...target });
       return sendJson(res, 200, result);
     }
 

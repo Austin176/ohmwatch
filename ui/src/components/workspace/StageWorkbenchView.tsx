@@ -67,7 +67,7 @@ interface Props {
   onToggleChecked: (fp: string) => void;
   onToggleHideChecked: () => void;
   onLocateTarget: (target: { designator?: string; net?: string; coord?: { x: number; y: number } }) => void;
-  onLocateInEda: (designator: string) => void;
+  onLocateInEda: (designator: string, finding?: Finding) => void;
   onAskAi: (finding: Finding) => void;
   onWaiveFinding: (finding: Finding, reason: string, alsoRecordFeedback?: boolean) => void;
   onRestoreWaiver: (index: number) => void;
@@ -1792,7 +1792,7 @@ export function StageWorkbenchView({
                           if (target.coord) centerOnWorldCoord(target.coord, 2.5);
                           setInternalLocateNonce((n) => n + 1);
                         }}
-                        onLocateInEda={onLocateInEda}
+                        onLocateInEda={des => onLocateInEda(des, scopedSelectedFinding)}
                         onAskAi={onAskAi}
                         onCopyEvidence={onCopyEvidence}
                         onFeedback={onFeedback}

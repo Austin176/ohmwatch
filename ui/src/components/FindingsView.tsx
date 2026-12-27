@@ -25,6 +25,7 @@ import {
   X,
   ZoomIn,
 } from 'lucide-react';
+import { liveLocate } from '../lib/liveLocate.ts';
 import { apiMediaUrl, apiUrl, isTauriEnv } from '../lib/api.ts';
 import { fetchPdfBlobUrl, openDatasheetPdfExternal, openExternalUrl } from '../lib/desktopActions.ts';
 import { getSeverityDisplay, localizeFindingDisplay, useI18n } from '../lib/i18n.tsx';
@@ -429,47 +430,8 @@ export function FindingsView(props: FindingsViewProps) {
     );
   };
 
-  const handleCopyToken = async (token: string, tokenKind: 'designator' | 'net') => {
-    const kindLabel = tokenKind === 'designator' ? t('位号', 'Designator') : t('网络', 'Net');
-    try {
-      await navigator.clipboard.writeText(token);
-    } catch {
-      const ta = document.createElement('textarea');
-      ta.value = token;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
-    }
-    if (tokenKind === 'designator' && props.projectPath) {
-      try {
-        const resp = await fetch(apiUrl('/api/locate'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ projectPath: props.projectPath, designator: token }),
-        });
-        if (resp.ok) {
-          const data = (await resp.json()) as { located?: boolean; pageName?: string };
-          if (data.located) {
-            props.onNotify(
-              t(
-                `已在嘉立创 EDA 中选中并缩放定位器件 ${token}（器件级定位${data.pageName ? ` · ${data.pageName}` : ''}，同时已复制）`,
-                `Selected and zoomed to ${token} in EasyEDA Pro (component-level locate${data.pageName ? ` · ${data.pageName}` : ''}, copied)`,
-              ),
-            );
-            return;
-          }
-        }
-      } catch {
-        // fall through to clipboard notification
-      }
-    }
-    props.onNotify(
-      t(
-        `已复制 ${kindLabel} ${token}，切回嘉立创 Ctrl+F 即可定位`,
-        `Copied ${kindLabel} ${token} — press Ctrl+F in EasyEDA Pro to locate`,
-      ),
-    );
+  const handleCopyToken = async (token: string, kind: 'designator' | 'net', finding: Finding) => {
+    props.onNotify(await liveLocate(apiUrl('/api/locate'), locale, props.projectPath ?? '', token, kind, scan, finding));
   };
 
   // Determine Tapeout Verdict Banner
@@ -1519,7 +1481,7 @@ export function FindingsView(props: FindingsViewProps) {
                         <button
                           key={d}
                           type="button"
-                          onClick={() => void handleCopyToken(d, 'designator')}
+                          onClick={() => void handleCopyToken(d, 'designator', f)}
                           title={t(`点击定位或复制位号 ${d}`, `Click to locate in EasyEDA Pro or copy designator ${d}`)}
                           className="hw-keycap fluent-press rounded-lg px-2.5 py-1 font-mono text-[11px] font-semibold text-[var(--text-primary)] hover:text-[var(--accent)]"
                         >
@@ -1531,7 +1493,7 @@ export function FindingsView(props: FindingsViewProps) {
                         <button
                           key={n}
                           type="button"
-                          onClick={() => void handleCopyToken(n, 'net')}
+                          onClick={() => void handleCopyToken(n, 'net', f)}
                           title={t(`点击复制网络 ${n}，回嘉立创 Ctrl+F 搜索`, `Click to copy net ${n} for Ctrl+F in EasyEDA Pro`)}
                           className="fluent-press rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 font-mono text-[11px] font-medium text-[var(--accent)] hover:brightness-110"
                         >

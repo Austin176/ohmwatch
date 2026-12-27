@@ -86,6 +86,7 @@ const UpdateModal = lazy(() =>
 import type { UpdateCheckInfo } from './components/UpdateModal.tsx';
 import { apiUrl, isTauriEnv } from './lib/api.ts';
 import { openPathInFolder, saveExportedEpro2, saveTextDocument } from './lib/desktopActions.ts';
+import { liveLocate } from './lib/liveLocate.ts';
 import { useI18n } from './lib/i18n.tsx';
 import { getStageTabLabel, summarizeWorkbenchCounts } from './lib/workbenchMetrics.ts';
 import { resolveBoundPreflight } from './lib/simulationPreflightDisplay.ts';
@@ -1355,34 +1356,11 @@ export function App() {
     }
   };
 
-  const handleLocateInEda = useCallback(async (designator: string) => {
+  const handleLocateInEda = useCallback(async (designator: string, finding?: Finding) => {
     const clean = designator.trim();
     if (!clean) return;
-    try {
-      await navigator.clipboard?.writeText(clean);
-    } catch {
-      // ignore clipboard errors
-    }
-    if (projectPath.trim()) {
-      try {
-        const resp = await fetch(apiUrl('/api/locate'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ projectPath, designator: clean }),
-        });
-        if (resp.ok) {
-          const data = (await resp.json()) as { located?: boolean; pageName?: string };
-          if (data.located) {
-            showToast(`已在嘉立创 EDA 中选中并定位 ${clean}${data.pageName ? ` · ${data.pageName}` : ''}`);
-            return;
-          }
-        }
-      } catch {
-        // fall through to copy hint
-      }
-    }
-    showToast(`已复制位号 ${clean}，切回嘉立创按 Ctrl+F 即可定位改图`);
-  }, [projectPath, showToast]);
+    showToast(await liveLocate(apiUrl('/api/locate'), locale, projectPath, clean, 'designator', scan, finding));
+  }, [locale, projectPath, scan, showToast]);
 
   const applyPolicyWaivers = useCallback((nextPolicy: BoardPolicyModel, persist = true) => {
     setCustomPolicy(nextPolicy);
@@ -2235,7 +2213,7 @@ export function App() {
                 scanning={scanning}
                 powerOnModel={powerOnModel}
                 activePolicy={activePolicy}
-                onLocateInEda={(des) => void handleLocateInEda(des)}
+                onLocateInEda={handleLocateInEda}
                 onJumpToFinding={(f) => {
                   setActiveTab(tabForFinding(f));
                   setSelectedFinding(f);
@@ -2257,7 +2235,7 @@ export function App() {
               scanning={scanning}
               powerOnModel={powerOnModel}
               onUpdatePowerOnModel={setPowerOnModel}
-              onLocateInEda={(des) => void handleLocateInEda(des)}
+              onLocateInEda={handleLocateInEda}
               onJumpToFinding={(f) => {
                 setActiveTab(tabForFinding(f));
                 setSelectedFinding(f);
@@ -2292,7 +2270,7 @@ export function App() {
               onToggleChecked={handleToggleChecked}
               onToggleHideChecked={() => setHideChecked((v) => !v)}
               onLocateTarget={handleLocateTarget}
-              onLocateInEda={(des) => void handleLocateInEda(des)}
+              onLocateInEda={handleLocateInEda}
               onAskAi={(f) =>
                 askAi(
                   `请结合以下确定性审查证据解释问题并给出可执行修改步骤：\n规则：${f.ruleId}（${f.title}）\n位号：${f.designators.join(', ') || '无'}\n网络：${f.nets.join(', ') || '无'}\n证据：${f.evidence}`,

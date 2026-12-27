@@ -684,6 +684,7 @@ test('MCP hardening: query_circuit sub-args, prompt injection block, standalone 
 
     const locStem = await locateComponentInLceda({
       projectPath: 'C:/downloads/MyCoolBoard.epro2',
+      sessionId: 'sess_stem_01',
       designator: 'U1',
       listSessionsFn: async () => [
         {
