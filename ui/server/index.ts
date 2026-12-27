@@ -2,6 +2,7 @@
 import { assetChecksum, publishVerifiedUpdate, readOfficialUpdate, readUpdateBytes, checkOfficialUpdate } from './releaseUpdate.ts';
 import { trustedMsiSigner } from './updateSignature.ts';
 import type { ScanRequest } from '../src/types/scanRequest.ts';
+import { scanDiagnostics } from './diagnostics.ts';
 import { clientSignal, configureTimeouts } from './httpLifecycle.ts';
 import { listProjectExamples } from './examples.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -768,8 +769,12 @@ function gatewayDetails(err: unknown) {
   } : {};
 }
 
+const startScan = scanDiagnostics(process.env.OHMWATCH_DIAGNOSTICS_DIR || join(store.stateDir, 'diagnostics'),
+  APP_VERSION, detectRuntimeMode());
+
 const server = createServer(async (req, res) => {
   const signal = clientSignal(req, res);
+  let scanTrace: ReturnType<typeof startScan> | undefined;
   try {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
@@ -1963,17 +1968,23 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/scan') {
+      const trace = scanTrace = startScan();
+      res.setHeader('X-Request-Id', trace.requestId);
+      const rejectScan = (payload: { errorCode?: string; error: string }) => {
+        trace.finish('failed', payload.errorCode ?? 'invalid_request');
+        return sendJson(res, 400, payload);
+      };
       const body: ScanRequest = validateRequest(scanSchema, await readJsonBody(req));
-      if (typeof body?.projectPath !== 'string' || !body.projectPath.trim()) return sendJson(res, 400, { error: '请选择工程路径或 Gerber 目录' });
+      if (typeof body?.projectPath !== 'string' || !body.projectPath.trim()) return rejectScan({ error: '请选择工程路径或 Gerber 目录' });
       const projectPath = normalizeProjectInput(body.projectPath);
       if (!projectPath || !existsSync(projectPath)) {
-        return sendJson(res, 400, { errorCode: 'project_missing', error: `工程路径不存在: ${body.projectPath}` });
+        return rejectScan({ errorCode: 'project_missing', error: `工程路径不存在: ${body.projectPath}` });
       }
       const explicitGerberPath = body.gerberPath?.trim()
         ? resolve(stripWinLocalVerbatimPrefix(body.gerberPath.trim()))
         : undefined;
       if (explicitGerberPath && !existsSync(explicitGerberPath)) {
-        return sendJson(res, 400, { errorCode: 'gerber_missing', error: `Gerber 路径不存在: ${body.gerberPath}` });
+        return rejectScan({ errorCode: 'gerber_missing', error: `Gerber 路径不存在: ${body.gerberPath}` });
       }
       // Auto-attach bundled Gerber ZIP when scanning a built-in tutorial example so all 4 stages execute
       const matchedExample = listProjectExamples(REPO_ROOT).find(
@@ -1991,7 +2002,7 @@ const server = createServer(async (req, res) => {
       if (body.policyMode === 'custom' && body.customPolicy) {
         const checked = validateBoardPolicy(body.customPolicy);
         if (!checked.ok || !checked.policy) {
-          return sendJson(res, 400, { errorCode: 'invalid_policy', error: `自定义策略无效：${checked.errors.join('；')}` });
+          return rejectScan({ errorCode: 'invalid_policy', error: `自定义策略无效：${checked.errors.join('；')}` });
         }
         resolvedCustomPolicy = checked.policy;
       } else if (body.policyMode !== 'auto' && body.presetName && isBoardPresetName(body.presetName)) {
@@ -1999,7 +2010,10 @@ const server = createServer(async (req, res) => {
       }
 
       try {
+        trace.select(standaloneGerber, body.engine === 'lceda');
+        trace.enter('queue');
         const payload = await runSerializedProjectScan(projectCacheKey, async () => {
+          trace.enter('prepare');
           if (signal.aborted) {
             throw new Error('SCAN_CANCELLED: client cancelled scan before execution.');
           }
@@ -2036,14 +2050,19 @@ const server = createServer(async (req, res) => {
             enforceAllowedRoots: false,
             extraTrustedProfiles: getUserDatasheetProfiles(),
           };
+          trace.enter('collect');
           let scan = await executeScan({
+            onAuditStart: () => trace.enter('audit'),
             ...scanOptions,
             policy: effectivePolicyOverride ? applyGlobalSmtPref(effectivePolicyOverride) : undefined,
             presetName,
             cachedScan: allowReuse ? cachedScan : undefined,
             reuseOfflineSnapshot: allowReuse,
             forceRescan: !allowReuse || !cachedScan,
-            onSnapshotReuse: reused => { canReuseSnapshot = reused; },
+            onSnapshotReuse: reused => {
+              canReuseSnapshot = reused;
+              trace.reuse(reused, allowReuse, Boolean(cachedScan));
+            },
           });
 
           const boardProfile = profileBoardFromSnapshot(scan.snapshot);
@@ -2073,6 +2092,7 @@ const server = createServer(async (req, res) => {
 
           let finalScan: CachedScanResult = scan;
           if (body.simPreflight === true) {
+            trace.enter('preflight');
             if (signal.aborted) {
               throw new Error('SCAN_CANCELLED: client cancelled scan before simulation preflight.');
             }
@@ -2083,6 +2103,7 @@ const server = createServer(async (req, res) => {
             finalScan = { ...scan, simulationPreflight };
           }
 
+          trace.enter('prepare');
           finalScan = { ...finalScan, appliedPolicySource };
 
           const images = standaloneGerber ? [] : findProjectImages(projectPath);
@@ -2113,7 +2134,9 @@ const server = createServer(async (req, res) => {
             scanId: finalScan.scanId,
             projectPath: finalScan.projectPath,
           });
+          trace.enter('commit');
           await commitProjectScan(finalScan, signal, res);
+          trace.finish('committed');
           setBoundedLru(latestScansByProject, projectCacheKey, finalScan, MAX_PROJECT_CACHE_ENTRIES);
           setBoundedLru(latestPoliciesByProject, projectCacheKey, activePolicy, MAX_PROJECT_CACHE_ENTRIES);
           scannedProjectRoots.add(rootForImages);
@@ -2139,6 +2162,7 @@ const server = createServer(async (req, res) => {
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         if (signal.aborted || msg.includes('SCAN_CANCELLED')) {
+          trace.finish('cancelled');
           if (!res.headersSent && !res.destroyed) {
             return sendJson(res, 499, { cancelled: true, error: '扫描已取消' });
           }
@@ -2607,6 +2631,8 @@ const server = createServer(async (req, res) => {
 
     sendJson(res, 404, { error: 'Route not found / 接口不存在', errorCode: 'not_found' });
   } catch (err) {
+    scanTrace?.finish(signal.aborted ? 'cancelled' : 'failed',
+      err instanceof HttpInputError ? err.errorCode ?? 'invalid_request' : 'request_failed');
     const message = redactLlmSecrets(err instanceof Error ? err.message : String(err));
     if (!res.headersSent) sendJson(res, err instanceof HttpInputError ? err.status : 500, {
       error: message, ...gatewayDetails(err),
@@ -2629,7 +2655,7 @@ server.listen(PORT, '127.0.0.1', () => {
   const address = server.address();
   const boundPort = address && typeof address === 'object' ? address.port : PORT;
   PORT = boundPort;
-  if (IS_TAURI_MANAGED) console.log(`OHMWATCH_UI_PORT=${boundPort}`);
+  if (IS_TAURI_MANAGED) process.stdout.write(`OHMWATCH_UI_PORT=${boundPort}\n`);
   else console.log(`[OhmWatch UI Server] listening on http://127.0.0.1:${boundPort}`);
 });
 

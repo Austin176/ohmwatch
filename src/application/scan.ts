@@ -38,6 +38,7 @@ export interface ExecuteScanOptions {
   offline?: boolean;
   reuseOfflineSnapshot?: boolean;
   deferPersistence?: boolean;
+  onAuditStart?: () => void;
   collectedScan?: ScanRecord;
   snapshotProvider?: (rootDir: string) => Promise<ProjectSnapshot>;
   cachedScan?: ScanRecord; forceRescan?: boolean; onSnapshotReuse?: (reused: boolean) => void;
@@ -171,6 +172,7 @@ export async function executeScan(options: ExecuteScanOptions): Promise<ExecuteS
   }
 
   if (options.signal?.aborted) throw new Error('SCAN_CANCELLED: scan aborted after snapshot collection.');
+  options.onAuditStart?.();
   const effectivePolicy = options.policy ?? loadEffectiveBoardPolicy({ projectPath: target.recordPath, explicitPolicyPath: options.policyPath, presetName: options.presetName }).policy;
   const baseOpts = {
     stageSourcePath: target.recordPath, projectRootDir: target.datasheetRootDir, store, allowedRoots: options.allowedRoots, policy: effectivePolicy,
