@@ -73,7 +73,7 @@ export interface PcbTraceSegment {
   estimatedSize?: boolean;
   id?: string; net: string; layer: number; x1Mil: number; y1Mil: number; x2Mil: number; y2Mil: number; widthMil: number;
 }
-export interface PcbViaRecord { estimatedSize?: boolean; id?: string; net: string; xMil: number; yMil: number; holeDiameterMil: number; diameterMil: number; layers?: number[] }
+export interface PcbViaRecord { plated?: boolean; estimatedSize?: boolean; id?: string; net: string; xMil: number; yMil: number; holeDiameterMil: number; diameterMil: number; layers?: number[] }
 // Native via sizes are quantized to 0.2 mil. Offline source values retain
 // four decimals in mil. Compare in mm so a nominal 0.15 mm hole is not < 6 mil.
 export function summarizeViaIssues(vias: PcbViaRecord[], precisionMil = 0.0001) {
@@ -104,6 +104,7 @@ export interface PcbComponentPlacement {
   designator: string; footprint?: string; layer: number; xMil: number; yMil: number; rotationDeg?: number; mirrored?: boolean;
 }
 export interface PcbPadSummary {
+  plated?: boolean;
   pcbDesignator?: string;
   uniqueId?: string;
   estimatedSize?: boolean;

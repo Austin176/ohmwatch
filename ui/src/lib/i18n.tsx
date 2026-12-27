@@ -98,6 +98,8 @@ const RULE_TITLE_EN: Record<string, string> = {
   'DS-LDO-THERMAL-DISSIPATION': 'Review LDO power dissipation',
   'PCB-DECOUPLING-LOOP-DISTANCE': 'Decoupling capacitor too far from the supply pin',
   'PCB-HIGH-SPEED-RETURN-PATH': 'Review high-speed return path',
+  'PCB-NET-OPEN': 'PCB open circuit',
+  'GBR-NET-OPEN': 'Gerber open circuit',
   'GBR-DRILL-ANNULAR-RING': 'Review drill and annular ring dimensions',
   'GBR-SOLDERMASK-SILKSCREEN': 'Review solder mask and silkscreen clearances',
   'PCB-POWER-TRACE-TOO-NARROW': 'Power trace may be too narrow',
@@ -185,6 +187,15 @@ export function localizeFindingDisplay(f: Finding, locale: UiLocale): {
       suggestion = suggestion
         ?.replace(/请调整 (\S+) 走线，使其全程位于连续的 GND 参考平面上方。/, 'Route $1 over a continuous ground plane.')
         .replace(/请在 (\S+) 换层过孔旁 (.+?) 范围内添加 (\S+) 颗 GND 回流过孔。/, 'Add $3 ground return vias within $2 of the $1 signal via.');
+      break;
+    case 'PCB-NET-OPEN':
+    case 'GBR-NET-OPEN':
+      if (f.conclusion !== 'FAIL') title = 'Check possible open circuit';
+      title += ' · ' + f.nets.join(', ');
+      evidence = evidence?.replace(' 与 ', ' and ').replace(' 位于不同铜岛。', ' are on separate copper islands. ')
+        .replace('换层断点', 'Layer change at').replace('缺少可连通这两层的金属化孔。', 'has no plated connection.')
+        .replace('制造几何未发现连接这些铜岛的路径。', 'No connecting copper path was found.');
+      suggestion = 'Verify the required pins and trace path. Repair any gap or missing via and recheck.';
       break;
     case 'GBR-DRILL-ANNULAR-RING':
       if (f.title.includes('金属化槽孔')) {

@@ -37,7 +37,7 @@ export function plainTerm(term: keyof typeof terms, locale: Locale) {
 }
 
 const rules: [RegExp, ...Advice][] = [
-  [/GBR-NET-OPEN|换层.*无过孔|missing via/i,'换层处若缺过孔，上下层铜线就会断开。','沿断点核对走线，确认同一网络换层缺孔后补过孔并复查。','A missing via can leave traces on separate layers disconnected.','Trace the break. Add a via if the same net changes layers there, then recheck.'],
+  [/(?:PCB|GBR)-NET-OPEN|换层.*无过孔|missing via/i,'换层处若缺过孔，上下层铜线就会断开。','沿断点核对走线，确认同一网络换层缺孔后补过孔并复查。','A missing via can leave traces on separate layers disconnected.','Trace the break. Add a via if the same net changes layers there, then recheck.'],
   [/LED-CURRENT-LIMIT|LED.*限流/i,'电流太大可能烧坏 LED。','核对供电和额定电流，按手册选串联电阻或恒流驱动。','Too much current can damage the LED.','Check supply and rated current, then size a series resistor or use a current driver.'],
   [/DECOUPLING|去耦/i,'芯片突然用电时，供电可能不稳。','按手册核对电容容量，靠近电源脚放置并缩短回地路径。','Sudden current demands can disturb the supply.','Check capacitance against the datasheet and keep the capacitor and ground path close to the supply pin.'],
   [/I2C.*(PULL.?UP|上拉)|通信.*上拉/i,'上拉不合适时，通信线可能回不到高电平。','检查已有上拉和供电电压，按总线速度与负载选阻值。','The bus may fail to return high in time.','Check existing pull-ups and voltage, then size resistance for bus speed and load.'],
@@ -57,7 +57,7 @@ const genericRail: Advice = ['只写 VCC 或 VDD，无法判断是 3.3V 还是 5
 
 export function plainFinding(f: { ruleId: string; title: string; evidence?: string; nets?: string[] }, state: keyof typeof states, locale: Locale) {
   if (state === 'PASS' || state === 'INCOMPLETE') return plainStatus(state, locale);
-  if (f.ruleId === 'GBR-NET-OPEN' && !/换层断点|缺.*过孔|missing via/i.test(f.title + ' ' + (f.evidence ?? ''))) {
+  if ((f.ruleId === 'GBR-NET-OPEN' || f.ruleId === 'PCB-NET-OPEN') && !/换层断点|缺.*过孔|missing via/i.test(f.title + ' ' + (f.evidence ?? ''))) {
     return localize([
       '图上有分开的铜线，若本应相连，做出的板子就会断路。',
       '先核实两端是否应连通，再查断线或换层缺过孔，修正后重新导出复查。',

@@ -191,3 +191,60 @@ test('registered PCB terminals can establish an open, but a mismatched pad coord
   }
 });
 
+
+import { collectOfflineSnapshotFromProject } from '../src/collector/offlineEdaParser.ts';
+import { RULE_CONTRACTS } from '../src/analyzer/ruleContract.ts';
+
+test('126 offline epcb2 layer transitions require a conductive barrel and bound endpoints', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ow-pcb-open-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'board.epcb2');
+  const record = (type: string, id: string, body: object) =>
+    JSON.stringify({ type, id }) + '||' + JSON.stringify({ netName: 'SIG_TEST', ...body }) + '|';
+  const pad = (designator: string, layerId: number, centerX: number, extra = {}) =>
+    record('PAD', designator, { designator, num: '1', layerId, centerX, centerY: 50, shape: 'CIRCLE', width: 24, ...extra });
+  const track = (layerId: number, startX: number, endX: number, extra = {}) =>
+    record('TRACK', layerId + '-' + startX, { layerId, startX, startY: 50, endX, endY: 50, width: 8, ...extra });
+  const via = (extra = {}) => record('VIA', 'v', { centerX: 100, centerY: 50, holeDiameter: 10, viaDiameter: 20, viaType: 'NORMAL', ...extra });
+  function review(extra = '', bottom = pad('U2', 2, 200), net = 'SIG_TEST') {
+    writeFileSync(path, [record('DOCHEAD', 'pcb', { docType: 'PCB' }), pad('U1', 1, 0), bottom,
+      track(1, 0, 40), track(1, 40, 100), track(2, 100, 200), extra].join('\n').replaceAll('SIG_TEST', net));
+    const s = collectOfflineSnapshotFromProject(path);
+    assert.equal(s.nativeDrcExecuted, false);
+    assert.equal(s.gerberData, undefined);
+    const result = runDeterministicAuditWithCoverage(s, { stages: ['PCB'] });
+    return { finding: result.findings.find(f => f.ruleId === 'PCB-NET-OPEN'),
+      status: result.coverage.ruleEvaluations?.find(r => r.ruleId === 'PCB-NET-OPEN')?.conclusion };
+  }
+  const open = review();
+  assert.equal(open.status, 'FAIL');
+  assert.match(open.finding!.evidence, /SIG_TEST.*U1\.1 Top.*U2\.1 Bottom.*\(100, 50\) mil/);
+  assert.match(review(track(2, 96, 100)).finding!.evidence, /Top\/Bottom 换层断点 \(100, 50\)/);
+  assert.equal(review(via()).status, 'PASS');
+  assert.equal(review(via({ plated: true, layers: [1, 2] })).status, 'PASS');
+  assert.equal(review(via({ viaType: 'NPTH' })).status, 'FAIL');
+  assert.equal(review(via({ holeDiameter: 0 })).status, 'UNKNOWN');
+  assert.equal(review(via({ startLayer: 'invalid', endLayer: 'invalid' })).status, 'UNKNOWN');
+  assert.equal(review('', pad('U1', 2, 200)).status, 'UNKNOWN');
+  assert.equal(review(via({ plated: false })).status, 'FAIL');
+  assert.equal(review(via({ viaType: 'BLIND', plated: true, layers: [1, 15] })).status, 'FAIL');
+  assert.equal(review(via({ viaType: 'BLIND', plated: true })).status, 'UNKNOWN');
+  assert.equal(review(pad('J1', 12, 100, { drill: 10, plated: true })).status, 'PASS');
+  assert.equal(review(pad('J1', 12, 100, { drill: 10, plated: false })).status, 'FAIL');
+  assert.equal(review(pad('J1', 12, 100, { drill: 10 })).status, 'UNKNOWN');
+  assert.equal(review([track(1, 100, 160), via({ centerX: 160 })].join('\n')).status, 'PASS');
+  const pour = record('POUR', 'p', { layerId: 2, path: [['R', 0, 100, 250, 100, 0]] });
+  assert.equal(review(pour).status, 'UNKNOWN');
+  assert.equal(review(pour, undefined, 'GND').status, 'UNKNOWN');
+  assert.equal(review('', '').status, 'UNKNOWN');
+  assert.equal(review('', pad('U2', 2, 200, { width: 0 })).status, 'UNKNOWN');
+});
+
+test('126 open rules have versioned contracts in their own stages', () => {
+  for (const stage of ['PCB', 'GBR']) {
+    const rule = RULE_CONTRACTS.get(stage + '-NET-OPEN');
+    assert.equal(rule?.stage, stage);
+    assert.ok(rule?.ruleVersion);
+    assert.equal(rule?.onMissingEvidence, 'UNKNOWN');
+  }
+});

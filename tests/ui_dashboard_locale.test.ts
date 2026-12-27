@@ -61,3 +61,20 @@ test('unknown rules retain their original evidence and title', () => {
   const { ruleId, ...display } = finding;
   assert.deepEqual(localizeFindingDisplay({ ...display, ruleId }, 'en'), display);
 });
+
+test('PCB and Gerber open circuits retain locations and plain repair guidance in both languages', async () => {
+  const { plainFinding } = await import('../ui/src/lib/plainLanguage.ts');
+  for (const ruleId of ['GBR-NET-OPEN', 'PCB-NET-OPEN']) {
+    const f = { ruleId, title: '网络 SIG 开路', conclusion: 'FAIL', nets: ['SIG'], designators: [],
+      evidence: 'Top 与 Bottom 位于不同铜岛。换层断点 (100, 50) mil 缺少可连通这两层的金属化孔。', suggestion: '补孔' };
+    const en = localizeFindingDisplay(f, 'en');
+    assert.match(en.title, /open circuit.*SIG/);
+    assert.match(en.evidence, /Top.*Bottom.*100, 50/);
+    assert.doesNotMatch(JSON.stringify(en), /[\u4e00-\u9fff]/);
+    assert.match(localizeFindingDisplay(f, 'zh').title, /开路/);
+    for (const locale of ['zh', 'en'] as const) {
+      const { why, next } = plainFinding(f, 'FAIL', locale);
+      for (const text of [why, next]) assert.match(text, locale === 'en' ? /via/i : /过孔/);
+    }
+  }
+});

@@ -360,7 +360,7 @@ async function cmdScan(args: string[]): Promise<void> {
   if (asJson) { printJson(report); return; }
 
   console.log(`\n[OhmWatch] Project: ${report.project.name} | Mode: ${modeLabel} | Source: ${report.project.netlistSource} | Components: ${report.project.componentCount} | Nets: ${report.project.netCount}`);
-  console.log(`[OhmWatch] Native DRC: SCH=${schematicDrcLabel(report.project)} (items=${report.project.schDrcItemCount}) | PCB=${report.project.pcbDrcState === 'skipped' ? 'NOT_RUN' : report.project.pcbDrcState} (violations=${report.project.pcbDrcCount}) | FormatProblems=${offline ? 'NOT_RUN' : formatValidationProblems}`);
+  console.log(`[OhmWatch] Native DRC: SCH=${schematicDrcLabel(report.project)} (items=${report.project.schDrcItemCount}) | PCB=${snapshot.nativeDrcExecuted === false || report.project.pcbDrcState === 'skipped' ? 'NOT_RUN' : report.project.pcbDrcState} (violations=${report.project.pcbDrcCount}) | FormatProblems=${offline ? 'NOT_RUN' : formatValidationProblems}`);
   if (simulationPreflight) console.log(renderSimulationPreflight(simulationPreflight));
   if (coverage.stageSummaries) {
     const ss = coverage.stageSummaries;
