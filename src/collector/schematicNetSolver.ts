@@ -27,7 +27,8 @@ export class BoardNets {
         used.add(name);
         for (const pin of group.pins) pin.net = name;
       }
-      nets.push({name, pins: group.endpoints});
+      // Preserve electrical evidence without deriving it from arbitrary user @ suffixes.
+      nets.push({name, pins: group.endpoints, ...(name !== label ? { sourceLabel: label } : {})});
     }
     return nets.sort((a,b) => a.name.localeCompare(b.name));
   }

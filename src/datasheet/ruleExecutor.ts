@@ -2,7 +2,7 @@
 import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import { formatCompLabel, isPopulated, isPopulatedResistor, isCapacitor, isIcOrActive, isTantalumOrElectrolyticCapacitor } from '../analyzer/componentClassifiers.ts';
 import type { CircuitContext } from '../analyzer/circuitContext.ts';
-import { GROUND_NET_RE, parseResistanceOhms, POSITIVE_POWER_PIN_RE, parseCapacitanceUf, parsePotentialFromNetName, parseVoltageFromNetName } from '../analyzer/netParsers.ts';
+import { GROUND_NET_RE, isPositivePowerRailNet, regulatorInputNets, parseResistanceOhms, supplyPinPattern, parseCapacitanceUf, parsePotentialFromNetName, parseVoltageFromNetName } from '../analyzer/netParsers.ts';
 import type { AuditFinding } from '../analyzer/types.ts';
 import type { BoardPolicy } from '../policy/boardPolicy.ts';
 import { BUILTIN_DATASHEET_PROFILES } from './builtinProfiles.ts';
@@ -10,7 +10,6 @@ import { evaluateDeclarativeConstraints } from './declarativeConstraints.ts';
 import { matchDatasheetProfile } from './profileLoader.ts';
 import type { DatasheetConstraintProfile, LinearRegulatorThermalRule, MosfetDeviceModel, PinDatasheetRule } from './types.ts';
 
-const SUPPLY_PIN_RE = /^(vcc|vdd|vin|vbus|vbat|vddio|vccio|vdd5)$/i;
 const EP_PIN_RE = /^(ep|pad|thermal_pad|exposed_pad|epd)$/i;
 const EP_GND_RE = /^(gnd|vss|agnd|dgnd|pgnd|0v)$/i;
 const LDO_GND_RE = /^(gnd|vss|agnd|dgnd|pgnd|gnda|gndd|0v)$/i;
@@ -26,8 +25,8 @@ const compLabel = (c: ProjectComponent) => (/\?$/.test(c.designator) ? `${c.desi
 const fmtPf = (pf: number) => (pf >= 1e6 ? `${Number((pf / 1e6).toFixed(2))}µF` : pf >= 1e3 ? `${Number((pf / 1e3).toFixed(2))}nF` : `${Math.round(pf)}pF`);
 const fmtUf = (uf: number) => (uf >= 1 ? `${Number(uf.toFixed(2))}µF` : `${Math.round(uf * 1000)}nF`);
 
-function getComponentSupplyVoltage(comp: ProjectComponent, ctx?: CircuitContext, domain?: string): number | null {
-  const supplies = comp.pins.filter(p => domain ? p.name.trim().toUpperCase() === domain.toUpperCase() : SUPPLY_PIN_RE.test(p.name));
+function getComponentSupplyVoltage(comp: ProjectComponent, supply: RegExp, ctx?: CircuitContext, domain?: string): number | null {
+  const supplies = comp.pins.filter(p => domain ? p.name.trim().toUpperCase() === domain.toUpperCase() : supply.test(p.name.trim()));
   const nets = new Set(supplies.map(p => p.net.trim()));
   const net = supplies[0]?.net.trim();
   return net && nets.size === 1 ? (ctx ? ctx.resolveNetVoltage(net) : parseVoltageFromNetName(net)) : null;
@@ -53,17 +52,30 @@ function pushFinding(
 
 function checkPinDatasheetRules(
   snapshot: ProjectSnapshot, comp: ProjectComponent, label: string, ctx: CircuitContext | undefined,
-  pinRules: PinDatasheetRule[], findings: AuditFinding[], netToComponents?: Map<string, ProjectComponent[]>, evaluated?: Set<string>,
+  profiles: DatasheetConstraintProfile[], supply: RegExp, pinRules: PinDatasheetRule[], findings: AuditFinding[], netToComponents?: Map<string, ProjectComponent[]>, evaluated?: Set<string>,
 ): void {
   const seen = new Set<string>();
   const hasNetlist = snapshot.netlistSource !== 'canvas_fallback';
 
   for (const pr of pinRules) {
-    const compSupplyV = getComponentSupplyVoltage(comp, ctx, pr.supplyPinName);
+    const compSupplyV = getComponentSupplyVoltage(comp, supply, ctx, pr.supplyPinName);
     if (pr.whenSupplyAboveV !== undefined && (compSupplyV === null || compSupplyV <= pr.whenSupplyAboveV)) continue;
-    for (const mp of comp.pins.filter((p) => cachedRegex(pr.pinNameRegex).test(p.name))) {
-      if (pr.pinNumber && (mp.number.trim() !== pr.pinNumber ||
-          comp.pins.filter(p => p.number.trim() === pr.pinNumber || cachedRegex(pr.pinNameRegex).test(p.name)).length !== 1)) continue;
+    const matches = comp.pins.filter(p => cachedRegex(pr.pinNameRegex).test(p.name.trim()));
+    if (pr.pinNumber && matches.length) {
+      const observed = comp.pins.filter(p => p.number.trim() === pr.pinNumber || matches.includes(p));
+      if (observed.length !== 1 || matches[0].number.trim() !== pr.pinNumber) {
+        const actual = observed.map(p => `${p.name} #${p.number.trim() || '?'}`).sort().join(', ');
+        pushFinding(findings, comp, label, {
+          ruleId: 'DS-PIN-CONFLICT', severity: 'low', conclusion: 'UNKNOWN', title: '档案引脚名称与脚号不一致',
+          evidence: `[${pr.sectionRef}] ${label} 预期 ${matches[0].name} #${pr.pinNumber}，观察到 ${actual}。`,
+          suggestion: '核对封装、符号引脚编号和重复脚号后重新检查。', nets: [...new Set(observed.map(p => p.net).filter(Boolean))],
+          pinTarget: { instance: comp.uniqueId || label, name: matches[0].name, number: pr.pinNumber,
+            expected: matches[0].name + ' #' + pr.pinNumber, observed: actual },
+        });
+        continue;
+      }
+    }
+    for (const mp of matches) {
       const pinTarget = { instance: comp.uniqueId || label, number: mp.number, name: mp.name,
         expected: pr.requirement, observed: mp.net || 'OPEN' };
       if (pr.mustNotFloat && !mp.net) {
@@ -78,11 +90,20 @@ function checkPinDatasheetRules(
           ruleId: pr.ruleCode, severity: pr.severity, title: pr.title, nets: [], pinTarget,
           evidence: `[${pr.sectionRef}] ${label}(${comp.partNumber}) 的 ${mp.name}(#${mp.number}) 引脚悬空。${pr.requirement}`, suggestion: pr.suggestion,
         });
-      } else if (pr.mustNotConnectToNetRegex && mp.net && cachedRegex(pr.mustNotConnectToNetRegex).test(mp.net.trim())) {
-        pushFinding(findings, comp, label, {
-          ruleId: pr.wrongNetRuleCode || `${pr.ruleCode}-WRONG-NET`, severity: 'critical',
-          title: pr.wrongNetTitle || `${pr.title}（误接禁止网络 ${mp.net}）`, nets: [mp.net], pinTarget,
-          evidence: `[${pr.sectionRef}] ${label}(${comp.partNumber}) 的 ${mp.name}(#${mp.number}) 误接至 ${mp.net}。${pr.requirement}`, suggestion: pr.suggestion,
+      } else if (pr.mustNotConnectToNetRegex && mp.net) {
+        const net = mp.net.trim();
+        const prog = pr.wrongNetRuleCode === 'DS-TP4056-PROG-WRONG-NET';
+        const voltage = ctx ? ctx.resolveNetVoltage(net) : parseVoltageFromNetName(net);
+        const sharedSupply = prog && comp.pins.some(p => /^VCC$/i.test(p.name.trim()) && p.net.trim() === net);
+        const forbidden = prog ? sharedSupply || (voltage ?? 0) > 0 : cachedRegex(pr.mustNotConnectToNetRegex).test(net);
+        const ambiguous = prog && !forbidden && (isPositivePowerRailNet(net) || ctx?.isRailCandidate(net));
+        if (forbidden || ambiguous) pushFinding(findings, comp, label, {
+          ruleId: pr.wrongNetRuleCode || `${pr.ruleCode}-WRONG-NET`, severity: ambiguous ? 'low' : 'critical',
+          ...(ambiguous ? { conclusion: 'UNKNOWN' as const } : {}),
+          title: ambiguous ? 'PROG 所接网络的电源属性待确认' : pr.wrongNetTitle || `${pr.title}（误接禁止网络 ${mp.net}）`,
+          nets: [net], pinTarget,
+          evidence: `[${pr.sectionRef}] ${label}(${comp.partNumber}) 的 ${mp.name}(#${mp.number}) ${ambiguous ? '连接到疑似电源网' : '误接至'} ${net}。${pr.requirement}`,
+          suggestion: pr.suggestion,
         });
       }
 
@@ -94,8 +115,9 @@ function checkPinDatasheetRules(
         if (!seen.has(`ext|${code}|${mp.net}`)) {
           evaluated?.add(code);
           const supplied = peers.flatMap((o) => {
-            if (o === comp || !isIcOrActive(o)) return [];
-            const pwr = o.pins.find((p) => p.net === mp.net && (POSITIVE_POWER_PIN_RE.test(p.name) || /^in$/i.test(p.name)));
+            if (o === comp || !isPopulated(o) || !isIcOrActive(o)) return [];
+            const peerSupply = supplyPinPattern(matchDatasheetProfile(o, profiles));
+            const pwr = o.pins.find(p => p.net === mp.net && peerSupply.test(p.name.trim()));
             return pwr ? [{ ic: o, pinDesc: `${formatCompLabel(o)}.${pwr.name}(#${pwr.number})` }] : [];
           });
           if (supplied.length) {
@@ -159,21 +181,41 @@ function checkLinearRegulatorRules(
   snapshot: ProjectSnapshot, comp: ProjectComponent, label: string, lr: LinearRegulatorThermalRule,
   findings: AuditFinding[], ctx?: CircuitContext, policy?: BoardPolicy, onInputCap?: (status: 'PASS' | 'UNKNOWN') => void, evaluated?: Set<string>,
 ): void {
-  const vinPin = comp.pins.find((p) => cachedRegex(lr.vinPinRegex).test(p.name) && p.net);
-  const vinV = vinPin ? (ctx ? ctx.resolveNetVoltage(vinPin.net) : parseVoltageFromNetName(vinPin.net)) : null;
-  if (vinPin && vinV !== null) {
-    const dropV = Number((vinV - lr.voutNominal).toFixed(2));
+  const vin = cachedRegex(lr.vinPinRegex);
+  const inputs = regulatorInputNets(comp.pins, vin);
+  if (inputs.length > 1) {
+    for (const ruleId of ['DS-LDO-DROPOUT-UNDERVOLT', 'DS-LDO-THERMAL-DISSIPATION']) {
+      pushFinding(findings, comp, label, {
+        ruleId, severity: 'low', conclusion: 'UNKNOWN', nets: inputs, title: '稳压器输入引脚连接冲突',
+        evidence: `${label} 的输入别名连接至 ${inputs.join('、')}，无法确定实际输入电压。`,
+        suggestion: '请核对输入引脚和引脚映射。',
+      });
+    }
+    if (lr.minInputCapUf) onInputCap?.('UNKNOWN');
+    return;
+  }
+  const vinPin = comp.pins.find(p => p.net.trim() && vin.test(p.name.trim()));
+  const spec = vinPin && ctx?.resolveNetVoltageSpec(inputs[0]);
+  const declared = policy?.operatingConditions?.railVoltages?.[inputs[0]];
+  const nominal = ctx ? spec?.nomV : declared?.nom ?? (vinPin ? parseVoltageFromNetName(inputs[0]) : null);
+  if (vinPin && nominal != null) {
+    const minV = spec?.minV ?? declared?.min ?? nominal;
+    const vinV = spec?.maxV ?? declared?.max ?? nominal;
+    const minDrop = minV - lr.voutNominal;
+    const dropV = vinV - lr.voutNominal;
+    const display = (v: number) => Number(v.toPrecision(12));
     const userLoad = policy?.operatingConditions?.componentLoads?.[comp.designator];
     const ambientC = policy?.operatingConditions?.ambientTempC ?? 25;
     evaluated?.add('DS-LDO-DROPOUT-UNDERVOLT');
-    if (dropV < lr.minDropoutV) {
+    if (minV < lr.voutNominal + lr.minDropoutV) {
       pushFinding(findings, comp, label, {
         ruleId: 'DS-LDO-DROPOUT-UNDERVOLT', severity: 'high', authority: 'L1', conclusion: 'FAIL', nets: [vinPin.net],
-        title: `规格书约束违规：LDO 输入压差不足（${dropV}V < ${lr.minDropoutV}V）`,
-        evidence: `[${lr.sectionRef}] ${label}(${comp.partNumber}) 输入接入 ${vinPin.net}(${vinV}V)，压差仅 ${dropV}V，低于规格书最小低压差 ${lr.minDropoutV}V，输出无法稳压在 ${lr.voutNominal}V。`,
+        title: `规格书约束违规：LDO 输入压差不足（${display(minDrop)}V < ${lr.minDropoutV}V）`,
+        evidence: `[${lr.sectionRef}] ${label}(${comp.partNumber}) 输入接入 ${vinPin.net}（最低 ${minV}V），压差仅 ${display(minDrop)}V，低于规格书最小低压差 ${lr.minDropoutV}V，输出无法稳压在 ${lr.voutNominal}V。`,
         suggestion: `提高输入电源电压至 >= ${(lr.voutNominal + lr.minDropoutV).toFixed(1)}V，或更换超低压差 LDO。`,
       });
-    } else if (userLoad && Number.isFinite(userLoad.currentA) && userLoad.currentA > 0) {
+    }
+    if (dropV >= lr.minDropoutV && userLoad && Number.isFinite(userLoad.currentA) && userLoad.currentA > 0) {
       const pdW = dropV * userLoad.currentA * (userLoad.dutyCycle ?? 1);
       const tjC = ambientC + pdW * lr.rThetaJaCPerW;
       evaluated?.add('DS-LDO-THERMAL-DISSIPATION');
@@ -184,7 +226,7 @@ function checkLinearRegulatorRules(
           factSources: ['eda_direct', 'user_operating_condition', 'manufacturer_verified', 'deterministic_formula'],
           nets: [vinPin.net], reviewStatus: over ? 'CONFIRMED' : 'REVIEW_REQUIRED',
           title: `LDO 实测工况热耗散超限（估算结温 Tj≈${Math.round(tjC)}°C）`,
-          evidence: `[${lr.sectionRef}] 基于用户声明工况 Iout=${(userLoad.currentA * 1000).toFixed(0)}mA、Ta=${ambientC}°C 与 RθJA=${lr.rThetaJaCPerW}°C/W，压差 ${dropV}V 产生功耗 ${pdW.toFixed(2)}W，估算结温 Tj≈${Math.round(tjC)}°C（${over ? '>125°C 过热关断/损坏风险' : '>100°C 裕量偏紧'}）。`,
+          evidence: `[${lr.sectionRef}] 基于用户声明工况 Iout=${(userLoad.currentA * 1000).toFixed(0)}mA、Ta=${ambientC}°C 与 RθJA=${lr.rThetaJaCPerW}°C/W，压差 ${display(dropV)}V 产生功耗 ${pdW.toFixed(2)}W，估算结温 Tj≈${Math.round(tjC)}°C（${over ? '>125°C 过热关断/损坏风险' : '>100°C 裕量偏紧'}）。`,
           suggestion: '建议降低输入电压、改用同步降压 DC-DC，或扩大铜皮散热面积与过孔阵。',
         });
       }
@@ -193,8 +235,8 @@ function checkLinearRegulatorRules(
       pushFinding(findings, comp, label, {
         ruleId: 'DS-LDO-THERMAL-DISSIPATION', category: 'derating', severity: 'medium', authority: 'L2', conclusion: 'RISK',
         factSources: ['eda_direct', 'manufacturer_verified', 'conditional_inference'], nets: [vinPin.net], reviewStatus: 'REVIEW_REQUIRED',
-        title: `规格书热降额预警：线性稳压器压差较高（ΔV=${dropV}V）存在热耗散风险`,
-        evidence: `[${lr.sectionRef}] ${label}(${comp.partNumber}) 输入 ${vinV}V、输出 ${lr.voutNominal}V，压差 ${dropV}V；按简化线性稳压模型 P≈(Vin-Vout)*Iout，假设负载电流 Iout=${iMa}mA 且典型热阻 RθJA≈${lr.rThetaJaCPerW}°C/W 时，估算功耗约 ${pdW}W、估算温升约 +${rise}°C（基于工况假设的理论估算，实际温升取决于真实负载电流与 PCB 敷铜面积）。`,
+        title: `规格书热降额预警：线性稳压器压差较高（ΔV=${display(dropV)}V）存在热耗散风险`,
+        evidence: `[${lr.sectionRef}] ${label}(${comp.partNumber}) 输入 ${vinV}V、输出 ${lr.voutNominal}V，压差 ${display(dropV)}V；按简化线性稳压模型 P≈(Vin-Vout)*Iout，假设负载电流 Iout=${iMa}mA 且典型热阻 RθJA≈${lr.rThetaJaCPerW}°C/W 时，估算功耗约 ${pdW}W、估算温升约 +${rise}°C（基于工况假设的理论估算，实际温升取决于真实负载电流与 PCB 敷铜面积）。`,
         suggestion: '请结合真实负载电流与铜皮散热面积复核温升；若持续电流较大，建议改用同步降压 DC-DC 或增加散热过孔阵。',
       });
     }
@@ -273,8 +315,8 @@ function checkMosfetModelRules(
   let effVg = vg, gateDesc = gPin.net ?? '';
   if (effVg === null && gPin.net && ctx) {
     for (const { comp: peer } of ctx.findConnectedPeersThroughSeries(gPin.net, 1000)) {
-      if (peer === comp || !isIcOrActive(peer)) continue;
-      const pv = getComponentSupplyVoltage(peer, ctx);
+      if (peer === comp || !isPopulated(peer) || !isIcOrActive(peer)) continue;
+      const pv = getComponentSupplyVoltage(peer, supplyPinPattern(matchDatasheetProfile(peer)), ctx);
       if (pv !== null) { effVg = pv; gateDesc = `${gPin.net} (driven by ${formatCompLabel(peer)} @ ${pv}V)`; break; }
     }
   }
@@ -368,7 +410,7 @@ function fixedFeedback(comp: ProjectComponent, profile: DatasheetConstraintProfi
   if (profile.profileId !== 'TPS62867-RQY') return;
   const mode = comp.pins.find(p => /^VSET(?:\/MODE)?$/i.test(p.name.trim()))?.net;
   if (!mode || GROUND_NET_RE.test(mode)) return;
-  const peers = (ctx.netToComponents.get(mode) ?? []).filter(c => c !== comp && c.addIntoBom !== false);
+  const peers = (ctx.netToComponents.get(mode) ?? []).filter(c => c !== comp && isPopulated(c));
   if (peers.length !== 1 || !isPopulatedResistor(peers[0]) || peers[0].pins.length !== 2 ||
       !peers[0].pins.some(p => GROUND_NET_RE.test(p.net))) return;
   return vsetKohm.get((parseResistanceOhms(peers[0]) ?? 0) / 1000);
@@ -385,7 +427,7 @@ export function runCrossDatasheetChecks(
     const profile = matchDatasheetProfile(comp, profiles);
     if (!profile) continue;
     const label = compLabel(comp);
-    if (profile.pinRules?.length) checkPinDatasheetRules(snapshot, comp, label, options?.circuitContext, profile.pinRules, findings, options?.circuitContext?.netToComponents, options?.evaluated);
+    if (profile.pinRules?.length) checkPinDatasheetRules(snapshot, comp, label, options?.circuitContext, profiles, supplyPinPattern(profile), profile.pinRules, findings, options?.circuitContext?.netToComponents, options?.evaluated);
     if (options?.circuitContext && snapshot.netlistSource !== 'canvas_fallback') {
       const expected = fixedFeedback(comp, profile, options.circuitContext);
       const fb = comp.pins.find(p => /^FB$/i.test(p.name.trim()))?.net;
@@ -422,7 +464,7 @@ export function runCrossDatasheetChecks(
       findings.push(...evaluateDeclarativeConstraints({
         snapshot, comp, constraints: profile.declarativeConstraints,
         availableFactKeys: profile.verifiedFactKeys ? new Set(profile.verifiedFactKeys) : undefined,
-        compSupplyV: getComponentSupplyVoltage(comp, options?.circuitContext), circuitContext: options?.circuitContext,
+        compSupplyV: getComponentSupplyVoltage(comp, supplyPinPattern(profile), options?.circuitContext), circuitContext: options?.circuitContext,
       }).findings);
     }
   }

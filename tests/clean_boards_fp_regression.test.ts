@@ -979,7 +979,9 @@ test('Clean Board 9: 6-layer ESP32-P4 (W25Q256 EP->GND, RCLAMP0854P, TLV75533, A
       ],
     },
   ]);
-  assertBoardClean('Board9', snap);
+  // The ESD array rating can only be checked against a specified VBUS.
+  const { suggestedPolicy } = profileBoardFromSnapshot(snap);
+  assertBoardClean('Board9', snap, { ...suggestedPolicy, operatingConditions: { railVoltages: { USB_VBUS: { nom: 5 } } } });
 });
 
 test('Clean Board 10: 6-layer H743 FC+ESC (STM32H743, ICM-42688-P, DPS310, IST8310, MP9943, RT9193, FD6288Q, NTMFS5C430, TF socket)', () => {

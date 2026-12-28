@@ -37,6 +37,15 @@ for (const caseId of ['case1-555-charger', 'case2-mcu-board', 'case3-buck-power'
     const expectedMultiset = new Map<string, number>(
       gt.expectedFingerprints.map((e) => [e.fingerprint, e.count]),
     );
+    // Preserve every frozen fingerprint. An unspecified VBUS now also
+    // accounts for the charger supply, its IO domain and rail coverage.
+    if (caseId === 'case1-555-charger') {
+      for (const fp of ['ELEC-POWER-VOLTAGE-RANGE|electrical|gge2|VBUS', 'ELEC-CROSS-VOLTAGE-DOMAIN|electrical|gge2|VBUS',
+        'ELEC-POWER-COVERAGE-NOTICE|electrical|LED1,U2,USBC1|VBUS']) {
+        expectedMultiset.set(fp, 1);
+        assert.equal(findings.find(f => findingFingerprint(f) === fp)?.conclusion, 'UNKNOWN');
+      }
+    }
     assert.deepEqual(
       [...actualMultiset.entries()].sort(),
       [...expectedMultiset.entries()].sort(),

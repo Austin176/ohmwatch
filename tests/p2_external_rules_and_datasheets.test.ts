@@ -554,7 +554,7 @@ test('P2.2-FP-01 ~ P2.2-FP-03: screws excluded from isolated components, RJ45 "ä
   assert.equal(parseVoltageFromNetName('V3V3'), 3.3);
   assert.equal(parseVoltageFromNetName('V3V3_OUT'), 3.3);
   assert.equal(parseVoltageFromNetName('V12_OUT'), 12.0);
-  assert.equal(parseVoltageFromNetName('VUSB'), 5.0);
+  assert.equal(parseVoltageFromNetName('VUSB'), null);
 
   // Non-rail labels must remain null
   assert.equal(parseVoltageFromNetName('UART_5V_TX'), null);

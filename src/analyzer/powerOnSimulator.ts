@@ -7,6 +7,7 @@ import { buildCircuitContext } from './circuitContext.ts';
 import {
   formatCompLabel,
   isCapacitor,
+  isPopulated,
   isFuse,
   isIcOrActive,
   isInductorOrBead,
@@ -18,7 +19,8 @@ import {
 import {
   GROUND_NET_RE,
   isUsbCPort,
-  POSITIVE_POWER_PIN_RE,
+  regulatorInputNets,
+  supplyPinPattern,
   isPositivePowerRailNet,
   parseResistanceOhms,
   parseResistorRatedPowerW,
@@ -248,6 +250,7 @@ export interface PowerOnSimulationModel {
   nodes: PowerOnComponentNode[];
   edges: PowerOnEdge[];
   events: PowerOnFaultEvent[];
+  unknownFindings?: Pick<AuditFinding, 'ruleId' | 'designators' | 'nets' | 'evidence'>[];
   pcbGeometry?: PowerOnPcbGeometry;
 }
 
@@ -627,13 +630,14 @@ export function buildPowerOnSimulation(
     };
   }
 
+  const populated = snapshot.components.filter(isPopulated);
   const effectivePolicy = buildEffectivePolicy(policy, railVoltageOverrides);
   const circuitCtx = buildCircuitContext(snapshot, trustedProfiles, effectivePolicy);
 
   // A CC fault belongs to a connector, not to every rail containing "VBUS".
   const blockedUsbPorts = new Set<ProjectComponent>();
   const vbusPorts = new Map<string, Set<ProjectComponent>>();
-  for (const c of snapshot.components) {
+  for (const c of populated) {
     if (!isUsbCPort(c)) continue;
     if (findings.some(f => f.ruleId === 'PROTO-USBC-CC-PULLDOWN' && f.conclusion === 'FAIL' &&
         (!f.boardId || f.boardId === snapshot.boardId) && f.designators.includes(formatCompLabel(c)) &&
@@ -657,7 +661,7 @@ export function buildPowerOnSimulation(
       ...(pc.rotationDeg !== undefined ? { rotationDeg: pc.rotationDeg } : {}),
     });
   }
-  for (const c of snapshot.components) {
+  for (const c of populated) {
     compByUpperDes.set(c.designator.trim().toUpperCase(), c);
     compByUpperDes.set(formatCompLabel(c).trim().toUpperCase(), c);
     const prof = matchDatasheetProfile(c, trustedProfiles);
@@ -678,24 +682,14 @@ export function buildPowerOnSimulation(
   const regulatedOutNets = new Set<string>();
   const explicitPowerSourceNets = new Set<string>();
 
-  for (const netName of circuitCtx.resolvedRails.keys()) {
-    if (!GROUND_NET_RE.test(netName)) railNetSet.add(netName);
-  }
-  for (const net of snapshot.nets) {
-    const t = net.name?.trim();
-    if (!t || GROUND_NET_RE.test(t) || t.startsWith('$')) continue;
-    if (circuitCtx.resolveNetVoltageSpec(t) !== null || isPositivePowerRailNet(t)) {
-      railNetSet.add(t);
-    }
-  }
-  for (const c of snapshot.components) {
+  for (const c of populated) {
     const prof = profileByDes.get(c.designator);
     const isExpSrc = isExplicitPowerInputConnector(c);
     const isReg = isRegulatorComponent(c, prof);
     for (const p of c.pins) {
       const net = p.net?.trim();
       if (!net || GROUND_NET_RE.test(net) || net.startsWith('$')) continue;
-      if (isIcOrActive(c) && POSITIVE_POWER_PIN_RE.test(p.name.trim())) {
+      if (circuitCtx.isRailCandidate(net)) {
         railNetSet.add(net);
       }
       if (isExpSrc && (isPositivePowerRailNet(net) || parseVoltageFromNetName(net) !== null || railVoltageOverrides[net] !== undefined)) {
@@ -706,7 +700,7 @@ export function buildPowerOnSimulation(
         railNetSet.add(net);
         regulatedOutNets.add(net);
       }
-      if (isReg && VIN_PIN_RE.test(p.name.trim()) && (isPositivePowerRailNet(net) || circuitCtx.resolveNetVoltageSpec(net) !== null)) {
+      if (isReg && VIN_PIN_RE.test(p.name.trim())) {
         railNetSet.add(net);
       }
     }
@@ -715,7 +709,7 @@ export function buildPowerOnSimulation(
   // Detect series power-path bridge parts (e.g., D1 B5819W: VBUS_5V -> +5V)
   const bridgeByDes = new Map<string, PowerBridgeInfo>();
   const bridgeDownstreamNets = new Set<string>();
-  for (const c of snapshot.components) {
+  for (const c of populated) {
     const bridge = detectPowerBridge(c, railNetSet);
     if (bridge) {
       bridgeByDes.set(c.designator, bridge);
@@ -724,9 +718,10 @@ export function buildPowerOnSimulation(
   }
 
   // Filter electrical/power-on relevant findings (exclude pure PCB/DFM/Gerber/SYNC rules)
-  const powerOnFindings = findings.filter(f => !NON_POWER_DFM_RULE_RE.test(f.ruleId) &&
-    (!(f.ruleId === 'PROTO-USBC-CC-PULLDOWN' || f.ruleId === 'PROTO-USB-DP-DM-ERROR') ||
-      ((f.conclusion === 'FAIL' || f.conclusion === 'RISK') && (!f.boardId || f.boardId === snapshot.boardId))));
+  const relevant = findings.filter(f => !NON_POWER_DFM_RULE_RE.test(f.ruleId) && (!f.boardId || f.boardId === snapshot.boardId));
+  const powerOnFindings = relevant.filter(f => f.conclusion === 'FAIL' || f.conclusion === 'RISK');
+  const unknown = relevant.filter(f => !f.conclusion || f.conclusion === 'UNKNOWN');
+  const incompletePhases = new Set(unknown.map(f => classifyFindingPhaseAndEdge(f).phase));
 
   const findingsByCompDes = new Map<string, AuditFinding[]>();
   for (const f of powerOnFindings) {
@@ -741,7 +736,7 @@ export function buildPowerOnSimulation(
 
   // Compute thermal estimates per component (manual probe override > LDO > DC-DC > MOSFET > resistor)
   const thermalByDes = new Map<string, PowerOnThermalEstimate>();
-  for (const c of snapshot.components) {
+  for (const c of populated) {
     const manual = componentPowerOverridesW[c.designator] ?? componentPowerOverridesW[c.designator.toUpperCase()];
     if (manual) {
       const rThetaJa = manual.rThetaJaCPerW ?? estimateIcRThetaJa(c.footprint);
@@ -765,9 +760,8 @@ export function buildPowerOnSimulation(
     if (prof?.linearRegulator) {
       const lr = prof.linearRegulator;
       const vinRe = new RegExp(lr.vinPinRegex, 'i');
-      const vinPin = c.pins.find((p) => p.net && vinRe.test(p.name.trim()));
-      const vinNet = vinPin?.net?.trim() ?? '';
-      const vinV = vinNet ? circuitCtx.resolveNetVoltage(vinNet) : null;
+      const inputs = regulatorInputNets(c.pins, vinRe);
+      const vinV = inputs.length === 1 ? circuitCtx.resolveNetVoltageSpec(inputs[0])?.maxV ?? null : null;
       if (vinV !== null && vinV > lr.voutNominal) {
         const dropV = vinV - lr.voutNominal;
         const iLoad = lr.assumedLoadCurrentA * loadScale;
@@ -950,7 +944,7 @@ export function buildPowerOnSimulation(
   const compIdByDes = new Map<string, string>();
   const foldedBuckets = new Map<string, { capacitors: number; resistors: number; others: number; designators: string[] }>();
 
-  for (const c of snapshot.components) {
+  for (const c of populated) {
     if (isMechanicalOrMountingPart(c)) continue;
     const prof = profileByDes.get(c.designator);
     const compFindings = findingsByCompDes.get(c.designator) ?? [];
@@ -985,10 +979,11 @@ export function buildPowerOnSimulation(
     if (bridge) {
       primaryRail = bridge.fromNet;
     } else if (isReg) {
-      const vinPin = c.pins.find((p) => p.net && VIN_PIN_RE.test(p.name.trim()) && railsByNet.has(p.net.trim()));
-      primaryRail = vinPin?.net?.trim() ?? connectedRails[0] ?? null;
+      const inputs = regulatorInputNets(c.pins, prof?.linearRegulator ? new RegExp(prof.linearRegulator.vinPinRegex, 'i') : VIN_PIN_RE);
+      primaryRail = inputs.length === 1 && railsByNet.has(inputs[0]) ? inputs[0] : null;
     } else if (isIc) {
-      const pwrPin = c.pins.find((p) => p.net && POSITIVE_POWER_PIN_RE.test(p.name.trim()) && railsByNet.has(p.net.trim()));
+      const supply = supplyPinPattern(prof);
+      const pwrPin = c.pins.find((p) => p.net && supply.test(p.name.trim()) && railsByNet.has(p.net.trim()));
       primaryRail = pwrPin?.net?.trim() ?? connectedRails[0] ?? null;
     } else {
       primaryRail = connectedRails[0] ?? null;
@@ -1407,12 +1402,23 @@ export function buildPowerOnSimulation(
     node.faultIds.push(evtId);
   }
 
+  const rails = [...railsByNet.values()];
+  const unknownRailCount = rails.filter(r => r.voltageV === null).length;
+  const hasTopology = snapshot.schDocumentState !== 'not_available' && snapshot.netlistSource !== 'canvas_fallback' &&
+    populated.some(c => !isMechanicalOrMountingPart(c) && c.pins.some(p => railsByNet.has(p.net.trim())) &&
+      new Set(c.pins.map(p => p.net.trim()).filter(Boolean)).size >= 2);
+  const evidence = [
+    rails.some(r => r.role === 'input' && r.status === 'nominal') && !unknownRailCount,
+    nodes.some(n => n.category === 'regulator' && n.supplyV !== null &&
+      n.connectedRails.some(net => net !== n.primaryRail && railsByNet.get(net)?.role === 'regulated')),
+    nodes.some(n => n.category === 'ic' && n.supplyV !== null),
+    [...thermalByDes.values()].some(t => t.tjC !== null),
+  ];
   const phases: PowerOnPhaseSummary[] = PHASE_META.map((meta) => {
     const phaseEvents = events.filter((e) => e.phase === meta.index);
-    let status: PowerOnPhaseSummary['status'] = 'PASS';
+    let status: PowerOnPhaseSummary['status'] = hasTopology && evidence[meta.index] && !incompletePhases.has(meta.index) ? 'PASS' : 'UNKNOWN';
     if (phaseEvents.some((e) => e.severity === 'critical' || e.severity === 'high')) status = 'FAIL';
     else if (phaseEvents.length > 0) status = 'WARN';
-    else if (meta.index === 0 && Array.from(railsByNet.values()).some((r) => r.status === 'unknown')) status = 'UNKNOWN';
     return { ...meta, status, eventIds: phaseEvents.map((e) => e.id) };
   });
 
@@ -1434,14 +1440,13 @@ export function buildPowerOnSimulation(
   const criticalCount = events.filter((e) => e.severity === 'critical').length;
   const highCount = events.filter((e) => e.severity === 'high').length;
   const mediumCount = events.filter((e) => e.severity === 'medium').length;
-  const unknownRailCount = Array.from(railsByNet.values()).filter((r) => r.voltageV === null).length;
 
   const overallVerdict: PowerOnSimulationModel['boardSummary']['overallVerdict'] =
     criticalCount > 0
       ? 'DAMAGE_RISK'
       : highCount > 0 || mediumCount > 0
         ? 'INSTABILITY_RISK'
-        : unknownRailCount > 0 && railsByNet.size === unknownRailCount
+        : !hasTopology || unknownRailCount > 0 || unknown.length > 0 || !evidence[0]
           ? 'INCOMPLETE_DATA'
           : 'NOMINAL';
 
@@ -1650,6 +1655,8 @@ export function buildPowerOnSimulation(
     nodes: activeNodes,
     edges: activeNodes.length === nodes.length ? edges : edges.filter((e) => !foldedHeaderIds.has(e.fromId) && !foldedHeaderIds.has(e.toId)),
     events,
+    ...(unknown.length ? { unknownFindings: unknown.map(({ ruleId, designators, nets, evidence }) =>
+      ({ ruleId, designators, nets, evidence })) } : {}),
     ...(pcbGeometry ? { pcbGeometry } : {}),
   };
 }

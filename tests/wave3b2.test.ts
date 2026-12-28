@@ -31,7 +31,9 @@ test('B18 identity, profile revision and numbered PROG must agree', () => {
   assert.ok(matchDatasheetProfile(charger, profiles));
   profiles[0].partNumberRegex = '^OTHER$';
   assert.equal(matchDatasheetProfile(charger, profiles), undefined);
-  assert.deepEqual(runCrossDatasheetChecks(board({ ...charger, pins: [pin('7', 'PROG')] })), []);
+  const mismatch = runCrossDatasheetChecks(board({ ...charger, pins: [pin('7', 'PROG')] }));
+  assert.deepEqual(mismatch.map(f => [f.ruleId, f.conclusion]), [['DS-PIN-CONFLICT', 'UNKNOWN']]);
+  assert.match(mismatch[0].evidence, /PROG #2.*PROG #7/);
 });
 
 test('B18 MOS terminals cannot select the first conflicting net and V3 depends on VCC', () => {

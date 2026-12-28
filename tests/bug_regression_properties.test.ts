@@ -2421,7 +2421,9 @@ test('PROP-56 (a155bd5): LED driven via resistor array or series resistor is acc
   for (let i = 0; i < 30; i++) {
     const okSnap = makeSeriesSnapshot(shuffle(rng, [
       { uniqueId: 'led1', designator: 'LED1', partNumber: 'LED_GREEN_0603', displayName: 'LED Green', pins: [{ number: '1', name: 'A', net: 'LED_DRIVE' }, { number: '2', name: 'K', net: 'GND' }] },
-      { uniqueId: 'rn1', designator: 'RN1', partNumber: '4x330R', displayName: '330R Array', value: '330R', pins: [{ number: '1', name: '1', net: '+5V' }, { number: '2', name: '2', net: 'LED_DRIVE' }, { number: '3', name: '3', net: 'NC1' }, { number: '4', name: '4', net: 'NC2' }] },
+      { uniqueId: 'rn1', designator: 'RN1', partNumber: '4x330R', displayName: '330R Array', value: '330R',
+        resistorArrayChannels: [{ channel: 'CH1', pinA: '1', pinB: '2', netA: '+5V', netB: 'LED_DRIVE' }],
+        pins: [{ number: '1', name: '1', net: '+5V' }, { number: '2', name: '2', net: 'LED_DRIVE' }, { number: '3', name: '3', net: 'NC1' }, { number: '4', name: '4', net: 'NC2' }] },
     ]));
     okSnap.nets = [
       { name: '+5V', pins: [{ uniqueId: 'rn1', designator: 'RN1', pinNumber: '1', pinName: '1' }] },

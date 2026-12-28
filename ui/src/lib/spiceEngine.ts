@@ -1,7 +1,61 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { limitedNgspice } from './spiceMemory.ts';
 import init from '@o.z/ngspice-wasm';
-import type { Plot, Trace } from './spice.ts';
+import { analysisNumbers, type Plot, type Trace } from './spice.ts';
+
+// ngspice can return a finite sample for an isolated ideal current source.
+// Only reduce flat, linear decks here. A model or subcircuit can provide a
+// DC return path that is invisible in its top-level terminal list.
+export function verifyDc(input: string, plot: Pick<Plot, 'traces' | 'x'>) {
+  if (!/^\s*\.(?:op|dc)\b/im.test(input)) return;
+  const links = new Map<string, string[]>();
+  const branches = [];
+  const currents = new Map(plot.traces.map(t => [t.name.toLowerCase(), t.y]));
+  const sweep = /^\s*\.dc\s+(\S+)/im.exec(input)?.[1].toLowerCase();
+  for (const raw of input.split(/\r?\n/).slice(1)) {
+    const line = raw.trim().toLowerCase();
+    if (!line || line.startsWith('*') || line.startsWith('.')) continue;
+    const [ref, a, b, value, dcValue] = line.split(/\s+/);
+    const kind = ref[0];
+    if (!'rclvi'.includes(kind) || !a || !b) return;
+    if (kind === 'c') continue;
+    if (kind !== 'i') {
+      for (const [from, to] of [[a, b], [b, a]]) {
+        if (!links.has(from)) links.set(from, []);
+        links.get(from)!.push(to);
+      }
+    }
+    const name = kind === 'r' ? `i(@${ref}[i])` : kind === 'i' ? `i(@${ref}[current])` : `i(${ref})`;
+    const measured = currents.get(name);
+    const [nominal] = analysisNumbers([value === 'dc' ? dcValue : value]);
+    branches.push({ ref, kind, a, b, nominal, measured });
+  }
+  if (!branches.length) return;
+  const reachable = new Set(['0']);
+  for (const node of reachable) for (const peer of links.get(node) ?? []) reachable.add(peer);
+  if (branches.some(({ a, b }) => !reachable.has(a) || !reachable.has(b))) throw Error('DC 回路缺失或节点悬浮');
+  const voltage = (node: string, i: number) => node === '0' ? 0 : currents.get(`v(${node})`)?.[i] ?? NaN;
+  for (let i = 0; i < (plot.x.length || 1); i++) {
+    const nodes = new Map<string, { sum: number; scale: number }>();
+    for (const { ref, kind, a, b, nominal, measured } of branches) {
+      const value = sweep === ref ? plot.x[i] : nominal;
+      const derived = kind === 'r' ? (voltage(a, i) - voltage(b, i)) / value : kind === 'i' ? value : NaN;
+      const current = measured ? measured[i] : derived;
+      if (!Number.isFinite(current)) throw Error('DC 支路电流缺失，无法核实 KCL');
+      if (Number.isFinite(derived) && Math.abs(current - derived) > 1e-9 + 1e-5 * Math.abs(current))
+        throw Error('KCL 支路电流与电压不符 ' + ref);
+      for (const node of [a, b]) {
+        const balance = nodes.get(node) ?? { sum: 0, scale: 0 };
+        balance.sum += node === a ? current : -current;
+        balance.scale += Math.abs(current);
+        nodes.set(node, balance);
+      }
+    }
+    for (const [node, { sum, scale }] of nodes) {
+      if (Math.abs(sum) > 1e-9 + 1e-5 * scale) throw Error(`KCL 节点 ${node} 电流残差 ${sum} A`);
+    }
+  }
+}
 
 export async function simulate(input: string, pspice = false): Promise<Plot> {
   const log: string[] = [];
@@ -81,5 +135,6 @@ export async function simulate(input: string, pspice = false): Promise<Plot> {
     }
   }
   if (!traces.length) throw Error('No traces');
+  verifyDc(input, { x, traces });
   return { x, traces, warnings: log };
 }

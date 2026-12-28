@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import type { DatasheetConstraintProfile } from '../datasheet/types.ts';
+import { precisionKind } from '../datasheet/precisionDevices.ts';
 import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import { isCapacitor, isConnectorPlacement, isPopulated, isResistor } from './componentClassifiers.ts';
 
@@ -8,13 +10,24 @@ export { GROUND_NET_RE, isGroundNet } from '../netClass.ts';
 // Accept delimited aliases (e.g. I2C1_SDA/PB7), not substrings such as SCLK or SDA_EN.
 export const I2C_NET_RE = /(?:^|[_./-])(?:i2c\d*[_-]?)?s(?:da|cl)\d*(?=$|[_./-])(?![_-](?:EN|ENABLE|SEL|TEST|CTRL|DIR)$)/i;
 
-export const CORE_POWER_PIN_RE = /^(vcc|vdd|vin|vbus|vbat|avdd|dvdd|vdda|vddd|vddio|vccio|vio|vdd5|gnd|vss|agnd|dgnd|pgnd)$/i;
+export const CORE_POWER_PIN_RE = /^(vcc|vdd|vin|vbus|vbat|avdd|dvdd|avcc|dvcc|vdda|vddd|vdd_?io|vcc_?io|iovdd|iovcc|vio|vdd5|gnd|vss|agnd|dgnd|pgnd)$/i;
 export const EXPOSED_PAD_PIN_RE = /^(ep|pad|thermal_pad|exposed_pad|epd)$/i;
-export const POSITIVE_POWER_PIN_RE = /^(vcc|vdd|vin|vbus|vbat|avdd|dvdd|vdda|vddd|vddio|vccio|vio|vdd5)$/i;
+export const POSITIVE_POWER_PIN_RE = /^(vcc|vdd|vin|vbus|vbat|avdd|dvdd|avcc|dvcc|vdda|vddd|vdd_?io|vcc_?io|iovdd|iovcc|vio|vdd5)$/i;
+// IN can be a signal, and VBUS is a measurement input on INA monitors.
+export function supplyPinPattern(profile?: DatasheetConstraintProfile): RegExp {
+  if (profile?.linearRegulator) return new RegExp(profile.linearRegulator.vinPinRegex, 'i');
+  return precisionKind(profile) === 'monitor' ? /^(?:VS[+]?|VCC|VDD)$/i : POSITIVE_POWER_PIN_RE;
+}
+
+export function regulatorInputNets(pins: ProjectComponent['pins'], vin: RegExp): string[] {
+  return [...new Set(pins.filter(p => vin.test(p.name.trim())).map(p => p.net.trim()).filter(Boolean))].sort();
+}
+
 const NON_RAIL_PREFIX_RE = /^(?:UART|SPI|I2C|CAN|PWM|ADC|DAC|GPIO|IO|TIM|CLK|SWD|JTAG|LED|KEY|BTN|SIG|DATA|BUS|TX|RX|SDA|SCL|MOSI|MISO|CS|RST|INT|IRQ|EN|PG|FB|SENSE|SW|LX|PH|BOOT|BST)\d*[_-]/;
 const NON_RAIL_SUFFIX_RE = /(?:^|_|-)(SENSE|ADC|EN|PG|PGOOD|FAULT|FB|CTRL|PWM|DET|TX|RX|TXD|RXD|SDA|SCL|CLK|CS|MOSI|MISO|RST|RESET|INT|IRQ|DRV|SW|SIGNAL|SIG|LED|BTN|KEY)$/;
 const GENERIC_POSITIVE_RAIL_RE =
   /^(?:\+)?(VCC|VDD|VDDA|VDDD|AVDD|DVDD|AVCC|DVCC|IOVDD|VDDIO|VCCIO|VIO|VCC_IO|VDD_IO|VSYS|V_SYS|VBAT|VIN|V_IN|VDD_MCU|VCC_MCU|VDD_CORE|VDD_MAIN|VCC_MAIN|VLOGIC|VDD_LOGIC|VPU|V_PU)$/i;
+const USB_RAIL_RE = /^\+?(?:[A-Z][A-Z0-9]{0,11}[_-])?(?:VBUS|VUSB)(?:[_-](?:IN|OUT|USB|PWR))?$/i;
 const SUBSYS_SFX = '(?:A|D|P|ANALOG|DIGITAL|SYS|IN|OUT|RAIL|PWR|MAIN|ISO|CORE|IO|MCU|IMU|BARO|OSD|ESP|STM|DSP|RF|GPS|CAM|VTX|LCD|OLED|SD|FLASH|SENSOR|PERIPH|SERVO|MOTOR|FAN|LOGIC|AUDIO|USB|FT|CH|CAN|RS232|LDO|BUCK|REG|AUX|EXT|STBY|BKUP|BKP)';
 const GENERAL_RAIL_VOLTAGE_RE = new RegExp(
   `^(?:(?:A|D|P|AV|DV|PV|IO)?(?:VCC|VDD|VIN|VBUS|VUSB|VBAT|VSYS|SYS|USB|PWR|FT|MCU|IMU|ESP|STM|EXT|AUX|LDO|BUCK)[_+\\-]?|[ADPV]\\+?|\\+)?(\\d+)(?:V(\\d+)|\\.(\\d+)V|V)(?:[_\\-]${SUBSYS_SFX}(?:\\/${SUBSYS_SFX})*|[ADP])?$`,
@@ -28,8 +41,8 @@ export function parseVoltageFromNetName(netName: string): number | null {
   if (!upper || GROUND_NET_RE.test(upper) || /^NEG[_-]\d/.test(upper)) return null;
   if (/(SENSE|ADC|EN|PG|PGOOD|FAULT|FB|CTRL|PWM|DET)$/.test(upper)) return null;
   if (NON_RAIL_PREFIX_RE.test(upper) || NON_RAIL_SUFFIX_RE.test(upper)) return null;
-  if (/^(?:\+)?(VBUS|VUSB|5V0?|VCC[_+\-]?5V0?|VDD[_+\-]?5V0?|USB[_+\-]?5V0?|SYS[_+\-]?5V0?|VBUS[_-](?:5V0?|IN|USB|PWR)|5P0V|V5P0)$/i.test(upper)) return 5.0;
-  if (/^[A-Z][A-Z0-9]{0,11}[_-]VBUS(?:[_-](?:IN|OUT|5V0?|PWR))?$/i.test(upper)) return 5.0;
+  if (/^(?:\+)?(5V0?|VCC[_+\-]?5V0?|VDD[_+\-]?5V0?|USB[_+\-]?5V0?|SYS[_+\-]?5V0?|VBUS[_-]5V0?|5P0V|V5P0)$/i.test(upper)) return 5.0;
+  if (/^[A-Z][A-Z0-9]{0,11}[_-]VBUS[_-]5V0?$/i.test(upper)) return 5.0;
   if (/^(?:\+)?(3V3|3\.3V|V3V3|3P3V|V3P3|VCC[_+\-]?3V3|VDD[_+\-]?3V3|SYS[_+\-]?3V3|VCC[_+\-]?3\.3V?|VDD[_+\-]?3\.3V?|3V3[_-](?:SYS|MCU|MAIN|IO|DIG|ANA|REG|LDO|OUT|PWR))$/i.test(upper)) return 3.3;
   if (/^(?:\+)?(1V8|1\.8V|V1V8|1P8V|V1P8|VCC[_+\-]?1V8|VDD[_+\-]?1V8|VCC[_+\-]?1\.8V?|VDD[_+\-]?1\.8V?)$/i.test(upper)) return 1.8;
   if (/^(?:\+)?(12V0?|VCC[_+\-]?12V|VIN[_+\-]?12V|12V[_-](?:IN|OUT|PWR|SYS|MAIN|BUS))$/i.test(upper)) return 12.0;
@@ -48,7 +61,7 @@ export function parseVoltageFromNetName(netName: string): number | null {
 
 export function isPositivePowerRailNet(netName: string): boolean {
   const t = netName.trim();
-  return Boolean(t) && !GROUND_NET_RE.test(t) && !t.startsWith('-') && (parseVoltageFromNetName(t) !== null || GENERIC_POSITIVE_RAIL_RE.test(t));
+  return Boolean(t) && !GROUND_NET_RE.test(t) && !t.startsWith('-') && (parseVoltageFromNetName(t) !== null || GENERIC_POSITIVE_RAIL_RE.test(t) || (USB_RAIL_RE.test(t) && !NON_RAIL_PREFIX_RE.test(t.toUpperCase())));
 }
 
 type PassiveKind = 'R' | 'C' | 'L';
@@ -338,8 +351,12 @@ export function inspectUsbCc(c: ProjectComponent, snapshot: ProjectSnapshot, ove
     pins.every(p => !usbPinUncertain(snapshot, c, p) &&
       (!/^[AB]5$/i.test(p.number.trim()) || p.number.trim().toUpperCase() === (p.name.trim().toUpperCase() === 'CC1' ? 'A5' : 'B5'))) &&
     !groundPins.some(p => usbPinUncertain(snapshot, c, p));
-  const vbus = c.pins.filter(p => /^vbus/i.test(p.name.trim()) && p.net);
-  const down = has('rd') || has('wrong');
+  // A shared pair is malformed, but a single installed Rd to the port's
+  // return still gives independent evidence of intended sink operation.
+  const sharedRd = shared && snapshot.components.some(r => isPopulated(r) && isResistor(r) && r.pins.length === 2 &&
+    r.pins.some(p => p.net.trim() === pins[0].net.trim()) && r.pins.some(p => grounds.has(p.net.trim())) &&
+    Math.abs((parseResistanceOhms(r) ?? 0) - 5100) <= 1020);
+  const down = has('rd') || has('wrong') || sharedRd;
   const conflict = ((source || has('rp')) && (sink || down)) || (drp && (source || sink || down)) ||
     controllerIds.size > 1;
   let role: UsbCRole = 'unknown';
@@ -350,10 +367,6 @@ export function inspectUsbCc(c: ProjectComponent, snapshot: ProjectSnapshot, ove
     } else if (drp) role = 'drp';
     else if (source || has('rp')) role = 'source';
     else if (sink || down) role = 'sink';
-    // A shared VBUS alone cannot identify the CC controller for this port.
-    else if (snapshot.components.some(o => o !== c && isPopulated(o) && BIDIR_DRP_POWER_IC_RE.test(o.partNumber) &&
-      o.pins.some(p => /^vbus/i.test(p.name) && vbus.some(v => v.net === p.net)))) role = 'unknown';
-    else if (vbus.length && vbus.every(p => parseVoltageFromNetName(p.net) === 5 && !usbPinUncertain(snapshot, c, p))) role = 'sink';
   }
   const reason = !mapped ? 'CC 脚映射不完整或有歧义' : conflict ? '供电角色与端接证据冲突' : '端口角色、装配或端接待核实';
   const canAddRd = role === 'sink' && (sink || has('rd')) && !shared &&
@@ -370,9 +383,17 @@ const EIA_MLCC_V: Record<string, number> = { '4R0': 4, '6R3': 6.3, '100': 10, '1
 const SMD_R_WATTS: Record<string, number> = { '0201': 0.05, '0402': 0.0625, '0603': 0.1, '0805': 0.125, '1206': 0.25, '1210': 0.5, '2010': 0.75, '2512': 1.0 };
 
 export function extractCapacitorRatedVoltage(c: ProjectComponent): number | null {
-  if (c.ratedVoltage) { const m = c.ratedVoltage.match(/(\d+(?:\.\d+)?)\s*V/i); if (m) return Number(m[1]); }
-  const m = `${c.value ?? ''} ${c.displayName} ${c.description ?? ''}`.match(/(?:^|[\s,;:/(])(\d+(?:\.\d+)?)\s*V(?:DC|AC)?(?=$|[\s,;:/)])/i);
-  if (m) return Number(m[1]);
+  // Placement fields supersede catalog descriptions, which may still
+  // describe the library default after an explicit rating override.
+  const placed = [c.ratedVoltage, c.value].join(' ');
+  const text = /\d\s*V/i.test(placed) ? placed : [c.libraryValue, c.displayName, c.description].join(' ');
+  const ratings = new Set<number>();
+  for (const m of text.matchAll(/(?:^|[\s,;:/(])(\d+(?:\.\d+)?)\s*V(DC|AC)?(?=$|[\s,;:/)])/gi)) {
+    const volts = Number(m[1]);
+    if (!Number.isFinite(volts) || volts <= 0 || m[2]?.toUpperCase() === 'AC') return null;
+    ratings.add(volts);
+  }
+  if (ratings.size) return ratings.size === 1 ? [...ratings][0] : null;
   const pn = (c.partNumber || '').trim().toUpperCase();
   if (!pn) return null;
   const sam = pn.match(/^CL\d{2}[A-Z]\d{3}[A-Z]([RQPOALBCDEGHIJK])[A-Z0-9]{4,}/);

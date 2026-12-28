@@ -31,7 +31,7 @@ test('USB-C missing CC blocks VBUS by default and unblocks with forceVbusSupply'
         uniqueId: 'j1',
         designator: 'J1',
         partNumber: 'TYPE-C-16P',
-        displayName: 'USB Type-C',
+        displayName: 'USB Type-C sink',
         pins: [
           { number: 'A4', name: 'VBUS', net: 'VBUS_5V' },
           { number: 'A5', name: 'CC1', net: '' },

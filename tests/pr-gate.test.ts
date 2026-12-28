@@ -17,15 +17,19 @@ function exitFor(json: string) {
   return spawnSync(process.execPath, [gate, '--report', file]).status;
 }
 
-test('case1 CLI succeeds and the gate blocks all seven expected defects', () => {
+test('case1 gate blocks five failures and keeps unconfirmed VBUS and CC checks UNKNOWN', () => {
   const json = process.env.CASE1_REPORT ? readFileSync(process.env.CASE1_REPORT, 'utf8')
     : scan('examples/case1-555-charger');
   const report = JSON.parse(json);
   const failures = report.findings.filter((row: { conclusion: string }) => row.conclusion === 'FAIL');
   assert.deepEqual(failures.map((row: { ruleId: string }) => row.ruleId).sort(), [
     'DS-NE555-RESET-FLOAT', 'DS-TP4056-PROG-OPEN', 'ELEC-IC-UNCONNECTED-POWER',
-    'ELEC-ISOLATED-COMPONENT', 'ELEC-LED-CURRENT-LIMIT', 'ELEC-POWER-VOLTAGE-RANGE',
-    'PROTO-USBC-CC-PULLDOWN',
+    'ELEC-ISOLATED-COMPONENT', 'ELEC-POWER-VOLTAGE-RANGE',
+  ]);
+  const unknown = report.findings.filter((row: { conclusion: string }) => row.conclusion === 'UNKNOWN');
+  assert.deepEqual(unknown.map((row: { ruleId: string }) => row.ruleId).sort(), [
+    'ELEC-CROSS-VOLTAGE-DOMAIN', 'ELEC-LED-CURRENT-LIMIT', 'ELEC-POWER-COVERAGE-NOTICE',
+    'ELEC-POWER-VOLTAGE-RANGE', 'PROTO-USBC-CC-PULLDOWN',
   ]);
   assert.equal(evaluate(json).failed, true);
   assert.equal(exitFor(json), 1);

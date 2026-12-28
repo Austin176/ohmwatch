@@ -161,10 +161,12 @@ export function runDeterministicAuditWithCoverage(
           const ldo = matchDatasheetProfile(comp, profiles)?.linearRegulator;
           if (!ldo) continue;
           const vin = new RegExp(ldo.vinPinRegex, 'i');
-          const net = comp.pins.find(p => p.net && vin.test(p.name))?.net.trim();
-          if (!net || circuitContext.resolveNetVoltage(net) !== null) continue;
+          const inputs = new Set(comp.pins.filter(p => vin.test(p.name.trim())).map(p => p.net.trim()).filter(Boolean));
+          for (const n of inputs) if (circuitContext.resolveNetVoltage(n) === null) onUnknownRail(n, comp);
+          if (inputs.size !== 1) continue;
+          const [net] = inputs;
+          if (circuitContext.resolveNetVoltage(net) !== null) continue;
           ldosWithoutVin.set(comp, { net, needsCin: Boolean(ldo.minInputCapUf) });
-          onUnknownRail(net, comp);
         }
         const datasheetOptions = { circuitContext, policy: options?.policy, evaluated };
         const datasheetFindings = runCrossDatasheetChecks(snapshot, profiles, {
@@ -209,8 +211,10 @@ export function runDeterministicAuditWithCoverage(
           if (!isPopulated(comp)) continue;
           for (const p of comp.pins) {
             const net = p.net.trim();
-            if (isPositivePowerRailNet(net) && /^(?:VCC|VDD|VIN|VOUT|VBUS|VUSB|VBAT|VSYS|PWR)(?:$|[_+\-])/i.test(p.name.trim()) &&
-                circuitContext.resolveNetVoltage(net) === null) onUnknownRail(net, comp);
+            const candidate = isPositivePowerRailNet(net)
+              ? /^(?:VCC|VDD|VIN|VOUT|VBUS|VUSB|VBAT|VSYS|PWR|VPP)(?:$|[_+\-])/i.test(p.name.trim())
+              : circuitContext.isRailCandidate(net);
+            if (candidate && circuitContext.resolveNetVoltage(net) === null) onUnknownRail(net, comp);
           }
         }
         for (const [net, components] of [...unknownRails].sort(([a], [b]) => a.localeCompare(b))) {
