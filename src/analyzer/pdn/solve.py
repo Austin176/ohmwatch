@@ -3,6 +3,10 @@
 
 import json, sys, math, collections, re
 from types import SimpleNamespace
+from pathlib import Path
+
+requirements = Path(__file__).resolve().with_name("requirements.txt")
+install = f'"{sys.executable}" -m pip install -r "{requirements}"'
 
 try:
     import numpy as np
@@ -22,7 +26,7 @@ except ModuleNotFoundError as exc:
                 reason=(
                     f"ModuleNotFoundError: missing Python package '{missing}' "
                     f"(required: numpy>=2.1,<3, scipy>=1.14,<2, shapely>=2.1,<3); "
-                    f"install via: python -m pip install -r src/analyzer/pdn/requirements.txt"
+                    f"install via: {install}"
                 ),
             )
         )
@@ -35,7 +39,7 @@ except ImportError as exc:
                 status="UNKNOWN",
                 reason=(
                     f"Python dependency import failed ({exc}); "
-                    f"install via: python -m pip install -r src/analyzer/pdn/requirements.txt"
+                    f"install via: {install}"
                 ),
             )
         )
@@ -62,7 +66,7 @@ def _check_pdn_versions():
                     status="UNKNOWN",
                     reason=(
                         f"Python dependency version mismatch: {', '.join(mismatches)}; "
-                        f"install via: python -m pip install -r src/analyzer/pdn/requirements.txt"
+                        f"install via: {install}"
                     ),
                 )
             )
@@ -132,8 +136,16 @@ def geometry(s, c):
     vias = []
     pieces = collections.defaultdict(list)
     other = collections.defaultdict(list)
+    exclusions = []
+    for p in s["pads"] + s.get("padDrills", []):
+        if p.get("drillMil") and p.get("plated") is not True:
+            key = p.get("designator", "") + "." + p.get("pinNumber", "")
+            if p.get("plated") is False or key not in c.get("platedPads", []):
+                # Bound a slot by its enclosing disk if its orientation is unavailable.
+                diameter = max(num(p, "drillMil"), p.get("slotLengthMil") or 0)
+                exclusions.append((p, diameter, "NPTH" if p.get("plated") is False else "Unverified drill"))
     for p in s["pads"]:
-        if p.get("net") != net:
+        if p.get("net") != net or (p.get("plated") is False and p.get("drillMil")):
             continue
         key = p["designator"] + "." + p["pinNumber"]
         require(
@@ -160,6 +172,10 @@ def geometry(s, c):
             layer=l, xy=xy(p), w=p["padWidthMil"] * mil, h=p["padHeightMil"] * mil
         )
     for v in s["vias"]:
+        if v.get("plated") is False:
+            exclusions.append((v, num(v, "holeDiameterMil"), "NPTH"))
+            continue
+        require(v.get("plated") is True, "Via plating unknown")
         x, y = xy(v)
         h = v["holeDiameterMil"] * mil
         d = v["diameterMil"] * mil
@@ -207,6 +223,19 @@ def geometry(s, c):
         require(faces[0].is_valid and not faces[0].is_empty, "Empty copper contours")
         (pieces if a.get("net") == net else other)[l].append(faces[0])
     copper = {l: sh.union_all(g) for l, g in pieces.items()}
+    exclusions.extend((p, num(p, "diameterMil"), "Candidate cutout")
+                      for p in s.get("roundCutouts", []))
+    # A hole can split even a single mesh element. Do not solve through it or
+    # assume a candidate is a confirmed drill. Buffer arcs use 16 chords/quadrant.
+    if exclusions:
+        radius = max([0] + [p["widthMil"] / 2 for p in s["segments"] if p["net"] == net]
+                     + [max(p.w, p.h) / (2 * mil) for p in pads.values()]
+                     + [d / (2 * mil) for _, _, _, _, d in vias])
+        error = radius * mil * (1 - math.cos(math.pi / 64))
+        for p, diameter, kind in exclusions:
+            point = Point(*xy(p))
+            require(all(g.distance(point) > diameter * mil / 2 + error for g in copper.values()),
+                    f"{kind} intersects rail copper at {xy(p)} mm")
     require(
         sum(g.area for g in copper.values()) / step**2 < 350000,
         "Increase meshMm or reduce copper area",

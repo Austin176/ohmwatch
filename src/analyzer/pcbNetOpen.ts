@@ -5,7 +5,8 @@ import { isGroundNet, isPositivePowerRailNet } from './netParsers.ts';
 import type { AuditFinding } from './types.ts';
 
 const ruleId = 'PCB-NET-OPEN';
-const tolerance = 0.02; // mil
+const roundoff = 1e-9; // mil
+const precisionBand = 0.001; // conservative sub-millimil boundary for imported coordinates
 type Net = { tracks: PcbTraceSegment[]; pads: PcbPadSummary[]; vias: PcbViaRecord[] };
 
 export function checkPcbNetOpen(s: ProjectSnapshot, findings: AuditFinding[], evaluated?: Set<string>, uncertain?: Set<string>) {
@@ -28,13 +29,24 @@ export function checkPcbNetOpen(s: ProjectSnapshot, findings: AuditFinding[], ev
   for (const p of s.pcbPads ?? []) nets.get(p.net)?.pads.push(p);
   for (const v of s.pcbVias) if (v.plated !== false) nets.get(v.net)?.vias.push(v);
 
+  // Exclusions never join islands. Even a candidate can invalidate a positive
+  // connectivity proof, but it cannot by itself establish an open.
+  const holes = [
+    ...(s.pcbRoundCutouts ?? []),
+    ...s.pcbVias.filter(v => v.plated === false).map(v => ({ ...v, diameterMil: v.holeDiameterMil })),
+    ...[...s.pcbPads ?? [], ...s.pcbPadDrills ?? []].filter(p => p.drillMil && p.plated !== true)
+      .map(p => ({ ...p, diameterMil: Math.max(p.drillMil!, p.slotLengthMil ?? 0) })),
+  ].map(({ xMil, yMil, diameterMil }) => ({
+    x1Mil: xMil, x2Mil: xMil, y1Mil: yMil, y2Mil: yMil, widthMil: diameterMil, net: '', layer: 12,
+  }));
   let budget = 2_000_000;
   for (const [net, group] of nets) {
     const { tracks, pads, vias } = group;
     if (!tracks.some(t => t.layer === 1) || !tracks.some(t => t.layer === 2)) continue;
     const size = tracks.length + pads.length + vias.length;
+    const cost = size * (size + 2 * holes.length);
     const identities = pads.filter(p => p.designator && p.pinNumber).map(p => p.designator + '.' + p.pinNumber);
-    if (new Set(identities).size !== identities.length || pours.has(net) || isGroundNet(net) || isPositivePowerRailNet(net) || size * size > budget ||
+    if (new Set(identities).size !== identities.length || pours.has(net) || isGroundNet(net) || isPositivePowerRailNet(net) || cost > budget ||
         pads.some(p => ![1, 2, 12].includes(p.layer) || p.slotLengthMil ||
           (p.layer === 12 && p.plated !== false && (!p.plated || !p.drillMil ||
             p.drillMil >= Math.min(p.padWidthMil ?? 0, p.padHeightMil ?? 0))) || (p.layer !== 12 && p.drillMil)) ||
@@ -42,7 +54,7 @@ export function checkPcbNetOpen(s: ProjectSnapshot, findings: AuditFinding[], ev
       uncertain?.add(ruleId);
       continue;
     }
-    budget -= size * size;
+    budget -= cost;
     // One vertex per physical conductor. Only plated barrels have faces on both layers.
     const vertices = [
       ...tracks.map(t => [...copperFeatures([t], [], [], 2)]),
@@ -59,12 +71,20 @@ export function checkPcbNetOpen(s: ProjectSnapshot, findings: AuditFinding[], ev
       while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; }
       return i;
     }
+    const borderline: [number, number][] = [];
     for (let i = 0; i < vertices.length; i++) {
       for (let j = 0; j < i; j++) {
-        if (vertices[i].some(a => vertices[j].some(b => a.layer === b.layer && copperDistanceMil(a, b) <= tolerance))) {
-          parent[root(i)] = root(j);
+        let gap = Infinity;
+        for (const a of vertices[i]) for (const b of vertices[j]) {
+          if (a.layer === b.layer) gap = Math.min(gap, copperDistanceMil(a, b));
         }
+        if (gap <= roundoff) parent[root(i)] = root(j);
+        else if (gap < precisionBand) borderline.push([i, j]);
       }
+    }
+    if (borderline.some(([i, j]) => root(i) !== root(j))) {
+      uncertain?.add(ruleId);
+      continue;
     }
     const pins = new Map<number, PcbPadSummary>();
     const routed = new Set(tracks.map((_, i) => root(i)));
@@ -72,10 +92,18 @@ export function checkPcbNetOpen(s: ProjectSnapshot, findings: AuditFinding[], ev
       const island = root(tracks.length + i);
       if (p.designator && p.pinNumber && !p.isMountingHole && routed.has(island)) pins.set(island, p);
     });
+    // Two uniquely identified signal terminals are an unambiguous pair even
+    // when the route stops just short of one land. Do not infer a required
+    // connection for arbitrary extra or mechanical pads on larger nets.
+    if (pins.size === 1 && pads.length === 2 && identities.length === 2 &&
+        pads.every(p => !p.isMountingHole && p.plated !== false)) {
+      pads.forEach((p, i) => pins.set(root(tracks.length + i), p));
+    }
     const bound = [...pins.values()];
     if (bound.length < 2) {
       if (pads.length >= 2 && pads.every((p, i) => p.designator && p.pinNumber && root(tracks.length + i) === root(0)) &&
-          routed.size === 1) evaluated?.add(ruleId);
+          routed.size === 1 && !holes.some(h => !(h.widthMil > 0) || !Number.isFinite(h.x1Mil + h.y1Mil) ||
+            vertices.some(faces => faces.some(f => copperDistanceMil(f, h) <= roundoff)))) evaluated?.add(ruleId);
       else uncertain?.add(ruleId);
       continue;
     }
@@ -88,7 +116,7 @@ export function checkPcbNetOpen(s: ProjectSnapshot, findings: AuditFinding[], ev
         if (b.layer !== 2 || root(i) === root(j) || !pins.has(root(j))) continue;
         for (const [x, y] of ends(a)) for (const [u, v] of ends(b)) {
           const distance = Math.hypot(x - u, y - v);
-          if (distance >= closest || distance > (a.widthMil + b.widthMil) / 2 + tolerance) continue;
+          if (distance >= closest || distance > (a.widthMil + b.widthMil) / 2 + roundoff) continue;
           closest = distance;
           gap = `Top/Bottom 换层断点 (${x}, ${y}) mil 缺少可连通这两层的金属化孔。`;
           bound[0] = pins.get(root(i))!;

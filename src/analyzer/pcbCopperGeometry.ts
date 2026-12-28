@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { PcbCopperAreaSummary, PcbPadSummary, PcbTraceSegment, PcbViaRecord, ProjectSnapshot } from '../collector/lcedaCollector.ts';
-import { segmentCoordsDist } from './geometry2d.ts';
+import { segmentCoordsDist, segmentsIntersect, pointToSegmentDist } from './geometry2d.ts';
 
 // A failed API or a truncated sample can establish a measured violation, but
 // cannot establish the absence of a pad, component, via or connection.
@@ -78,7 +78,14 @@ export function copperDistanceMil(a: CopperFeature, b: CopperFeature): number {
   if ((a.corners && insideRect(b.x1Mil, b.y1Mil, as)) || (b.corners && insideRect(a.x1Mil, a.y1Mil, bs))) return 0;
   let d = Infinity;
   for (const m of as) for (const n of bs) {
-    d = Math.min(d, segmentCoordsDist(m.x1Mil, m.y1Mil, m.x2Mil, m.y2Mil, n.x1Mil, n.y1Mil, n.x2Mil, n.y2Mil));
+    // The general-purpose intersection predicate has a layout tolerance.
+    // Connectivity must retain positive gaps, including between rectangle edges.
+    if (segmentsIntersect(m.x1Mil, m.y1Mil, m.x2Mil, m.y2Mil, n.x1Mil, n.y1Mil, n.x2Mil, n.y2Mil, 0)) return 0;
+    d = Math.min(d,
+      pointToSegmentDist(m.x1Mil, m.y1Mil, n.x1Mil, n.y1Mil, n.x2Mil, n.y2Mil),
+      pointToSegmentDist(m.x2Mil, m.y2Mil, n.x1Mil, n.y1Mil, n.x2Mil, n.y2Mil),
+      pointToSegmentDist(n.x1Mil, n.y1Mil, m.x1Mil, m.y1Mil, m.x2Mil, m.y2Mil),
+      pointToSegmentDist(n.x2Mil, n.y2Mil, m.x1Mil, m.y1Mil, m.x2Mil, m.y2Mil));
   }
   return Math.max(0, d - ((a.corners ? 0 : a.widthMil) + (b.corners ? 0 : b.widthMil)) / 2);
 }

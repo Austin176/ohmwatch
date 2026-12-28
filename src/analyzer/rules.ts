@@ -402,7 +402,12 @@ export function runDeterministicAuditWithCoverage(
     if (!disabledSet.has(rid) && !uncertain.has(rid)) ensureEval(rid).counts.NOT_APPLICABLE += count;
   }
 
-  const noSchematic = snapshot.schDocumentState === 'not_available';
+  const incompleteSch = snapshot.schDocumentState === 'unknown' ||
+    !!snapshot.coverage && snapshot.coverage.pagesScanned < snapshot.coverage.pagesTotal;
+  const incompletePcb = snapshot.pcbDrcState === 'unknown' ||
+    !!snapshot.coverage && snapshot.coverage.boardsScanned < snapshot.coverage.boardsTotal;
+  if (incompleteSch) passedFindingKeys.length = 0;
+  const noSchematic = !incompleteSch && snapshot.schDocumentState === 'not_available';
   if (stageStates.SCH === 'COMPLETED' && noSchematic) {
     for (const rec of evalMap.values()) {
       if (rec.stage === 'SCH') rec.counts.NOT_APPLICABLE = 1;
@@ -519,6 +524,10 @@ export function runDeterministicAuditWithCoverage(
         else if (evaluated.has(rec.ruleId) && !waived.has(rec.ruleId)) rec.counts.PASS = 1;
         else rec.runState = 'NOT_RUN';
       }
+    }
+    if (rec.runState === 'COMPLETED' && ((stage === 'SCH' && incompleteSch) || (stage === 'PCB' && incompletePcb))) {
+      rec.counts.PASS = rec.counts.NOT_APPLICABLE = 0;
+      rec.counts.UNKNOWN ||= 1;
     }
     if (rec.runState === 'NOT_RUN') {
       rec.conclusion = 'NOT_RUN';
