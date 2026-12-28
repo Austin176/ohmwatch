@@ -554,6 +554,7 @@ function bindScan(body: z.infer<typeof identitySchema>) {
 
 const reportSchema = identitySchema.extend({
   verbose: z.boolean().optional(), format: z.enum(['markdown', 'html']).optional(),
+  locale: z.enum(['zh', 'en']).optional(),
 });
 const downloadSchema = z.object({
   kind: z.enum(['msi', 'portable']), tag: textField.refine(value => !!parseSemver(value)),
@@ -2281,6 +2282,7 @@ const server = createServer(async (req, res) => {
       const safeSlug = Array.from(clean).slice(0, 90).join('') || scan.scanId.slice(-12);
       if (body.format === 'html') {
         const html = renderInteractiveHtmlReport(reportData, {
+          locale: body.locale,
           snapshot: snap,
           presetName: policy?.preset ?? 'default',
           sourceHash: scan.sourceHash,

@@ -22,7 +22,7 @@
 <p align="center">
   <a href="https://github.com/Austin176/ohmwatch/actions/workflows/ci.yml"><img src="https://github.com/Austin176/ohmwatch/actions/workflows/ci.yml/badge.svg" alt="Offline CI" /></a>
   <a href="docs/RELEASE_NOTES_v1.2.0-draft.md"><img src="https://img.shields.io/badge/candidate-v1.2.0-0EA5E9?style=flat-square" alt="v1.2.0 RC" /></a>
-  <img src="https://img.shields.io/badge/MCP-18%20只读工具-6366F1?style=flat-square" alt="18 个只读 MCP 工具" />
+  <img src="https://img.shields.io/badge/MCP-22%20只读工具-6366F1?style=flat-square" alt="22 个只读 MCP 工具" />
   <img src="https://img.shields.io/badge/内置芯片系列档案-95%20个-10B981?style=flat-square" alt="95 个内置芯片系列档案（当前工作树；v1.1.0 发布版：83）" />
   <img src="https://img.shields.io/badge/Windows%20x64-桌面端%20%2B%20CLI-0284C7?style=flat-square" alt="Windows x64 桌面端 + CLI" />
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22.18%20(核心零依赖)-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 22.18" />
@@ -32,7 +32,7 @@
 <p align="center">
   <a href="#v120-核心升级亮点"><b>✨ v1.2.0 亮点</b></a> ·
   <a href="#30-秒上手选一种最适合你的用法"><b>⚡ 30 秒上手（AI / 桌面端）</b></a> ·
-  <a href="#18-个-mcp-工具与-3-个内置-prompt"><b>MCP 工具表</b></a> ·
+  <a href="#22-个-mcp-工具与-3-个内置-prompt"><b>MCP 工具表</b></a> ·
   <a href="#真实产品演示"><b>真实演示</b></a> ·
   <a href="#为什么强-ai-需要-ohmwatch"><b>为什么需要它</b></a> ·
   <a href="#下载-v120"><b>下载 v1.2.0</b></a> ·
@@ -43,7 +43,7 @@
 
 ---
 
-**OhmWatch** 是面向硬件工程师与 AI Agent 的独立电气安全、跨规格书、PCB 物理实现与 Gerber/CAM 联合审查武器库。它补足嘉立创原生 ERC/DRC 的盲区、拦截裸大模型的参数幻觉，让 **Antigravity / Claude Code / Codex / Cursor（Gemini 4 Neon / 6.3 Astra 等强 AI）** 直接通过标准 **MCP（18 工具 + 3 个内置 Prompt）** 完成零幻觉深审、查手册、排障与受控修复规划——同时提供开箱即用的 **Windows 离线桌面工作台**。
+**OhmWatch** 是面向硬件工程师与 AI Agent 的独立电气安全、跨规格书、PCB 物理实现与 Gerber/CAM 联合审查武器库。它补足嘉立创原生 ERC/DRC 的盲区、拦截裸大模型的参数幻觉，让 **Antigravity / Claude Code / Codex / Cursor（Gemini 4 Neon / 6.3 Astra 等强 AI）** 直接通过标准 **MCP（22 工具 + 3 个内置 Prompt）** 完成零幻觉深审、查手册、排障与受控修复规划——同时提供开箱即用的 **Windows 离线桌面工作台**。
 
 > **参赛说明（`#嘉立创EDA AI生态热身赛` · AI Agent 赛道）：** 逐字对齐立项指标的中文《目标验收表》（`G1–G5`）见 **[docs/ACCEPTANCE_CHECKLIST.md](docs/ACCEPTANCE_CHECKLIST.md)** · 3 个内置可运行测试案例见[内置可运行测试案例与预期结果](#内置可运行测试案例与预期结果) · 多模型实测证据见 **[Batch 2 盲测与 5 模型双引擎横评（`v1.1.0`）](benchmarks/external/BATCH2_EXTERNAL_BENCHMARK_SUMMARY.md)** 与 [docs/MODEL_COMPATIBILITY.md](docs/MODEL_COMPATIBILITY.md)。
 
@@ -84,6 +84,12 @@
 
 ## 30 秒上手：选一种最适合你的用法
 
+在源码仓库根目录运行首检（Node.js ≥ 22.18）。离线模式不运行嘉立创原生 DRC，未执行的检查仍需在 EDA 中核实。
+
+```sh
+node src/index.ts scan --offline --project examples/case1-555-charger --json
+```
+
 | 你是谁 | 推荐用法 | 耗时 |
 |---|---|---|
 | **🤖 会用 AI 的开发者 / 极客**（Antigravity / Claude Code / Codex / Cursor） | **接上 MCP + `SKILL.md`，直接用一句话让强 AI 审板、排障、补手册** | `~10 秒` |
@@ -97,7 +103,7 @@
 ```mermaid
 flowchart LR
   User["用户 (一句话指令)"] --> AI["强 AI (Neon / 6.3 Astra / Claude / Codex)"]
-  AI <-->|"MCP (18 只读/规划工具 + 3 Prompt)"| Engine["OhmWatch 确定性引擎 (SCH / PCB / GBR / SYNC)"]
+  AI <-->|"MCP (22 只读/规划工具 + 3 Prompt)"| Engine["OhmWatch 确定性引擎 (SCH / PCB / GBR / SYNC)"]
   Engine --> Verify["反证测谎仪 (拓扑 + 手册参数 + 去重)"]
   Verify --> EDA["嘉立创 EDA 实时高亮定位 + 人工审批隔离修复"]
 ```
@@ -220,7 +226,7 @@ node src/index.ts datasheet gaps --project ./my_board.epro2
 
 ---
 
-## 18 个 MCP 工具与 3 个内置 Prompt
+## 22 个 MCP 工具与 3 个内置 Prompt
 
 标准 stdio 服务（`npm run mcp`）严格保持**只读 / 仅规划**，永久排除 `approve`、`apply`、`fix` 与任意 `shell`：
 
@@ -231,6 +237,10 @@ node src/index.ts datasheet gaps --project ./my_board.epro2
 | **手册与策略闭环** | `ohmwatch_datasheet_gaps` · `ohmwatch_validate_datasheet_draft` · `ohmwatch_policy_tool` | 找出内置 95 个系列档案（`v1.1.0` 发布版为 83 个）之外的未覆盖 IC；校验 AI 读官方 PDF 编译的 JSON 草案（真实引脚干跑 + `strictQuotes`）；推荐与校验板型策略及 `unknownRailNets` |
 | **客观证据测谎仪** | `ohmwatch_verify_candidates` · `ohmwatch_validate_findings` | 用真实网表、PCB 几何、Gerber 层、手册参数与 Prompt Injection 拦截器对 AI 候选逐条分级（`VERIFIED` / `SUPPORTED_RISK` / `HYPOTHESIS` / `REJECTED`） |
 | **定位、视觉与安全规划** | `ohmwatch_locate` · `ohmwatch_export_visual` · `ohmwatch_plan_fix` · `ohmwatch_get_plan` · `ohmwatch_verify` · `ohmwatch_report` | 嘉立创 EDA 实时高亮定位；隔离只读导出原理图高清 PNG 供多模态审图；生成冻结一档 `FixPlan` 与查询复验报告 |
+| **版本对比** | `ohmwatch_diff_revisions` | 对比两个工程或报告的器件、网络、PCB 几何和审查发现。 |
+| **BOM 降本** | `ohmwatch_bom_costdown` | 筛查基础库无源替代候选，不提供实时价格或库存。 |
+| **变更预览** | `ohmwatch_whatif_preview` | 在内存中预览无源器件改值、额定电压或不装配（DNP）的影响。 |
+| **上电计划** | `ohmwatch_bringup_plan` | 按电源拓扑生成分阶段上电清单并推荐测点。 |
 
 **内置 3 个 MCP Prompt 模板（`prompts/list` / `prompts/get`）**：
 - `ohmwatch_audit_board`：一键触发 6 步只读专家审板 SOP
@@ -271,7 +281,7 @@ node src/index.ts datasheet gaps --project ./my_board.epro2
 ### 1. 双入口桌面工作台、板级引导提示词与「发给强 AI (MCP)」一键交接
 
 <p align="center">
-  <img src="docs/assets/v1.2-ui-overview-zh.png" width="49%" alt="OhmWatch 工作台首页（离线直扫 + MCP 18 工具双入口）" />
+  <img src="docs/assets/v1.2-ui-overview-zh.png" width="49%" alt="OhmWatch 工作台首页（离线直扫 + MCP 22 工具双入口）" />
   <img src="docs/assets/v1.2-minidev-hd-zoom-dark.png" width="49%" alt="MiniDev · 4096 px · 1:1" />
 </p>
 
@@ -340,6 +350,8 @@ node src/index.ts datasheet gaps --project ./my_board.epro2
 [接口兼容性检查](docs/INTERFACE_RULES.md)包含离线运行命令、手册出处和[示例策略](docs/ohmwatch.i2c.example.json)。当前未发布源码树较已发布的 `v1.1.0` 构建新增 **12 份档案**（**95** vs. **83**）。
 
 [硬件设计检查与读书笔记](docs/HARDWARE_DESIGN.md)包含运放偏置、去耦回流、电源阶跃、MOS 栅极电荷与 PCB 传播延时的原理、适用范围及[工况示例](docs/ohmwatch.hardware.example.json)。
+
+当前[工程规则目录](src/analyzer/engineering/catalog.ts)有 25 条规则，另有 95 份内置芯片系列档案。电源检查区分输入电压范围和 LDO 压差。Gerber 文件截断或为空时，不能据此判定同步通过。
 
 > **95 份内置档案**（当前未发布工作树；已发布的 `v1.1.0` 构建为 **83 份**）按芯片家族正则（`partNumberRegex`）匹配型号和封装变体。`node src/index.ts knowledge audit-builtin` 检查引用、验证状态和已登记的文档哈希，不会重新下载或校验 PDF 原文。**通用电气规则**（USB-C/I2C/UART/CAN/RS-485/自举电容/隔离地短接/三极管发射极悬空/电容降额/电阻短路等）、**PCB 物理审查**、**Gerber/CAM**、`SCH↔PCB↔Gerber` 同步与真几何解析对**任意嘉立创专业版工程**均开箱可用；系列外芯片可通过 `--mode dynamic` / `--local-pdf` 或强 AI 读取原厂 PDF 动态扩展。
 

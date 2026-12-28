@@ -22,7 +22,7 @@
 <p align="center">
   <a href="https://github.com/Austin176/ohmwatch/actions/workflows/ci.yml"><img src="https://github.com/Austin176/ohmwatch/actions/workflows/ci.yml/badge.svg" alt="Offline CI" /></a>
   <a href="docs/RELEASE_NOTES_v1.2.0-draft.md"><img src="https://img.shields.io/badge/candidate-v1.2.0-0EA5E9?style=flat-square" alt="v1.2.0 RC" /></a>
-  <img src="https://img.shields.io/badge/MCP-18%20Read--Only%20Tools-6366F1?style=flat-square" alt="18 Read-Only MCP Tools" />
+  <img src="https://img.shields.io/badge/MCP-22%20Read--Only%20Tools-6366F1?style=flat-square" alt="22 Read-Only MCP Tools" />
   <img src="https://img.shields.io/badge/Built--In%20IC%20Families-95%20Profiles-10B981?style=flat-square" alt="95 Built-In IC Family Profiles (Working Tree; v1.1.0: 83)" />
   <img src="https://img.shields.io/badge/Windows%20x64-Desktop%20%2B%20CLI-0284C7?style=flat-square" alt="Windows x64 Desktop + CLI" />
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22.18%20(Zero%20Core%20Deps)-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 22.18" />
@@ -32,7 +32,7 @@
 <p align="center">
   <a href="#whats-new-in-v120"><b>✨ What's New in v1.2.0</b></a> ·
   <a href="#30-second-quick-start-pick-your-workflow"><b>⚡ 30s Quick Start (AI / Desktop)</b></a> ·
-  <a href="#18-mcp-tools--3-built-in-prompts"><b>MCP Tools</b></a> ·
+  <a href="#22-mcp-tools--3-built-in-prompts"><b>MCP Tools</b></a> ·
   <a href="#see-it-in-action"><b>Showcase</b></a> ·
   <a href="#why-frontier-ai-needs-ohmwatch"><b>Why OhmWatch</b></a> ·
   <a href="#download-v120"><b>Download v1.2.0</b></a> ·
@@ -43,7 +43,7 @@
 
 ---
 
-**OhmWatch** is an independent, deterministic-first electrical safety, cross-datasheet, PCB physical, and Gerber/CAM toolkit for human engineers and strong AI agents. Instead of reinventing weak LLM loops inside the app, OhmWatch exposes an **18-tool + 3-prompt read-only MCP server** so **Antigravity, Claude Code, Codex, and Cursor (Gemini 4 Neon, 6.3 Astra, etc.)** can audit boards, verify official PDFs, debug bring-up faults, and locate parts in EasyEDA Pro with zero fabricated specs — alongside a standalone **offline Windows desktop workbench**.
+**OhmWatch** is an independent, deterministic-first electrical safety, cross-datasheet, PCB physical, and Gerber/CAM toolkit for human engineers and strong AI agents. Instead of reinventing weak LLM loops inside the app, OhmWatch exposes a **22-tool + 3-prompt read-only MCP server** so **Antigravity, Claude Code, Codex, and Cursor (Gemini 4 Neon, 6.3 Astra, etc.)** can audit boards, verify official PDFs, debug bring-up faults, and locate parts in EasyEDA Pro with zero fabricated specs — alongside a standalone **offline Windows desktop workbench**.
 
 > **Contest Entry (`#嘉立创EDA AI生态热身赛` · AI Agent Track):** Full Chinese documentation is in [README.zh-CN.md](README.zh-CN.md). Verbatim goal acceptance table (`G1–G5`): **[docs/ACCEPTANCE_CHECKLIST.md](docs/ACCEPTANCE_CHECKLIST.md)** · 3 runnable test cases &amp; expected outputs: [Built-In Runnable Test Cases](#built-in-runnable-test-cases--expected-results) · Multi-model verification: **[Batch 2 Blind Benchmark &amp; 5-Model Dual-Engine Eval (`v1.1.0`)](benchmarks/external/BATCH2_EXTERNAL_BENCHMARK_SUMMARY.md)** &amp; [docs/MODEL_COMPATIBILITY.md](docs/MODEL_COMPATIBILITY.md).
 
@@ -84,6 +84,12 @@ Multi-board projects are audited one board at a time. Switch boards below the sc
 
 ## 30-Second Quick Start: Pick Your Workflow
 
+From the repository root with Node.js ≥ 22.18, run this first check. Offline mode skips native EasyEDA Pro DRC. Run those checks separately in the editor.
+
+```sh
+node src/index.ts scan --offline --project examples/case1-555-charger --json
+```
+
 | Who You Are | Recommended Path | Setup Time |
 |---|---|---|
 | **🤖 AI Power User** (Antigravity / Claude Code / Codex / Cursor) | **Connect MCP + `SKILL.md` and audit/debug/compile datasheets in one prompt** | `~10s` |
@@ -97,7 +103,7 @@ Strong AI handles deep reasoning, official PDF reading, and visual inspection. O
 ```mermaid
 flowchart LR
   User["User (One Prompt)"] --> AI["Frontier AI (Neon / 6.3 Astra / Claude / Codex)"]
-  AI <-->|"MCP (18 Read-Only/Plan Tools + 3 Prompts)"| Engine["OhmWatch Deterministic Engine (SCH / PCB / GBR / SYNC)"]
+  AI <-->|"MCP (22 Read-Only/Plan Tools + 3 Prompts)"| Engine["OhmWatch Deterministic Engine (SCH / PCB / GBR / SYNC)"]
   Engine --> Verify["Evidence Lie-Detector (Topology + Spec + Dedupe)"]
   Verify --> EDA["Live EasyEDA Locate + Human-Approved Isolated Fix"]
 ```
@@ -220,7 +226,7 @@ Full reproducible multi-vendor logs: **[`docs/MODEL_COMPATIBILITY.md`](docs/MODE
 
 ---
 
-## 18 MCP Tools & 3 Built-In Prompts
+## 22 MCP Tools & 3 Built-In Prompts
 
 The stdio MCP server (`npm run mcp`) is strictly **read-only / plan-only** — `approve`, `apply`, `fix`, and `shell` are permanently excluded:
 
@@ -231,6 +237,10 @@ The stdio MCP server (`npm run mcp`) is strictly **read-only / plan-only** — `
 | **Datasheet &amp; Policy** | `ohmwatch_datasheet_gaps` · `ohmwatch_validate_datasheet_draft` · `ohmwatch_policy_tool` | List uncovered ICs outside the 95 built-in family profiles (83 in published `v1.1.0` builds); validate PDF-grounded JSON drafts with pin dry-run &amp; `strictQuotes`; propose/validate board policies &amp; `unknownRailNets` |
 | **Lie-Detector** | `ohmwatch_verify_candidates` · `ohmwatch_validate_findings` | Objective topology, PCB geometry, Gerber layer, datasheet spec-limit, duplicate &amp; prompt-injection verifier (`VERIFIED` / `SUPPORTED_RISK` / `HYPOTHESIS` / `REJECTED`) |
 | **Locate, Visual &amp; Plan** | `ohmwatch_locate` · `ohmwatch_export_visual` · `ohmwatch_plan_fix` · `ohmwatch_get_plan` · `ohmwatch_verify` · `ohmwatch_report` | Live EasyEDA Pro highlight/zoom; isolated read-only schematic PNG export for multimodal review; frozen Tier-1 `FixPlan` &amp; verification reports |
+| **Revision diff** | `ohmwatch_diff_revisions` | Compare components, nets, PCB geometry and findings across two projects or reports. |
+| **BOM cost review** | `ohmwatch_bom_costdown` | Screen basic-library passive alternatives without assuming live prices or stock. |
+| **What-if preview** | `ohmwatch_whatif_preview` | Preview passive value, voltage rating or DNP changes in memory. |
+| **Bring-up plan** | `ohmwatch_bringup_plan` | Order bring-up checks by rail topology and rank candidate probe pads. |
 
 **3 Built-In MCP Prompts (`prompts/list` / `prompts/get`)**:
 - `ohmwatch_audit_board`: 6-step read-only board audit SOP
@@ -271,7 +281,7 @@ The stdio MCP server (`npm run mcp`) is strictly **read-only / plan-only** — `
 ### 1. Dual-Entry Desktop Workbench, Guided Prompts & One-Click MCP AI Handoff
 
 <p align="center">
-  <img src="docs/assets/v1.2-ui-overview-en.png" width="49%" alt="OhmWatch Hero Workbench (Offline Scan + 18 MCP Tools)" />
+  <img src="docs/assets/v1.2-ui-overview-en.png" width="49%" alt="OhmWatch Hero Workbench (Offline Scan + 22 MCP Tools)" />
   <img src="docs/assets/v1.2-minidev-hd-zoom-dark.png" width="49%" alt="MiniDev · 4096 px · 1:1" />
 </p>
 
@@ -340,6 +350,8 @@ Pre-built **Windows x64** desktop packages bundle the standalone UI, audit engin
 See [interface checks](docs/INTERFACE_RULES.md) and the [sample policy](docs/ohmwatch.i2c.example.json) for offline use. The current unreleased source tree includes **12 more profiles** than the published `v1.1.0` builds (**95** vs. **83**).
 
 [Hardware design checks](docs/HARDWARE_DESIGN.md) cover amplifier bias paths, decoupling returns, rail transients, MOSFET gate charge and PCB flight time. Use the [example policy](docs/ohmwatch.hardware.example.json) with the offline `--hardware` option.
+
+The [engineering catalog](src/analyzer/engineering/catalog.ts) contains 25 rules alongside 95 built-in IC family profiles. Supply checks account for input voltage range and LDO dropout. Truncated or empty Gerber files cannot establish a sync pass.
 
 > **95 built-in profiles** (unreleased working tree; **83** in published `v1.1.0` builds) use family matching (`partNumberRegex`) across SKU and package variants. `node src/index.ts knowledge audit-builtin` checks citations, verification metadata and recorded document hashes without fetching or rehashing PDFs. The **generic electrical rules** (USB-C, I2C, UART, CAN/RS-485, bootstrap cap, isolation ground short, BJT open emitter, cap derating, resistor shorts, etc.), **PCB physical checks**, **Gerber/CAM**, **`SCH↔PCB↔Gerber` sync**, and real-geometry parsing work on **any EasyEDA Pro board**, and unlisted ICs can be added dynamically via `--mode dynamic`, `--local-pdf`, or AI-assisted PDF compilation.
 

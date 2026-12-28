@@ -152,7 +152,10 @@ test('H05 conflicting X2 labels require a conductive span joining the actual lay
   for (const c of [{ conflict: false }, { noHole: true }, { npth: true }, { four: true, span: 'Plated,1,2,Blind' }])
     assert.equal(status(c), 'PASS');
   const s = cam(t, { conflict: true });
-  s.components.push({ designator: 'NT1', pins: [{ net: 'GND' }, { net: 'SIG' }] } as ProjectSnapshot['components'][number]);
+  s.components.push({
+    uniqueId: 'NT1', designator: 'NT1', partNumber: '', displayName: '',
+    pins: [{ number: '1', name: '', net: 'GND' }, { number: '2', name: '', net: 'SIG' }],
+  });
   assert.equal(camStatus(s, 'GBR-COPPER-CLEARANCE'), 'RISK');
 });
 

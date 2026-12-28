@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import assert from 'node:assert/strict';
+import { scanMessageCode, statusMessage } from '../ui/src/lib/updateState.ts';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -314,13 +315,18 @@ test('Track 5 T1/T4/T5/T7/T9 canonical project identity, attachment freshness, U
   for (const path of [manifest, projectPath]) {
     const result = await check('scan',{projectPath:path},400);
     assert.equal(result.errorCode,'ambiguous_project');
+    assert.equal(scanMessageCode(result.errorCode, result.error, 400), 'ambiguous_project');
     assert.match(result.error,/请将每个工程放入单独目录/);
   }
   for (const [file,status,errorCode] of [['',400,'manifest_missing'], ['bad.epro2',422,'invalid_archive'],
     ['bad.zip',422,'invalid_archive'], ['board.eprj3',422,'offline_no_evidence'], ['data.csv',400,'unsupported_project']] as const) {
     const path = join(temp(),file);
     if (file) writeFileSync(path,'{}');
-    assert.equal((await check('scan',{projectPath:path},status)).errorCode,errorCode);
+    const result = await check('scan',{projectPath:path},status);
+    assert.equal(result.errorCode,errorCode);
+    const code = scanMessageCode(result.errorCode, result.error, status);
+    assert.equal(code, errorCode);
+    assert.notEqual(statusMessage('en', code), statusMessage('zh', code));
   }
 });
 

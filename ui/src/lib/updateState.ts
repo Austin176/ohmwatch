@@ -1,11 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 const invalidArchive = ['工程包损坏或不完整，请从原工程重新导出 .epro2 文件。', 'The project archive is damaged or incomplete. Export a new .epro2 file from the source project.'] as const;
+const noEvidence = ['没有读到可检查的电路数据，请确认工程包含原理图或 PCB 后重新导出。', 'No usable offline circuit data. Include the schematic or PCB and export again.'] as const;
 const messages = {
+  manifest_missing: ['请选择含 .eprj3 清单的工程目录。', 'Select a project folder containing an .eprj3 manifest.'],
+  ambiguous_project: ['请将每个工程放入单独目录。', 'Put each project in a separate folder.'],
+  unsupported_project: ['请选择工程清单、工程归档或 Gerber 文件。', 'Select a project manifest, project archive or Gerber input.'],
+  invalid_archive: ['归档损坏、不完整或超出大小限制，请检查大小并重新导出。', 'The archive is damaged, incomplete or too large. Check its size and export it again.'],
+  invalid_gerber: ['请检查 Gerber 目录或重新导出 Gerber ZIP 文件。', 'Check the Gerber folder or export a new Gerber ZIP file.'],
+  offline_no_evidence: noEvidence,
   EPRO2_ARCHIVE_SIZE_INVALID: ['工程包不完整或超过大小限制，请重新导出 .epro2 文件。', 'The archive is incomplete or too large. Export a new .epro2 file.'],
   EPRO2_ZIP_DIRECTORY_MISSING: invalidArchive,
   EPRO2_ZIP_DIRECTORY_CORRUPT: invalidArchive,
   CORRUPT_ARCHIVE: invalidArchive,
-  OFFLINE_NO_EVIDENCE: ['没有读到可检查的电路数据，请确认工程包含原理图或 PCB 后重新导出。', 'No usable offline circuit data. Include the schematic or PCB and export again.'],
+  OFFLINE_NO_EVIDENCE: noEvidence,
   up_to_date: ['已是最新版本', 'Up to date'],
   update_available: ['发现新版本', 'Update available'],
   no_matching_asset: ['新版本缺少适用的更新包或校验清单', 'No compatible package with checksums is available for the new version.'],
