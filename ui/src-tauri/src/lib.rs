@@ -1,6 +1,9 @@
 use std::io::{BufRead, BufReader};
+use std::io::{Read, Write};
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime};
 static EXITING: AtomicBool = AtomicBool::new(false);
 use std::path::PathBuf;
 use std::process::{Child, Command};
@@ -142,18 +145,141 @@ fn locate_dev_server_script() -> Option<PathBuf> {
     None
 }
 
+#[derive(Debug, PartialEq)]
+enum StartupError {
+    MissingRuntime,
+    SpawnFailed,
+    EarlyExit(Option<i32>),
+    Timeout,
+}
+
+impl StartupError {
+    fn report(&self, dir: &Path) -> std::io::Error {
+        let (code, recovery) = match self {
+            Self::MissingRuntime => (
+                "runtime_missing",
+                "Reinstall the desktop runtime and server.",
+            ),
+            Self::SpawnFailed => ("spawn_failed", "Check execution permissions and restart."),
+            Self::EarlyExit(_) => ("early_exit", "Check the runtime installation and restart."),
+            Self::Timeout => (
+                "handshake_timeout",
+                "Restart the app and check local runtime availability.",
+            ),
+        };
+        let exit = if let Self::EarlyExit(exit) = self {
+            *exit
+        } else {
+            None
+        };
+        record(dir, code, exit, recovery);
+        std::io::Error::other(format!("{code}: {recovery}"))
+    }
+}
+
+// Only internal event names, numeric status and fixed recovery text reach disk.
+fn record(dir: &Path, code: &'static str, exit: Option<i32>, recovery: &'static str) {
+    let line = serde_json::json!({
+        "timeMs": SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis(),
+        "event": "sidecar", "code": code, "exitCode": exit, "recovery": recovery,
+    }).to_string() + "\n";
+    let path = dir.join("sidecar.jsonl");
+    let rotate = path
+        .metadata()
+        .is_ok_and(|m| m.len() + line.len() as u64 > 512 * 1024);
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(rotate)
+        .append(!rotate)
+        .open(path)
+    {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
+fn parse_port(line: &[u8]) -> Option<u16> {
+    let line = line.strip_suffix(b"\n")?;
+    let digits = line
+        .strip_suffix(b"\r")
+        .unwrap_or(line)
+        .strip_prefix(b"OHMWATCH_UI_PORT=")?;
+    if digits.len() > 5 || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    std::str::from_utf8(digits)
+        .ok()?
+        .parse()
+        .ok()
+        .filter(|p| *p != 0)
+}
+
+fn await_port(bridge: &mut Bridge, dir: &Path, timeout: Duration) -> Result<u16, StartupError> {
+    let stdout = bridge.child.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let mut line = Vec::with_capacity(64);
+        let mut noisy = false;
+        loop {
+            line.clear();
+            match reader.by_ref().take(64).read_until(b'\n', &mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            if let Some(port) = parse_port(&line) {
+                let _ = tx.send((port, noisy));
+                let _ = std::io::copy(&mut reader, &mut std::io::sink());
+                break;
+            }
+            noisy = true;
+            if !line.ends_with(b"\n") && reader.skip_until(b'\n').is_err() {
+                break;
+            }
+        }
+    });
+    let start = Instant::now();
+    loop {
+        if let Some(status) = bridge
+            .child
+            .try_wait()
+            .map_err(|_| StartupError::SpawnFailed)?
+        {
+            return Err(StartupError::EarlyExit(status.code()));
+        }
+        let remaining = timeout.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
+            return Err(StartupError::Timeout);
+        }
+        let slice = remaining.min(Duration::from_millis(25));
+        match rx.recv_timeout(slice) {
+            Ok((port, noisy)) => {
+                if noisy {
+                    record(dir, "noise_skipped", None, "");
+                }
+                return Ok(port);
+            }
+            // EOF may precede the exit status, or a live process may just close stdout.
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(slice),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
+}
+
 fn spawn_bridge_command(
     node_executable: &PathBuf,
     script_path: &PathBuf,
     work_dir: &PathBuf,
     resources_root: Option<&PathBuf>,
-    log: std::fs::File,
+    dir: &Path,
+    timeout: Duration,
     session_token: &str,
-) -> std::io::Result<(Bridge, u16)> {
+) -> Result<(Bridge, u16), StartupError> {
     let mut cmd = Command::new(node_executable);
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(log)
+        .stderr(Stdio::null())
+        .env("OHMWATCH_DIAGNOSTICS_DIR", dir)
         .arg(script_path)
         .current_dir(work_dir)
         .env("OHMWATCH_UI_PORT", "0")
@@ -169,40 +295,27 @@ fn spawn_bridge_command(
         cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
     if EXITING.load(Ordering::Acquire) {
-        return Err(std::io::ErrorKind::Interrupted.into());
+        return Err(StartupError::SpawnFailed);
     }
-    let mut child = cmd.spawn()?;
-    #[cfg(windows)]
-    let job = attach_job(&child).inspect_err(|_| {
-        let _ = child.kill();
-        let _ = child.wait();
+    let mut child = cmd.spawn().map_err(|err| match err.kind() {
+        std::io::ErrorKind::NotFound => StartupError::MissingRuntime,
+        _ => StartupError::SpawnFailed,
     })?;
-    let stdout = child.stdout.take().unwrap();
-    let bridge = Bridge {
+    #[cfg(windows)]
+    let job = attach_job(&child)
+        .inspect_err(|_| {
+            let _ = child.kill();
+            let _ = child.wait();
+        })
+        .map_err(|_| StartupError::SpawnFailed)?;
+    // Drop owns kill + wait on every failure, including timeout and early exit.
+    let mut bridge = Bridge {
         child,
         #[cfg(windows)]
         _job: job,
     };
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut reader = BufReader::new(stdout);
-        let mut line = String::new();
-        if reader.read_line(&mut line).is_ok() {
-            let _ = tx.send(line);
-            let _ = std::io::copy(&mut reader, &mut std::io::sink());
-        }
-    });
-    let port = rx
-        .recv_timeout(std::time::Duration::from_secs(30))
-        .ok()
-        .and_then(|line| {
-            line.trim()
-                .strip_prefix("OHMWATCH_UI_PORT=")?
-                .parse::<u16>()
-                .ok()
-        })
-        .filter(|port| *port != 0)
-        .ok_or_else(|| std::io::Error::other("Missing sidecar port handshake"))?;
+    let port = await_port(&mut bridge, dir, timeout)?;
+    record(dir, "ready", None, "");
     Ok((bridge, port))
 }
 
@@ -217,27 +330,43 @@ pub fn run() {
         })))
         .invoke_handler(tauri::generate_handler![get_bridge_config])
         .setup(|app| {
-            // In production builds, spawn embedded Node + bundled server on a background thread
-            // so the main WebView window opens immediately with zero synchronous TCP-probe blocking.
             if !cfg!(debug_assertions) {
-                let dir = app.path().app_local_data_dir()?;
-                std::fs::create_dir_all(&dir)?;
-                let log = std::fs::OpenOptions::new()
-                    .append(true)
-                    .create(true)
-                    .open(dir.join("server.log"))?;
+                let dir = app.path().app_local_data_dir()?.join("diagnostics");
+                let _ = std::fs::create_dir_all(&dir);
                 let token = generate_session_token();
+                let timeout = Duration::from_secs(30);
                 let (bridge, port) = if let Some((node, script, root)) =
                     locate_bundled_runtime(app.handle())
                 {
-                    spawn_bridge_command(&node, &script, &root, Some(&root), log, &token)?
+                    spawn_bridge_command(&node, &script, &root, Some(&root), &dir, timeout, &token)
+                } else if let Some(script) = locate_dev_server_script() {
+                    let work = script.parent().unwrap().parent().unwrap().to_path_buf();
+                    spawn_bridge_command(
+                        &PathBuf::from("node"),
+                        &script,
+                        &work,
+                        None,
+                        &dir,
+                        timeout,
+                        &token,
+                    )
                 } else {
-                    let script = locate_dev_server_script()
-                        .ok_or_else(|| std::io::Error::other("Missing bridge script"))?;
-                    let dir = script.parent().unwrap().parent().unwrap().to_path_buf();
-                    spawn_bridge_command(&PathBuf::from("node"), &script, &dir, None, log, &token)?
-                };
+                    Err(StartupError::MissingRuntime)
+                }
+                .map_err(|error| error.report(&dir))?;
                 *app.state::<NodeBridgeState>().0.lock().unwrap() = Some(bridge);
+                let handle = app.handle().clone();
+                std::thread::spawn(move || loop {
+                    std::thread::sleep(Duration::from_secs(1));
+                    let state = handle.state::<NodeBridgeState>();
+                    let Ok(mut slot) = state.0.lock() else { break };
+                    let Some(bridge) = slot.as_mut() else { break };
+                    if let Ok(Some(status)) = bridge.child.try_wait() {
+                        record(&dir, "unexpected_exit", status.code(), "Restart the app.");
+                        slot.take();
+                        break;
+                    }
+                });
                 *app.state::<BridgeConfigState>().0.lock().unwrap() = BridgeConfig {
                     base_url: format!("http://127.0.0.1:{}", port),
                     token,
@@ -254,3 +383,6 @@ pub fn run() {
             }
         });
 }
+
+#[cfg(test)]
+mod sidecar_tests;

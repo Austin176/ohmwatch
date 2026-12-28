@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
-import { closeSession, openProjectSession, validateSourceFile, type FormatValidateResult } from '../cli/lceda.ts';
+import { basename, dirname, join, relative } from 'node:path';
+import { closeScanSession, openScanSession, validateSourceFile, type FormatValidateResult } from '../cli/lceda.ts';
 import { cleanupOwnedTempDir, createIsolatedStageCopy, resolveTrustedProjectPath, type WorkspaceCopyOptions } from '../security/workspace.ts';
 import { collectOfflineSnapshotFromProject } from './offlineEdaParser.ts';
 import { combineBoardSnapshots, collectProjectSnapshot, summarizeViaIssues, type ProjectSnapshot } from './lcedaCollector.ts';
@@ -115,7 +115,7 @@ export function selectManifest(abs: string, offlineWarnings?: string[]) {
     const rootDir = dirname(abs);
     const siblings = readdirSync(rootDir).filter((n) => n.toLowerCase().endsWith('.eprj3')).sort();
     if (!offlineWarnings && siblings.length > 1) {
-      throw new Error(`Ambiguous project directory (${rootDir}): found multiple .eprj3 files (${siblings.join(', ')}). Move each project into its own directory before scanning an explicit manifest.`);
+      throw new Error(`Ambiguous project directory (${rootDir}): found multiple .eprj3 files (${siblings.join(', ')}). Move each project into its own directory. 请将每个工程放入单独目录。`);
     }
     return { rootDir, eprj3File: abs };
   }
@@ -124,7 +124,7 @@ export function selectManifest(abs: string, offlineWarnings?: string[]) {
   if (!candidates.length && offlineWarnings) return {rootDir: abs, eprj3File: ''};
   if (!candidates.length) throw new Error(`No .eprj3 manifest file found inside directory: ${abs}`);
   if (candidates.length > 1) {
-    throw new Error(`Ambiguous project directory (${abs}): found multiple .eprj3 files (${candidates.join(', ')}). Please pass the exact .eprj3 file path.`);
+    throw new Error(`Ambiguous project directory (${abs}): found multiple .eprj3 files (${candidates.join(', ')}). Move each project into its own directory. 请将每个工程放入单独目录。`);
   }
   return { rootDir: dirname(candidates[0]!), eprj3File: candidates[0]! };
 }
@@ -138,7 +138,7 @@ export async function inspectEprj3OnDisk(
   const schematicFiles = collectFilesByExt(rootDir, ['.esch2'], discoveryWarnings);
   if (discoveryWarnings.length) throw new Error(discoveryWarnings.join(', '));
   const pcbFiles = collectFilesByExt(rootDir, ['.epcb2']);
-  const formatChecks = runFormatValidate ? await Promise.all([...schematicFiles, ...pcbFiles].map(validateSourceFile)) : [];
+  const formatChecks = runFormatValidate ? await Promise.all([...schematicFiles, ...pcbFiles].map((file) => validateSourceFile(file))) : [];
   const parseStats = { malformedLines: 0 };
   const unannotatedComponents = scanUnannotatedComponentsFromEsch2(schematicFiles, parseStats);
   return {
@@ -241,11 +241,10 @@ export function supplementStagedGeometry(board: ProjectSnapshot, source?: Projec
   board.pcbDrillIssues = board.pcbDrillIssues.filter(i => i !== 'FOOTPRINT_DRILLS_UNAVAILABLE');
 }
 
-export async function collectSnapshotFromStagedEprj3(stagedEprj3File: string, manifest: Eprj3ManifestInfo): Promise<ProjectSnapshot> {
-  let sessionId: string | undefined;
+export async function collectSnapshotFromStagedEprj3(stagedEprj3File: string, manifest: Eprj3ManifestInfo, signal?: AbortSignal): Promise<ProjectSnapshot> {
+  const session = await openScanSession(stagedEprj3File, signal);
   try {
-    sessionId = (await openProjectSession(stagedEprj3File, true)).sessionId;
-    let snapshot = await collectProjectSnapshot(sessionId, { waitForReady: true });
+    let snapshot = await collectProjectSnapshot(session.sessionId, { waitForReady: true, signal });
     if (snapshot.pcbDrillIssues?.includes('FOOTPRINT_DRILLS_UNAVAILABLE')) {
       let source: ProjectSnapshot | undefined;
       try { source = collectOfflineSnapshotFromProject(stagedEprj3File); }
@@ -263,28 +262,51 @@ export async function collectSnapshotFromStagedEprj3(stagedEprj3File: string, ma
     (snapshot as ProjectSnapshot & { unannotatedSourceComponents?: UnannotatedSourceComponent[] }).unannotatedSourceComponents = manifest.unannotatedComponents;
     return snapshot;
   } finally {
-    if (sessionId) await closeSession(sessionId, true);
+    await closeScanSession(session);
   }
 }
 
 export async function collectSnapshotFromEprj3(
   inputPath: string,
-  options?: { stagingBaseDir?: string; validateFormat?: boolean; allowedRoots?: string[]; enforceAllowedRoots?: boolean; expectedSourceHash?: string },
+  options?: { stagingBaseDir?: string; validateFormat?: boolean; allowedRoots?: string[]; enforceAllowedRoots?: boolean; expectedSourceHash?: string; signal?: AbortSignal },
 ): Promise<{ snapshot: ProjectSnapshot; manifest: Eprj3ManifestInfo }> {
   const pathOpts: WorkspaceCopyOptions = {
     baseTmpDir: options?.stagingBaseDir, allowedRoots: options?.allowedRoots,
     enforceAllowedRoots: options?.enforceAllowedRoots ?? true, expectedSourceHash: options?.expectedSourceHash,
   };
+  options?.signal?.throwIfAborted();
   const manifest = await inspectEprj3OnDisk(inputPath, false, pathOpts);
   const staged = createIsolatedStageCopy(manifest.rootDir, pathOpts);
   try {
-    const formatPromise = (options?.validateFormat ?? true)
-      ? Promise.all([...manifest.schematicFiles, ...manifest.pcbFiles].map(validateSourceFile))
-      : Promise.resolve<FormatValidateResult[]>([]);
-    const [snapshot, formatChecks] = await Promise.all([collectSnapshotFromStagedEprj3(staged.eprj3File, manifest), formatPromise]);
-    manifest.formatChecks = formatChecks;
+    const snapshot = await collectAndValidateStagedEprj3(staged.eprj3File, manifest, options);
     return { snapshot, manifest };
   } finally {
     cleanupOwnedTempDir(staged.containerDir, options?.stagingBaseDir);
   }
+}
+
+export async function collectAndValidateStagedEprj3(
+  stagedFile: string,
+  manifest: Eprj3ManifestInfo,
+  { validateFormat = true, signal }: { validateFormat?: boolean; signal?: AbortSignal } = {},
+): Promise<ProjectSnapshot> {
+  const stagedRoot = dirname(stagedFile);
+  const files = validateFormat ? [...manifest.schematicFiles, ...manifest.pcbFiles] : [];
+  const checks = files.map(async (file) => {
+    const stagedPath = join(stagedRoot, relative(manifest.rootDir, file));
+    const result = await validateSourceFile(stagedPath, signal);
+    // Keep the source path in reports after the temporary copy is removed.
+    return { ...result, file };
+  });
+  // Await every owned command, including the session's finally, before removing staging.
+  const [snapshot, ...formats] = await Promise.allSettled([
+    collectSnapshotFromStagedEprj3(stagedFile, manifest, signal),
+    ...checks,
+  ] as const);
+  if (snapshot.status === 'rejected') throw snapshot.reason;
+  manifest.formatChecks = formats.map((format) => {
+    if (format.status === 'rejected') throw format.reason;
+    return format.value;
+  });
+  return snapshot.value;
 }

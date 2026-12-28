@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { createHash } from 'node:crypto';
 import { createScratchDir, cleanupScratchDir } from '../security/workspace.ts';
 import { zipEntries, readZipEntry, MAX_EPRU_ENTRY_BYTES } from './epro2Schema.ts';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { closeSession, invokeCode, openProjectSession, toPosixPath, validateSourceFile } from '../cli/lceda.ts';
+import { closeScanSession, invokeCode, openScanSession, toPosixPath } from '../cli/lceda.ts';
 import {
   assertNoSymlinksRecursive, cleanupOwnedTempDir, computeFileHash, createOwnedStageContainer,
   resolveTrustedProjectPath, verifyFileUnchanged, type WorkspaceCopyOptions,
 } from '../security/workspace.ts';
-import { collectSnapshotFromEprj3, collectSnapshotFromStagedEprj3, inspectEprj3OnDisk, type Eprj3ManifestInfo } from './eprj3Loader.ts';
+import { collectAndValidateStagedEprj3, collectSnapshotFromEprj3, inspectEprj3OnDisk, type Eprj3ManifestInfo } from './eprj3Loader.ts';
 import { combineBoardSnapshots, type ProjectSnapshot } from './lcedaCollector.ts';
 import { collectOfflineSnapshotFromProject } from './offlineEdaParser.ts';
 
@@ -46,8 +47,13 @@ function findNestedProjectTarget(rootDir: string, maxDepth = 4): string | null {
   return archiveFiles[0] ?? null;
 }
 
-function extractZipSafely(zipFile: string, outDir: string): void {
-  const buffer = readFileSync(zipFile);
+function assertArchiveHash(actual: string, expected?: string): void {
+  if (expected && actual !== expected) {
+    throw new Error('SOURCE_CHANGED_DURING_SCAN: archive changed before native collection.');
+  }
+}
+
+function extractZipSafely(buffer: Buffer, outDir: string): void {
   const entries = zipEntries(buffer);
   let remaining = MAX_EPRO_ARCHIVE_BYTES;
   for (const entry of entries) {
@@ -82,17 +88,20 @@ export function resolveEproArchiveTarget(
   return { archiveFile: abs, parentDir: dirname(abs), byteLength: st.size };
 }
 
-export type EproArchiveImporterFn = (params: { archiveFile: string; outDir: string; scriptWorkDir: string }) => Promise<void>;
+export type EproArchiveImporterFn = (params: { archiveFile: string; outDir: string; scriptWorkDir: string; signal?: AbortSignal }) => Promise<void>;
 
-async function defaultHeadlessLcedaArchiveImporter(params: { archiveFile: string; outDir: string; scriptWorkDir: string }): Promise<void> {
-  const b64 = readFileSync(params.archiveFile).toString('base64');
-  const sid = (await openProjectSession(undefined, true, 60_000)).sessionId;
+async function defaultHeadlessLcedaArchiveImporter(params: Parameters<EproArchiveImporterFn>[0], sourceHash: string): Promise<void> {
+  const bytes = readFileSync(params.archiveFile);
+  assertArchiveHash(createHash('sha256').update(bytes).digest('hex'), sourceHash);
+  const b64 = bytes.toString('base64');
+  const session = await openScanSession(undefined, params.signal);
+  const sid = session.sessionId;
   try {
-    await invokeCode(sid, 'globalThis.__owImportChunks = []; return true;', 30_000);
+    await invokeCode(sid, 'globalThis.__owImportChunks = []; return true;', 30_000, { signal: params.signal });
     const chunkScriptPath = join(params.scriptWorkDir, 'chunk-upload.js');
     for (let pos = 0; pos < b64.length; pos += BASE64_CHUNK_CHARS) {
       writeFileSync(chunkScriptPath, `globalThis.__owImportChunks.push(${JSON.stringify(b64.slice(pos, pos + BASE64_CHUNK_CHARS))}); return globalThis.__owImportChunks.length;`, 'utf-8');
-      await invokeCode(sid, '', 45_000, { codeFile: chunkScriptPath });
+      await invokeCode(sid, '', 45_000, { codeFile: chunkScriptPath, signal: params.signal });
     }
     const importScriptPath = join(params.scriptWorkDir, 'do-import.js');
     writeFileSync(importScriptPath, `
@@ -106,9 +115,9 @@ async function defaultHeadlessLcedaArchiveImporter(params: { archiveFile: string
       if (!res?.uuid) throw new Error('LCEDA importProjectByProjectFile did not return a valid project handle');
       return { uuid: res.uuid, friendlyName: res.friendlyName || '' };
     `, 'utf-8');
-    await invokeCode(sid, '', 120_000, { codeFile: importScriptPath });
+    await invokeCode(sid, '', 120_000, { codeFile: importScriptPath, signal: params.signal });
   } finally {
-    await closeSession(sid, true);
+    await closeScanSession(session);
   }
 }
 
@@ -135,16 +144,21 @@ export interface ImportedEproWorkspace {
 }
 
 export async function importEproArchiveToIsolatedEprj3(
-  inputPath: string, options?: WorkspaceCopyOptions & { archiveImporter?: EproArchiveImporterFn },
+  inputPath: string, options?: WorkspaceCopyOptions & { archiveImporter?: EproArchiveImporterFn; signal?: AbortSignal },
 ): Promise<ImportedEproWorkspace> {
+  options?.signal?.throwIfAborted();
   const enforce = options?.enforceAllowedRoots ?? true;
   const { archiveFile } = resolveEproArchiveTarget(inputPath, { allowedRoots: options?.allowedRoots, enforceAllowedRoots: enforce });
   const sourceHash = computeFileHash(archiveFile);
+  assertArchiveHash(sourceHash, options?.expectedSourceHash);
   const { containerDir, baseTmpDir } = createOwnedStageContainer(archiveFile, { baseTmpDir: options?.baseTmpDir, allowedRoots: options?.allowedRoots, enforceAllowedRoots: enforce });
   const importedDir = join(containerDir, 'imported'), scriptWorkDir = join(containerDir, 'scripts');
   mkdirSync(importedDir, { recursive: true }); mkdirSync(scriptWorkDir, { recursive: true });
   try {
-    await (options?.archiveImporter ?? defaultHeadlessLcedaArchiveImporter)({ archiveFile, outDir: importedDir, scriptWorkDir });
+    const params = { archiveFile, outDir: importedDir, scriptWorkDir, ...(options?.signal ? { signal: options.signal } : {}) };
+    if (options?.archiveImporter) await options.archiveImporter(params);
+    else await defaultHeadlessLcedaArchiveImporter(params, sourceHash);
+    options?.signal?.throwIfAborted();
     const exported = findExportedEprj3Dir(importedDir);
     if (!verifyFileUnchanged(archiveFile, sourceHash).unchanged) {
       throw new Error('Security error [SOURCE_MODIFIED_DURING_IMPORT]: source .epro/.epro2 archive changed during import.');
@@ -168,9 +182,10 @@ export async function collectSnapshotFromProject(
   inputPath: string,
   options?: {
     stagingBaseDir?: string; validateFormat?: boolean; allowedRoots?: string[]; enforceAllowedRoots?: boolean;
-    archiveImporter?: EproArchiveImporterFn; eprj3Collector?: typeof collectSnapshotFromEprj3; expectedSourceHash?: string;
+    archiveImporter?: EproArchiveImporterFn; eprj3Collector?: typeof collectSnapshotFromEprj3; expectedSourceHash?: string; signal?: AbortSignal;
   },
 ): Promise<CollectedProjectResult> {
+  options?.signal?.throwIfAborted();
   if (isZipArchivePath(inputPath)) {
     const { realPath: absZip } = resolveTrustedProjectPath(inputPath, { allowedRoots: options?.allowedRoots, enforceAllowedRoots: options?.enforceAllowedRoots });
     const st = lstatSync(absZip);
@@ -178,15 +193,17 @@ export async function collectSnapshotFromProject(
     if (st.size <= 0 || st.size > MAX_EPRO_ARCHIVE_BYTES) {
       throw new Error(`Security error [ARCHIVE_TOO_LARGE]: zip archive (${st.size} bytes) must be between 1 and ${MAX_EPRO_ARCHIVE_BYTES} bytes.`);
     }
-    const zipHashBefore = computeFileHash(absZip);
+    const zipBytes = readFileSync(absZip);
+    const zipHashBefore = createHash('sha256').update(zipBytes).digest('hex');
+    assertArchiveHash(zipHashBefore, options?.expectedSourceHash);
     const container = createScratchDir(join(tmpdir(), 'ohmwatch-zip-extract-'));
     try {
       const extractDir = join(container, 'extracted');
-      extractZipSafely(absZip, extractDir);
+      extractZipSafely(zipBytes, extractDir);
       assertNoSymlinksRecursive(extractDir);
       const innerTarget = findNestedProjectTarget(extractDir, 5);
       if (!innerTarget) throw new Error(`ZIP 压缩包内未找到嘉立创工程文件（.epro2 / .epro / .eprj3）：${basename(absZip)}`);
-      const res = await collectSnapshotFromProject(innerTarget, { ...options, allowedRoots: [container], enforceAllowedRoots: true });
+      const res = await collectSnapshotFromProject(innerTarget, { ...options, expectedSourceHash: undefined, allowedRoots: [container], enforceAllowedRoots: true });
       if (!verifyFileUnchanged(absZip, zipHashBefore).unchanged) {
         throw new Error('Security error [SOURCE_MODIFIED_DURING_SCAN]: source .zip changed during scan.');
       }
@@ -202,29 +219,25 @@ export async function collectSnapshotFromProject(
     }
     const loaded = await (options?.eprj3Collector ?? collectSnapshotFromEprj3)(inputPath, {
       stagingBaseDir: options?.stagingBaseDir, validateFormat: options?.validateFormat,
-      allowedRoots: options?.allowedRoots, enforceAllowedRoots: options?.enforceAllowedRoots, expectedSourceHash: options?.expectedSourceHash,
+      allowedRoots: options?.allowedRoots, enforceAllowedRoots: options?.enforceAllowedRoots, expectedSourceHash: options?.expectedSourceHash, signal: options?.signal,
     });
     return { snapshot: loaded.snapshot, manifest: loaded.manifest, sourceKind: 'eprj3', sourceFile: loaded.manifest.eprj3File, projectRootDir: loaded.manifest.rootDir };
   }
 
   const imported = await importEproArchiveToIsolatedEprj3(inputPath, {
     baseTmpDir: options?.stagingBaseDir, allowedRoots: options?.allowedRoots,
-    enforceAllowedRoots: options?.enforceAllowedRoots, archiveImporter: options?.archiveImporter,
+    enforceAllowedRoots: options?.enforceAllowedRoots, archiveImporter: options?.archiveImporter, expectedSourceHash: options?.expectedSourceHash, signal: options?.signal,
   });
   try {
     let loaded: { snapshot: ProjectSnapshot; manifest: Eprj3ManifestInfo };
     if (options?.eprj3Collector) {
       loaded = await options.eprj3Collector(imported.importedRootDir, {
         stagingBaseDir: options?.stagingBaseDir, validateFormat: options?.validateFormat,
-        allowedRoots: [imported.containerDir], enforceAllowedRoots: true,
+        allowedRoots: [imported.containerDir], enforceAllowedRoots: true, signal: options?.signal,
       });
     } else {
       const manifest = await inspectEprj3OnDisk(imported.importedRootDir, false, { allowedRoots: [imported.containerDir], enforceAllowedRoots: true });
-      const formatPromise = (options?.validateFormat ?? true)
-        ? Promise.all([...manifest.schematicFiles, ...manifest.pcbFiles].map(validateSourceFile))
-        : Promise.resolve([]);
-      const [snapshot, formatChecks] = await Promise.all([collectSnapshotFromStagedEprj3(imported.importedEprj3File, manifest), formatPromise]);
-      manifest.formatChecks = formatChecks;
+      const snapshot = await collectAndValidateStagedEprj3(imported.importedEprj3File, manifest, options);
       loaded = { snapshot, manifest };
     }
     let { snapshot } = loaded;

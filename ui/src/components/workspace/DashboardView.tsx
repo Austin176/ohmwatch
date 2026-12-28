@@ -1,3 +1,6 @@
+import { useContext } from 'react';
+import { PlainMode } from '../PlainAdvice.tsx';
+import { plainTerm, plainStatus } from '../../lib/plainLanguage.ts';
 import { exampleTitle } from '../../lib/exampleDisplay.ts';
 import { TutorialPreview } from '../TutorialPreview.tsx';
 import {
@@ -15,7 +18,7 @@ import {
   Sparkles,
   Upload,
 } from 'lucide-react';
-import { useI18n } from '../../lib/i18n.tsx';
+import { localizeFindingDisplay, useI18n } from '../../lib/i18n.tsx';
 import type { ExampleItem, Finding, NavTab, RunRecordSummary, ScanRecord } from '../../types/workbench.ts';
 import { ConclusionBadge, StageStatePill } from './StatusBadge.tsx';
 import { rigorBadgeClass, summarizeDashboardConclusions } from './autoLabDisplay.ts';
@@ -34,6 +37,7 @@ interface Props {
   onSelectProject: (path: string) => void;
   onImportProject: () => void;
   onImportGerber: () => void;
+  onTryDemo: () => void;
   onStartScan: () => void;
   onSelectFinding: (finding: Finding) => void;
 }
@@ -51,9 +55,11 @@ export function DashboardView({
   onSelectProject,
   onImportProject,
   onImportGerber,
+  onTryDemo,
   onStartScan,
   onSelectFinding,
 }: Props) {
+  const plain = useContext(PlainMode);
   const { locale, t } = useI18n();
   const boardName =
     scan?.snapshot?.projectName ||
@@ -87,11 +93,38 @@ export function DashboardView({
     return (
       <div className="h-full overflow-y-auto bg-[var(--bg-main)]">
         <div className="mx-auto max-w-[1180px] space-y-5 p-5">
+          {plain && !scanning && (
+            <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] p-4 text-xs">
+              <div className="space-y-2">
+                <h2 className="font-semibold">{t('不用安装嘉立创 EDA，工程文件夹、.epro2 或 Gerber ZIP 都能离线检查。', 'Check a project folder, .epro2 or Gerber ZIP offline without installing EasyEDA Pro.')}</h2>
+                <ol className="flex flex-wrap gap-x-4 gap-y-1 text-[var(--text-secondary)]">
+                  <li>{t('1 选工程或试玩样板', '1 Choose a project or try a sample')}</li>
+                  <li>{t('2 红色先改，黄色核对，灰色补资料', '2 Fix red, review yellow, fill gaps in grey')}</li>
+                  <li>{t('3 按提示回图修改，再扫描', '3 Edit the design and rescan')}</li>
+                </ol>
+                <details>
+                  <summary className="cursor-pointer text-[var(--accent)]">{t('看不懂缩写？展开术语表', 'What do these terms mean?')}</summary>
+                  <dl className="mt-2 grid max-w-2xl grid-cols-[auto_1fr] gap-x-3 gap-y-1 leading-relaxed">
+                    {(['SCH', 'PCB', 'CAM', 'Gerber', 'PDN', 'SPICE', 'Via', 'Net', 'Designator', 'Decoupling'] as const).map(term => (
+                      <div key={term} className="contents">
+                        <dt className="font-medium">{term}</dt>
+                        <dd className="text-[var(--text-secondary)]">{plainTerm(term, locale)}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </details>
+              </div>
+              <button type="button" disabled={!examples.length} onClick={onTryDemo}
+                className="rounded-lg bg-[var(--accent)] px-4 py-2 font-semibold text-white disabled:opacity-50">
+                {t('一键试玩内置样板', 'Try a sample board')}
+              </button>
+            </section>
+          )}
           {/* Compact Top Header */}
           <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--border-subtle)] pb-4">
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-[19px] font-semibold tracking-tight text-[var(--text-primary)]">
+                <h1 className="text-[length:var(--type-page)] font-semibold tracking-tight text-[var(--text-primary)]">
                   {boardName}
                 </h1>
                 <span className="inline-flex items-center gap-1 rounded-full border border-[var(--ok-border)] bg-[var(--ok-soft)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--ok)]">
@@ -99,7 +132,7 @@ export function DashboardView({
                   {t('100% 离线免密钥', '100% Offline · No API Key')}
                 </span>
               </div>
-              <p className="mt-1 text-[12px] text-[var(--text-secondary)]">
+              <p className="mt-1 text-[length:var(--type-body)] text-[var(--text-secondary)]">
                 {t(
                   '选择内置教学样板秒级体验，或直接导入本地工程进行原理图 → PCB → Gerber → 一致性只读审查。',
                   'Try a built-in tutorial board in one click, or import a local project for read-only SCH → PCB → Gerber → Consistency audit.',
@@ -109,7 +142,7 @@ export function DashboardView({
             {onToggleSimPreflight && (
               <label
                 className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3 py-1.5 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--accent-border)]"
-                title={t('仅跑局部直流/工作点预检，默认关闭，不拖慢普通扫描', 'Run local DC/OP preflight only; off by default')}
+                title={plain ? plainTerm('preflight', locale) : t('仅跑局部直流/工作点预检，默认关闭，不拖慢普通扫描', 'Run local DC/OP preflight only; off by default')}
               >
                 <input
                   type="checkbox"
@@ -128,9 +161,9 @@ export function DashboardView({
           </div>
 
           {/* Primary Quick-Start Hero Row: Quick Import + Built-in Tutorial Boards */}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          <div className="grid grid-cols-1 gap-4 min-[780px]:grid-cols-12">
             {/* Built-in Tutorial & Benchmark Boards (Top Primary Card) */}
-            <section className="flex flex-col justify-between rounded-lg border border-[var(--accent-border)] bg-[var(--bg-panel)] p-5 shadow-2xs lg:col-span-7">
+            <section className="glass-chrome start-card flex flex-col justify-between rounded-lg border border-[var(--accent-border)] bg-[var(--bg-panel)] p-4 shadow-2xs min-[780px]:col-span-7">
               <div>
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -170,7 +203,7 @@ export function DashboardView({
                           >
                             <div className="min-w-0">
                               <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="text-[13px] font-semibold text-[var(--text-primary)]">
+                                <span className="text-[length:var(--type-section)] font-semibold text-[var(--text-primary)]">
                                   {exampleTitle(ex, t)}
                                 </span>
                                 {ex.recommended && (
@@ -200,7 +233,7 @@ export function DashboardView({
             </section>
 
             {/* Quick Local Import Card (100% Offline, No Key) */}
-            <section className="flex flex-col justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-5 shadow-2xs lg:col-span-5">
+            <section className="glass-chrome start-card flex flex-col justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-5 shadow-2xs min-[780px]:col-span-5">
               <div>
                 <div className="flex items-center gap-2">
                   <span className="flex h-7 w-7 items-center justify-center rounded-md bg-[var(--ok-soft)] text-[var(--ok)]">
@@ -350,7 +383,7 @@ export function DashboardView({
             {onToggleSimPreflight && (
               <label
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--accent-border)]"
-                title={t('仅跑局部直流/工作点预检，默认关闭，不拖慢普通扫描', 'Run local DC/OP preflight only; off by default')}
+                title={plain ? plainTerm('preflight', locale) : t('仅跑局部直流/工作点预检，默认关闭，不拖慢普通扫描', 'Run local DC/OP preflight only; off by default')}
               >
                 <input
                   type="checkbox"
@@ -433,8 +466,13 @@ export function DashboardView({
           ))}
         </div>
 
-        {/* Unified 4-State Conclusion Breakdown (PASS / WARN(RISK) / FAIL / UNKNOWN isolated) */}
-        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+        {plain && scan.reviewStatus?.state === 'INCOMPLETE' && (
+          <p className="rounded-md border border-[var(--border-subtle)] p-3 text-xs">
+            <strong>INCOMPLETE</strong> · {plainStatus('INCOMPLETE', locale).why} {plainStatus('INCOMPLETE', locale).next}
+          </p>
+        )}
+        {/* Finding counts exclude unverified stages */}
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(136px,1fr))] gap-2">
           {([
             {
               key: 'PASS' as const,
@@ -444,7 +482,7 @@ export function DashboardView({
             },
             {
               key: 'RISK' as const,
-              label: t('WARN / RISK 风险', 'WARN / RISK'),
+              label: t('RISK 风险', 'RISK'),
               count: conclusionSummary.risk,
               sub: t('需工程复核风险', 'Review risk'),
             },
@@ -463,18 +501,25 @@ export function DashboardView({
                   ? t(`另有 ${conclusionSummary.stageUnknown} 阶段未核实`, `+${conclusionSummary.stageUnknown} stage unverified`)
                   : t('缺证据/盲区待补', 'Unverified / gap'),
             },
+            {
+              key: 'NOT_APPLICABLE' as const,
+              label: t('N/A 不适用', 'N/A'),
+              count: conclusionSummary.na,
+              sub: t('不计入通过项', 'Excluded from passes'),
+            },
           ]).map((item) => (
             <button
               key={item.key}
               type="button"
               onClick={() => onNavigate('findings')}
-              className={`flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-left transition-colors hover:brightness-105 ${rigorBadgeClass(item.key)}`}
+              className={`relative flex items-start rounded-md border px-2 py-2 text-left transition-colors hover:brightness-105 ${rigorBadgeClass(item.key)}`}
             >
               <div className="min-w-0">
-                <div className="font-mono text-[10.5px] font-semibold tracking-wide">{item.label}</div>
-                <div className="mt-0.5 truncate text-[10px] opacity-80">{item.sub}</div>
+                <div className="pr-7 font-mono text-[10.5px] font-semibold">{item.label}</div>
+                <div className="mt-1 text-[10px] opacity-80">{item.sub}</div>
+                {plain && item.key !== 'NOT_APPLICABLE' && (item.count > 0 || (item.key === 'UNKNOWN' && conclusionSummary.stageUnknown > 0)) && <div className="mt-1 text-left text-[11px] leading-relaxed">{plainStatus(item.key, locale).why} {plainStatus(item.key, locale).next}</div>}
               </div>
-              <span className="shrink-0 font-mono text-[18px] font-bold tabular-nums leading-none">
+              <span className="absolute right-2 top-2 font-mono text-[16px] font-bold tabular-nums leading-none">
                 {item.count}
               </span>
             </button>
@@ -542,7 +587,7 @@ export function DashboardView({
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
                           <span className="font-mono text-[10.5px] font-semibold text-[var(--accent)]">{f.ruleId}</span>
-                          <span className="truncate text-[12px] font-medium text-[var(--text-primary)]">{f.title}</span>
+                          <span className="truncate text-[12px] font-medium text-[var(--text-primary)]">{localizeFindingDisplay(f, locale).title}</span>
                         </div>
                         <div className="mt-0.5 truncate font-mono text-[10.5px] text-[var(--text-tertiary)]">
                           {f.designators.slice(0, 4).join(', ') || t('板级', 'Board')} {f.nets.length ? `· ${f.nets.slice(0, 3).join(', ')}` : ''}

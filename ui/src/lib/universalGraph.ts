@@ -30,6 +30,7 @@ import { fixedCodeVoltage, powerFamily } from './devicePorts.ts';
 import { enrichGraph } from './interfaceBench.ts';
 import { BUILTIN_DATASHEET_PROFILES } from '../../../src/datasheet/builtinProfiles.ts';
 import { physicalRefs, type Part } from './edaCircuit.ts';
+import { isPopulated } from '../../../src/analyzer/componentClassifiers.ts';
 import { parsePassiveValue } from '../../../src/analyzer/netParsers.ts';
 
 type Pin = NonNullable<Part['pins']>[number] & {
@@ -50,6 +51,8 @@ export type GraphSource = Omit<Part, 'pins'> & {
   rotation?: number;
   mirrored?: boolean;
   fitted?: boolean;
+  addIntoBom?: boolean;
+  libraryValue?: string;
   description?: string;
   pins?: Pin[];
 };
@@ -267,6 +270,7 @@ export function buildUniversalGraph(input: GraphSource[], pads: readonly Pad[] =
       if (unique(group.map(u => u[key]?.trim() ?? '')).length > 1) issues.push('UNKNOWN 多单元封装冲突');
     for (const u of group) {
       const ref = u.designator.trim().toUpperCase();
+      if ('identityConflict' in u && typeof u.identityConflict === 'string') inputConflicts.push('UNKNOWN ' + u.identityConflict);
       if (scope.schDocumentState === 'unknown') inputConflicts.push('UNKNOWN 原理图文档状态不确定');
       if (uncertainParts.has(ref) && !u.uncertainPinsOnly) inputConflicts.push('UNKNOWN 原理图实例不确定 ' + ref);
       const kind = ref.match(/^([RCL])(?:\d|_)/)?.[1];
@@ -277,7 +281,7 @@ export function buildUniversalGraph(input: GraphSource[], pads: readonly Pad[] =
           (kind !== 'L' && /电感|\binductor\b/i.test(desc))))
         inputConflicts.push('UNKNOWN 位号与器件类型冲突 ' + ref);
       const seenNumbers = new Set<string>();
-      if (u.partNumber !== p.partNumber || u.value !== p.value || u.fitted !== p.fitted)
+      if (u.partNumber !== p.partNumber || u.value !== p.value || isPopulated(u) !== isPopulated(p))
         issues.push('多单元属性冲突');
       for (const pin of u.pins ?? []) {
         const r = role(pin.name ?? '');
@@ -331,10 +335,7 @@ export function buildUniversalGraph(input: GraphSource[], pads: readonly Pad[] =
       if ((ep.role === 'AGND' || ep.role === 'PGND') && sharedReturns.has(ep.node)) ep.role = 'GND';
     const pins = endpoints.map((e) => ({ ...e, net: e.node }));
     issues.push(...inputConflicts);
-    const fitted =
-      !issues.length &&
-      p.fitted !== false &&
-      !/\b(DNP|DNI|DNL|NO FIT)\b|不装|不贴/i.test([p.value, p.description, p.displayName].join(' '));
+    const fitted = !issues.length && isPopulated(p);
     const connectedPins = pins.filter((e) => !e.noConnect && (e.role !== 'NC' || !!e.node));
     const physical = identify({ ...p, pins: connectedPins });
     // Preserve NC pads for mapping, but never put them in a passive branch.

@@ -47,10 +47,11 @@ jobs:
           npm run release:versions
           npm run typecheck
           npm run typecheck --prefix ui
-          npm run build --prefix ui
           npm test
 
       - name: Build Tauri Windows x64 (MSI default)
+        env:
+          OHMWATCH_UPDATE_SIGNER_SHA256: ${{ vars.OHMWATCH_UPDATE_SIGNER_SHA256 }}
         shell: pwsh
         run: |
           if ('${{ github.event.inputs.include_nsis }}' -eq 'true') {
@@ -155,22 +156,19 @@ jobs:
           parameters: |
             version: ${{ github.ref_name }}
 
-      - name: Replace release outputs with SignPath-signed binaries & refresh checksums
+      - name: Replace release outputs with SignPath-signed binaries & refresh release metadata
         if: ${{ steps.signpath.outcome == 'success' }}
         shell: pwsh
         run: |
           $signedDir = Join-Path $env:RUNNER_TEMP 'ohmwatch-signed'
-          $winDir = Get-ChildItem -Path (Join-Path $env:RUNNER_TEMP 'ohmwatch-release-artifacts') -Directory -Recurse | Where-Object { $_.Name -eq 'windows-x64' } | Select-Object -First 1 -ExpandProperty FullName
-          if (-not $winDir) { throw 'Could not locate windows-x64 output directory.' }
-          Get-ChildItem -Path $signedDir -File -Recurse | ForEach-Object {
-            Copy-Item -Path $_.FullName -Destination (Join-Path $winDir $_.Name) -Force
+          $env:OHMWATCH_RELEASE_DIR = Join-Path $env:RUNNER_TEMP 'ohmwatch-release-artifacts'
+          $winDir = Join-Path (Split-Path '${{ steps.export_artifacts.outputs.release_notes_path }}') 'windows-x64'
+          foreach ($original in (Get-ChildItem -LiteralPath $winDir -File | Where-Object { $_.Extension -in '.msi', '.zip' })) {
+            $signed = @(Get-ChildItem -LiteralPath $signedDir -File -Recurse | Where-Object Name -eq $original.Name)
+            if ($signed.Count -ne 1) { throw "Expected one signed output for $($original.Name)" }
+            Copy-Item -LiteralPath $signed[0].FullName -Destination $original.FullName -Force
           }
-          $sums = @()
-          Get-ChildItem -Path $winDir -File | Where-Object { $_.Extension -in '.msi', '.exe', '.zip' } | Sort-Object Name | ForEach-Object {
-            $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToUpper()
-            $sums += "$hash  $($_.Name)"
-          }
-          $sums | Set-Content -Path (Join-Path $winDir 'SHA256SUMS.txt') -Encoding utf8
+          node scripts/export-release-artifacts.mjs --refresh-metadata
 
       - name: Upload final Windows release artifacts
         uses: actions/upload-artifact@v4

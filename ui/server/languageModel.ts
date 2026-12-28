@@ -1,3 +1,4 @@
+import { chatBaseUrl } from '../../src/llm/providers/openaiCompatibleProvider.ts';
 import type { VendorProtocol } from '../../src/llm/vendorRegistry.ts';
 import { checkedFetch } from '../../src/llm/providers/transport.ts';
 import { LLM_VENDOR_PRESETS, getVendorPreset } from '../../src/llm/vendorRegistry.ts';
@@ -118,7 +119,7 @@ export function buildLanguageModel(cfg: ModelConfigInput, env: NodeJS.ProcessEnv
 
   const compat = createOpenAICompatible({
     name: cfg.provider || 'openai-compatible',
-    baseURL: providerBaseUrl,
+    baseURL: chatBaseUrl(providerBaseUrl),
     apiKey,
     fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
         const target = new URL(input instanceof Request ? input.url : String(input));

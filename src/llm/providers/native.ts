@@ -26,6 +26,14 @@ function tokens(value: unknown) {
   return value;
 }
 
+function responsesReason(result: Record<string, unknown>, event?: string) {
+  const status = result.status ?? event?.slice('response.'.length);
+  if (result.error || result.refusal || (event && event !== 'response.' + status)) invalid();
+  if (status === 'completed' && !result.incomplete_details) return 'completed';
+  if (status === 'incomplete' && object(result.incomplete_details).reason === 'max_output_tokens') return 'max_output_tokens';
+  invalid();
+}
+
 function responseText(result: Record<string, unknown>) {
   if (!Array.isArray(result.output)) invalid();
   return result.output.map(raw => {
@@ -50,9 +58,9 @@ function decode(protocol: NativeProtocol, text: string) {
   let content: string;
   let reason: unknown;
   if (protocol === 'openai-responses') {
-    if (wire.status !== 'completed' || wire.incomplete_details) invalid();
-    content = responseText(wire);
-    reason = 'end_turn';
+    const terminal = responsesReason(wire);
+    reason = terminal === 'completed' ? 'end_turn' : 'max_tokens';
+    content = terminal === 'max_output_tokens' && wire.output === undefined ? '' : responseText(wire);
   } else if (protocol === 'azure') {
     if (!Array.isArray(wire.choices) || wire.choices.length !== 1) invalid();
     const choice = object(wire.choices[0]);
@@ -241,7 +249,7 @@ async function decodeStream(protocol: NativeProtocol, response: Response, limit:
       }
       if (type === 'response.completed' || type === 'response.incomplete') {
         const result = object(event.response);
-        if (result.error || result.status === 'failed') invalid();
+        reason = responsesReason(result, type);
         if (result.output !== undefined) {
           const full = responseText(result);
           if (content && full && full !== content) invalid();
@@ -249,8 +257,6 @@ async function decodeStream(protocol: NativeProtocol, response: Response, limit:
         }
         model = result.model;
         usage = object(result.usage ?? {});
-        reason = result.incomplete_details ? object(result.incomplete_details).reason :
-          type === 'response.completed' && (!result.status || result.status === 'completed') ? 'completed' : undefined;
         terminal = true;
       }
     }

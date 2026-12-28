@@ -11,13 +11,24 @@ export const ALL_GERBER_RULE_IDS = [
   'GBR-PARSE-INTEGRITY', 'GBR-LAYER-COMPLETENESS', 'GBR-BOARD-OUTLINE-INVALID',
   'GBR-DRILL-ALIGNMENT', 'GBR-COPPER-TRACE-WIDTH', 'GBR-COPPER-CLEARANCE',
   'GBR-DRILL-ANNULAR-RING', 'GBR-COPPER-TO-EDGE', 'GBR-SOLDERMASK-SILKSCREEN',
+  'GBR-NET-OPEN',
 ] as const;
+
+export interface GerberNetEndpoint {
+  net: string;
+  pin: string;
+  layer: string;
+  xMm: number;
+  yMm: number;
+}
 
 export interface GerberRuleExecutionOptions {
   fabProfileId?: string;
   registeredPcb?: boolean;
   customFabProfile?: FabProcessProfile;
   processConditions?: Partial<FabProcessConditions>;
+  /** Authoritative, complete set of required endpoints for each supplied net, in CAM coordinates. */
+  requiredEndpoints?: readonly GerberNetEndpoint[];
 }
 
 export interface GerberRuleExecutionResult {
@@ -38,6 +49,15 @@ type CopperPrim =
   | { kind: 0; seg: GerberSegment; minX: number; minY: number; maxX: number; maxY: number; netName?: string }
   | { kind: 1; fl: GerberFlash; minX: number; minY: number; maxX: number; maxY: number; netName?: string }
   | { kind: 2; ir: IndexedRegion; minX: number; minY: number; maxX: number; maxY: number; netName?: string };
+interface CopperGraph {
+  file: ClassifiedGerberFile;
+  prims: CopperPrim[];
+  grid: SpatialGrid2D;
+  root: (index: number) => number;
+  offset: number;
+}
+
+const OPEN_RULE = 'GBR-NET-OPEN';
 
 const fmtCoord = (x: number, y: number): string => `(${x.toFixed(3)}mm, ${y.toFixed(3)}mm)`;
 const segmentToSegmentDist = (a: GerberSegment, b: GerberSegment): number => segmentCoordsDist(a.x1Mm, a.y1Mm, a.x2Mm, a.y2Mm, b.x1Mm, b.y1Mm, b.x2Mm, b.y2Mm);
@@ -314,6 +334,227 @@ export function runGerberRules(snapshot: ProjectSnapshot, options?: GerberRuleEx
   }
 }
 
+// A registered board supplies the logical terminal list, but the projected
+// pad must still bind uniquely to a CAM flash in the same coordinate system.
+function registeredEndpoints(snapshot: ProjectSnapshot, graphs: CopperGraph[]): GerberNetEndpoint[] {
+  if (snapshot.netlistSource === 'canvas_fallback' || snapshot.schDocumentState === 'unknown' ||
+      snapshot.uncertainPinKeys?.length || snapshot.uncertainDesignators?.length || graphs.length !== 2) return [];
+  const files = new Map(graphs.map(({ file }) => [file.role, file.relativePath]));
+  const pads = new Map<string, NonNullable<ProjectSnapshot['pcbPads']>>();
+  for (const pad of snapshot.pcbPads ?? []) {
+    const key = `${pad.designator}.${pad.pinNumber}`;
+    let matches = pads.get(key);
+    if (!matches) pads.set(key, matches = []);
+    matches.push(pad);
+  }
+  return snapshot.nets.flatMap(net => net.pins.length < 2 ? [] : net.pins.map(pin => {
+    const name = `${pin.designator}.${pin.pinNumber}`;
+    const matches = pads.get(name);
+    const pad = matches?.length === 1 && matches[0].net === net.name ? matches[0] : undefined;
+    const layer = pad?.layer === 1 ? files.get('copper_top') : pad?.layer === 2 ? files.get('copper_bottom') : undefined;
+    return { net: net.name, pin: name, layer: layer ?? '', xMm: (pad?.xMil ?? 0) * 0.0254, yMm: (pad?.yMil ?? 0) * 0.0254 };
+  }));
+}
+
+function layerNumber(file: ClassifiedGerberFile, count: number) {
+  const explicit = /^Copper,L(\d+),/i.exec(file.gerber?.x2FileFunction ?? '')?.[1];
+  if (explicit) return Number(explicit);
+  if (file.role === 'copper_top') return 1;
+  if (file.role === 'copper_bottom') return count;
+  return file.roleSource === 'gbrjob' ? file.innerLayerIndex : undefined;
+}
+
+// One interpretation of drill reach for both registration and connectivity.
+function drillSpans(pkg: GerberPackageSummary, drills: ClassifiedGerberFile[], count: number) {
+  const job = new Map(pkg.jobFile?.filesAttributes.map(a => [a.path.replace(/\\/g, '/').replace(/^\.\//, ''), a.fileFunction]));
+  const spans = new Map<ClassifiedGerberFile, [number, number]>();
+  for (const file of drills) {
+    const drill = file.excellon!;
+    if (!drill.plated || drill.platedSource === 'default_pth') continue;
+    const declarations = [job.get(file.relativePath), drill.x2FileFunction].filter(Boolean);
+    if (!declarations.length && count === 2) spans.set(file, [1, 2]);
+    for (const fn of declarations) {
+      const match = /^Plated,(\d+),(\d+),(?:PTH|Blind|Buried)(?:,|$)/i.exec(fn!);
+      const from = Number(match?.[1]), to = Number(match?.[2]), prior = spans.get(file);
+      if (!match || from < 1 || to > count || from >= to || (prior && (prior[0] !== from || prior[1] !== to))) {
+        spans.delete(file);
+        break;
+      }
+      spans.set(file, [from, to]);
+    }
+  }
+  return spans;
+}
+
+function checkOpenNets(
+  spans: Map<ClassifiedGerberFile, [number, number]>, graphs: CopperGraph[], drills: ClassifiedGerberFile[],
+  snapshot: ProjectSnapshot, allowOpen: boolean,
+  endpoints: readonly GerberNetEndpoint[], charge: (cost: number) => void,
+): { findings: AuditFinding[]; incomplete: boolean } {
+  const findings: AuditFinding[] = [];
+  const limit = graphs.length;
+  const byFile = new Map(graphs.map(g => [g.file.relativePath, g]));
+  const layers = graphs.map(g => layerNumber(g.file, limit));
+  if (new Set(layers).size !== limit || layers.some(n => n === undefined || n < 1 || n > limit))
+    return { findings, incomplete: true };
+
+  const parent = new Int32Array(graphs.reduce((n, g) => n + g.prims.length, 0));
+  for (let i = 0; i < parent.length; i++) parent[i] = i;
+  const root = (i: number): number => {
+    while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; }
+    return i;
+  };
+  const index = (g: CopperGraph, i: number) => g.offset + g.root(i);
+  const bridges: Array<{ index: number; file: string; hit: ExcellonDrillHit }> = [];
+  let npth = false;
+  for (const file of drills) {
+    const drill = file.excellon!;
+    npth ||= drill.hits.some(h => !h.plated) || drill.slots.some(s => !s.plated);
+    const plated = drill.hits.filter(h => h.plated);
+    if (drill.slots.some(s => s.plated)) allowOpen = false;
+    if (!plated.length) continue;
+    const span = spans.get(file);
+    if (!span) { allowOpen = false; continue; }
+    const [from, to] = span;
+    for (const h of plated) {
+      const radius = h.diameterMm / 2;
+      const barrel: GerberFlash = {
+        xMm: h.xMm, yMm: h.yMm, widthMm: h.diameterMm, heightMm: h.diameterMm,
+        shape: 'circle', apertureCode: 0, polarity: 'dark',
+      };
+      const contacts: number[] = [];
+      let uncertainContact = false;
+      for (const [k, graph] of graphs.entries()) {
+        charge(1);
+        if (layers[k]! < from || layers[k]! > to) continue;
+        const layerContacts: number[] = [], possibleContacts: number[] = [];
+        graph.grid.query(h.xMm - radius, h.yMm - radius, h.xMm + radius, h.yMm + radius, i => {
+          const p = graph.prims[i];
+          charge(p.kind === 2 ? p.ir.edges.length : p.kind === 1 ? p.fl.outlineMm?.length ?? 1 : 1);
+          if (p.kind === 1 && annulus(h, p.fl) > TOUCH_EPS) {
+            layerContacts.push(index(graph, i));
+          } else if (p.kind === 2 ? flashToRegionGap(barrel, p.ir) <= TOUCH_EPS :
+            p.kind === 1 ? flashToFlashGap(barrel, p.fl) <= TOUCH_EPS :
+              segmentToFlashDist(p.seg, barrel) <= p.seg.widthMm / 2 + TOUCH_EPS) {
+            possibleContacts.push(index(graph, i));
+          }
+        });
+        const known = new Set(layerContacts);
+        if (possibleContacts.some(i => !known.has(i))) uncertainContact = true;
+        contacts.push(...layerContacts);
+      }
+      if (uncertainContact) allowOpen = false;
+      if (contacts.length > 1) bridges.push({ index: contacts[0], file: file.relativePath, hit: h });
+      for (const i of contacts.slice(1)) parent[root(i)] = root(contacts[0]);
+    }
+  }
+
+  // Only a verified barrel can make roots on separate layers identical.
+  // Labels may be on a trace or pour remote from the annular land.
+  const joined = new Map(bridges.map(b => [root(b.index), b]));
+  const labels = new Map<number, Map<string, Set<string>>>();
+  for (const graph of graphs) for (const [i, p] of graph.prims.entries()) {
+    if (!p.netName || !sameNet(p.netName, p.netName)) continue;
+    const island = root(index(graph, i));
+    if (!joined.has(island)) continue;
+    let names = labels.get(island);
+    if (!names) labels.set(island, names = new Map());
+    let files = names.get(p.netName);
+    if (!files) names.set(p.netName, files = new Set());
+    files.add(graph.file.relativePath);
+  }
+  const ties = snapshot.components.filter(c => /^(?:NT|NET_?TIE)\d/i.test(c.designator) ||
+    /NET[-_ ]?TIE|SHORT[-_ ]?JUMPER/i.test([c.partNumber, c.value, c.displayName, c.footprint].join(' ')))
+    .map(c => new Set(c.pins.map(p => p.net)));
+  for (const [island, names] of labels) {
+    const files = [...new Set([...names.values()].flatMap(set => [...set]))];
+    if (names.size < 2 || files.length < 2) continue;
+    const nets = [...names.keys()], { hit, file } = joined.get(island)!;
+    const possibleTie = ties.some(tie => nets.every(n => tie.has(n)));
+    findings.push({
+      ruleId: 'GBR-COPPER-CLEARANCE', stage: 'GBR', category: 'dfm', severity: possibleTie ? 'medium' : 'critical',
+      conclusion: possibleTie || npth ? 'RISK' : 'FAIL', title: '跨层金属化孔连接的铜岛存在不同 X2 网络',
+      evidence: `${file} @ ${fmtCoord(hit.xMm, hit.yMm)}，连通域涉及 ${files.join(', ')}，X2 网络 ${nets.join(', ')}。`,
+      suggestion: '核实金属化孔跨度、异网短接及是否为有意设计的 Net Tie。', nets, designators: [],
+      gerberLayers: [file, ...files], pcbRegion: { x: hit.xMm, y: hit.yMm, layer: file }, autoFixable: false,
+    });
+  }
+  if (!allowOpen) return { findings, incomplete: true };
+
+  type Point = { x: number; y: number; graph: CopperGraph; island: number; trace?: boolean };
+  const pointsByNet = new Map<string, Point[]>();
+  const pinsByNet = new Map<string, GerberNetEndpoint[]>();
+  for (const endpoint of endpoints) {
+    let pins = pinsByNet.get(endpoint.net);
+    if (!pins) pinsByNet.set(endpoint.net, pins = []);
+    pins.push(endpoint);
+  }
+  for (const graph of graphs) for (const [i, p] of graph.prims.entries()) {
+    if (!p.netName || !sameNet(p.netName, p.netName) || p.kind === 2) continue;
+    let points = pointsByNet.get(p.netName);
+    if (!points) pointsByNet.set(p.netName, points = []);
+    const island = root(index(graph, i));
+    if (p.kind === 1) points.push({ x: p.fl.xMm, y: p.fl.yMm, graph, island });
+    else points.push({ x: p.seg.x1Mm, y: p.seg.y1Mm, graph, island, trace: true },
+      { x: p.seg.x2Mm, y: p.seg.y2Mm, graph, island, trace: true });
+  }
+
+  let incomplete = !pinsByNet.size;
+  for (const net of new Set([...pointsByNet.keys(), ...pinsByNet.keys()])) {
+    const points = pointsByNet.get(net) ?? [];
+    const pins = pinsByNet.get(net) ?? [];
+    const terminals: Array<Point & { pin: string }> = [];
+    for (const { pin, layer, xMm, yMm } of pins) {
+      const graph = byFile.get(layer);
+      if (!graph || !Number.isFinite(xMm) || !Number.isFinite(yMm)) continue;
+      const matches = new Set<number>();
+      const tol = 0.005;
+      graph.grid.query(xMm - tol, yMm - tol, xMm + tol, yMm + tol, i => {
+        charge(1);
+        const p = graph.prims[i];
+        if (p.kind === 1 && (!p.netName || p.netName === net) && Math.hypot(p.fl.xMm - xMm, p.fl.yMm - yMm) <= tol)
+          matches.add(root(index(graph, i)));
+      });
+      if (matches.size === 1) terminals.push({ pin, x: xMm, y: yMm, graph, island: [...matches][0] });
+    }
+    const complete = pins.length >= 2 && terminals.length === pins.length && new Set(pins.map(p => p.pin)).size === pins.length;
+    if (pins.length && !complete) incomplete = true;
+    const evidence = complete ? terminals : points.filter(p => p.trace);
+    const first = evidence[0];
+    const other = evidence.find(p => p.island !== first.island);
+    if (!first || !other) {
+      // A non-plated operation may remove copper, but can never close an observed open.
+      if (complete && npth) incomplete = true;
+      continue;
+    }
+    const coordinates = new Map<string, Point>();
+    let transition: Point | undefined;
+    for (const p of points) {
+      charge(1);
+      const key = `${p.x},${p.y}`;
+      const previous = coordinates.get(key);
+      if (previous && previous.graph !== p.graph && previous.island !== p.island &&
+          ((previous.island === first.island && p.island === other.island) ||
+           (previous.island === other.island && p.island === first.island))) { transition = p; break; }
+      if (!previous || p.island === first.island || p.island === other.island) coordinates.set(key, p);
+    }
+    const layers = [...new Set([first.graph.file.relativePath, other.graph.file.relativePath])];
+    const location = (p: Point) => `${'pin' in p ? p.pin + ' ' : ''}${p.graph.file.relativePath} ${fmtCoord(p.x, p.y)}`;
+    findings.push({
+      ruleId: OPEN_RULE, stage: 'GBR', category: 'dfm', severity: complete ? 'high' : 'medium',
+      authority: complete ? 'L1' : 'L2', conclusion: complete ? 'FAIL' : 'RISK',
+      title: complete ? `网络 ${net} 开路` : `网络 ${net} 的同名铜箔分离，需核实必连端点`,
+      designators: [], nets: [net], gerberLayers: layers, autoFixable: false,
+      evidence: `${location(first)} 与 ${location(other)} 位于不同铜岛。${transition
+        ? `换层断点 ${fmtCoord(transition.x, transition.y)} 缺少可连通这两层的金属化孔。`
+        : '制造几何未发现连接这些铜岛的路径。'}`,
+      suggestion: complete ? '在 PCB 中补齐断开的走线或换层过孔，重新导出制造文件。' : '提供与制造包配准的必连端点，核对该网络是否应在此处连通。',
+      ...(transition ? { pcbRegion: { x: transition.x, y: transition.y, layer: transition.graph.file.relativePath } } : {}),
+    });
+  }
+  return { findings, incomplete };
+}
+
 function evaluateGerber(snapshot: ProjectSnapshot, options?: GerberRuleExecutionOptions): GerberRuleExecutionResult {
   let remainingWork = 25_000_000;
   const charge = (cost: number) => {
@@ -442,6 +683,7 @@ function evaluateGerber(snapshot: ProjectSnapshot, options?: GerberRuleExecution
   const drillFiles = physicalDrillFiles(pkg, viaHits);
   const trustedDrills = drillFiles.filter(f => !hasGeometryGaps(f.excellon!));
   const incompleteDrills = trustedDrills.length !== drillFiles.length;
+  const spans = drillSpans(pkg, trustedDrills, copperFiles.length);
   if (incompleteDrills || !drillFiles.length) unknownRules.add('GBR-LAYER-COMPLETENESS');
   if (copperFiles.length >= 2 && trustedDrills.length === 0) {
     push('GBR-LAYER-COMPLETENESS', 'RISK', 'high', '多层板制造包缺少 Excellon 钻孔文件',
@@ -517,6 +759,12 @@ function evaluateGerber(snapshot: ProjectSnapshot, options?: GerberRuleExecution
   else if (!outlineBBox) unknownRules.add('GBR-DRILL-ALIGNMENT');
   else {
     let oobCnt = 0, pthTot = 0, pthMiss = 0;
+    const layerIds = copperFiles.map(cf => layerNumber(cf, copperFiles.length));
+    const reliableLayers = new Set(layerIds).size === copperFiles.length && !ambiguousLayers &&
+      layerIds.every(n => n && n <= copperFiles.length) &&
+      copperFiles.every(cf => cf.gerber && !hasGeometryGaps(cf.gerber) && !cf.gerber.hasNegativePolarity);
+    const slotOutline = outlineValid && checkOutlineClosed(outlineSegments, TOUCH_EPS).closed;
+    if (!outlineValid) unknownRules.add('GBR-DRILL-ALIGNMENT');
     let firstOob: { file: string; x: number; y: number; tool: string } | undefined;
     for (const df of trustedDrills) {
       const exc = df.excellon!;
@@ -526,22 +774,40 @@ function evaluateGerber(snapshot: ProjectSnapshot, options?: GerberRuleExecution
         if (outBox || (outlineValid && outlineSegments.length >= 3 && !pointInClosedOutline(h.xMm, h.yMm, outlineSegments, 0.1))) {
           oobCnt++; if (!firstOob) firstOob = { file: df.relativePath, x: h.xMm, y: h.yMm, tool: h.toolCode };
         }
-        if (!incompleteOuterCopper && !incompleteDrills && h.plated && copperFlashes.length > 0) {
+        if (h.plated) {
+          const span = spans.get(df);
+          if (!span || !reliableLayers || incompleteDrills) {
+            unknownRules.add('GBR-DRILL-ALIGNMENT');
+            continue;
+          }
           pthTot++;
-          let hasPad = false;
+          const aligned = new Set<number>();
           flashGrid.query(h.xMm, h.yMm, h.xMm, h.yMm, (fi) => {
             const fl = copperFlashes[fi];
-            if (flashLayer.get(fl)?.role === 'copper_inner') return;
-            if (Math.hypot(fl.xMm - h.xMm, fl.yMm - h.yMm) <= flashEffectiveRadius(fl) + 0.05) { hasPad = true; return true; }
+            const layer = layerNumber(flashLayer.get(fl)!, copperFiles.length)!;
+            if (span.includes(layer) && flashContainsPoint(fl, h.xMm, h.yMm)) aligned.add(layer);
           });
-          if (!hasPad) pthMiss++;
+          if (aligned.size !== 2) pthMiss++;
         }
       }
       for (const s of exc.slots) {
-        for (const [sx, sy] of [[s.x1Mm, s.y1Mm], [s.x2Mm, s.y2Mm]]) {
-          if (sx < outlineBBox.minX - 0.1 || sx > outlineBBox.maxX + 0.1 || sy < outlineBBox.minY - 0.1 || sy > outlineBBox.maxY + 0.1) {
-            oobCnt++; if (!firstOob) firstOob = { file: df.relativePath, x: sx, y: sy, tool: s.toolCode };
-          }
+        if (!slotOutline || !(s.widthMm > 0)) { unknownRules.add('GBR-DRILL-ALIGNMENT'); continue; }
+        charge(3 * outlineSegments.length);
+        // A swept disk fits iff its centreline is inside and stays at least
+        // one tool radius from every boundary, including internal cutouts.
+        let outside = false, borderline = false;
+        for (const edge of outlineSegments) {
+          const gap = segmentCoordsDist(s.x1Mm, s.y1Mm, s.x2Mm, s.y2Mm,
+            edge.x1Mm, edge.y1Mm, edge.x2Mm, edge.y2Mm) - s.widthMm / 2;
+          const error = edge.chordErrorMm ?? (edge.isArc ? 0.002 : 0);
+          if (gap < -error - TOUCH_EPS) { outside = true; break; }
+          if (gap <= error + TOUCH_EPS) borderline = true;
+        }
+        if (borderline && !outside) { unknownRules.add('GBR-DRILL-ALIGNMENT'); continue; }
+        if (outside || !pointInClosedOutline(s.x1Mm, s.y1Mm, outlineSegments, TOUCH_EPS) ||
+            !pointInClosedOutline(s.x2Mm, s.y2Mm, outlineSegments, TOUCH_EPS)) {
+          oobCnt++;
+          firstOob ??= { file: df.relativePath, x: s.x1Mm, y: s.y1Mm, tool: s.toolCode };
         }
       }
     }
@@ -551,16 +817,11 @@ function evaluateGerber(snapshot: ProjectSnapshot, options?: GerberRuleExecution
         '统一 Gerber 与 Excellon 的坐标原点、前导/后导零抑制设置及公英制单位（推荐全部使用 Metric + 绝对坐标）。', ['Drill↔Outline'],
         { gerberLayers: [firstOob.file, ...(profileFiles[0] ? [profileFiles[0].relativePath] : [])], pcbRegion: { x: firstOob.x, y: firstOob.y, layer: firstOob.file } });
     } else if (pthTot >= 2 && pthMiss / pthTot >= 0.5) {
-      push('GBR-DRILL-ALIGNMENT', 'FAIL', 'high', '大量金属化钻孔（PTH）未与外层铜焊盘对齐（疑似钻孔偏移或镜像）',
-        `${pthMiss}/${pthTot} 个 PTH 钻孔在顶/底层铜箔上找不到对应焊盘，存在钻孔偏移或镜像导出风险。`,
-        '在 CAM 查看器中叠加顶/底层铜箔与钻孔层，检查是否误选了镜像输出或不同原点。', ['Drill↔CopperPad'],
+      push('GBR-DRILL-ALIGNMENT', 'FAIL', 'high', '大量金属化钻孔未与孔跨度两端的铜焊盘对齐（疑似钻孔偏移或镜像）',
+        `${pthMiss}/${pthTot} 个金属化钻孔在起止铜层上未找到完整的对应焊盘，存在钻孔偏移或镜像导出风险。`,
+        '在 CAM 查看器中叠加钻孔起止层铜箔与钻孔层，检查是否误选了镜像输出或不同原点。', ['Drill↔CopperPad'],
         { gerberLayers: drillFiles.map((f) => f.relativePath) });
-    }
-  }
-
-  if (!effectiveLimits) {
-    for (const r of ['GBR-COPPER-TRACE-WIDTH', 'GBR-COPPER-CLEARANCE', 'GBR-DRILL-ANNULAR-RING', 'GBR-COPPER-TO-EDGE', 'GBR-SOLDERMASK-SILKSCREEN']) naRules.add(r);
-    return { findings, unknownRules, naRules, blockedReason: 'No fab process profile selected; fab-threshold checks marked NOT_APPLICABLE.' };
+    } else if (pthMiss) unknownRules.add('GBR-DRILL-ALIGNMENT');
   }
 
   // 5. GBR-COPPER-TRACE-WIDTH & 6. GBR-COPPER-CLEARANCE
@@ -574,6 +835,8 @@ function evaluateGerber(snapshot: ProjectSnapshot, options?: GerberRuleExecution
   if (!copperFiles.some(f => f.gerber && f.gerber.segments.length + f.gerber.flashes.length + f.gerber.regions.length >= 2))
     unknownRules.add('GBR-COPPER-CLEARANCE');
   const islands = new Map<GerberSegment | GerberFlash, number>();
+  const copperGraphs: CopperGraph[] = [];
+  let graphOffset = 0;
   const copperSegGrids: Array<{ cf: ClassifiedGerberFile; segs: GerberSegment[]; grid: SpatialGrid2D }> = [];
   if (copperFiles.length === 0) {
     unknownRules.add('GBR-COPPER-TRACE-WIDTH'); unknownRules.add('GBR-COPPER-CLEARANCE');
@@ -592,7 +855,7 @@ function evaluateGerber(snapshot: ProjectSnapshot, options?: GerberRuleExecution
         const reason = layer.hasNegativePolarity
           ? `铜层 ${cf.relativePath} 使用了负片极性（%LPC*% 或 FilePolarity=Negative，共 ${layer.clearObjectCount} 个反白对象）`
           : `铜层 ${cf.relativePath} 包含未展开的高级 Gerber 语法`;
-        push('GBR-COPPER-CLEARANCE', 'UNKNOWN', 'medium', `负片极性/复杂语法阻断精确铜间距验证：${cf.relativePath}`,
+        if (effectiveLimits) push('GBR-COPPER-CLEARANCE', 'UNKNOWN', 'medium', `负片极性/复杂语法阻断精确铜间距验证：${cf.relativePath}`,
           `${reason}。反白/减法图形会改变真实铜间距与残铜宽度，当前确定性矢量间距引擎不自动放行为 PASS，需 CAM 布尔运算复核。`,
           '建议使用正片极性（%LPD*%）重新导出 Gerber，或在板厂 CAM 工具中复核负片清除区域的真实线宽与间距。', ['Copper(LPC)'],
           { gerberLayers: [cf.relativePath] });
@@ -601,17 +864,17 @@ function evaluateGerber(snapshot: ProjectSnapshot, options?: GerberRuleExecution
 
       const darkSegs = layer.segments.filter((s) => s.polarity === 'dark');
       let minW = Infinity, worstSeg: GerberSegment | undefined, narrowCnt = 0;
-      for (const s of darkSegs) {
+      if (effectiveLimits) for (const s of darkSegs) {
         if (s.widthMm > 0 && s.widthMm < effectiveLimits.minTraceWidthMm - EPS) { narrowCnt++; if (s.widthMm < minW) { minW = s.widthMm; worstSeg = s; } }
       }
-      if (narrowCnt > 0 && worstSeg) {
+      if (effectiveLimits && narrowCnt > 0 && worstSeg) {
         push('GBR-COPPER-TRACE-WIDTH', 'FAIL', 'high', `铜线宽低于 ${effectiveLimits.profileName} 最小制程能力：${cf.relativePath}`,
           `${cf.relativePath} (${cf.role}) 检测到 ${narrowCnt} 段走线宽度不足，最窄 ${minW.toFixed(3)}mm @ ${fmtCoord(worstSeg.x1Mm, worstSeg.y1Mm)}→${fmtCoord(worstSeg.x2Mm, worstSeg.y2Mm)}，低于 ${effectiveLimits.profileName} (${effectiveLimits.conditions.layerCount}层/${effectiveLimits.conditions.copperOz}oz) 最小线宽 ${effectiveLimits.minTraceWidthMm.toFixed(3)}mm。`,
           `将细走线加宽至 ≥ ${effectiveLimits.minTraceWidthMm.toFixed(3)}mm（建议留余量），避免蚀刻断线。`, ['CopperTrack'],
           { gerberLayers: [cf.relativePath], pcbRegion: { x: (worstSeg.x1Mm + worstSeg.x2Mm) / 2, y: (worstSeg.y1Mm + worstSeg.y2Mm) / 2, layer: cf.relativePath } });
       }
 
-      if (!layer.hasNegativePolarity && !layer.unsupportedFeatures.length) {
+      if (effectiveLimits && !layer.hasNegativePolarity && !layer.unsupportedFeatures.length) {
         const segGrid = new SpatialGrid2D(Math.max(1.0, effectiveLimits.minHoleToCopperMm * 4), darkSegs.length);
         for (let i = 0; i < darkSegs.length; i++) {
           const s = darkSegs[i], hw = s.widthMm / 2;
@@ -647,14 +910,16 @@ function evaluateGerber(snapshot: ProjectSnapshot, options?: GerberRuleExecution
           if (drillFiles.length) unknownRules.add('GBR-DRILL-ANNULAR-RING');
         }
 
-        const n = prims.length, padMargin = Math.max(0.02, effectiveLimits.minTraceSpacingMm + 0.02);
+        const spacingLimit = effectiveLimits?.minTraceSpacingMm ?? 0;
+        const n = prims.length, padMargin = Math.max(0.02, spacingLimit + 0.02);
         const grid = new SpatialGrid2D(Math.max(0.8, padMargin * 4), n);
         const parent = new Int32Array(n);
         for (let i = 0; i < n; i++) { parent[i] = i; const p = prims[i]; grid.insert(i, p.minX, p.minY, p.maxX, p.maxY); }
         const findRoot = (x: number): number => { let r = x; while (parent[r] !== r) r = parent[r]; while (parent[x] !== r) { const nxt = parent[x]; parent[x] = r; x = nxt; } return r; };
 
         const nearPairs: Array<[number, number, number]> = [];
-        const spacingLimit = effectiveLimits.minTraceSpacingMm;
+        const uncertainPairs: Array<[number, number]> = [];
+        const chordError = (p: CopperPrim) => p.kind === 0 && p.seg.isArc ? p.seg.chordErrorMm ?? 0.002 : 0;
         for (let i = 0; i < n; i++) {
           const a = prims[i];
           grid.query(a.minX - padMargin, a.minY - padMargin, a.maxX + padMargin, a.maxY + padMargin, (j) => {
@@ -665,6 +930,14 @@ function evaluateGerber(snapshot: ProjectSnapshot, options?: GerberRuleExecution
             if (ra === rb) return;
             charge((a.kind === 2 ? a.ir.edges.length : 1) * (b.kind === 2 ? b.ir.edges.length : 1));
             const gap = copperPrimPairGap(a, b);
+            // The true gap lies within the sum of the two chord error bounds.
+            // Resolve uncertain contacts only if another proven path joins them.
+            const error = chordError(a) + chordError(b);
+            if (error && Math.abs(gap) <= error + TOUCH_EPS) {
+              if (uncertainPairs.length >= 250_000) throw new GeometryBudgetError('CAM arc pair budget exceeded');
+              uncertainPairs.push([i, j]);
+              return;
+            }
             // A small positive gap is still an etched gap, never a connection.
             if (gap <= TOUCH_EPS) {
               parent[ra] = rb;
@@ -693,6 +966,13 @@ function evaluateGerber(snapshot: ProjectSnapshot, options?: GerberRuleExecution
             islands.set(p.kind === 0 ? p.seg : p.fl, root);
           }
         }
+        const uncertainContact = uncertainPairs.some(([i, j]) => findRoot(i) !== findRoot(j));
+        if (uncertainContact) unknownRules.add('GBR-COPPER-CLEARANCE');
+        if (complete && !uncertainContact && !hasGeometryGaps(layer) && !layer.clearObjectCount &&
+            darkFlashes.every(f => !f.holeDiameterMm && !f.clearOutlinesMm?.length)) {
+          copperGraphs.push({ file: cf, prims, grid, root: findRoot, offset: graphOffset });
+          graphOffset += prims.length;
+        }
         for (const names of netsByRoot.values()) {
           if (names.size > 1) { shortCnt++; minClear = 0; worstLoc = `${cf.relativePath}: physically connected copper has conflicting X2 nets (${[...names].join(', ')})`; }
         }
@@ -705,7 +985,7 @@ function evaluateGerber(snapshot: ProjectSnapshot, options?: GerberRuleExecution
             worstClearPt = { x: (a.minX + a.maxX + b.minX + b.maxX) / 4, y: (a.minY + a.maxY + b.minY + b.maxY) / 4 };
           }
         }
-        if (shortCnt > 0 || violCnt > 0) {
+        if (effectiveLimits && (shortCnt > 0 || violCnt > 0)) {
           push('GBR-COPPER-CLEARANCE', 'FAIL', shortCnt > 0 ? 'critical' : 'high',
             shortCnt > 0 ? `铜层疑似短路或间距归零：${cf.relativePath}` : `铜间距低于 ${effectiveLimits.profileName} 最小制程能力：${cf.relativePath}`,
             `${cf.relativePath} (${cf.role}) 在合并同层走线、焊盘及 ${regionCount} 个铺铜区域的物理连通域后，检测到 ${shortCnt} 处疑似接触/短路、${violCnt} 处异网间距违规，最小间距 ${Math.max(0, minClear).toFixed(3)}mm（位置：${worstLoc}），低于 ${effectiveLimits.profileName} 最小间距 ${effectiveLimits.minTraceSpacingMm.toFixed(3)}mm。`,
@@ -714,6 +994,35 @@ function evaluateGerber(snapshot: ProjectSnapshot, options?: GerberRuleExecution
         }
       }
     }
+  }
+
+  const openBlocked = incompleteDrills || !trustedDrills.length ||
+      (copperFiles.length > 1 && !trustedDrills.some(f => f.role === 'drill_pth')) ||
+      pkg.jobFile?.filesAttributes.some(a => /^(?:Non)?Plated,/i.test(a.fileFunction ?? '') &&
+        !pkg.files.some(f => f.relativePath === a.path.replace(/\\/g, '/').replace(/^\.\//, '') && f.excellon)) ||
+      ambiguousLayers || emptyCopper || !outlineValid ||
+      copperGraphs.length !== copperFiles.length || !byRole.has('copper_top') ||
+      (copperFiles.length > 1 && !byRole.has('copper_bottom')) ||
+      [...byRole].some(([role, files]) => role.startsWith('copper_') && files.length !== 1) ||
+      (pkg.jobFile?.layerNumber !== undefined && pkg.jobFile.layerNumber !== copperGraphs.length) ||
+      (snapshot.pcbStackup?.layerCount !== undefined && snapshot.pcbStackup.layerCount !== copperGraphs.length);
+  if (!trustedDrills.length || ambiguousLayers || copperGraphs.length !== copperFiles.length) {
+    unknownRules.add(OPEN_RULE);
+  } else {
+    const endpoints = options?.requiredEndpoints ??
+      (options?.registeredPcb ? registeredEndpoints(snapshot, copperGraphs) : []);
+    const openNets = checkOpenNets(spans, copperGraphs, trustedDrills, snapshot, !openBlocked, endpoints, charge);
+    findings.push(...openNets.findings);
+    if (openNets.incomplete) unknownRules.add(OPEN_RULE);
+  }
+
+  if (!effectiveLimits) {
+    for (const r of ['GBR-COPPER-TRACE-WIDTH', 'GBR-COPPER-CLEARANCE', 'GBR-DRILL-ANNULAR-RING', 'GBR-COPPER-TO-EDGE', 'GBR-SOLDERMASK-SILKSCREEN']) {
+      if (findings.some(f => f.ruleId === r)) continue;
+      unknownRules.delete(r);
+      naRules.add(r);
+    }
+    return { findings, unknownRules, naRules, blockedReason: 'No fab process profile selected; fab-threshold checks marked NOT_APPLICABLE.' };
   }
 
   // 7. GBR-DRILL-ANNULAR-RING

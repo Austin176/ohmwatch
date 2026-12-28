@@ -22,7 +22,6 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks: {
-          'agent-sdk': ['ai', '@ai-sdk/react', '@assistant-ui/react', '@assistant-ui/react-ai-sdk'],
           'icons-vendor': ['lucide-react'],
         },
       },

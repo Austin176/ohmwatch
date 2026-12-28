@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { clientSignal, configureTimeouts } from './httpLifecycle.ts';
+import { assetChecksum, publishVerifiedUpdate, readOfficialUpdate, readUpdateBytes, checkOfficialUpdate } from './releaseUpdate.ts';
+import { trustedMsiSigner } from './updateSignature.ts';
+import type { ScanRequest } from '../src/types/scanRequest.ts';
+import { scanDiagnostics } from './diagnostics.ts';
+import { clientSignal, configureTimeouts, scanPublication } from './httpLifecycle.ts';
 import { listProjectExamples } from './examples.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import {
@@ -8,12 +12,12 @@ import {
   checkLocalRequest,
   checkSessionToken,
   compareSemver,
+  parseSemver,
   existingPathWithin,
   getAllowedViewerParentOrigins,
   getBoundedLru,
   HttpInputError,
   isSafeLocalWritePath,
-  parseSha256Sums,
   readBoundedJson,
   registeredFilePath,
   resolveViewerParentOrigin,
@@ -21,7 +25,7 @@ import {
   setBoundedLru,
 } from './requestGuard.ts';
 import { createHash, randomBytes } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, lstatSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, lstatSync, realpathSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { basename, extname, join, resolve, dirname, isAbsolute } from 'node:path';
 import { Readable } from 'node:stream';
@@ -36,10 +40,9 @@ import { z } from 'zod';
 import { lookupDevicesWithStatus } from '../../src/datasheet/cliDeviceLookup.ts';
 import { transientDeck, savedModel, verifyAndSave, lookupSchema, jobSchema, currentPrompt } from './boardModels.ts';
 
-import { MCP_TOOL_DEFINITIONS } from '../../src/agent/toolRegistry.ts';
-import { executeScan, isStandaloneGerberTarget, withoutGerberAttachment, type ExecuteScanResult } from '../../src/application/scan.ts';
+import { ALL_MCP_TOOL_DEFINITIONS } from '../../src/mcp/ext.ts';
+import { attachmentCurrent, executeScan, isStandaloneGerberTarget, persistScan, type ExecuteScanResult } from '../../src/application/scan.ts';
 import { runSimulationPreflight, type SimulationPreflight } from '../../src/application/simulationPreflight.ts';
-import { collectOfflineSnapshotFromProject } from '../../src/collector/offlineEdaParser.ts';
 import { BUILTIN_FAB_PROFILES } from '../../src/gerber/processProfile.ts';
 import { renderScanMarkdown } from '../../src/report/markdown.ts';
 import { renderInteractiveHtmlReport } from '../../src/report/interactiveHtml.ts';
@@ -107,6 +110,9 @@ import {
   compileDatasheetWithAi,
   deleteUserDatasheetProfile,
   downloadPdfBuffer,
+  extractSmartPdfContext,
+  validatePdfStructure,
+  verifyQuotesAgainstPdf,
   getUserDatasheetDir,
   getUserDatasheetProfiles,
   getUserPdfPath,
@@ -137,14 +143,16 @@ const store = new WorkflowStore();
 const latestScansByProject = new Map<string, CachedScanResult>();
 const latestPoliciesByProject = new Map<string, BoardPolicy>();
 const inFlightScanTails = new Map<string, Promise<void>>();
-const recentPdfBuffers = new Map<string, { buf: Buffer; fileName: string; at: number }>();
+const recentPdfBuffers = new Map<string, { buf: Buffer; fileName: string }>();
 const scannedProjectRoots = new Set<string>();
 const registeredImages = new Map<string, string>();
 const allowedOpenPaths = new Set<string>();
 const allowedExportFiles = new Set<string>();
 
-const APP_VERSION = '1.2.0';
-const GITHUB_RELEASES_API = 'https://api.github.com/repos/Austin176/ohmwatch/releases/latest';
+const APP_VERSION = '1.3.0';
+const downloadedInstallers = new Map<string, {
+  id: string; hash: string; size: number; signer: string;
+}>();
 const ALLOWED_RELEASE_DOWNLOAD_HOSTS = new Set([
   'github.com',
   'objects.githubusercontent.com',
@@ -190,6 +198,22 @@ function canonicalPathKey(p: string): string {
 
 function getProjectCacheKey(rawPath: string): string {
   return canonicalPathKey(normalizeProjectInput(rawPath));
+}
+
+function assertCurrentScan(scan: CachedScanResult | undefined, identity: { scanId?: string; sourceHash?: string }) {
+  if ((identity.scanId !== undefined && scan?.scanId !== identity.scanId) ||
+      (identity.sourceHash !== undefined && scan?.sourceHash !== identity.sourceHash)) {
+    throw new HttpInputError(409, 'Scan changed / 扫描已更新，请重新选择当前扫描', 'stale_scan');
+  }
+  if (!scan) return;
+  let actualHash: string | undefined;
+  try {
+    actualHash = statSync(scan.projectPath).isDirectory()
+      ? computeDirectoryHash(scan.projectPath) : computeFileHash(scan.projectPath);
+  } catch { /* A missing or unreadable source cannot be used as current evidence. */ }
+  if (actualHash !== scan.sourceHash || (scan.gerberAttachment && !attachmentCurrent(scan.gerberAttachment))) {
+    throw new HttpInputError(409, 'Source changed / 工程或外接 Gerber 文件已变更，请重新扫描', 'source_changed');
+  }
 }
 
 async function runSerializedProjectScan<T>(projectKey: string, task: () => Promise<T>): Promise<T> {
@@ -355,23 +379,27 @@ async function fetchAllowedReleaseUrl(rawUrl: string, maxBytes: number): Promise
 function normalizeProjectInput(rawPath: string): string {
   const resolved = resolve(stripWinLocalVerbatimPrefix(rawPath));
   if (!existsSync(resolved)) return resolved;
-  const st = statSync(resolved);
-  if (st.isFile()) {
-    const ext = extname(resolved).toLowerCase();
-    // If user picked an inner schematic/PCB file (.esch2/.epcb2/.epan2), resolve up to its project directory
-    if (ext === '.esch2' || ext === '.epcb2' || ext === '.epan2' || ext === '.ecfg') {
-      return dirname(resolved);
-    }
+  const directory = statSync(resolved).isDirectory();
+  if (!directory && !/\.(eprj3|esch2|epcb2|epan2|ecfg)$/i.test(resolved)) return resolved;
+  if (directory && isStandaloneGerberTarget(resolved)) return resolved;
+  // Only ascend from a selected directory or a known project document. Never walk down
+  // into neighbouring projects or cross a junction to infer a parent project.
+  let dir = directory ? resolved : dirname(resolved);
+  for (let level = 0; level <= 4; level++) {
+    const manifests = readdirSync(dir, { withFileTypes: true })
+      .filter(entry => entry.isFile() && /\.eprj3$/i.test(entry.name));
+    if (manifests.length > 1) throw new HttpInputError(400, '请将每个工程放入单独目录。', 'ambiguous_project');
+    if (manifests.length === 1) return dir;
+    const parent = dirname(dir);
+    if (parent === dir || dirname(parent) === parent || lstatSync(dir).isSymbolicLink()) break;
+    dir = parent;
   }
+  if (!directory) throw new HttpInputError(400, '未找到所属工程，请选择含唯一 .eprj3 清单的工程目录。', 'manifest_missing');
   return resolved;
 }
 
 function cachePdfBuffer(sha256: string, buf: Buffer, fileName: string) {
-  recentPdfBuffers.set(sha256, { buf, fileName, at: Date.now() });
-  if (recentPdfBuffers.size > 6) {
-    const oldestKey = Array.from(recentPdfBuffers.entries()).sort((a, b) => a[1].at - b[1].at)[0]?.[0];
-    if (oldestKey) recentPdfBuffers.delete(oldestKey);
-  }
+  setBoundedLru(recentPdfBuffers, sha256, { buf, fileName }, 6);
 }
 
 let cachedCatalog: { fetchedAt: number; source: 'models.dev' | 'fallback'; providers: CatalogProvider[] } | null = null;
@@ -469,8 +497,82 @@ async function readJsonBody<T = Record<string, unknown>>(req: IncomingMessage): 
   return readBoundedJson<T>(req);
 }
 
+const textField = z.string().refine(value => !value.includes('\0'));
+const scanSchema = z.object({
+  projectPath: textField, gerberPath: textField.optional(), fabProfileId: textField.optional(),
+  engine: z.enum(['offline', 'lceda']).optional(),
+  policyMode: z.enum(['auto', 'custom']).optional(),
+  presetName: textField.refine(isBoardPresetName).optional(),
+  customPolicy: z.record(z.string(), z.unknown()).optional(),
+  stages: z.array(z.enum(['SCH', 'PCB', 'GBR', 'SYNC'])).optional(),
+  reuseSnapshot: z.boolean().optional(), forceFullRescan: z.boolean().optional(),
+  simPreflight: z.boolean().optional(),
+});
+const identitySchema = z.object({
+  projectPath: textField.optional(), scanId: textField.optional(), sourceHash: textField.optional(),
+});
+const protocolField = z.enum(['openai-compatible', 'anthropic', 'gemini', 'azure', 'openai-responses']);
+const modelField = z.object({
+  provider: textField, model: textField, protocol: protocolField.optional(),
+  reasoningEffort: textField.optional(), thinkingBudget: z.number().optional(), includeThoughts: z.boolean().optional(),
+  apiKey: textField.optional(), baseUrl: textField.optional(), envKey: textField.optional(), enableWebSearch: z.boolean().optional(),
+  crossReviewModel: textField.optional(), crossReviewProvider: textField.optional(), crossReviewProtocol: protocolField.optional(),
+  crossReviewBaseUrl: textField.optional(), crossReviewApiKey: textField.optional(),
+}).optional();
+const objectField = z.record(z.string(), z.unknown());
+const planSchema = identitySchema.extend(scanSchema.pick({ policyMode: true, customPolicy: true }).shape);
+const pdnSchema = identitySchema.extend({ conditions: objectField.optional() });
+const reviewSchema = identitySchema.extend({ modelConfig: modelField });
+const compileSchema = identitySchema.extend({
+  designator: textField.optional(), partNumber: textField.optional(), lcscId: textField.optional(),
+  pdfUrl: textField.optional(), pdfBase64: textField.optional(), pdfFileName: textField.optional(),
+  mode: z.enum(['ai', 'deterministic']).optional(), modelConfig: modelField,
+});
+const profileSchema = identitySchema.extend({ rawProfile: objectField, pdfSha256: z.string().regex(/^[a-f0-9]{64}$/).optional() });
+const saveSchema = profileSchema.extend({
+  exportProjectDir: textField.optional(), pdfBase64: textField.optional(), documentName: textField.optional(),
+  sourceType: z.enum(['lcsc', 'url', 'local-pdf', 'manual']).optional(), lcscId: textField.optional(),
+  saveToGlobal: z.boolean().optional(), exportToProject: z.boolean().optional(),
+});
+const simulationSchema = identitySchema.extend({
+  ambientTempC: z.number().optional(), loadScale: z.number().optional(), forceVbusSupply: z.boolean().optional(),
+  railVoltageOverrides: z.record(z.string(), z.number()).optional(),
+  componentPowerOverridesW: z.record(z.string(), z.object({ powerW: z.number(), rThetaJaCPerW: z.number().optional() })).optional(),
+});
+
+function bindScan(body: z.infer<typeof identitySchema>) {
+  const scanKey = body.projectPath?.trim() ? getProjectCacheKey(body.projectPath) : '';
+  const scan = latestScansByProject.get(scanKey);
+  assertCurrentScan(scan, body);
+  // Pin even legacy requests to the generation selected before the first await.
+  const identity = scan && { scanId: scan.scanId, sourceHash: scan.sourceHash };
+  const recheck = () => {
+    if (identity) assertCurrentScan(latestScansByProject.get(scanKey), identity);
+  };
+  return { scanKey, scan, recheck };
+}
+
+const reportSchema = identitySchema.extend({
+  verbose: z.boolean().optional(), format: z.enum(['markdown', 'html']).optional(),
+  locale: z.enum(['zh', 'en']).optional(),
+});
+const downloadSchema = z.object({
+  kind: z.enum(['msi', 'portable']), tag: textField.refine(value => !!parseSemver(value)),
+  downloadUrl: textField.optional(), sha256Url: textField.nullish(),
+  fileName: textField.optional(), destPath: textField.optional(), latestTag: textField.optional(),
+});
+const checkSchema = z.object({ channel: z.literal('stable').optional() }).strict();
+
+function validateRequest<T>(schema: z.ZodType<T>, input: unknown): T {
+  const result = schema.safeParse(input);
+  if (!result.success) throw new HttpInputError(400, 'Invalid request field / 请求字段无效', 'invalid_field');
+  return result.data;
+}
+
 function sendJson(res: ServerResponse, status: number, payload: unknown) {
-  const body = JSON.stringify(payload);
+  const body = JSON.stringify(status >= 400 && payload && typeof payload === 'object' && 'error' in payload
+    ? { errorCode: status === 404 ? 'not_found' : status === 400 ? 'invalid_request' : 'request_failed', ...payload }
+    : payload);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': String(Buffer.byteLength(body)),
@@ -665,8 +767,12 @@ function gatewayDetails(err: unknown) {
   } : {};
 }
 
+const startScan = scanDiagnostics(process.env.OHMWATCH_DIAGNOSTICS_DIR || join(store.stateDir, 'diagnostics'),
+  APP_VERSION, detectRuntimeMode());
+
 const server = createServer(async (req, res) => {
   const signal = clientSignal(req, res);
+  let scanTrace: ReturnType<typeof startScan> | undefined;
   try {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
@@ -731,6 +837,7 @@ const server = createServer(async (req, res) => {
     let markersVisible = true;
     let focusBox = null;
     let focusClearTimer = null;
+    let programmaticSelections = 0;
     let rafPending = false;
     let layerEl = null;
 
@@ -781,6 +888,36 @@ const server = createServer(async (req, res) => {
         docNodeId: rb.curNode?.id ?? null,
         docKind: rb.docKind ?? null,
       });
+    };
+
+    // At 120%, an 8-unit pin label is about 10 CSS pixels even when
+    // only a region of the schematic fits in the pane.
+    const readableSchematicScale = 1.2;
+    const zoomSchematicToReadable = (centerX, centerY) => {
+      const { camera, canvasHost } = rb;
+      camera.zoomAt(canvasHost.clientWidth / 2, canvasHost.clientHeight / 2, readableSchematicScale / camera.scale);
+      camera.centerOn(centerX, centerY);
+      rb.userView = true;
+    };
+
+    const fitReadableSchematic = () => {
+      const { camera, canvasHost } = rb;
+      if (rb.docKind !== 'sch' || !camera || !canvasHost) return;
+      rb.fitCurrent();
+      if (camera.scale >= readableSchematicScale) return;
+      const centerX = (canvasHost.clientWidth / 2 - camera.tx) / camera.scale;
+      const centerY = (canvasHost.clientHeight / 2 - camera.ty) / camera.scale;
+      let anchorX = centerX, anchorY = centerY, nearest = Infinity;
+      for (const { bbox } of buildCompIndex().byDes.values()) {
+        const x = (bbox.minX + bbox.maxX) / 2;
+        const y = (bbox.minY + bbox.maxY) / 2;
+        const distance = Math.hypot(x - centerX, y - centerY);
+        if (distance >= nearest) continue;
+        nearest = distance;
+        anchorX = x;
+        anchorY = y;
+      }
+      zoomSchematicToReadable(anchorX, anchorY);
     };
 
     const renderOverlay = () => {
@@ -870,7 +1007,11 @@ const server = createServer(async (req, res) => {
         }
         const { byId } = buildCompIndex();
         const info = byId.get(String(obj.id || ''));
-        post('canvas-select', { designator: info?.designator ?? null, label: info?.label ?? undefined });
+        post('canvas-select', {
+          designator: info?.designator ?? null,
+          label: info?.label ?? undefined,
+          programmatic: programmaticSelections > 0,
+        });
       };
     }
 
@@ -879,6 +1020,7 @@ const server = createServer(async (req, res) => {
       rb.openNode = async (...args) => {
         const res = await origOpen(...args);
         focusBox = null;
+        if (rb.docLoaded) fitReadableSchematic();
         scheduleOverlay();
         return res;
       };
@@ -903,6 +1045,9 @@ const server = createServer(async (req, res) => {
           activeDesignator = String(d.activeDesignator || '').toUpperCase();
           markersVisible = d.visible !== false;
           scheduleOverlay();
+        } else if (d.cmd === 'fitReadableSchematic') {
+          fitReadableSchematic();
+          scheduleOverlay();
         } else if (d.cmd === 'zoomIn' && rb.camera && rb.canvasHost) {
           rb.camera.zoomAt((rb.canvasHost.clientWidth || 800) / 2, (rb.canvasHost.clientHeight || 600) / 2, 1.28);
           scheduleOverlay();
@@ -915,7 +1060,12 @@ const server = createServer(async (req, res) => {
             .filter(Boolean);
           if (!list.length) return;
           activeDesignator = list[0];
-          await rb.selectByDesignators(list);
+          programmaticSelections++;
+          try {
+            await rb.selectByDesignators(list);
+          } finally {
+            programmaticSelections--;
+          }
           const { byDes } = buildCompIndex();
           let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, matched = 0;
           for (const des of list) {
@@ -937,6 +1087,9 @@ const server = createServer(async (req, res) => {
             const bh = Math.max(20, maxY - minY);
             const pad = Math.max(bw * 1.8, bh * 1.8, rb.docKind === 'pcb' ? 220 : 160);
             rb.camera.fit({ minX: minX - pad, minY: minY - pad, maxX: maxX + pad, maxY: maxY + pad }, 48);
+            if (rb.docKind === 'sch' && rb.camera.scale < readableSchematicScale) {
+              zoomSchematicToReadable((minX + maxX) / 2, (minY + maxY) / 2);
+            }
             focusBox = { minX, minY, maxX, maxY, until: Date.now() + 2400 };
             if (focusClearTimer) clearTimeout(focusClearTimer);
             focusClearTimer = setTimeout(() => { focusBox = null; scheduleOverlay(); }, 2450);
@@ -981,6 +1134,13 @@ const server = createServer(async (req, res) => {
 
     if (req.method === 'GET' && url.pathname === '/api/health') {
       const lcedaInfo = detectLcedaBinaryInfo();
+      const bundled = import.meta.url.endsWith('.mjs');
+      const command = bundled ? join(__dirname, '..', 'runtime', process.platform === 'win32' ? 'node.exe' : 'node') : process.execPath;
+      const args = bundled ? [join(__dirname, 'ohmwatch-mcp.mjs')] : [join(REPO_ROOT, 'src', 'index.ts'), 'mcp'];
+      const mcpAvailable = [command, args[0]].every(path => {
+        const file = statSync(path, { throwIfNoEntry: false });
+        return file?.isFile() && file.size > 0;
+      });
       return sendJson(res, 200, {
         ok: true,
         version: APP_VERSION,
@@ -993,15 +1153,9 @@ const server = createServer(async (req, res) => {
         lcedaBinarySource: lcedaInfo.source,
         builtinChipCount: BUILTIN_DATASHEET_PROFILES.length,
         userChipCount: listUserDatasheetEntries().length,
-        mcpToolCount: MCP_TOOL_DEFINITIONS.length,
-        mcpConfig: {
-          mcpServers: {
-            ohmwatch: {
-              command: 'node',
-              args: [join(REPO_ROOT, 'src', 'index.ts'), 'mcp'],
-            },
-          },
-        },
+        mcpToolCount: ALL_MCP_TOOL_DEFINITIONS.length,
+        mcpAvailable,
+        mcpConfig: mcpAvailable ? { mcpServers: { ohmwatch: { command, args } } } : null,
       });
     }
 
@@ -1015,177 +1169,81 @@ const server = createServer(async (req, res) => {
       return;
     }
 
-    if (req.method === 'GET' && url.pathname === '/api/update/check') {
-      const runtimeMode = detectRuntimeMode();
-      try {
-        const resp = await fetch(GITHUB_RELEASES_API, {
-          headers: {
-            Accept: 'application/vnd.github+json',
-            'User-Agent': `OhmWatch/${APP_VERSION}`,
-          },
-          signal: AbortSignal.timeout(5000),
-        });
-        if (!resp.ok) {
-          return sendJson(res, 200, {
-            ok: false,
-            offline: false,
-            currentVersion: APP_VERSION,
-            runtimeMode,
-            error: `GitHub Releases 返回 HTTP ${resp.status}`,
-          });
-        }
-        const data = (await resp.json()) as {
-          tag_name?: string;
-          name?: string;
-          body?: string;
-          html_url?: string;
-          published_at?: string;
-          assets?: Array<{ name?: string; browser_download_url?: string; size?: number }>;
-        };
-        const latestTag = String(data.tag_name ?? '').trim();
-        const latestVersion = latestTag.replace(/^v/i, '');
-        const hasUpdate = Boolean(latestVersion) && compareSemver(latestVersion, APP_VERSION) > 0;
-        const assets = Array.isArray(data.assets) ? data.assets : [];
-        const findAsset = (pred: (name: string) => boolean) => {
-          const hit = assets.find((a) => typeof a.name === 'string' && pred(a.name.toLowerCase()));
-          return hit?.browser_download_url
-            ? { name: hit.name!, url: hit.browser_download_url, size: Number(hit.size ?? 0) }
-            : null;
-        };
-        const msiAsset = findAsset((n) => n.endsWith('.msi') && n.includes('x64'));
-        const portableAsset = findAsset((n) => n.includes('portable') && n.endsWith('.zip'));
-        const sumsAsset = findAsset((n) => n === 'sha256sums.txt');
-        return sendJson(res, 200, {
-          ok: true,
-          currentVersion: APP_VERSION,
-          runtimeMode,
-          hasUpdate,
-          latestVersion: latestVersion || APP_VERSION,
-          latestTag,
-          releaseName: data.name || latestTag,
-          releaseNotes: String(data.body ?? '').slice(0, 4000),
-          releaseUrl: data.html_url || 'https://github.com/Austin176/ohmwatch/releases/latest',
-          publishedAt: data.published_at ?? null,
-          assets: {
-            msi: msiAsset,
-            portable: portableAsset,
-            sha256Sums: sumsAsset,
-          },
-        });
-      } catch (err) {
-        return sendJson(res, 200, {
-          ok: false,
-          offline: true,
-          currentVersion: APP_VERSION,
-          runtimeMode,
-          error: err instanceof Error ? err.message : '离线或网络超时',
-        });
-      }
+    if ((req.method === 'GET' || req.method === 'POST') &&
+        ['/api/update/check', '/api/updates/check'].includes(url.pathname)) {
+      validateRequest(checkSchema, Object.fromEntries(url.searchParams));
+      if (req.method === 'POST') validateRequest(checkSchema, await readJsonBody(req));
+      return sendJson(res, 200, { runtimeMode: detectRuntimeMode(), ...await checkOfficialUpdate(APP_VERSION) });
     }
 
-    if (req.method === 'POST' && url.pathname === '/api/update/download') {
-      const body = await readJsonBody<{
-        kind?: 'msi' | 'portable';
-        downloadUrl?: string;
-        sha256Url?: string | null;
-        fileName?: string;
-        destPath?: string;
-      }>(req);
-      const kind = body.kind;
-      if (kind !== 'msi' && kind !== 'portable') {
-        return sendJson(res, 400, { error: '无效的更新包类型' });
+    if (req.method === 'POST' && ['/api/update/download', '/api/updates/download'].includes(url.pathname)) {
+      const body = validateRequest(downloadSchema, await readJsonBody(req));
+      const { kind } = body;
+      const release = await readOfficialUpdate(APP_VERSION);
+      if (body.tag !== release.latestTag || compareSemver(release.latestVersion, APP_VERSION) <= 0) {
+        throw new HttpInputError(409, '发布版本已变更或不是新版，请重新检查更新');
       }
-      const rawDlUrl = (body.downloadUrl ?? '').trim();
-      let dlUrl: URL;
-      try {
-        dlUrl = new URL(rawDlUrl);
-      } catch {
-        return sendJson(res, 400, { error: '无效的下载链接' });
-      }
-      if (
-        dlUrl.protocol !== 'https:' ||
-        dlUrl.hostname.toLowerCase() !== 'github.com' ||
-        !dlUrl.pathname.startsWith('/Austin176/ohmwatch/releases/download/')
-      ) {
-        return sendJson(res, 403, { error: '仅允许从官方 GitHub Release 下载更新包' });
-      }
-      const requiredExt = kind === 'msi' ? '.msi' : '.zip';
-      const safeFileName = basename((body.fileName ?? '').trim() || dlUrl.pathname.split('/').pop() || `OhmWatch-update${requiredExt}`)
-        .replace(/[^A-Za-z0-9._-]/g, '_');
-      if (!safeFileName.toLowerCase().endsWith(requiredExt)) {
-        return sendJson(res, 400, { error: `更新文件名必须以 ${requiredExt} 结尾` });
+      const asset = release.assets[kind];
+      const sums = release.assets.sha256Sums;
+      if (!asset || !sums) throw new HttpInputError(502, '正式发布缺少指定更新包或 SHA256SUMS.txt', 'no_matching_asset');
+      if ((body.downloadUrl !== undefined && body.downloadUrl !== asset.url) ||
+          (body.fileName !== undefined && body.fileName !== asset.name) ||
+          (body.sha256Url != null && body.sha256Url !== sums.url)) {
+        throw new HttpInputError(409, '更新文件与此版本的正式发布清单不一致');
       }
 
-      let destResolved: string;
-      if (kind === 'msi') {
-        const updatesDir = getUpdatesDir();
-        mkdirSync(updatesDir, { recursive: true });
-        destResolved = join(updatesDir, safeFileName);
-      } else {
-        const checked = isSafeLocalWritePath(body.destPath ?? '', ['.zip']);
-        if (!checked.ok) return sendJson(res, 400, { error: checked.error });
-        destResolved = checked.resolved;
+      const sumsLimit = 512 * 1024;
+      const expectedHash = assetChecksum(await readUpdateBytes(await fetchAllowedReleaseUrl(sums.url, sumsLimit), sumsLimit), asset.name);
+      const packageLimit = 250 * 1024 * 1024;
+      const bytes = await readUpdateBytes(await fetchAllowedReleaseUrl(asset.url, packageLimit), packageLimit);
+      const updatesDir = getUpdatesDir();
+      if (kind === 'msi') mkdirSync(updatesDir, { recursive: true });
+      const rawDestination = kind === 'msi' ? join(updatesDir, asset.name) : body.destPath;
+      const checkDestination = () => {
+        const checked = isSafeLocalWritePath(typeof rawDestination === 'string' ? rawDestination : '', [kind === 'msi' ? '.msi' : '.zip']);
+        if (!checked.ok) throw new HttpInputError(400, checked.error);
+        return checked.resolved;
+      };
+      const destination = checkDestination();
+      const signer = await publishVerifiedUpdate(destination, asset.name, bytes, expectedHash, kind, checkDestination);
+      let installId: string | undefined;
+      if (signer) {
+        installId = randomBytes(16).toString('hex');
+        setBoundedLru(downloadedInstallers, canonicalPathKey(destination), {
+          id: installId, hash: expectedHash, size: bytes.length, signer,
+        }, 16);
       }
-
-      let expectedHash: string | null = null;
-      if (body.sha256Url && body.sha256Url.trim()) {
-        const sumsUrl = new URL(body.sha256Url.trim());
-        if (
-          sumsUrl.protocol !== 'https:' ||
-          sumsUrl.hostname.toLowerCase() !== 'github.com' ||
-          !sumsUrl.pathname.startsWith('/Austin176/ohmwatch/releases/download/')
-        ) {
-          return sendJson(res, 403, { error: '仅允许从官方 GitHub Release 读取 SHA256SUMS.txt' });
-        }
-        const sumsResp = await fetchAllowedReleaseUrl(sumsUrl.href, 512 * 1024);
-        const sumsText = await sumsResp.text();
-        const sumsMap = parseSha256Sums(sumsText);
-        expectedHash = sumsMap.get(safeFileName.toLowerCase()) ?? sumsMap.get(basename(dlUrl.pathname).toLowerCase()) ?? null;
-      }
-
-      const maxBytes = 250 * 1024 * 1024;
-      const dlResp = await fetchAllowedReleaseUrl(dlUrl.href, maxBytes);
-      const ab = await dlResp.arrayBuffer();
-      if (ab.byteLength === 0 || ab.byteLength > maxBytes) {
-        return sendJson(res, 400, { error: '下载的更新文件为空或超过安全大小上限' });
-      }
-      const buf = Buffer.from(ab);
-      const actualHash = createHash('sha256').update(buf).digest('hex').toLowerCase();
-      if (expectedHash && actualHash !== expectedHash) {
-        try { if (existsSync(destResolved)) rmSync(destResolved, { force: true }); } catch { /* ignore */ }
-        return sendJson(res, 400, { error: '更新包 SHA-256 校验失败，已自动丢弃该文件' });
-      }
-      writeFileSync(destResolved, buf);
-      allowedOpenPaths.add(destResolved);
-      return sendJson(res, 200, {
-        ok: true,
-        savedPath: destResolved,
-        sha256: actualHash,
-        verified: Boolean(expectedHash),
-      });
+      allowedOpenPaths.add(destination);
+      return sendJson(res, 200, { ok: true, savedPath: destination, sha256: expectedHash, verified: true, installId });
     }
 
-    if (req.method === 'POST' && url.pathname === '/api/update/install-msi') {
-      const body = await readJsonBody<{ msiPath?: string }>(req);
-      const raw = (body.msiPath ?? '').trim();
-      if (!raw) return sendJson(res, 400, { error: '缺少 msiPath' });
-      const resolved = resolve(stripWinLocalVerbatimPrefix(raw));
-      if (extname(resolved).toLowerCase() !== '.msi' || !existingPathWithin(resolved, getUpdatesDir())) {
-        return sendJson(res, 403, { error: '仅允许启动已校验的官方更新目录内的 MSI 安装包' });
+    if (req.method === 'POST' && ['/api/update/install-msi', '/api/updates/install'].includes(url.pathname)) {
+      const body = await readJsonBody<{ msiPath?: string; installId?: string }>(req);
+      if (typeof body?.msiPath !== 'string' || !body.msiPath.trim() || typeof body.installId !== 'string') {
+        throw new HttpInputError(400, '缺少已验证的 MSI 下载凭据');
       }
-      try {
-        const lst = lstatSync(resolved);
-        if (lst.isSymbolicLink() || !lst.isFile()) {
-          return sendJson(res, 400, { error: '安装包不是有效普通文件' });
+      const resolved = resolve(stripWinLocalVerbatimPrefix(body.msiPath.trim()));
+      const key = canonicalPathKey(resolved);
+      const record = downloadedInstallers.get(key);
+      if (process.platform !== 'win32' || extname(resolved).toLowerCase() !== '.msi' ||
+          !record || record.id !== body.installId || !existingPathWithin(resolved, getUpdatesDir())) {
+        throw new HttpInputError(403, '请先下载并验证正式发布的 MSI 安装包', 'install_rejected');
+      }
+      const matchesDownload = () => {
+        try {
+          return statSync(resolved).size === record.size && computeFileHash(resolved) === record.hash;
+        } catch {
+          return false;
         }
-      } catch {
-        return sendJson(res, 404, { error: '安装包不存在' });
+      };
+      if (!matchesDownload() || await trustedMsiSigner(resolved) !== record.signer ||
+          downloadedInstallers.get(key) !== record || !matchesDownload()) {
+        throw new HttpInputError(409, '安装前完整性或签名复核失败，请重新下载', 'install_rejected');
       }
-      if (process.platform !== 'win32') {
-        return sendJson(res, 400, { error: '仅 Windows 支持直接启动 MSI 安装器' });
-      }
-      const launch = await spawnDetached('msiexec.exe', ['/i', resolved]);
-      if (!launch.ok) return sendJson(res, 500, { error: `启动安装器失败：${launch.error}` });
+
+      downloadedInstallers.delete(key);
+      const launch = await spawnDetached(join(process.env.SystemRoot!, 'System32', 'msiexec.exe'), ['/i', resolved]);
+      if (!launch.ok) throw new HttpInputError(500, '启动安装器失败：' + launch.error);
       return sendJson(res, 200, { ok: true });
     }
 
@@ -1257,7 +1315,7 @@ const server = createServer(async (req, res) => {
       }
       let pdfPath = getUserPdfPath(sha256);
       if (!pdfPath) {
-        const cached = recentPdfBuffers.get(sha256);
+        const cached = getBoundedLru(recentPdfBuffers, sha256);
         if (!cached?.buf) return sendJson(res, 404, { error: '未找到该 PDF 文件（缓存可能已过期）' });
         const cacheDir = join(getUserDatasheetDir(), 'preview-cache');
         mkdirSync(cacheDir, { recursive: true });
@@ -1383,7 +1441,7 @@ const server = createServer(async (req, res) => {
       if (!/^[a-f0-9]{64}$/.test(sha256)) {
         return sendJson(res, 400, { error: '无效的 PDF SHA256 标识。' });
       }
-      const cached = recentPdfBuffers.get(sha256);
+      const cached = getBoundedLru(recentPdfBuffers, sha256);
       let buf: Buffer | undefined = cached?.buf;
       let fileName = cached?.fileName || `${sha256.slice(0, 12)}.pdf`;
       if (!buf) {
@@ -1430,9 +1488,7 @@ const server = createServer(async (req, res) => {
         return sendJson(res, 400, { error: '请提供 PDF 链接或本地 PDF 文件。' });
       }
 
-      if (pdfBuffer.length < 16 || pdfBuffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
-        return sendJson(res, 400, { error: '目标文件不是有效的 PDF（缺少 %PDF- 文件头）。' });
-      }
+      await validatePdfStructure(pdfBuffer);
       const sha256 = createHash('sha256').update(pdfBuffer).digest('hex');
       cachePdfBuffer(sha256, pdfBuffer, pdfFileName);
       return sendJson(res, 200, {
@@ -1509,9 +1565,8 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/datasheet/auto-resolve-cli') {
-      const body = await readJsonBody<{ projectPath?: string }>(req);
-      const scanKey = body.projectPath?.trim() ? getProjectCacheKey(body.projectPath) : '';
-      const scan = scanKey ? latestScansByProject.get(scanKey) : undefined;
+      const body = validateRequest(identitySchema, await readJsonBody(req));
+      const { scan, recheck } = bindScan(body);
       if (!scan) {
         return sendJson(res, 400, { error: '请先扫描工程后再执行 CLI 缺口补全。' });
       }
@@ -1524,22 +1579,13 @@ const server = createServer(async (req, res) => {
           lcscId: g.lcscId,
         })),
       });
+      recheck();
       return sendJson(res, 200, result);
     }
 
     if (req.method === 'POST' && url.pathname === '/api/datasheet/compile') {
-      const body = await readJsonBody<{
-        projectPath?: string;
-        designator?: string;
-        partNumber?: string;
-        lcscId?: string;
-        pdfUrl?: string;
-        pdfBase64?: string;
-        pdfFileName?: string;
-        mode?: 'ai' | 'deterministic';
-        modelConfig?: ModelConfigInput;
-      }>(req);
-
+      const body = validateRequest(compileSchema, await readJsonBody(req));
+      const { scan, recheck } = bindScan(body);
       const partNumber = body.partNumber?.trim() || 'CUSTOM-IC';
       let pdfBuffer: Buffer;
       let pdfFileName = body.pdfFileName?.trim() || `${partNumber}.pdf`;
@@ -1559,8 +1605,6 @@ const server = createServer(async (req, res) => {
         return sendJson(res, 400, { error: '请提供 PDF 下载链接或上传本地原厂 PDF 文件。' });
       }
 
-      const scanKey = body.projectPath?.trim() ? getProjectCacheKey(body.projectPath.trim()) : '';
-      const scan = scanKey ? latestScansByProject.get(scanKey) : undefined;
       const targetComponent = scan?.snapshot.components.find((c) => {
         if (body.designator && c.designator.toUpperCase() === body.designator.trim().toUpperCase()) {
           return true;
@@ -1578,6 +1622,7 @@ const server = createServer(async (req, res) => {
           snapshot: scan?.snapshot,
           targetComponent,
         });
+        recheck();
         cachePdfBuffer(compiled.pdfMeta.sha256, pdfBuffer, pdfFileName);
         return sendJson(res, 200, compiled);
       }
@@ -1599,59 +1644,48 @@ const server = createServer(async (req, res) => {
         targetComponent,
       });
 
+      recheck();
       cachePdfBuffer(compiled.pdfMeta.sha256, pdfBuffer, pdfFileName);
       return sendJson(res, 200, compiled);
     }
 
     if (req.method === 'POST' && url.pathname === '/api/datasheet/validate') {
-      const body = await readJsonBody<{ projectPath?: string; rawProfile?: unknown }>(req);
-      const scanKey = body.projectPath?.trim() ? getProjectCacheKey(body.projectPath.trim()) : '';
-      const scan = scanKey ? latestScansByProject.get(scanKey) : undefined;
+      const body = validateRequest(profileSchema, await readJsonBody(req));
+      const { scan, recheck } = bindScan(body);
+      const hash = body.pdfSha256 ?? body.rawProfile.documentSha256;
+      const pdf = typeof hash === 'string' ? getBoundedLru(recentPdfBuffers, hash) : undefined;
+      if (body.pdfSha256 && !pdf) throw new HttpInputError(400, 'PDF 缓存已过期，请重新载入。', 'pdf_unavailable');
+      const quoteChecks = pdf ? verifyQuotesAgainstPdf(body.rawProfile, await extractSmartPdfContext(pdf.buf)) : [];
+      recheck();
       const validation = validateDatasheetDraft({
         rawProfile: body.rawProfile,
         snapshot: scan?.snapshot,
         strictQuotes: false,
       });
-      return sendJson(res, 200, { validation });
+      return sendJson(res, 200, { validation, quoteChecks });
     }
 
     if (req.method === 'POST' && url.pathname === '/api/datasheet/save') {
-      const body = await readJsonBody<{
-        projectPath?: string;
-        rawProfile?: Record<string, unknown>;
-        pdfSha256?: string;
-        pdfBase64?: string;
-        documentName?: string;
-        sourceType?: 'lcsc' | 'url' | 'local-pdf' | 'manual';
-        lcscId?: string;
-        saveToGlobal?: boolean;
-        exportToProject?: boolean;
-      }>(req);
-
-      if (!body.rawProfile || typeof body.rawProfile !== 'object') {
-        return sendJson(res, 400, { error: '缺少有效的 rawProfile 对象。' });
-      }
-
-      const resolvedProject = body.projectPath?.trim() ? normalizeProjectInput(body.projectPath.trim()) : '';
-      const scanKey = resolvedProject ? canonicalPathKey(resolvedProject) : '';
-      const scan = scanKey ? latestScansByProject.get(scanKey) : undefined;
-
+      const body = validateRequest(saveSchema, await readJsonBody(req));
+      const { scan, recheck } = bindScan(body);
+      // A file selection authorizes no writes in its containing directory.
+      const exportProjectDir = body.exportToProject ? body.exportProjectDir?.trim() || body.projectPath?.trim() || '' : undefined;
       let pdfBuffer: Buffer | undefined;
       let docName = body.documentName;
       if (body.pdfBase64 && body.pdfBase64.trim()) {
         pdfBuffer = Buffer.from(body.pdfBase64.replace(/^data:application\/pdf;base64,/i, ''), 'base64');
       } else if (body.pdfSha256) {
-        const cached = recentPdfBuffers.get(body.pdfSha256);
+        const cached = getBoundedLru(recentPdfBuffers, body.pdfSha256);
         if (cached) {
           pdfBuffer = cached.buf;
           if (!docName) docName = cached.fileName;
         }
       }
 
-      const exportProjectDir =
-        body.exportToProject && resolvedProject && existsSync(resolvedProject) && statSync(resolvedProject).isDirectory()
-          ? resolvedProject
-          : undefined;
+      if (body.pdfSha256 && (!pdfBuffer || createHash('sha256').update(pdfBuffer).digest('hex') !== body.pdfSha256))
+        throw new HttpInputError(400, 'PDF 不可用或摘要不一致，请重新载入。', 'pdf_unavailable');
+      if (body.pdfBase64 && pdfBuffer) await validatePdfStructure(pdfBuffer);
+      recheck();
 
       const saved = saveUserDatasheetProfile({
         rawProfile: body.rawProfile,
@@ -1905,44 +1939,55 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/locate') {
-      const body = await readJsonBody<{ projectPath?: string; designator?: string; net?: string }>(req);
-      const designator = body.designator?.trim();
-      const net = body.net?.trim();
-      if (!designator && !net) {
-        throw new HttpInputError(400, '请提供需要定位的器件位号（designator）或网络名（net）。');
+      const body = await readJsonBody<Record<string, unknown>>(req);
+      const fields = ['projectPath', 'designator', 'net', 'scanId', 'sourceHash', 'boardId',
+        'boardName', 'pageId', 'pageName', 'primitiveId', 'sessionId'] as const;
+      const input: Partial<Record<typeof fields[number], string>> = {};
+      for (const field of fields) {
+        const value = body?.[field];
+        if (value === undefined) continue;
+        if (typeof value !== 'string' || !value.trim() || value.includes('\0')) {
+          return sendJson(res, 400, { error: 'Invalid locate field', code: 'invalid_field', errorCode: 'invalid_field', field });
+        }
+        input[field] = value.trim();
       }
-      const result = await locateComponentInLceda({
-        projectPath: body.projectPath,
-        designator,
-        net,
-      });
+      const { projectPath, scanId, sourceHash, ...target } = input;
+      if (!projectPath || (!target.designator && !target.net)) {
+        return sendJson(res, 400, { error: 'Missing project or target', code: 'missing_target', errorCode: 'missing_target' });
+      }
+      const path = normalizeProjectInput(projectPath);
+      if (scanId || sourceHash) {
+        const scan = latestScansByProject.get(getProjectCacheKey(path));
+        try {
+          assertCurrentScan(scan, { scanId, sourceHash });
+        } catch (err) {
+          if (!(err instanceof HttpInputError) || err.status !== 409) throw err;
+          return sendJson(res, 409, { error: err.message, code: 'stale_scan', errorCode: 'stale_scan', located: false,
+            selected: false, zoomed: false });
+        }
+      }
+      const result = await locateComponentInLceda({ projectPath: path, ...target });
       return sendJson(res, 200, result);
     }
 
     if (req.method === 'POST' && url.pathname === '/api/scan') {
-      const body = await readJsonBody<{
-        projectPath?: string;
-        gerberPath?: string;
-        fabProfileId?: string;
-        policyMode?: 'auto' | 'custom';
-        presetName?: string;
-        customPolicy?: unknown;
-        stages?: Array<'SCH' | 'PCB' | 'GBR' | 'SYNC'>;
-        reuseSnapshot?: boolean;
-        forceFullRescan?: boolean;
-        engine?: 'offline' | 'lceda';
-        simPreflight?: boolean;
-      }>(req);
-      if (!body.projectPath?.trim()) return sendJson(res, 400, { error: '请选择工程路径或 Gerber 目录' });
+      const trace = scanTrace = startScan();
+      res.setHeader('X-Request-Id', trace.requestId);
+      const rejectScan = (payload: { errorCode?: string; error: string }) => {
+        trace.finish('failed', payload.errorCode ?? 'invalid_request');
+        return sendJson(res, 400, payload);
+      };
+      const body: ScanRequest = validateRequest(scanSchema, await readJsonBody(req));
+      if (typeof body?.projectPath !== 'string' || !body.projectPath.trim()) return rejectScan({ error: '请选择工程路径或 Gerber 目录' });
       const projectPath = normalizeProjectInput(body.projectPath);
       if (!projectPath || !existsSync(projectPath)) {
-        return sendJson(res, 400, { error: `工程路径不存在: ${body.projectPath}` });
+        return rejectScan({ errorCode: 'project_missing', error: `工程路径不存在: ${body.projectPath}` });
       }
       const explicitGerberPath = body.gerberPath?.trim()
         ? resolve(stripWinLocalVerbatimPrefix(body.gerberPath.trim()))
         : undefined;
       if (explicitGerberPath && !existsSync(explicitGerberPath)) {
-        return sendJson(res, 400, { error: `Gerber 路径不存在: ${body.gerberPath}` });
+        return rejectScan({ errorCode: 'gerber_missing', error: `Gerber 路径不存在: ${body.gerberPath}` });
       }
       // Auto-attach bundled Gerber ZIP when scanning a built-in tutorial example so all 4 stages execute
       const matchedExample = listProjectExamples(REPO_ROOT).find(
@@ -1951,7 +1996,7 @@ const server = createServer(async (req, res) => {
       const gerberPath = explicitGerberPath ?? (matchedExample?.gerberPath && existsSync(matchedExample.gerberPath) ? matchedExample.gerberPath : undefined);
       const fabProfileId = body.fabProfileId?.trim() || undefined;
       const standaloneGerber = isStandaloneGerberTarget(projectPath);
-      const projectCacheKey = canonicalPathKey(projectPath);
+      const projectCacheKey = getProjectCacheKey(projectPath);
       const rootForImages = statSync(projectPath).isDirectory() ? projectPath : dirname(projectPath);
 
       let resolvedCustomPolicy: BoardPolicy | undefined;
@@ -1960,7 +2005,7 @@ const server = createServer(async (req, res) => {
       if (body.policyMode === 'custom' && body.customPolicy) {
         const checked = validateBoardPolicy(body.customPolicy);
         if (!checked.ok || !checked.policy) {
-          return sendJson(res, 400, { error: `自定义策略无效：${checked.errors.join('；')}` });
+          return rejectScan({ errorCode: 'invalid_policy', error: `自定义策略无效：${checked.errors.join('；')}` });
         }
         resolvedCustomPolicy = checked.policy;
       } else if (body.policyMode !== 'auto' && body.presetName && isBoardPresetName(body.presetName)) {
@@ -1968,7 +2013,11 @@ const server = createServer(async (req, res) => {
       }
 
       try {
+        const publication = scanPublication(trace.requestId, signal, res);
+        trace.select(standaloneGerber, body.engine === 'lceda');
+        trace.enter('queue');
         const payload = await runSerializedProjectScan(projectCacheKey, async () => {
+          trace.enter('prepare');
           if (signal.aborted) {
             throw new Error('SCAN_CANCELLED: client cancelled scan before execution.');
           }
@@ -1991,62 +2040,33 @@ const server = createServer(async (req, res) => {
               ? { ...p, rules: { ...p.rules, smtExtendedCheck: false } }
               : p;
 
-          const requestedEngine: 'offline' | 'lceda' = body.engine === 'lceda' ? 'lceda' : 'offline';
-          const currentHashForReuse =
-            !standaloneGerber && cachedScan && !body.forceFullRescan
-              ? (statSync(projectPath).isDirectory()
-                  ? computeDirectoryHash(projectPath)
-                  : computeFileHash(projectPath))
-              : null;
-          const canReuseSessionSnapshot = Boolean(
-            cachedScan &&
-              currentHashForReuse &&
-              cachedScan.sourceHash === currentHashForReuse &&
-              (requestedEngine === 'offline' ? cachedScan.snapshot.nativeDrcExecuted === false : cachedScan.edaExecuted) &&
-              !cachedScan.snapshot.pcbDrcApiFailures?.length &&
-              cachedScan.snapshot.pcbDrcState !== 'error' &&
-              cachedScan.snapshot.pcbDrcState !== 'apiFailed',
-          );
-          if (canReuseSessionSnapshot) canReuseSnapshot = true;
-
-          let offlineSnapshotProvider: (() => Promise<ScanRecord['snapshot']>) | undefined;
-          if (!standaloneGerber && !canReuseSessionSnapshot && requestedEngine === 'offline') {
-            try {
-              const offlineSnap = collectOfflineSnapshotFromProject(projectPath);
-              if (
-                offlineSnap.components.length > 0 ||
-                offlineSnap.schDocumentState === 'available' ||
-                (offlineSnap.pcbTraceSegments?.length ?? 0) > 0 ||
-                (offlineSnap.pcbPads?.length ?? 0) > 0
-              ) {
-                offlineSnapshotProvider = async () => offlineSnap;
-              }
-            } catch {
-              // Fallback to local lceda-pro.exe if legacy binary archive cannot be parsed offline
-            }
-          }
-
-          let scan = await executeScan({
+          const offline = body.engine !== 'lceda';
+          const allowReuse = body.reuseSnapshot !== false && !body.forceFullRescan;
+          const scanOptions = {
             projectPath,
             gerberPath,
             fabProfileId,
-            policy: effectivePolicyOverride ? applyGlobalSmtPref(effectivePolicyOverride) : undefined,
-            presetName,
             stages: body.stages,
             signal,
             store,
+            offline,
+            deferPersistence: true,
+            checkpoint: publication.checkpoint,
             enforceAllowedRoots: false,
             extraTrustedProfiles: getUserDatasheetProfiles(),
-            ...(canReuseSessionSnapshot && cachedScan
-              ? { snapshotProvider: async () => withoutGerberAttachment(cachedScan.snapshot) }
-              : offlineSnapshotProvider
-                ? { snapshotProvider: offlineSnapshotProvider }
-                : cachedScan && !body.forceFullRescan && !gerberPath && !standaloneGerber
-                  ? { cachedScan }
-                  : {}),
-            forceRescan: Boolean(body.forceFullRescan || (!canReuseSessionSnapshot && !offlineSnapshotProvider && (gerberPath || standaloneGerber))),
-            onSnapshotReuse: (reused) => {
-              if (reused) canReuseSnapshot = true;
+          };
+          trace.enter('collect');
+          let scan = await executeScan({
+            onAuditStart: () => trace.enter('audit'),
+            ...scanOptions,
+            policy: effectivePolicyOverride ? applyGlobalSmtPref(effectivePolicyOverride) : undefined,
+            presetName,
+            cachedScan: allowReuse ? cachedScan : undefined,
+            reuseOfflineSnapshot: allowReuse,
+            forceRescan: !allowReuse || !cachedScan,
+            onSnapshotReuse: reused => {
+              canReuseSnapshot = reused;
+              trace.reuse(reused, allowReuse, Boolean(cachedScan));
             },
           });
 
@@ -2067,24 +2087,17 @@ const server = createServer(async (req, res) => {
             appliedPolicySource === 'auto-profiled' &&
             (boardProfile.recommendedPreset !== 'mcu-mainboard' || learned.globalPreferences.hideSmtExtendedByDefault)
           ) {
-            const firstSnapshot = scan.snapshot;
             scan = await executeScan({
-              projectPath,
-              gerberPath,
-              fabProfileId,
+              ...scanOptions,
               policy: applyGlobalSmtPref(boardProfile.suggestedPolicy),
-              stages: body.stages,
-              signal,
-              store,
-              enforceAllowedRoots: false,
-              extraTrustedProfiles: getUserDatasheetProfiles(),
-              // Never re-invoke LCEDA Pro on the immediate policy re-evaluation pass; reuse the snapshot just collected ms ago.
-              snapshotProvider: async () => firstSnapshot,
+              collectedScan: scan,
+              forceRescan: true,
             });
           }
 
           let finalScan: CachedScanResult = scan;
           if (body.simPreflight === true) {
+            trace.enter('preflight');
             if (signal.aborted) {
               throw new Error('SCAN_CANCELLED: client cancelled scan before simulation preflight.');
             }
@@ -2095,12 +2108,12 @@ const server = createServer(async (req, res) => {
             finalScan = { ...scan, simulationPreflight };
           }
 
+          trace.enter('prepare');
           finalScan = { ...finalScan, appliedPolicySource };
-          setBoundedLru(latestScansByProject, projectCacheKey, finalScan, MAX_PROJECT_CACHE_ENTRIES);
+
           const images = standaloneGerber ? [] : findProjectImages(projectPath);
           if (!standaloneGerber && matchedExample?.schematicPath) images.unshift(matchedExample.schematicPath);
-          scannedProjectRoots.add(rootForImages);
-          for (const path of images) registeredImages.set(path, realpathSync(path));
+          const imageEntries = images.map(path => [path, realpathSync(path)] as const);
           const datasheetCoverage = computeDatasheetCoverage(finalScan);
           const activePolicy = applyGlobalSmtPref(
             effectivePolicyOverride ??
@@ -2109,7 +2122,7 @@ const server = createServer(async (req, res) => {
                 : effectiveBefore.policy),
           );
 
-          setBoundedLru(latestPoliciesByProject, projectCacheKey, activePolicy, MAX_PROJECT_CACHE_ENTRIES);
+
           const powerOnModel = finalScan.snapshot.boards?.length ? null : computePowerOnForScan(finalScan, activePolicy);
           const scanProjectRoot = statSync(finalScan.projectPath).isDirectory() ? finalScan.projectPath : dirname(finalScan.projectPath);
           const scanTrustedProfiles = [
@@ -2126,6 +2139,16 @@ const server = createServer(async (req, res) => {
             scanId: finalScan.scanId,
             projectPath: finalScan.projectPath,
           });
+          trace.enter('commit');
+          await publication.commit(() => {
+            assertCurrentScan(finalScan, {});
+            persistScan(store, finalScan);
+            setBoundedLru(latestScansByProject, projectCacheKey, finalScan, MAX_PROJECT_CACHE_ENTRIES);
+            setBoundedLru(latestPoliciesByProject, projectCacheKey, activePolicy, MAX_PROJECT_CACHE_ENTRIES);
+            scannedProjectRoots.add(rootForImages);
+            for (const [path, real] of imageEntries) registeredImages.set(path, real);
+          });
+          trace.finish('committed');
           return {
             scan: finalScan,
             images,
@@ -2147,89 +2170,68 @@ const server = createServer(async (req, res) => {
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         if (signal.aborted || msg.includes('SCAN_CANCELLED')) {
-          if (!res.headersSent) {
+          trace.finish('cancelled');
+          if (!res.headersSent && !res.destroyed) {
             return sendJson(res, 499, { cancelled: true, error: '扫描已取消' });
           }
           return;
         }
-        // Drop stale cached scan/preflight when a subsequent scan fails.
-        latestScansByProject.delete(projectCacheKey);
+        if (/^No \.eprj3 manifest/.test(msg))
+          throw new HttpInputError(400, '未找到 .eprj3 清单，请选择工程目录。', 'manifest_missing');
+        if (/^Ambiguous project directory/.test(msg))
+          throw new HttpInputError(400, '请将每个工程放入单独目录。', 'ambiguous_project');
+        if (/^Expected a \.eprj3/.test(msg))
+          throw new HttpInputError(400, '不支持的工程文件，请选择工程清单、归档或 Gerber。', 'unsupported_project');
+        if (/^OFFLINE_NO_EVIDENCE/.test(msg))
+          throw new HttpInputError(422, '无法解析有效的原理图或 PCB 证据，请检查工程内容。', 'offline_no_evidence');
+        if (/^(EPRO2_|ZIP_|Archive file is empty|Security error \[ARCHIVE_TOO_LARGE\])/.test(msg) ||
+            (err instanceof Error && 'code' in err && ['Z_BUF_ERROR', 'Z_DATA_ERROR'].includes(String(err.code))))
+          throw new HttpInputError(422, '工程归档无效、损坏或超出限制，请重新导出。', 'invalid_archive');
+        if (msg.startsWith('GERBER_INPUT_INVALID'))
+          throw new HttpInputError(422, msg, 'invalid_gerber');
+        if (msg.includes('SOURCE_CHANGED_DURING_SCAN')) throw new HttpInputError(409, msg, 'source_changed');
         throw err;
       }
     }
 
     if (req.method === 'POST' && url.pathname === '/api/power-on/pdn') {
-      const body = await readJsonBody<{ projectPath?: string; scanId?: string; conditions?: unknown }>(req);
-      const key = typeof body.projectPath === 'string' && body.projectPath.trim() ? getProjectCacheKey(body.projectPath) : '';
-      const scan = latestScansByProject.get(key);
-      if (!scan || scan.scanId !== body.scanId) return sendJson(res, 409, { error: 'Scan changed / 请重新扫描当前项目' });
+      const body = validateRequest(pdnSchema, await readJsonBody(req));
+      const { scan, recheck } = bindScan(body);
+      if (!scan) return sendJson(res, 409, { errorCode: 'stale_scan', error: 'Scan changed / 请重新扫描当前项目' });
       const controller = new AbortController();
       res.once('close', () => controller.abort());
-      const sourceMatches = () => existsSync(scan.projectPath) && scan.sourceHash ===
-        (statSync(scan.projectPath).isDirectory() ? computeDirectoryHash(scan.projectPath) : computeFileHash(scan.projectPath));
-      if (!sourceMatches()) return sendJson(res, 409, { error: 'Source changed / 工程已变化，请重新扫描' });
       const result = await simulatePdn(scan.snapshot, body.conditions, controller.signal);
-      if (latestScansByProject.get(key) !== scan || !sourceMatches()) return sendJson(res, 409, { error: 'Scan changed / 扫描已更新' });
+      recheck();
       return sendJson(res, 200, { scanId: scan.scanId, sourceHash: scan.sourceHash, ...result });
     }
 
     if (req.method === 'POST' && url.pathname === '/api/power-on/simulate') {
-      const body = await readJsonBody<{
-        projectPath?: string;
-        ambientTempC?: number;
-        loadScale?: number;
-        railVoltageOverrides?: Record<string, number>;
-        forceVbusSupply?: boolean;
-        componentPowerOverridesW?: Record<string, { powerW: number; rThetaJaCPerW?: number }>;
-      }>(req);
-      const scanKey = body.projectPath?.trim() ? getProjectCacheKey(body.projectPath) : '';
-      const scan = scanKey ? latestScansByProject.get(scanKey) : undefined;
+      const body = validateRequest(simulationSchema, await readJsonBody(req));
+      const { scanKey, scan } = bindScan(body);
       if (!scan) {
         return sendJson(res, 404, { error: '请先执行扫描后再运行虚拟上电仿真。' });
       }
       if (scan.snapshot.boards?.length) return sendJson(res, 400, { error: '虚拟上电需要单板网表，请单独扫描目标板。' });
       const policy = latestPoliciesByProject.get(scanKey);
       const simOptions: PowerOnSimOptions = {
-        ambientTempC: typeof body.ambientTempC === 'number' && Number.isFinite(body.ambientTempC) ? body.ambientTempC : 25,
-        loadScale: typeof body.loadScale === 'number' && Number.isFinite(body.loadScale) ? body.loadScale : 1,
-        forceVbusSupply: Boolean(body.forceVbusSupply),
-        railVoltageOverrides:
-          body.railVoltageOverrides && typeof body.railVoltageOverrides === 'object'
-            ? body.railVoltageOverrides
-            : {},
-        componentPowerOverridesW:
-          body.componentPowerOverridesW && typeof body.componentPowerOverridesW === 'object'
-            ? body.componentPowerOverridesW
-            : {},
+        ambientTempC: body.ambientTempC ?? 25,
+        loadScale: body.loadScale ?? 1,
+        forceVbusSupply: body.forceVbusSupply ?? false,
+        railVoltageOverrides: body.railVoltageOverrides ?? {},
+        componentPowerOverridesW: body.componentPowerOverridesW ?? {},
       };
       const powerOnModel = computePowerOnForScan(scan, policy, simOptions);
       return sendJson(res, 200, { powerOnModel });
     }
 
     if (req.method === 'POST' && url.pathname === '/api/report') {
-      const body = await readJsonBody<{
-        projectPath?: string;
-        scanId?: string;
-        sourceHash?: string;
-        verbose?: boolean;
-        format?: 'markdown' | 'html';
-      }>(req);
+      const body = validateRequest(reportSchema, await readJsonBody(req));
       const scanKey = body.projectPath?.trim() ? getProjectCacheKey(body.projectPath) : '';
       const scan = scanKey ? latestScansByProject.get(scanKey) : undefined;
       if (!scan) {
         return sendJson(res, 404, { error: '请先执行扫描后再导出全流程报告。' });
       }
-      if (body.scanId && scan.scanId !== body.scanId) {
-        return sendJson(res, 409, { error: '扫描已更新或切换，请重新扫描后再导出报告。' });
-      }
-      if (body.sourceHash && scan.sourceHash !== body.sourceHash) {
-        return sendJson(res, 409, { error: '工程源文件已变化，请重新扫描后再导出报告。' });
-      }
-      const sourceMatches = existsSync(scan.projectPath) && scan.sourceHash ===
-        (statSync(scan.projectPath).isDirectory() ? computeDirectoryHash(scan.projectPath) : computeFileHash(scan.projectPath));
-      if (!sourceMatches) {
-        return sendJson(res, 409, { error: '工程源文件已变化，请重新扫描后再导出报告。' });
-      }
+      assertCurrentScan(scan, body);
       const policy = latestPoliciesByProject.get(scanKey);
       const review = reviews.get(scan);
       const snap = scan.snapshot;
@@ -2276,9 +2278,11 @@ const server = createServer(async (req, res) => {
         },
         findings: scan.findings,
       };
-      const safeSlug = scan.projectId.replace(/[^a-zA-Z0-9._-]+/g, '_');
+      const clean = scan.projectId.replace(/[<>:"/\\|?*\x00-\x1f]/g, '').trim().replace(/[ .]+$/, '');
+      const safeSlug = Array.from(clean).slice(0, 90).join('') || scan.scanId.slice(-12);
       if (body.format === 'html') {
         const html = renderInteractiveHtmlReport(reportData, {
+          locale: body.locale,
           snapshot: snap,
           presetName: policy?.preset ?? 'default',
           sourceHash: scan.sourceHash,
@@ -2300,16 +2304,12 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/plan') {
-      const body = await readJsonBody<{
-        projectPath?: string;
-        scanId?: string;
-        policyMode?: 'auto' | 'custom';
-        customPolicy?: unknown;
-      }>(req);
+      const body = validateRequest(planSchema, await readJsonBody(req));
+      const { scan, recheck } = bindScan(body);
       if (!body.projectPath?.trim()) return sendJson(res, 400, { error: '请选择工程路径' });
       const projectPath = normalizeProjectInput(body.projectPath);
       if (!projectPath || !existsSync(projectPath)) {
-        return sendJson(res, 400, { error: `工程路径不存在: ${body.projectPath}` });
+        return sendJson(res, 400, { errorCode: 'project_missing', error: `工程路径不存在: ${body.projectPath}` });
       }
       const rootForImages = statSync(projectPath).isDirectory() ? projectPath : dirname(projectPath);
       let resolvedCustomPolicy: BoardPolicy | undefined;
@@ -2317,13 +2317,17 @@ const server = createServer(async (req, res) => {
         const checked = validateBoardPolicy(body.customPolicy);
         if (checked.ok && checked.policy) resolvedCustomPolicy = checked.policy;
       }
+      if (scan?.snapshot.boards?.length || (scan?.snapshot.coverage?.boardsTotal ?? 0) > 1) {
+        return sendJson(res, 400, { error: '修复规划需要单板网表，请单独扫描目标板。' });
+      }
       const plan = await executePlanFix({
         projectPath,
-        scanId: body.scanId,
+        scanId: scan?.scanId,
         policy: resolvedCustomPolicy,
         store,
         scanOptions: { enforceAllowedRoots: false },
       });
+      recheck();
       scannedProjectRoots.add(rootForImages);
       return sendJson(res, 200, { plan });
     }
@@ -2383,19 +2387,13 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/ai-review') {
-      const body = await readJsonBody<{
-        projectPath?: string;
-        modelConfig?: ModelConfigInput;
-      }>(req);
-      const scanKey = body.projectPath?.trim() ? getProjectCacheKey(body.projectPath) : '';
-      const scan = scanKey ? latestScansByProject.get(scanKey) : undefined;
+      const body = validateRequest(reviewSchema, await readJsonBody(req));
+      const { scanKey, scan, recheck } = bindScan(body);
       if (!scan) {
         return sendJson(res, 400, { error: '请先完成工程扫描后再执行 AI 深度拓扑复核。' });
       }
       if (scan.snapshot.boards?.length) return sendJson(res, 400, { error: 'AI 拓扑复核需要单板网表，请单独扫描目标板。' });
       const cfg: ModelConfigInput = body.modelConfig ?? { provider: 'deepseek', model: 'deepseek-flash' };
-      const currentHash = statSync(scan.projectPath).isDirectory() ? computeDirectoryHash(scan.projectPath) : computeFileHash(scan.projectPath);
-      if (currentHash !== scan.sourceHash) return sendJson(res, 409, { error: '工程已变更，请重新扫描再执行 AI 复核。' });
 
       const { providerId, modelId, endpoint } = resolveReviewProviderMeta(cfg, FALLBACK_CATALOG);
       const primaryBudget = resolveAdaptiveAiReviewBudget({ providerId, modelId });
@@ -2463,9 +2461,8 @@ const server = createServer(async (req, res) => {
           crossReviewProvider,
           crossReviewModelIdForCache: `${crossMeta.providerId}:${crossMeta.modelId}`,
         } : {}),
-      });
+      }).finally(recheck);
       signal.throwIfAborted();
-      if (latestScansByProject.get(scanKey) !== scan) return sendJson(res, 409, { error: '扫描已更新，请重新复核。' });
       reviews.set(scan, review);
       return sendJson(res, 200, mapDualEngineFindingsForUi(review, {
         provider: providerId,
@@ -2510,8 +2507,9 @@ const server = createServer(async (req, res) => {
 
       const messages = body.messages ?? [];
       const projectPath = body.projectPath ? normalizeProjectInput(body.projectPath) : '';
-      const projectCacheKey = projectPath ? canonicalPathKey(projectPath) : '';
+      const projectCacheKey = projectPath ? getProjectCacheKey(projectPath) : '';
       const activeScan = projectCacheKey ? latestScansByProject.get(projectCacheKey) : undefined;
+      assertCurrentScan(activeScan, {});
       const cfg: ModelConfigInput = body.modelConfig ?? { provider: 'deepseek', model: 'deepseek-flash' };
       const model = buildLanguageModel(cfg);
 
@@ -2537,20 +2535,28 @@ const server = createServer(async (req, res) => {
               projectPath: z.string().optional().describe('工程路径，不填则使用当前选中工程'),
             }),
             execute: async ({ projectPath: argPath }) => {
-              if (!projectPath || (argPath?.trim() && resolve(argPath) !== projectPath)) {
+              if (!projectPath || (argPath?.trim() && getProjectCacheKey(argPath) !== projectCacheKey)) {
                 throw new Error('只能操作当前用户选定的工程。');
               }
               const target = projectPath;
               const presetName: BoardPresetName | undefined =
                 body.presetName && isBoardPresetName(body.presetName) ? body.presetName : undefined;
-              const scan = await executeScan({
-                projectPath: target,
-                presetName,
-                store,
-                enforceAllowedRoots: false,
-                extraTrustedProfiles: getUserDatasheetProfiles(),
+              const scan = await runSerializedProjectScan(projectCacheKey, async () => {
+                const prepared = await executeScan({
+                  projectPath: target,
+                  presetName,
+                  store,
+                  signal,
+                  deferPersistence: true,
+                  enforceAllowedRoots: false,
+                  extraTrustedProfiles: getUserDatasheetProfiles(),
+                });
+                await scanPublication(prepared.scanId, signal, res).commit(() => {
+                  assertCurrentScan(prepared, {});
+                  persistScan(store, prepared);
+                });
+                return prepared;
               });
-              setBoundedLru(latestScansByProject, canonicalPathKey(target), scan, MAX_PROJECT_CACHE_ENTRIES);
               return {
                 scanId: scan.scanId,
                 projectId: scan.projectId,
@@ -2573,7 +2579,7 @@ const server = createServer(async (req, res) => {
               projectPath: z.string().optional().describe('工程路径，不填则使用当前选中工程'),
             }),
             execute: async ({ projectPath: argPath }) => {
-              if (!projectPath || (argPath?.trim() && resolve(argPath) !== projectPath)) {
+              if (!projectPath || (argPath?.trim() && getProjectCacheKey(argPath) !== projectCacheKey)) {
                 throw new Error('只能操作当前用户选定的工程。');
               }
               const target = projectPath;
@@ -2640,10 +2646,15 @@ const server = createServer(async (req, res) => {
       }
     }
 
-    sendJson(res, 404, { error: `Unknown route: ${req.method} ${url.pathname}` });
+    sendJson(res, 404, { error: 'Route not found / 接口不存在', errorCode: 'not_found' });
   } catch (err) {
+    scanTrace?.finish(signal.aborted ? 'cancelled' : 'failed',
+      err instanceof HttpInputError ? err.errorCode ?? 'invalid_request' : 'request_failed');
     const message = redactLlmSecrets(err instanceof Error ? err.message : String(err));
-    if (!res.headersSent) sendJson(res, err instanceof HttpInputError ? err.status : 500, { error: message, ...gatewayDetails(err) });
+    if (!res.headersSent) sendJson(res, err instanceof HttpInputError ? err.status : 500, {
+      error: message, ...gatewayDetails(err),
+      ...(err instanceof HttpInputError && err.errorCode ? { errorCode: err.errorCode } : {}),
+    });
     else res.end();
   }
 });
@@ -2661,7 +2672,7 @@ server.listen(PORT, '127.0.0.1', () => {
   const address = server.address();
   const boundPort = address && typeof address === 'object' ? address.port : PORT;
   PORT = boundPort;
-  if (IS_TAURI_MANAGED) console.log(`OHMWATCH_UI_PORT=${boundPort}`);
+  if (IS_TAURI_MANAGED) process.stdout.write(`OHMWATCH_UI_PORT=${boundPort}\n`);
   else console.log(`[OhmWatch UI Server] listening on http://127.0.0.1:${boundPort}`);
 });
 

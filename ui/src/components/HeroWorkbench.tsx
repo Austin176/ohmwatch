@@ -18,15 +18,6 @@ interface HeroWorkbenchProps {
   onNotify?: (msg: string) => void;
 }
 
-const FALLBACK_MCP_CONFIG = {
-  mcpServers: {
-    ohmwatch: {
-      command: 'node',
-      args: ['<path-to-ohmwatch>/src/index.ts', 'mcp'],
-    },
-  },
-};
-
 export function HeroWorkbench({
   examples,
   recentProjects,
@@ -38,9 +29,9 @@ export function HeroWorkbench({
 }: HeroWorkbenchProps) {
   const { t } = useI18n();
   const [tilt, setTilt] = useState({ rx: 4, ry: -6 });
-  const [mcpConfigJson, setMcpConfigJson] = useState<string>(() => JSON.stringify(FALLBACK_MCP_CONFIG, null, 2));
-  const [mcpToolCount, setMcpToolCount] = useState<number>(18);
-  const [appVersion, setAppVersion] = useState<string>('1.2.0');
+  const [mcpConfigJson, setMcpConfigJson] = useState('');
+  const [mcpToolCount, setMcpToolCount] = useState<number | null>(null);
+  const [appVersion, setAppVersion] = useState<string>('1.3.0');
 
   useEffect(() => {
     let active = true;
@@ -48,12 +39,12 @@ export function HeroWorkbench({
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (!active || !data) return;
-        if (data.mcpConfig) setMcpConfigJson(JSON.stringify(data.mcpConfig, null, 2));
+        if (data.mcpAvailable && data.mcpConfig) setMcpConfigJson(JSON.stringify(data.mcpConfig, null, 2));
         if (typeof data.mcpToolCount === 'number' && data.mcpToolCount > 0) setMcpToolCount(data.mcpToolCount);
         if (typeof data.version === 'string' && data.version.trim()) setAppVersion(data.version.trim());
       })
       .catch(() => {
-        // Keep safe fallback config snippet when health probe is unavailable
+        // Leave copy disabled when health cannot confirm the runtime and entry.
       });
     return () => {
       active = false;
@@ -392,7 +383,7 @@ export function HeroWorkbench({
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
                 <Bot className="h-4 w-4 shrink-0 text-indigo-500 dark:text-indigo-400" />
-                <span>{t(`用强 AI 对话审板 · MCP ${mcpToolCount} 工具`, `Drive via Strong AI · ${mcpToolCount} MCP Tools`)}</span>
+                <span>{t(`用强 AI 对话审板 · MCP ${mcpToolCount ?? '…'} 工具`, `Drive via Strong AI · ${mcpToolCount ?? '…'} MCP Tools`)}</span>
               </div>
               <span className="rounded-md bg-indigo-500/10 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-indigo-600 dark:text-indigo-300">
                 MCP
@@ -408,11 +399,12 @@ export function HeroWorkbench({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              disabled={!mcpConfigJson}
               onClick={handleCopyMcpConfig}
               className="fluent-press inline-flex items-center gap-1.5 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-1 text-[11px] font-semibold text-indigo-600 hover:bg-indigo-600 hover:text-white dark:text-indigo-300"
             >
               <Copy className="h-3 w-3" />
-              <span>{t('复制 MCP 配置', 'Copy MCP Config')}</span>
+              <span>{mcpConfigJson ? t('复制 MCP 配置', 'Copy MCP Config') : t('MCP 配置不可用', 'MCP unavailable')}</span>
             </button>
             <button
               type="button"

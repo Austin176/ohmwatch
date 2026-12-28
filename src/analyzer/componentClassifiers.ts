@@ -51,9 +51,13 @@ export function isResistor(c: ProjectComponent): boolean {
   );
 }
 
-export function isPopulated(c: ProjectComponent): boolean {
-  return c.addIntoBom !== false &&
-    !/(?:^|[\s/,(])(?:DNP|DNI|NM|NC|不贴|不装)(?:$|[\s/),])/i.test([c.value, c.libraryValue].join(' '));
+// Shared by the BOM, electrical checks and simulation graph. NC/NM are
+// assembly tokens in value fields only (a description can mention an NC pin).
+export function isPopulated(c: Pick<ProjectComponent, 'addIntoBom' | 'value' | 'libraryValue' | 'description'> &
+  { fitted?: boolean; displayName?: string }): boolean {
+  return c.addIntoBom !== false && c.fitted !== false &&
+    !/(?:^|[\s/,(;])(?:NM|NC)(?:$|[\s/),;])/i.test([c.value, c.libraryValue].join(' ')) &&
+    !/\b(?:DNP|DNI|DNL|NO[\s-]+FIT)\b|不贴|不装/i.test([c.value, c.libraryValue, c.description, c.displayName].join(' '));
 }
 
 export function isPopulatedResistor(c: ProjectComponent): boolean {
@@ -73,8 +77,14 @@ export const isTwoPinDiode = (c: ProjectComponent): boolean =>
   !isLed(c) && c.pins.length === 2 &&
   (/^d(\d+|\?|_[a-z0-9_]+)$/i.test(c.designator) || /\b(diode|schottky|zener|tvs)\b|二极管|肖特基|稳压管/i.test(`${c.partNumber} ${c.displayName}`));
 
-export const isBidirectionalTvsOrSuppressor = (c: ProjectComponent): boolean =>
-  /\b(bi[-_ ]?dir(?:ectional)?|sm[abj]j?\d+ca|p[46]ke\d+ca|pesd)\b|双向/i.test(`${c.partNumber} ${c.displayName} ${c.description ?? ''}`);
+export function tvsDirection(c: ProjectComponent): 'bidirectional' | 'conflict' | 'other' {
+  const text = [c.partNumber, c.displayName, c.description].join(' ');
+  const bi = /\b(bi[-_ ]?dir(?:ectional)?|(?:sm[abj]j?|p[46]ke)\d+(?:\.\d+)?ca|pesd)\b|双向/i.test(text);
+  if (!bi) return 'other';
+  return /\b(uni[-_ ]?dir(?:ectional)?|(?:sm[abj]j?|p[46]ke)\d+(?:\.\d+)?a)\b|单向/i.test(text) ? 'conflict' : 'bidirectional';
+}
+
+export const isBidirectionalTvsOrSuppressor = (c: ProjectComponent): boolean => tvsDirection(c) === 'bidirectional';
 
 export function isMechanicalOrMountingPart(c: ProjectComponent): boolean {
   if (c.pins.length > 2) return false;

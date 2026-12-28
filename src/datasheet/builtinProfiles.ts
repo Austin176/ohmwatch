@@ -149,7 +149,7 @@ export const BUILTIN_DATASHEET_PROFILES: DatasheetConstraintProfile[] = [
     pins: [pr('^PROG$', 'high', 'DS-TP4056-PROG-OPEN', 'TP4056 Datasheet §Pin Description (Pin 2 PROG)', 'TP4056 PROG 充电电流设定脚悬空',
       'PROG 引脚通过 Rprog 对地电阻设定恒流充电电流 I_BAT = 1200V / Rprog，悬空或误接电源将导致无法正常充电或芯片异常。',
       '在 PROG(#2) 与 GND 之间串联 1.2kΩ（1A）~ 10kΩ（130mA）精度 1% 电阻。',
-      { mustNotFloat: true, mustNotConnectToNetRegex: '^(?:\\+)?(vbus|5v0?|3v3|3\\.3v|12v|vcc|vdd)', pinNumber: '2', wrongNetRuleCode: 'DS-TP4056-PROG-WRONG-NET', wrongNetTitle: `${DS}TP4056 PROG 引脚误接电源轨（应经设定电阻接地）` })],
+      { mustNotFloat: true, mustNotConnectToNetRegex: '^(?:\\+)?(?:vbus|vcc|vdd)$', pinNumber: '2', wrongNetRuleCode: 'DS-TP4056-PROG-WRONG-NET', wrongNetTitle: `${DS}TP4056 PROG 引脚误接电源轨（应经设定电阻接地）` })],
   }),
   mp('NE555-TIMER', '^(NE555|LM555|SA555|SE555)', '双极型 555 定时器 (NE555/LM555/SA555/SE555)：推荐工作电压 VCC 4.5V~16V（绝对最大 18V），RESET#(Pin 4) 低电平有效（<0.7V 强制复位），不用时严禁悬空须接 VCC。', {
     lcsc: ['C46749'], verified: ['Texas Instruments', 'other'],

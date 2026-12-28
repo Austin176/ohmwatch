@@ -29,6 +29,7 @@ const normalizePadShape = (raw: unknown): PcbPadSummary['shape'] => {
 };
 
 interface RawFootprintPad {
+  plated?: boolean;
   id: string;
   num: string;
   layerId: number;
@@ -286,6 +287,14 @@ function computedPour(area: PcbCopperAreaSummary, fills: unknown): PcbCopperArea
   return result;
 }
 
+function plating(body: Record<string, unknown>): boolean | undefined {
+  const flag = body.plated ?? body.isPlated;
+  if (flag === false || flag === 0 || /^(false|0|NPTH)$/i.test(str(flag)) ||
+      [body.viaType, body.padType, body.holeType].some(t => /^NPTH$/i.test(str(t)))) return false;
+  if (flag === true || flag === 1 || /^(true|1|PTH)$/i.test(str(flag))) return true;
+  return undefined;
+}
+
 function parsePadRecord(id: string, body: Record<string, unknown>): RawFootprintPad {
   const defaultPad = body.defaultPad && typeof body.defaultPad === 'object' ? (body.defaultPad as Record<string, unknown>) : undefined;
   const hole = body.hole && typeof body.hole === 'object' ? (body.hole as Record<string, unknown>) : undefined;
@@ -298,6 +307,7 @@ function parsePadRecord(id: string, body: Record<string, unknown>): RawFootprint
   const padAngle = num(body.padAngle ?? body.angle ?? body.rotation, 0);
   return {
     id,
+    ...(holeW && holeW > 0 ? { plated: plating(body) } : {}),
     num: str(body.num ?? body.number ?? body.padNumber),
     layerId: num(body.layerId ?? body.layer, 1),
     centerX: num(body.centerX ?? body.x),
@@ -306,7 +316,8 @@ function parsePadRecord(id: string, body: Record<string, unknown>): RawFootprint
     widthMil: w > 0 ? w : 30,
     heightMil: h > 0 ? h : 30,
     shape: normalizePadShape(padType),
-    ...(!(w > 0 && h > 0) || !/^(RECT|RECTANGLE|ELLIPSE|CIRCLE|OVAL|OBLONG|POLYGON)$/.test(padType) ||
+    ...([body.centerX ?? body.x, body.centerY ?? body.y, body.layerId ?? body.layer].some(v => optNum(v) === undefined) ||
+      !(w > 0 && h > 0) || !/^(RECT|RECTANGLE|ELLIPSE|CIRCLE|OVAL|OBLONG|POLYGON)$/.test(padType) ||
       (padType !== 'CIRCLE' && !num(defaultPad?.height ?? body.height ?? body.sizeY)) ? { estimatedSize: true } : {}),
     ...(holeW !== undefined && holeW > 0 ? { drillMil: isSlot ? Math.min(holeW, holeH!) : holeW } : {}),
     ...(isSlot ? {
@@ -316,7 +327,13 @@ function parsePadRecord(id: string, body: Record<string, unknown>): RawFootprint
   };
 }
 
-export function parsePcbRecordStream(text: string): ParsedPcbData {
+function circularCutouts(path: unknown[]) {
+  const paths = Array.isArray(path[0]) ? path : [path];
+  return paths.flatMap(p => Array.isArray(p) && p[0] === 'CIRCLE' && p.length === 4 &&
+    p.slice(1).every(Number.isFinite) && p[3] > 0 ? [{ xMil: p[1], yMil: p[2], diameterMil: 2 * p[3] }] : []);
+}
+
+export function parsePcbRecordStream(text: string, source = 'PCB'): ParsedPcbData {
   const traceSegments: PcbTraceSegment[] = [], vias: PcbViaRecord[] = [], pads: PcbPadSummary[] = [];
   const copperAreas: PcbCopperAreaSummary[] = [], copperLayerIds = new Set<number>();
   const pours = new Map<string, PcbCopperAreaSummary>(), computed = new Map<string, unknown>();
@@ -371,13 +388,9 @@ export function parsePcbRecordStream(text: string): ParsedPcbData {
         if (val) curFp.name = val;
       } else if (type === 'PAD') {
         curFp.pads.push(parsePadRecord(id, body));
-      } else if (type === 'FILL' && num(body.layerId) === 12 && !body.netName && Array.isArray(body.path)) {
+      } else if (type === 'FILL' && num(body.layerId) === 12 && !body.netName && !body.net && Array.isArray(body.path)) {
         // Unnetted all-layer circular cutouts are candidates, not electrical pads.
-        for (const path of body.path) {
-          if (Array.isArray(path) && path[0] === 'CIRCLE' && path.length === 4 && path.slice(1).every(Number.isFinite) && path[3] > 0) {
-            curFp.roundCutouts.push({ xMil: path[1], yMil: path[2], diameterMil: 2 * path[3] });
-          }
-        }
+        curFp.roundCutouts.push(...circularCutouts(body.path));
       } else if (type === 'POLY') {
         const layerId = num(body.layerId ?? body.layer, 3);
         if (layerId === 3 || layerId === 4 || layerId === 13 || layerId === 48 || layerId === 49) {
@@ -389,7 +402,13 @@ export function parsePcbRecordStream(text: string): ParsedPcbData {
 
     if (curDocType !== 'PCB') continue;
 
+    if (type === 'ZONE' || type === 'COPPERAREA' ||
+        (['ARC', 'POLY', 'REGION'].includes(type) && isCopperLayer(num(body.layerId ?? body.layer, 1)))) {
+      warnings.push('PCB_COPPER_UNKNOWN: ' + id);
+    }
     if (type === 'LINE' || type === 'TRACK') {
+      if ([body.layerId ?? body.layer, body.startX ?? body.x1, body.startY ?? body.y1,
+          body.endX ?? body.x2, body.endY ?? body.y2].some(v => optNum(v) === undefined)) warnings.push('PCB_TRACK_UNKNOWN: ' + id);
       const layer = num(body.layerId ?? body.layer, 1);
       if (isCopperLayer(layer)) {
         copperLayerIds.add(layer);
@@ -409,7 +428,22 @@ export function parsePcbRecordStream(text: string): ParsedPcbData {
     } else if (type === 'VIA') {
       const hole = num(body.holeDiameter ?? body.drill ?? (body.holeRadius ? num(body.holeRadius) * 2 : 0));
       const dia = num(body.viaDiameter ?? body.diameter ?? body.outerDiameter ?? (body.radius ? num(body.radius) * 2 : 0));
-      vias.push({ id: id || undefined, net: str(body.netName ?? body.net), xMil: num(body.x ?? body.centerX), yMil: num(body.y ?? body.centerY), holeDiameterMil: hole > 0 ? hole : 12, diameterMil: dia > 0 ? dia : 24, ...(dia > 0 && hole > 0 ? {} : { estimatedSize: true }) });
+      const kind = str(body.viaType ?? body.holeType).toUpperCase();
+      const span = body.layers ?? body.layerIds ?? [body.startLayerId ?? body.startLayer, body.endLayerId ?? body.endLayer];
+      const layers = Array.isArray(span) ? span.map(optNum) : [];
+      const explicit = ['layers', 'layerIds', 'startLayerId', 'startLayer', 'endLayerId', 'endLayer']
+        .some(key => body[key] != null);
+      const knownSpan = explicit && layers.length > 0 && layers.length <= 34 && layers.every((l): l is number => l !== undefined && isCopperLayer(l));
+      const normal = ['NORMAL', 'THROUGH', 'PTH'].includes(kind);
+      const plated = plating(body) ?? (normal && body.plated == null && body.isPlated == null ? true : undefined);
+      if ([body.x ?? body.centerX, body.y ?? body.centerY].some(v => optNum(v) === undefined) ||
+          (plated !== false && ((!normal || explicit) && !knownSpan))) warnings.push('PCB_VIA_UNKNOWN: ' + id);
+      vias.push({
+        plated, ...(knownSpan ? { layers } : {}), id: id || undefined, net: str(body.netName ?? body.net),
+        xMil: num(body.x ?? body.centerX), yMil: num(body.y ?? body.centerY),
+        holeDiameterMil: hole > 0 ? hole : 12, diameterMil: dia > 0 ? dia : 24,
+        ...(dia > 0 && hole > 0 ? {} : { estimatedSize: true }),
+      });
     } else if (type === 'PAD') {
       const parsed = parsePadRecord(id, body);
       if (parsed.layerId === 1 || parsed.layerId === 2) copperLayerIds.add(parsed.layerId);
@@ -418,6 +452,7 @@ export function parsePcbRecordStream(text: string): ParsedPcbData {
         id: id || undefined,
         designator: des,
         pinNumber: parsed.num,
+        ...(parsed.plated !== undefined ? { plated: parsed.plated } : {}),
         net: str(body.netName ?? body.net),
         layer: parsed.layerId,
         xMil: parsed.centerX,
@@ -432,16 +467,19 @@ export function parsePcbRecordStream(text: string): ParsedPcbData {
         isMountingHole: !des && (parsed.layerId === 12 || (parsed.drillMil ?? 0) >= 60),
       });
     } else if (type === 'PAD_NET') {
-      const net = str(body.padNet ?? body.netName ?? body.net);
-      if (net && id.startsWith('[')) {
-        try {
-          const key = JSON.parse(id) as unknown[];
-          if (Array.isArray(key) && key.length >= 4) {
-            const compId = str(key[1]), pinNum = str(key[2]), padId = str(key[3]);
-            if (compId && padId) recordMapping(padNetByCompAndPadId, `${compId}:${padId}`, net);
-            if (compId && pinNum) recordMapping(padNetByCompAndPinNum, `${compId}#${pinNum}`, net);
-          }
-        } catch { /* skip malformed PAD_NET key */ }
+      const rawNet = body.padNet ?? body.netName ?? body.net;
+      let key: unknown;
+      try { key = JSON.parse(id); } catch { key = null; }
+      if (!Array.isArray(key) || key[0] !== 'PAD_NET' || !str(key[1]) || !str(key[2]) || !str(key[3]) ||
+          (typeof rawNet !== 'string' && typeof rawNet !== 'number')) {
+        malformedRecordCount++;
+        warnings.push(`PAD_NET_UNKNOWN: ${source}:${index + 1}`);
+        continue;
+      }
+      const net = str(rawNet);
+      if (net) {
+        recordMapping(padNetByCompAndPadId, `${str(key[1])}:${str(key[3])}`, net);
+        recordMapping(padNetByCompAndPinNum, `${str(key[1])}#${str(key[2])}`, net);
       }
     } else if (type === 'POURED' && Array.isArray(body.pourFill)) {
       try {
@@ -450,6 +488,8 @@ export function parsePcbRecordStream(text: string): ParsedPcbData {
       } catch { /* Unlinked cached fills are not independent copper primitives. */ }
     } else if (type === 'POUR' || type === 'FILL' || type === 'POURED') {
       const layer = num(body.layerId ?? body.layer, 1);
+      if (type === 'FILL' && layer === 12 && !body.netName && !body.net && Array.isArray(body.path))
+        roundCutouts.push(...circularCutouts(body.path));
       if (isCopperLayer(layer)) {
         copperLayerIds.add(layer);
         const paths = Array.isArray(body.path) && Array.isArray(body.path[0]) ? body.path : [body.path];
@@ -519,6 +559,7 @@ export function parsePcbRecordStream(text: string): ParsedPcbData {
           ...(comp.uniqueId ? { uniqueId: comp.uniqueId } : {}),
           designator: comp.designator,
           pinNumber: fpPad.num,
+          ...(fpPad.plated !== undefined ? { plated: fpPad.plated } : {}),
           net,
           layer: mappedLayer,
           xMil: pt.xMil,
@@ -703,6 +744,8 @@ export function collectOfflineSnapshotFromProject(inputPath: string): ProjectSna
     const failures: string[] = [];
     malformedLocations.set(path, new Set());
     let badSch = false, badPcb = false;
+    let declaredPages = 0, declaredBoards = 0, pages = 0, boards = 0;
+    const missing: string[] = [];
     const modern: BoardSource[] = [], legacyFiles: BoardSource[] = [];
     for (const file of files) {
       if (/\.eprj3$|(?:^|\/)project2\.json$/i.test(file.name)) {
@@ -711,16 +754,35 @@ export function collectOfflineSnapshotFromProject(inputPath: string): ProjectSna
           if (!meta || typeof meta !== 'object' || Array.isArray(meta)) throw new Error();
           name = str(meta.name || meta.title) || name;
           profile = meta.profile;
+          // A project profile can retain boards from earlier revisions. Never
+          // add their page and PCB counts to the selected board's coverage.
+          const multipleOwners = Object.keys(profile?.boards ?? {}).length > 1;
+          const sheetCount = Object.keys(meta.profile?.sheets ?? {}).length;
+          const pcbCount = Object.keys(meta.profile?.pcbs ?? {}).length;
+          declaredPages = Math.max(declaredPages, multipleOwners ? Math.min(1, sheetCount) : sheetCount,
+            meta.default_sheet ? 1 : 0);
+          declaredBoards = Math.max(declaredBoards, multipleOwners ? Math.min(1, pcbCount) : pcbCount,
+            Number.isSafeInteger(meta.pcb_count) ? meta.pcb_count : 0);
         } catch { failures.push(file.name + ':1'); badSch = badPcb = true; }
       } else if (/\.(epru|esch2|epcb2)$/i.test(file.name)) {
         // Count before partitioning. Shared library records may be copied to several boards.
         const lines = file.text.split(/\r?\n/);
+        if (!file.text.trim()) {
+          missing.push('EMPTY_DOCUMENT: ' + file.name);
+          badSch ||= !/\.epcb2$/i.test(file.name);
+          badPcb ||= !/\.esch2$/i.test(file.name);
+        }
         let lostDocument = false;
         for (const [i,line] of lines.entries()) {
           if (!line.trim()) continue;
           const parsed = parseRecordLine(line);
           if (parsed) {
-            if (parsed.type === 'DOCHEAD') lostDocument = false;
+            if (parsed.type === 'DOCHEAD') {
+              lostDocument = false;
+              const type = str(parsed.body.docType).toUpperCase();
+              if (type === 'SCH_PAGE') pages++;
+              if (type === 'PCB') boards++;
+            }
             if (lostDocument) lines[i] = '';
             continue;
           }
@@ -732,6 +794,17 @@ export function collectOfflineSnapshotFromProject(inputPath: string): ProjectSna
         }
         modern.push({name: file.name, text: lines.join('\n')});
       } else legacyFiles.push(file);
+    }
+    // An actual page file counts even without a manifest (including a zero-byte file).
+    declaredPages = Math.max(declaredPages, modern.filter(f => /\.esch2$/i.test(f.name)).length);
+    declaredBoards = Math.max(declaredBoards, modern.filter(f => /\.epcb2$/i.test(f.name)).length);
+    if (pages < declaredPages && !legacyFiles.some(f => /\.esch$/i.test(f.name))) {
+      badSch = true;
+      missing.push(`MISSING_SCH_PAGE: ${pages}/${declaredPages} in ${name}`);
+    }
+    if (boards < declaredBoards && !legacyFiles.some(f => /\.epcb$/i.test(f.name))) {
+      badPcb = true;
+      missing.push(`MISSING_PCB: ${boards}/${declaredBoards} in ${name}`);
     }
     const scopes = modern.length ? partitionBoardSources(modern, profile) : [];
     const hasLegacyDocs = legacyFiles.some(f => /\.(esch|epcb)$/i.test(f.name));
@@ -752,9 +825,9 @@ export function collectOfflineSnapshotFromProject(inputPath: string): ProjectSna
       throw new Error('BOARD_SCOPE_AMBIGUOUS: mixed archive generations');
     const targets = scopes.length ? scopes : older;
     return targets.map(group => ({group, legacy: scopes.length ? older[0]?.sources : group.sources,
-      modern: !!scopes.length, name, path, single: targets.length === 1, failures, badSch, badPcb}));
+      modern: !!scopes.length, name, path, single: targets.length === 1, failures, missing, declaredPages, declaredBoards, badSch, badPcb}));
   });
-  const snapshots = groups.map(({group, legacy, modern, name, path, single, failures, badSch, badPcb}) => {
+  const snapshots = groups.map(({group, legacy, modern, name, path, single, failures, missing, declaredPages, declaredBoards, badSch, badPcb}) => {
     let projectName = name;
     const schResults: Epro2SchematicParseResult[] = [], pcbResults: ParsedPcbData[] = [];
     let unannotatedComponents: UnannotatedSourceComponent[] = [];
@@ -807,7 +880,7 @@ export function collectOfflineSnapshotFromProject(inputPath: string): ProjectSna
           modernResults.push(result);
           pageOffset += result.pageCount;
         }
-        if (needPcb && !/\.esch2$/i.test(name)) pcbResults.push(parsePcbRecordStream(text));
+        if (needPcb && !/\.esch2$/i.test(name)) pcbResults.push(parsePcbRecordStream(text, name));
       }
       if (modernResults.length) schResults.push({...mergeSchematicResults(modernResults), nets: registry.finish()});
       if (sourceFormat === 'eprj3') {
@@ -816,22 +889,24 @@ export function collectOfflineSnapshotFromProject(inputPath: string): ProjectSna
       }
     }
     const snapshot = offlineSnapshot(projectName, sourceFormat, abs, schResults, pcbResults, unannotatedComponents);
-    const warnings = [...discoveryWarnings, ...failures.map(location => 'EPRO2_RECORD_UNKNOWN: ' + location)];
+    const warnings = [...discoveryWarnings, ...missing, ...failures.map(location => 'EPRO2_RECORD_UNKNOWN: ' + location)];
     if (failures.length) warnings.push('EPRO2_RECORDS_SKIPPED:' + failures.length);
     if (warnings.length) (snapshot.offlineCoverageWarnings ??= []).push(...warnings);
-    snapshot.malformedRecordCount = failures.length + schResults.reduce((sum,r) => sum + r.malformedRecordCount, 0);
+    snapshot.malformedRecordCount = failures.length + pcbResults.reduce((sum,r) => sum + r.malformedRecordCount, 0) + schResults.reduce((sum,r) => sum + r.malformedRecordCount, 0);
     for (const w of snapshot.offlineCoverageWarnings ?? []) {
-      if (/^EPRO[12]_RECORD_UNKNOWN: /.test(w)) malformedLocations.get(path)!.add(w);
+      if (/^EPRO[12]_RECORD_UNKNOWN: |^PAD_NET_UNKNOWN: .*:\d+$/.test(w)) malformedLocations.get(path)!.add(w);
     }
     if (badSch || discoveryWarnings.length || snapshot.offlineCoverageWarnings?.some(w => w.startsWith('EPRO2_HIERARCHY_UNKNOWN'))) {
       snapshot.schDocumentState = 'unknown';
+      if (single) snapshot.coverage!.pagesTotal = Math.max(snapshot.coverage!.pagesTotal, declaredPages);
       snapshot.coverage!.pagesScanned = 0;
     }
-    if (badPcb || discoveryWarnings.length) {
+    if (badPcb || discoveryWarnings.length || pcbResults.some(r => r.malformedRecordCount > 0)) {
+      if (single) snapshot.coverage!.boardsTotal = Math.max(snapshot.coverage!.boardsTotal, declaredBoards);
       snapshot.pcbDrcState = 'unknown';
       snapshot.coverage!.boardsScanned = 0;
     }
-    if (!group.sources.length) {
+    if (!group.sources.length && !declaredBoards && !declaredPages) {
       snapshot.schDocumentState = 'unknown';
       (snapshot.offlineCoverageWarnings ??= []).push('EPRO2_NO_EPRU_DOCUMENT');
     }

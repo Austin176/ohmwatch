@@ -48,6 +48,7 @@ test('sink needs two independent Rd paths, including a named net without a peer'
   assert.equal(ok.coverage.ruleEvaluations?.find(r => r.ruleId === CC)?.conclusion, 'PASS');
   for (const variant of ['named', 'shared', 'bridge', 'wrong']) {
     const b = board();
+    usb(b).displayName = 'USB-C Sink';
     if (variant === 'wrong') part(b, 'R1').value = '100kΩ';
     else if (variant === 'bridge') {
       drop(b, 'R2');

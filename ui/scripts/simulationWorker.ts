@@ -5,7 +5,7 @@ import type { PreflightMessage } from '../../src/application/simulationPreflight
 import { buildUniversalGraph } from '../src/lib/universalGraph.ts';
 import { coverage, planSimulation, type SimulationJob } from '../src/lib/universalSimulation.ts';
 import { analysisNumbers, type Plot } from '../src/lib/spice.ts';
-import { simulate } from '../src/lib/spiceEngine.ts';
+import { simulate, verifyDc } from '../src/lib/spiceEngine.ts';
 
 export function probeResult(job: Pick<SimulationJob, 'probe' | 'mode' | 'netlist'>, plot: Plot) {
   const trace = plot.traces.find(t => t.name === job.probe);
@@ -15,6 +15,7 @@ export function probeResult(job: Pick<SimulationJob, 'probe' | 'mode' | 'netlist
   if (!y.length || !y.every(Number.isFinite)) throw Error('测点采样缺失或非有限值');
   if (job.mode === 'op') {
     if (x.length || y.length !== 1) throw Error('工作点采样数量异常');
+    verifyDc(job.netlist, plot);
     return { samples: 1, value: y[0], unit };
   }
   const scan = /^\.dc[ \t]+\S+[ \t]+(.+)$/im.exec(job.netlist);
@@ -25,6 +26,7 @@ export function probeResult(job: Pick<SimulationJob, 'probe' | 'mode' | 'netlist
   if (![start, stop, step].every(Number.isFinite) || n < 2 || x.length !== n || y.length !== n ||
       x.some((v, i) => !Number.isFinite(v) || Math.abs(v - (start + i * step)) > tolerance) ||
       Math.abs(x[n - 1] - stop) > tolerance) throw Error('直流扫描采样或终点不完整');
+  verifyDc(job.netlist, plot);
   return { samples: n, value: y[n - 1], unit, end: x[n - 1] };
 }
 

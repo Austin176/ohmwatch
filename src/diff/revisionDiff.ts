@@ -1713,7 +1713,7 @@ export function computeRevisionDiff(
 
   return {
     tool: 'OhmWatch',
-    version: options?.toolVersion ?? '1.2.0',
+    version: options?.toolVersion ?? '1.3.0',
     generatedAt: new Date().toISOString(),
     base: summarizeSide(base),
     head: summarizeSide(head),

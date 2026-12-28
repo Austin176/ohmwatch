@@ -342,7 +342,7 @@ describe('Stage 05: Gerber & CAM Manufacturing Review', () => {
     } finally { rmSync(tmp, { recursive: true, force: true }); }
   });
 
-  it('passes a clean 2-layer Gerber X2 + Excellon + .gbrjob ZIP archive with arcs, regions, macro, and G85 slot', () => {
+  it('reviews a clean 2-layer Gerber ZIP with arcs, regions, macro and G85 slot without inferring net continuity', () => {
     const tmp = mkdtempSync(join(tmpdir(), 'ohmwatch-gbr-clean-'));
     try {
       const files = makeClean2LayerFiles();
@@ -365,7 +365,9 @@ describe('Stage 05: Gerber & CAM Manufacturing Review', () => {
       const res = runDeterministicAuditWithCoverage(snapshot, { stages: ['GBR'], fabProfileId: 'jlcpcb-fr4' });
       assert.equal(res.findings.length, 0, `Unexpected findings: ${JSON.stringify(res.findings)}`);
       assert.equal(res.coverage.stageSummaries?.GBR.runState, 'COMPLETED');
-      assert.equal(res.coverage.stageSummaries?.GBR.conclusion, 'PASS');
+      assert.equal(res.coverage.stageSummaries?.GBR.conclusion, 'UNKNOWN');
+      assert.equal(res.coverage.ruleEvaluations?.find(r => r.ruleId === 'GBR-NET-OPEN')?.conclusion, 'UNKNOWN');
+      assert.equal(res.coverage.ruleEvaluations?.find(r => r.ruleId === 'GBR-DRILL-ANNULAR-RING')?.conclusion, 'PASS');
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -398,7 +400,9 @@ describe('Stage 05: Gerber & CAM Manufacturing Review', () => {
       assert.equal(gerberPackage.copperLayerCount, 4);
       const res = runDeterministicAuditWithCoverage(snapshot, { stages: ['GBR'], fabProfileId: 'jlcpcb-fr4' });
       assert.equal(res.findings.length, 0, `Unexpected findings: ${JSON.stringify(res.findings)}`);
-      assert.equal(res.coverage.stageSummaries?.GBR.conclusion, 'PASS');
+      assert.equal(res.coverage.stageSummaries?.GBR.conclusion, 'UNKNOWN');
+      assert.equal(res.coverage.ruleEvaluations?.find(r => r.ruleId === 'GBR-NET-OPEN')?.conclusion, 'UNKNOWN');
+      assert.equal(res.coverage.ruleEvaluations?.find(r => r.ruleId === 'GBR-COPPER-TRACE-WIDTH')?.conclusion, 'PASS');
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

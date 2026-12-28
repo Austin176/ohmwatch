@@ -256,8 +256,7 @@ export class OpenAiCompatibleLlmProvider implements LLMProvider {
     const maxOutputTokens = Math.min(request.maxOutputTokens, HARD_MAX_LLM_OUTPUT_TOKENS,
       request.retryOutputLimit ?? this.defaultMaxOutputTokens);
     const maxOutputBytes = Math.min(request.maxOutputBytes, this.defaultMaxOutputBytes);
-    const base = (local ? parsedEndpoint.href : this.config.endpoint).replace(/\/+$/, '');
-    const completionsUrl = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
+    const completionsUrl = chatBaseUrl(local ? parsedEndpoint.href : this.config.endpoint) + '/chat/completions';
     const requestBody = {
       model: this.model,
       ...(this.config.reasoningEffort && { reasoning_effort: this.config.reasoningEffort }),
@@ -507,4 +506,9 @@ export async function fetchOpenAiCompatibleModelsBody(
     clearTimeout(timer);
     params.abortSignal?.removeEventListener('abort', onExternalAbort);
   }
+}
+
+/** Only call after validating the supplied endpoint, including the original route. */
+export function chatBaseUrl(endpoint: string): string {
+  return endpoint.replace(/\/+$/, '').replace(/\/chat\/completions$/, '');
 }

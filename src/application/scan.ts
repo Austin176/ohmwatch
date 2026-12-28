@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, extname, resolve } from 'node:path';
 import { legacyFindingRefs } from '../analyzer/findingEvidence.ts';
 import { assessReviewStatus } from '../analyzer/reviewStatus.ts';
@@ -36,13 +36,18 @@ export interface ExecuteScanOptions {
   scanMode?: ScanMode; externalLookupBudgetMs?: number; externalRequestTimeoutMs?: number; maxConcurrentExternalRequests?: number;
   dynamicCacheDir?: string; localDatasheets?: Record<string, string>;
   offline?: boolean;
+  reuseOfflineSnapshot?: boolean;
+  deferPersistence?: boolean;
+  checkpoint?: () => Promise<void>;
+  onAuditStart?: () => void;
+  collectedScan?: ScanRecord & { gerberAttachment?: GerberAttachment };
   snapshotProvider?: (rootDir: string) => Promise<ProjectSnapshot>;
   cachedScan?: ScanRecord; forceRescan?: boolean; onSnapshotReuse?: (reused: boolean) => void;
   stages?: ReviewStage[]; gerberPath?: string; fabProfileId?: string; signal?: AbortSignal; disabledRuleIds?: string[];
 }
 
 const GERBER_FILE_EXT_RE = /\.(gtl|gbl|gto|gbo|gts|gbs|gtp|gbp|gko|gm\d+|g\d+|gbr|ger|art|drl|xln|ncd|exc|gbrjob)$/i;
-export const SNAPSHOT_CACHE_SCHEMA_VERSION = 4;
+export const SNAPSHOT_CACHE_SCHEMA_VERSION = 5;
 
 export function getEdaBinaryFingerprint(): string | undefined {
   try {
@@ -90,7 +95,28 @@ export function canReuseScanSnapshot(cached: ScanRecord, projectPath: string, so
     (schNA || (cov!.pagesTotal > 0 && cov!.pagesScanned === cov!.pagesTotal));
 }
 
-export type ExecuteScanResult = ScanRecord & { coverage: ReturnType<typeof runDeterministicAuditWithCoverage>['coverage'] };
+export function resolveScanFab(raw: string | undefined, hasGerber: boolean) {
+  const value = raw?.trim();
+  if (value) return { fabProfileId: value.toLowerCase() === 'none' ? 'none' : value, fabProfileSource: 'explicit' } as const;
+  return hasGerber ? { fabProfileId: 'jlcpcb-fr4', fabProfileSource: 'default' } as const
+    : { fabProfileSource: 'unspecified' } as const;
+}
+
+export interface GerberAttachment { path: string; sourceSha256: string }
+
+export function attachmentCurrent(attachment: GerberAttachment): boolean {
+  try {
+    const { path, sourceSha256 } = attachment;
+    const stat = statSync(path);
+    if (!sourceSha256 || (!stat.isDirectory() && stat.size > DEFAULT_GERBER_SECURITY_LIMITS.maxArchiveBytes)) return false;
+    return (stat.isDirectory() ? importGerberPackage(path).sourceSha256 : computeFileHash(path)) === sourceSha256;
+  } catch { return false; }
+}
+
+export type ExecuteScanResult = ScanRecord & ReturnType<typeof resolveScanFab> & {
+  gerberAttachment?: GerberAttachment;
+  coverage: ReturnType<typeof runDeterministicAuditWithCoverage>['coverage'];
+};
 
 function resolveTarget(options: ExecuteScanOptions, absPath: string, standaloneGerber: boolean, isArchive: boolean) {
   const rootOpts = { allowedRoots: options.allowedRoots, enforceAllowedRoots: options.enforceAllowedRoots ?? true };
@@ -113,29 +139,42 @@ export async function executeScan(options: ExecuteScanOptions): Promise<ExecuteS
   const absProjectPath = resolve(options.projectPath);
   if (extname(absProjectPath).toLowerCase() === '.zip') resolveTrustedProjectPath(absProjectPath, options);
   const standaloneGerber = isStandaloneGerberTarget(absProjectPath);
+  const fab = resolveScanFab(options.fabProfileId, standaloneGerber || !!options.gerberPath?.trim());
+  let gerberAttachment: GerberAttachment | undefined;
   const isArchive = !standaloneGerber && isSupportedArchivePath(options.projectPath);
   const target = resolveTarget(options, absProjectPath, standaloneGerber, isArchive);
   const enforceRoots = options.enforceAllowedRoots ?? true;
 
   const store = options.store ?? new WorkflowStore(undefined, { projectPath: target.isolationCheckPath, allowedRoots: options.allowedRoots, enforceAllowedRoots: enforceRoots });
   store.assertIsolatedFromProject(target.isolationCheckPath, options.allowedRoots, enforceRoots);
-  const edaBinaryFingerprint = standaloneGerber ? undefined : getEdaBinaryFingerprint();
+  const edaBinaryFingerprint = standaloneGerber || options.offline ? undefined : getEdaBinaryFingerprint();
   const effectiveStages: ReviewStage[] | undefined = options.stages?.length ? options.stages : standaloneGerber ? ['GBR'] : undefined;
 
   let snapshot: ProjectSnapshot, edaExecuted = true, formatValidationProblems: number | undefined, formatValidationWarnings: number | undefined;
   if (standaloneGerber) {
     options.onSnapshotReuse?.(false);
-    snapshot = createStandaloneGerberSnapshot(target.recordPath, { fabProfileId: options.fabProfileId }).snapshot;
+    snapshot = createStandaloneGerberSnapshot(target.recordPath, { fabProfileId: fab.fabProfileId }).snapshot;
     edaExecuted = false;
   } else {
-    const cached = options.offline ? undefined : options.cachedScan ?? (!options.forceRescan && !options.snapshotProvider ? store.findLatestScanByHash(target.recordPath, target.sourceHash) ?? undefined : undefined);
-    const reused = Boolean(!options.forceRescan && cached && canReuseScanSnapshot(cached, target.recordPath, target.sourceHash, edaBinaryFingerprint));
+    const collected = options.collectedScan;
+    if (collected && (collected.projectPath !== target.recordPath || collected.sourceHash !== target.sourceHash)) {
+      throw new Error('SOURCE_CHANGED_DURING_SCAN: project changed before policy re-evaluation.');
+    }
+    const cached = options.cachedScan ?? (!options.offline && !options.forceRescan && !options.snapshotProvider
+      ? store.findLatestScanByHash(target.recordPath, target.sourceHash) ?? undefined : undefined);
+    const reused = Boolean(!options.forceRescan && cached && (options.offline
+      ? options.reuseOfflineSnapshot && cached.projectPath === target.recordPath && cached.sourceHash === target.sourceHash &&
+        cached.snapshotCacheSchemaVersion === SNAPSHOT_CACHE_SCHEMA_VERSION && !cached.edaExecuted &&
+        cached.snapshot.nativeDrcExecuted === false
+      : canReuseScanSnapshot(cached, target.recordPath, target.sourceHash, edaBinaryFingerprint)));
     options.onSnapshotReuse?.(reused);
-    if (reused && cached) {
-      ({ snapshot, edaExecuted, formatValidationProblems, formatValidationWarnings } = cached);
+    const reusable = collected ?? (reused ? cached : undefined);
+    if (reusable) {
+      ({ snapshot, edaExecuted, formatValidationProblems, formatValidationWarnings } = reusable);
+      snapshot = withoutGerberAttachment(snapshot);
     } else if (options.offline) {
       snapshot = collectOfflineSnapshotFromProject(target.recordPath);
-      if (!snapshot.components.length && !snapshot.pcbPads?.length && !snapshot.pcbTraceSegments?.length)
+      if (!snapshot.components.length && snapshot.schDocumentState !== 'available' && !snapshot.pcbPads?.length && !snapshot.pcbTraceSegments?.length)
         throw new Error('OFFLINE_NO_EVIDENCE: no components, pads or traces parsed');
       edaExecuted = false;
     } else if (options.snapshotProvider) {
@@ -144,24 +183,34 @@ export async function executeScan(options: ExecuteScanOptions): Promise<ExecuteS
     } else {
       const loaded = await collectSnapshotFromProject(target.recordPath, {
         stagingBaseDir: options.stagingBaseDir, allowedRoots: options.allowedRoots, enforceAllowedRoots: enforceRoots,
-        ...(!isArchive ? { expectedSourceHash: target.sourceHash } : {}),
+        expectedSourceHash: target.sourceHash, signal: options.signal,
       });
       snapshot = loaded.snapshot;
       formatValidationProblems = loaded.manifest.formatChecks.reduce((s, c) => s + c.problemCount, 0);
       formatValidationWarnings = loaded.manifest.formatChecks.reduce((s, c) => s + (c.warningCount ?? 0), 0);
       edaExecuted = snapshot.pcbDrcState !== 'error' && snapshot.pcbDrcState !== 'apiFailed';
     }
-    if (reused && !options.gerberPath?.trim()) snapshot = withoutGerberAttachment(snapshot);
     if (options.gerberPath?.trim()) {
-      snapshot = { ...snapshot, gerberData: toGerberDataSummary(importGerberPackage(options.gerberPath.trim()), options.fabProfileId) };
+      const previous = collected?.gerberAttachment;
+      const selectedPath = options.gerberPath.trim();
+      if (!existsSync(selectedPath)) throw new Error('SOURCE_CHANGED_DURING_SCAN: Gerber attachment disappeared.');
+      const path = realpathSync(selectedPath);
+      const pkg = importGerberPackage(path);
+      if (previous && (previous.path !== path || previous.sourceSha256 !== pkg.sourceSha256))
+        throw new Error('SOURCE_CHANGED_DURING_SCAN: Gerber changed before policy re-evaluation.');
+      if (!pkg.sourceSha256) throw new Error('GERBER_INPUT_INVALID: expected a readable Gerber ZIP or directory within limits.');
+      gerberAttachment = { path, sourceSha256: pkg.sourceSha256 };
+      snapshot = { ...snapshot, gerberData: toGerberDataSummary(pkg, fab.fabProfileId) };
     }
   }
 
   if (options.signal?.aborted) throw new Error('SCAN_CANCELLED: scan aborted after snapshot collection.');
+  if (options.checkpoint) await options.checkpoint();
+  options.onAuditStart?.();
   const effectivePolicy = options.policy ?? loadEffectiveBoardPolicy({ projectPath: target.recordPath, explicitPolicyPath: options.policyPath, presetName: options.presetName }).policy;
   const baseOpts = {
     stageSourcePath: target.recordPath, projectRootDir: target.datasheetRootDir, store, allowedRoots: options.allowedRoots, policy: effectivePolicy,
-    extraTrustedProfiles: options.extraTrustedProfiles, stages: effectiveStages, fabProfileId: options.fabProfileId,
+    extraTrustedProfiles: options.extraTrustedProfiles, stages: effectiveStages, fabProfileId: fab.fabProfileId,
     signal: options.signal, disabledRuleIds: options.disabledRuleIds,
   };
   const audit = options.scanMode && options.scanMode !== 'quick'
@@ -172,6 +221,7 @@ export async function executeScan(options: ExecuteScanOptions): Promise<ExecuteS
       })
     : runDeterministicAuditWithCoverage(snapshot, baseOpts);
 
+  if (options.checkpoint) await options.checkpoint();
   const findings = audit.findings.map((f, idx) => { const fp = findingFingerprint(f); return { ...f, fingerprint: fp, findingId: findingIdFromFingerprint(fp, idx) }; });
   const isTargetFile = isArchive || (standaloneGerber && existsSync(target.recordPath) && !statSync(target.recordPath).isDirectory());
   if ((isTargetFile ? computeFileHash(target.recordPath) : computeDirectoryHash(target.recordPath)) !== target.sourceHash) {
@@ -179,18 +229,31 @@ export async function executeScan(options: ExecuteScanOptions): Promise<ExecuteS
   }
 
   const cov = audit.coverage;
-  const scanRecord: ScanRecord = {
+  const scanRecord = {
     scanId: generateId('scan'), projectId: target.projectId, projectPath: target.recordPath,
     sourceHash: target.sourceHash, createdAt: new Date().toISOString(), edaExecuted, snapshot, findings,
     formatValidationProblems, formatValidationWarnings,
-    ...(effectiveStages ? { stages: effectiveStages } : {}), ...(options.fabProfileId ? { fabProfileId: options.fabProfileId } : {}),
+    ...(effectiveStages ? { stages: effectiveStages } : {}), ...fab,
+    ...(gerberAttachment ? { gerberAttachment } : {}),
     ...(cov.stageHashes ? { stageHashes: cov.stageHashes } : {}), ...(cov.stageSummaries ? { stageSummaries: cov.stageSummaries } : {}),
     ...(cov.provenance ? { provenance: cov.provenance } : {}), ...(cov.overallReleaseVerdict ? { overallReleaseVerdict: cov.overallReleaseVerdict } : {}),
     ...(cov.missingOperatingConditions?.length ? { missingOperatingConditions: cov.missingOperatingConditions } : {}),
     reviewStatus: assessReviewStatus({ ...snapshot, formatValidationProblems }, findings, cov),
     ...(!standaloneGerber ? { snapshotCacheSchemaVersion: SNAPSHOT_CACHE_SCHEMA_VERSION, edaBinaryFingerprint } : {}),
   };
-  store.saveScan(scanRecord);
-  store.appendAudit({ event: 'SCAN_COMPLETED', scanId: scanRecord.scanId, projectId: scanRecord.projectId, sourceHash: scanRecord.sourceHash, findingCount: findings.length, edaExecuted });
+  if (options.signal?.aborted) throw new Error('SCAN_CANCELLED: scan aborted before persistence.');
+  if (!options.deferPersistence) {
+    if (gerberAttachment && !attachmentCurrent(gerberAttachment))
+      throw new Error('SOURCE_CHANGED_DURING_SCAN: Gerber attachment changed.');
+    persistScan(store, scanRecord);
+  }
   return { ...scanRecord, coverage: cov };
+}
+
+export function persistScan(store: WorkflowStore, scan: ScanRecord): void {
+  store.saveScan(scan);
+  store.appendAudit({
+    event: 'SCAN_COMPLETED', scanId: scan.scanId, projectId: scan.projectId,
+    sourceHash: scan.sourceHash, findingCount: scan.findings.length, edaExecuted: scan.edaExecuted,
+  });
 }

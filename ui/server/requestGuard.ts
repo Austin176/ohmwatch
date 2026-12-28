@@ -8,7 +8,12 @@ import { dirname, extname, isAbsolute } from 'node:path';
 
 export class HttpInputError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) { super(message); this.status = status; }
+  readonly errorCode?: string;
+  constructor(status: number, message: string, errorCode?: string) {
+    super(message);
+    this.status = status;
+    this.errorCode = errorCode;
+  }
 }
 
 export const SESSION_TOKEN_HEADER = 'x-ohmwatch-token';
@@ -263,21 +268,38 @@ export function isSafeLocalWritePath(
   return { ok: true, resolved: cleaned };
 }
 
-/** Compare two semantic versions like "v1.0.1" and "1.0.0". Returns >0 if a > b, <0 if a < b, 0 if equal. */
+export function parseSemver(raw: unknown) {
+  if (typeof raw !== 'string') return null;
+  const match = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*))?(?:\+[\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*)?$/.exec(raw);
+  if (!match) return null;
+  const pre = match[4]?.split('.') ?? [];
+  if (pre.some(id => /^0\d+$/.test(id))) return null;
+  return { core: match.slice(1, 4), pre };
+}
+
+// Compare numeric identifiers as decimal strings to avoid rounding large versions.
+function compareIdentifier(a: string, b: string) {
+  const numericA = /^\d+$/.test(a);
+  const numericB = /^\d+$/.test(b);
+  if (numericA !== numericB) return numericA ? -1 : 1;
+  if (numericA && a.length !== b.length) return a.length - b.length;
+  return a === b ? 0 : a < b ? -1 : 1;
+}
+
 export function compareSemver(a: string, b: string): number {
-  const parse = (raw: string): [number, number, number] => {
-    const clean = raw.trim().replace(/^v/i, '').split('-')[0] ?? '0.0.0';
-    const parts = clean.split('.').map((p) => {
-      const n = Number.parseInt(p, 10);
-      return Number.isFinite(n) && n >= 0 ? n : 0;
-    });
-    return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0];
-  };
-  const [a0, a1, a2] = parse(a);
-  const [b0, b1, b2] = parse(b);
-  if (a0 !== b0) return a0 - b0;
-  if (a1 !== b1) return a1 - b1;
-  return a2 - b2;
+  const left = parseSemver(a);
+  const right = parseSemver(b);
+  if (!left || !right) throw new RangeError('Invalid semantic version');
+  for (let i = 0; i < 3; i++) {
+    const diff = compareIdentifier(left.core[i]!, right.core[i]!);
+    if (diff) return diff;
+  }
+  if (!left.pre.length || !right.pre.length) return Number(!left.pre.length) - Number(!right.pre.length);
+  for (let i = 0; i < Math.min(left.pre.length, right.pre.length); i++) {
+    const diff = compareIdentifier(left.pre[i]!, right.pre[i]!);
+    if (diff) return diff;
+  }
+  return left.pre.length - right.pre.length;
 }
 
 /** Parse a SHA256SUMS.txt payload into a lowercase filename -> lowercase sha256 map. */

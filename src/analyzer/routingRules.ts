@@ -8,6 +8,7 @@ import { isCapacitor, isResistor } from './componentClassifiers.ts';
 import { isGroundNet, isPositivePowerRailNet, parseResistanceOhms } from './netParsers.ts';
 import { pointToSegmentDist, segmentCoordsDist } from './geometry2d.ts';
 import { incompletePcbGeometry } from './pcbCopperGeometry.ts';
+import { checkPcbNetOpen } from './pcbNetOpen.ts';
 import { runPcbPhysicalRules } from './pcbPhysicalRules.ts';
 import type { AuditFinding } from './types.ts';
 
@@ -44,7 +45,7 @@ function longestNarrowGroup(s: ProjectSnapshot, net: string, threshold: number, 
     }
   }
   for (const v of s.pcbVias ?? []) {
-    if (v.net !== net) continue;
+    if (v.net !== net || v.plated === false) continue;
     let first = -1;
     for (let i = 0; i < lines.length; i++) {
       const t = lines[i];
@@ -95,6 +96,7 @@ export function runRoutingRules(
   const includeSch = options?.includeSch ?? true;
 
   if (includePcb && pcb?.hasRouting) {
+    checkPcbNetOpen(snapshot, findings, options?.evaluated, options?.uncertain);
     const narrowPowerNets: Array<{ net: string; minWidthMil: number; narrowMm: number; ampA: number; group?: ReturnType<typeof longestNarrowGroup> }> = [];
     const extremeTraceNets: string[] = [];
     const upchargeTraceNets: string[] = [];

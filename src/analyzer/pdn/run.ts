@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { execFile, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { relative } from 'node:path';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { ProjectSnapshot } from '../../collector/lcedaCollector.ts';
@@ -17,8 +18,9 @@ export const python =
   process.env.OHMWATCH_PYTHON || (existsSync(local) ? local : process.platform === 'win32' ? 'python' : 'python3');
 
 export const PDN_REQUIREMENTS_SPEC = 'numpy>=2.1,<3, scipy>=1.14,<2, shapely>=2.1,<3';
+const requirements = fileURLToPath(new URL('./requirements.txt', import.meta.url));
 export const pdnInstallCommand = (pythonBin = python): string =>
-  `${pythonBin} -m pip install -r src/analyzer/pdn/requirements.txt`;
+  `"${pythonBin}" -m pip install -r "${requirements}"`;
 
 export type PdnProbeFailureKind =
   | 'ok'
@@ -72,7 +74,11 @@ export function diagnosePdnWorkerFailure(
   stderr = '',
   pythonBin = python,
 ): string {
-  const installCmd = pdnInstallCommand(pythonBin);
+  // In a source checkout the equivalent command relative to this working directory is portable.
+  const localPath = relative(process.cwd(), requirements).replace(/\\/g, '/');
+  const alternative = /^[\w./-]+$/.test(localPath) && !localPath.startsWith('.') && existsSync(localPath)
+    ? ` (from current directory: "${pythonBin}" -m pip install -r ${localPath})` : '';
+  const installCmd = pdnInstallCommand(pythonBin) + alternative;
   const code = err?.code;
   if (code === 'ENOENT' || code === 'EACCES' || code === 'EPERM' || code === 'EISDIR' || code === 'ENOTDIR') {
     return `Python interpreter launch failed (${pythonBin}: ${code}) / Python 解释器启动失败，请安装 Python 3 或设置 OHMWATCH_PYTHON`;
@@ -191,7 +197,10 @@ export async function simulatePdn(s: ProjectSnapshot, conditions: unknown, signa
   if (s.boards?.length) return unknown('Select a single PCB / 仅支持独立单板扫描');
   const partial = incompletePcbGeometry(s);
   if (
-    partial.vias ||
+    partial.drills ||
+    s.pcbDrcState === 'unknown' ||
+    s.offlineCoverageWarnings?.some(w => /^(PCB_|PAD_NET_|BOARD_SCOPE_)/.test(w)) ||
+    s.pcbVias?.some(v => typeof v.plated !== 'boolean') ||
     partial.pads ||
     !s.pcbPads?.length ||
     !s.pcbTraceSegments?.length ||
@@ -207,6 +216,8 @@ export async function simulatePdn(s: ProjectSnapshot, conditions: unknown, signa
     layers: s.pcbStackup?.enabledCopperLayerCount ?? s.pcbStackup?.layerCount ?? s.pcbRouting.copperLayerCount,
     pads: s.pcbPads,
     vias: s.pcbVias ?? [],
+    padDrills: s.pcbPadDrills ?? [],
+    roundCutouts: s.pcbRoundCutouts ?? [],
     segments: s.pcbTraceSegments,
     areas: s.pcbCopperAreas ?? [],
     outline: s.pcbOutlinePaths ?? [],

@@ -1,3 +1,4 @@
+import { localizeFindingDisplay, useI18n } from '../../lib/i18n.tsx';
 import { useState } from 'react';
 import {
   ArrowLeftRight,
@@ -24,6 +25,7 @@ interface Props {
   pairedFixedExample: ExampleItem | null;
   pairedBuggyExample: ExampleItem | null;
   currentFindings: Finding[];
+  stage?: string;
   scanning: boolean;
   planning: boolean;
   comparison: TutorialComparisonState | null;
@@ -39,6 +41,7 @@ export function TutorialFlowBanner({
   pairedFixedExample,
   pairedBuggyExample,
   currentFindings,
+  stage = 'ALL',
   scanning,
   planning,
   comparison,
@@ -48,14 +51,19 @@ export function TutorialFlowBanner({
   onOpenFindings,
   onDismissComparison,
 }: Props) {
+  const { locale, t } = useI18n();
   const [showDiffDetails, setShowDiffDetails] = useState(false);
 
   const isBuggy = activeExample?.role === 'tutorial-buggy';
   const isFixed = activeExample?.role === 'tutorial-fixed';
   if (!isBuggy && !isFixed && !comparison) return null;
 
+  const baselineLabel = comparison?.baselineLabel === '故障版 Rev1'
+    ? t('故障版 Rev1', 'Original Rev1')
+    : comparison?.baselineLabel === '修改前' ? t('修改前', 'Before') : comparison?.baselineLabel;
   const beforeCount = comparison?.baselineFindings.length ?? 0;
   const afterCount = currentFindings.length;
+  const scope = stage === 'ALL' ? t('全工程', 'All stages') : stage;
   const delta = beforeCount - afterCount;
 
   // Compute resolved rule IDs from real scan comparison when comparison is active
@@ -84,27 +92,27 @@ export function TutorialFlowBanner({
             <Sparkles className="h-3 w-3" />
             {comparison
               ? comparison.mode === 'autofix'
-                ? '隔离自动修复产物'
-                : 'Rev2 完整人工修订对照'
+                ? t('隔离自动修复产物', 'Isolated auto-fix')
+                : t('Rev2 完整人工修订对照', 'Rev2 manual revision')
               : isFixed
-                ? '教学样板 · 修复成品 Rev2'
-                : '教学样板 · 全流程向导'}
+                ? t('教学样板 · 修复成品 Rev2', 'Tutorial · Corrected Rev2')
+                : t('教学样板 · 全流程向导', 'Tutorial · Walkthrough')}
           </span>
 
           {comparison ? (
             <div className="flex flex-wrap items-center gap-2 text-[var(--text-primary)]">
               <CheckCircle2 className="h-3.5 w-3.5 text-[var(--ok)]" />
               <span>
-                <strong>{comparison.baselineLabel}</strong>{' '}
-                <span className="font-mono font-semibold text-[var(--danger)]">{beforeCount}</span> 项告警
+                <strong>{baselineLabel}</strong>{' '}
+                <span className="font-mono font-semibold text-[var(--danger)]">{beforeCount}</span>{t(' 项告警', ' findings')}
                 {' → '}
-                <strong>{comparison.targetLabel}</strong>{' '}
+                <strong>{t(comparison.targetLabel, comparison.mode === 'autofix' ? 'Auto-fix' : 'Reference Rev2')}</strong>{' '}
                 <span className={`font-mono font-semibold ${afterCount === 0 ? 'text-[var(--ok)]' : 'text-[var(--warn)]'}`}>
-                  {scanning ? '复扫中...' : `${afterCount} 项`}
+                  {scanning ? t('复扫中...', 'Rescanning…') : t(`${afterCount} 项`, `${afterCount} findings`)}
                 </span>
                 {!scanning && delta > 0 && (
                   <span className="ml-1.5 rounded bg-[var(--ok-soft)] px-1.5 py-[1px] font-mono text-[10px] font-semibold text-[var(--ok)]">
-                    已消除 {delta} 项
+                    {t(`已消除 ${delta} 项`, `Resolved: ${delta}`)}
                   </span>
                 )}
               </span>
@@ -114,7 +122,7 @@ export function TutorialFlowBanner({
                   onClick={() => setShowDiffDetails((v) => !v)}
                   className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[var(--accent)] hover:underline"
                 >
-                  {showDiffDetails ? '收起已修项' : `查看已修 ${resolvedItems.length} 项`}
+                  {showDiffDetails ? t('收起已修项', 'Hide resolved') : t(`查看已修 ${resolvedItems.length} 项`, `Show resolved (${resolvedItems.length})`)}
                   {showDiffDetails ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
                 </button>
               )}
@@ -127,7 +135,7 @@ export function TutorialFlowBanner({
                 className="inline-flex items-center gap-1 rounded border border-[var(--border-strong)] bg-[var(--bg-panel)] px-2 py-0.5 text-[11px] hover:border-[var(--accent-border)]"
               >
                 <span className="font-mono font-semibold text-[var(--accent)]">1</span>
-                查错与定位（{scanning ? '...' : `全工程 ${currentFindings.length} 项`}）
+                {t(`查错与定位（${scanning ? '...' : `${scope} ${afterCount} 项`}）`, `Locate findings (${scope} · ${scanning ? '…' : afterCount})`)}
               </button>
               <span className="text-[var(--text-tertiary)]">→</span>
               <button
@@ -138,7 +146,7 @@ export function TutorialFlowBanner({
               >
                 <Wrench className="h-3 w-3" />
                 <span className="font-mono font-semibold">2</span>
-                {planning ? '生成改法中...' : '看怎么改 / 自动修复'}
+                {planning ? t('生成改法中...', 'Preparing fixes…') : t('看怎么改 / 自动修复', 'Review fixes / Auto-fix')}
               </button>
               <span className="text-[var(--text-tertiary)]">→</span>
               {pairedFixedExample && (
@@ -149,13 +157,13 @@ export function TutorialFlowBanner({
                 >
                   <Eye className="h-3 w-3" />
                   <span className="font-mono">3</span>
-                  切换看改好版 Rev2（前后对比）
+                  {t('切换看改好版 Rev2（前后对比）', 'Compare with Rev2')}
                 </button>
               )}
             </div>
           ) : (
             <span className="text-[var(--text-primary)]">
-              当前为 <strong>Rev2 完整人工修订参考板</strong>（{scanning ? '扫描中...' : `${afterCount} 项告警`}），可用于对照 Rev1 学习如何清零 SCH / PCB / Gerber 问题。
+              <strong>{t('Rev2 完整人工修订参考板', 'Rev2 manually revised reference')}</strong> ({scope} · {scanning ? t('扫描中...', 'Scanning…') : t(`${afterCount} 项告警`, `Findings: ${afterCount}`)}) · {t('对照 Rev1 学习如何处理 SCH / PCB / Gerber 问题。', 'Compare with Rev1 to review schematic, PCB and Gerber fixes.')}
             </span>
           )}
         </div>
@@ -168,14 +176,14 @@ export function TutorialFlowBanner({
               className="inline-flex items-center gap-1 rounded border border-[var(--border-strong)] bg-[var(--bg-panel)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
             >
               <ArrowLeftRight className="h-3 w-3" />
-              切回故障版 Rev1
+              {t('切回故障版 Rev1', 'Return to Rev1')}
             </button>
           )}
           {comparison && (
             <button
               type="button"
               onClick={onDismissComparison}
-              title="关闭对比条"
+              title={t('关闭对比条', 'Dismiss comparison')}
               className="rounded p-0.5 text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
             >
               <X className="h-3.5 w-3.5" />
@@ -194,7 +202,7 @@ export function TutorialFlowBanner({
               <CheckCircle2 className="mt-0.5 h-3 w-3 shrink-0 text-[var(--ok)]" />
               <div className="min-w-0">
                 <div className="font-mono font-semibold text-[var(--ok)]">{item.ruleId}</div>
-                <div className="truncate text-[var(--text-primary)]">{item.title}</div>
+                <div className="truncate text-[var(--text-primary)]">{localizeFindingDisplay(item, locale).title}</div>
               </div>
             </div>
           ))}

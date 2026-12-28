@@ -1,5 +1,5 @@
 import { getVendorPreset, type VendorProtocol } from '../../../src/llm/vendorRegistry.ts';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Check, Globe, KeyRound, Loader2, RefreshCw, Search, Wrench, X, Zap } from 'lucide-react';
 import { apiUrl } from '../lib/api.ts';
 import { useI18n } from '../lib/i18n.tsx';
@@ -36,6 +36,7 @@ export function ModelSettingsModal({
   onSave: (next: ModelConfig) => void;
 }) {
   const { t } = useI18n();
+  const providerName = (name: string, id: string) => t(name, /[一-龥]/.test(name) ? id : name);
   const [draft, setDraft] = useState<ModelConfig>(config);
   const [providers, setProviders] = useState<CatalogProvider[]>([]);
   const [source, setSource] = useState<'models.dev' | 'fallback' | 'loading'>('loading');
@@ -130,6 +131,18 @@ export function ModelSettingsModal({
     );
   }, [activeProvider, modelQuery]);
 
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const element = dialog.current;
+    if (!open || !element) return;
+    const trigger = document.activeElement;
+    element.showModal();
+    return () => {
+      element.close();
+      if (trigger instanceof HTMLElement) trigger.focus({ preventScroll: true });
+    };
+  }, [open]);
+
   if (!open) return null;
 
   const selectProvider = (p: CatalogProvider) => {
@@ -145,10 +158,10 @@ export function ModelSettingsModal({
   };
 
   return (
-    <div className="animate-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 backdrop-blur-md">
+    <dialog ref={dialog} aria-label={t('模型接入', 'Model settings')} onCancel={onClose}
+      className="glass-chrome settings-sheet m-auto w-full max-w-3xl p-0 text-[var(--text-primary)] backdrop:bg-black/30">
       <div
-        className="liquid-glass-floating animate-modal-enter flex max-h-[86vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl"
-        style={{ boxShadow: 'var(--shadow-modal)' }}
+        className="animate-modal-enter flex max-h-[86vh] w-full max-w-3xl flex-col overflow-hidden rounded-[20px]"
       >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
@@ -178,6 +191,7 @@ export function ModelSettingsModal({
               {t('同步 models.dev', 'Sync models.dev')}
             </button>
             <button
+              aria-label={t('关闭设置', 'Close settings')}
               onClick={onClose}
               className="rounded-lg p-1.5 text-[var(--text-tertiary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
             >
@@ -197,7 +211,7 @@ export function ModelSettingsModal({
                   type="text"
                   value={providerQuery}
                   onChange={(e) => setProviderQuery(e.target.value)}
-                  placeholder="搜索厂商..."
+                  placeholder={t('搜索厂商...', 'Search providers…')}
                   className="w-full bg-transparent text-xs text-[var(--text-primary)] placeholder-[var(--text-tertiary)] outline-none"
                 />
               </div>
@@ -218,7 +232,7 @@ export function ModelSettingsModal({
                     {active && (
                       <span className="absolute top-2 bottom-2 left-1 w-[3px] rounded-full bg-[var(--accent)]" />
                     )}
-                    <span className="truncate pl-1">{p.name}</span>
+                    <span className="truncate pl-1">{providerName(p.name, p.id)}</span>
                     <span className="font-mono text-[10px] text-[var(--text-tertiary)]">
                       {p.models.length}
                     </span>
@@ -229,11 +243,11 @@ export function ModelSettingsModal({
           </div>
 
           {/* Models + Credentials */}
-          <div className="col-span-8 flex min-h-0 flex-col p-4">
+          <div className="col-span-8 flex min-h-0 flex-col overflow-y-auto p-4">
             <div className="mb-3 grid grid-cols-2 gap-3 text-xs">
               <div>
                 <label className="mb-1 block font-medium text-[var(--text-secondary)]">
-                  API Key（仅本次会话，留空读 <code className="text-[var(--accent)]">{draft.envKey || 'ENV'}</code>）
+                  {t('API Key（仅本次会话，留空读 ', 'API key (this session only, blank uses ')}<code className="text-[var(--accent)]">{draft.envKey || 'ENV'}</code>{t('）', ')')}
                 </label>
                 <input
                   type="password"
@@ -250,7 +264,7 @@ export function ModelSettingsModal({
                 <input
                   type="text"
                   value={draft.baseUrl}
-                  placeholder="默认官方端点"
+                  placeholder={t('默认官方端点', 'Default provider endpoint')}
                   onChange={(e) => setDraft({ ...draft, baseUrl: e.target.value })}
                   className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)] focus:bg-[var(--surface-card-solid)]"
                 />
@@ -324,7 +338,7 @@ export function ModelSettingsModal({
                       <option value="">{t('复用主模型厂商', 'Same as primary')}</option>
                       {providers.map((p) => (
                         <option key={p.id} value={p.id}>
-                          {p.name}
+                          {providerName(p.name, p.id)}
                         </option>
                       ))}
                     </select>
@@ -358,7 +372,7 @@ export function ModelSettingsModal({
                   type="text"
                   value={modelQuery}
                   onChange={(e) => setModelQuery(e.target.value)}
-                  placeholder="搜索模型，或在右侧自定义 Model ID..."
+                  placeholder={t('搜索模型，或在右侧自定义 Model ID...', 'Search models or enter a custom model ID…')}
                   className="w-full bg-transparent text-xs text-[var(--text-primary)] placeholder-[var(--text-tertiary)] outline-none"
                 />
               </div>
@@ -370,7 +384,7 @@ export function ModelSettingsModal({
               />
             </div>
 
-            <div className="flex-1 space-y-1 overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-2">
+            <div className="min-h-28 flex-1 space-y-1 overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-2">
               {filteredModels.map((m) => {
                 const selected = m.id === draft.model;
                 return (
@@ -410,7 +424,7 @@ export function ModelSettingsModal({
         </div>
 
         {/* Footer */}
-        <div className="space-y-2 border-t border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-5 py-3">
+        <div className="shrink-0 space-y-2 border-t border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-5 py-3">
           {testResult && (
             <div
               className={`flex items-start gap-2 rounded-xl border px-3 py-2 text-xs ${
@@ -426,14 +440,14 @@ export function ModelSettingsModal({
               )}
               <span className="break-all">
                 {testResult.ok
-                  ? `连接成功（${testResult.latencyMs ?? 0}ms）· 模型响应：${testResult.reply || 'OK'}`
-                  : `连接失败：${testResult.error || '未知错误'}`}
+                  ? t(`连接成功（${testResult.latencyMs ?? 0}ms）· 模型响应：${testResult.reply || 'OK'}`, `Connected in ${testResult.latencyMs ?? 0} ms · ${testResult.reply || 'OK'}`)
+                  : t(`连接失败：${testResult.error || '未知错误'}`, `Connection failed. ${testResult.error || 'Unknown error'}`)}
               </span>
             </div>
           )}
           <div className="flex items-center justify-between">
             <div className="font-mono text-[11px] text-[var(--text-secondary)]">
-              已选：<span className="font-semibold text-[var(--text-primary)]">{draft.provider} / {draft.model}</span>
+              {t('已选：', 'Selected: ')}<span className="font-semibold text-[var(--text-primary)]">{draft.provider} / {draft.model}</span>
             </div>
             <div className="flex gap-2">
               <button
@@ -447,13 +461,13 @@ export function ModelSettingsModal({
                 ) : (
                   <Zap className="h-3.5 w-3.5" />
                 )}
-                {testingConn ? '测试中...' : '测试连接'}
+                {testingConn ? t('测试中...', 'Testing…') : t('测试连接', 'Test connection')}
               </button>
               <button
                 onClick={onClose}
                 className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-4 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--surface-hover)]"
               >
-                取消
+                {t('取消', 'Cancel')}
               </button>
               <button
                 onClick={() => {
@@ -463,12 +477,12 @@ export function ModelSettingsModal({
                 className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-[var(--accent-hover)]"
               >
                 <Check className="h-3.5 w-3.5" />
-                保存并应用
+                {t('保存并应用', 'Save and apply')}
               </button>
             </div>
           </div>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }

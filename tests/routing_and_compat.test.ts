@@ -49,7 +49,7 @@ test('Compatibility: expanded power/ground net parsers, zip detection, and 128 M
 
   assert.equal(parseVoltageFromNetName('V3P3'), 3.3);
   assert.equal(parseVoltageFromNetName('3V3_MCU'), 3.3);
-  assert.equal(parseVoltageFromNetName('VBUS_IN'), 5.0);
+  assert.equal(parseVoltageFromNetName('VBUS_IN'), null);
   assert.equal(parseVoltageFromNetName('1P8V'), 1.8);
   assert.equal(parseVoltageFromNetName('12V_BUS'), 12.0);
   assert.equal(parseVoltageFromNetName('ADC_3V3_SENSE'), null);

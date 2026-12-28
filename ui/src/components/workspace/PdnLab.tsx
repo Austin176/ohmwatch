@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { useI18n } from '../../lib/i18n.tsx';
+import { scanRequest, scanConflict } from '../../lib/scanRequest.ts';
 import { useEffect, useRef, useState } from 'react';
 import type { PowerOnRailNode, ScanRecord } from '../../types/workbench.ts';
 import { apiUrl } from '../../lib/api.ts';
@@ -174,6 +176,7 @@ export function PdnLab({
   onReading?:(text:string)=>void;
   t: Translator;
 }) {
+  const { locale } = useI18n();
   const snap = scan.snapshot;
   const options = [...new Set(snap?.pcbPads?.map((p) => p.net).filter(Boolean))].sort();
   const layers = snap?.pcbStackup?.layerCount ?? snap?.pcbRouting?.copperLayerCount ?? 0;
@@ -257,10 +260,12 @@ export function PdnLab({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: ctrl.signal,
-        body: JSON.stringify({ projectPath, scanId: scan.scanId, conditions }),
+        body: JSON.stringify({ ...scanRequest(projectPath, scan), conditions }),
       });
       const r = await resp.json();
-      if (!resp.ok || r.scanId !== scan.scanId) throw Error(r.error || 'Scan changed');
+      if (!resp.ok || r.scanId !== scan.scanId || r.sourceHash !== scan.sourceHash) {
+        throw Error(scanConflict(locale, resp.status, r.errorCode) || r.error || t('扫描已更新', 'Scan changed'));
+      }
       if (!ctrl.signal.aborted) setReport(r);
     } catch (e) {
       if (!ctrl.signal.aborted) setError(String(e));

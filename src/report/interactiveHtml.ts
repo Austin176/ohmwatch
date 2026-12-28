@@ -151,6 +151,7 @@ export interface InteractiveHtmlSnapshotBoard {
 }
 
 export interface InteractiveHtmlReportOptions {
+  locale?: 'zh' | 'en';
   snapshot?: InteractiveHtmlSnapshotBoard | null;
   presetName?: string;
   sourceHash?: string;
@@ -678,20 +679,119 @@ function formatRatio(ratio: { n: number; d: number }): string {
   return ratio.d > 0 ? `${ratio.n}/${ratio.d}` : 'UNKNOWN';
 }
 
+const preflightTerms: Record<string, string> = {
+  "离线局部直流/电路预检（非整板功能/实板硬件签核）": "Offline local DC and circuit preflight (no board-level functional or hardware sign-off)",
+  "功能:": "Function:",
+  "求解收敛仅代表所列工况，未验证功能为 UNKNOWN": "Convergence applies only to the listed cases. Unverified functionality remains UNKNOWN",
+  "仅验证所列工况，功能未核实": "Only the listed cases were checked. Functionality remains unverified",
+  "逐板结果见明细，收敛不代表功能通过": "See individual boards. Convergence does not establish functional correctness",
+  "首版报告不内嵌直流波形图；如需交互查看直流/瞬态曲线，请在桌面端前往「电路仿真」实验室重新运行。": "This report omits DC plots. Rerun in the desktop Circuit Simulation lab to explore DC and transient curves.",
+  "缺少原理图元件，无法预检": "No schematic components available for preflight",
+  "没有可执行的局部直流工况": "No runnable local DC cases",
+  "部分或全部工况求解失败": "One or more cases failed to solve",
+  "预检求解不可用或中断": "Preflight solver unavailable or interrupted",
+  "预检总时限已到，未运行": "Preflight timed out before execution",
+  "预检总时限已到": "Preflight timed out",
+  "单工况求解超时": "Case timed out",
+  "缺少预检求解资源 simulationWorker.mjs，请安装完整发行包": "Missing simulationWorker.mjs. Install the complete distribution",
+  "元件分类": "Parts classified",
+  "非 NC 引脚有网": "Connected non-NC pins",
+  "实际求解涉及元件": "Parts included in solutions",
+  "工况收敛": "Cases converged",
+  "成功/尝试": "Succeeded/attempted",
+  "跳过": "Skipped",
+  "拒绝": "Rejected",
+  "执行错误": "Execution errors",
+  "范围外": "Out of scope",
+  "未运行": "Not run",
+  "局部工况": "Local cases",
+  "与跳过": "and skipped",
+  "开关稳压器六步追踪（拓扑证据）": "Six-step switching regulator trace (topology evidence)",
+  "电感": "Inductor",
+  "反馈": "Feedback",
+  "输入电容": "Input capacitor",
+  "输出电容": "Output capacitor",
+  "输出": "Output",
+  "空网焊盘三类归因": "Unassigned pads by cause",
+  "空网焊盘": "Unassigned pads",
+  "未采集 PCB 焊盘（不得解读为零异常）": "PCB pads were not collected. Issues cannot be ruled out",
+  "显式 NC": "Explicit NC",
+  "仅 PCB 空网": "Unassigned on PCB only",
+  "映射缺失": "Missing mapping",
+  "仅支持 op/dc": "Only op/dc supported",
+  "无附加负载": "No added load",
+  "假设电源上升沿为 RC 时间常数的 0.1%，仅测充电时序，不推断门限": "Assumed supply rise time of 0.1% of the RC time constant. Charging time only, no threshold inference",
+  "仅原图无源支路，不含芯片、传输线或协议验证": "Original passive branch only. ICs, transmission lines and protocols excluded",
+  "隔离局部理想测试，未计区外器件": "Isolated ideal local test excluding external components",
+  "假设 1 Hz–1 MHz 测量输入电流": "Assumed 1 Hz–1 MHz sweep for input current",
+  "按标称时间尺度扫描频率": "Frequency sweep based on nominal time scale",
+  "假设脉冲，按标称 RC 定时": "Assumed pulse with nominal RC timing",
+  "假设输入 ±5% 扫描，仅检查固定比例传递，无稳压反馈": "Assumed ±5% input sweep, fixed ratio only, no regulation feedback",
+  "假设输入 ": "Assumed input ",
+  "（器件档案与变换方向可用区间中点）": " (midpoint of the valid range for the device profile and conversion direction)",
+  "档案设定": "profile setting",
+  "无附加电阻": "No added resistance",
+  "仅理想导通平均双端口，按工作点固定变比，假设已使能；未模拟闭环、开关、限流、外部支路和寄生": "Ideal averaged conducting two-port with fixed operating-point ratio, assumed enabled. No feedback, switching, current limiting, external branches or parasitics",
+  "静态工作点": "DC operating point",
+  "仅隔离端口测试，区外连接与负载不参与": "Isolated port test excluding external connections and loads",
+  "激励 ": "Stimulus ",
+  " V 假设": " V assumed",
+  " 原图 ": " original circuit ",
+  "假设通用结模型": "Assumed generic junction model",
+  "不验证击穿、浪涌、反向恢复或发光性能": "Breakdown, surge, reverse recovery and light output unverified",
+  "正反扫，电流以流入激励源为正": "Forward and reverse sweeps. Positive current flows into the source",
+  "通用 UART 端口帧等效，假设固件启用 115200、8N1、LSB 先发、3.3 V，50 Ω 输出、10 pF 输入，外接 100 Ω 回环夹具，采样阈值 0.25/0.75 VIO。隔离外部驱动，不推断板上已有回环、外设寄存器、固件、USB 或芯片功能": "Generic UART frame model assuming firmware enables 115200 baud, 8N1, LSB first, 3.3 V, 50 Ω output, 10 pF input, external 100 Ω loopback fixture and 0.25/0.75 VIO thresholds. External drivers isolated. No inference about onboard loopback, peripheral registers, firmware, USB or IC functionality",
+  "局部诊断": "Local diagnostic",
+  "端口灵敏度测试，": "Port sensitivity test, ",
+  " 路，每脚假设 ": " channels, assumed per pin ",
+  "、源阻 ": ", source resistance ",
+  "、单端负载 ": ", single-ended load ",
+  "、差分负载 ": ", differential load ",
+  "，1 V 阶跃。无 IBIS、互连、协议或时序结论": ", 1 V step. No IBIS, interconnect, protocol or timing conclusions",
+  "未标明来源的参数均为假设，未验证芯片内部或整板行为": "Unsourced parameters are assumptions. Internal IC and board behavior unverified",
+  "假设 PHY 已正常供电，单端输出阻抗合计 ": "Assumed powered PHY, total single-ended output impedance ",
+  "，外接每端 25 pF 和 15 kΩ，测 J/K 与双低电平，仅端口线态，无枚举、PD 或眼图合规结论": ", external 25 pF and 15 kΩ per pin. J/K and both-low line states only. No enumeration, PD or eye diagram compliance conclusions",
+  "仅下拉电阻钳位电流，参考端取电阻接地端，不推断 MCU 采样状态": "Pull-down clamp current only, referenced to the grounded resistor terminal. MCU sampling state unknown",
+  "局部端口测量，仅标称支路，负端为测试参考，不推断板上地或工作电压": "Local nominal branch measurement with negative terminal as reference. No inference about board ground or operating voltage",
+  "测试源内阻假设 ": "Assumed source resistance ",
+  "假设 ": "Assumed ",
+  "直流扫描": "DC sweep",
+  "按键两端接线明确，测试释放和闭合两个假设状态": "Switch terminals identified. Testing assumed open and closed states",
+  "假设常开，触点 ": "Assumed normally open, contact resistance ",
+  "，回线 ": ", return path ",
+  "，上拉 ": ", pull-up ",
+  "，测试方向为假设，仅局部通路，不含区外负载、抖动及协议": ", assumed direction. Local path only, excluding other loads, contact bounce and protocols",
+  "板上并联支路": "Onboard parallel branch",
+  "每触点假设 ": "Assumed resistance per contact ",
+  "，仅选定一对引脚，仅板上支路": ", one selected pin pair, onboard branch only",
+  "，仅选定一对引脚，外部负载 ": ", one selected pin pair, external load ",
+  "未匹配可核验的端口模型、脚序及负载": "No verifiable port model, pin order and load matched",
+  "需验证有源器件模型及负载": "Verify active device model and load",
+  "参考地未知": "Unknown ground reference"
+};
+const preflightPattern = termPattern(preflightTerms);
+
+function englishPreflightText(text: string) {
+  return text.replace(preflightPattern, key => preflightTerms[key]);
+}
+
 function renderSsrPreflightSection(
   preflight: SimulationPreflight,
+  locale?: InteractiveHtmlReportOptions['locale'],
   knownSecrets?: ReadonlyArray<string | undefined>,
   knownPaths?: ReadonlyArray<string | undefined>,
 ): string {
   const clean = (v: unknown) => sanitizeText(v, knownSecrets, knownPaths);
+  const t = locale === 'en' ? englishPreflightText : (text: string) => text;
+  const diagnostic = (value: unknown) => escapeHtml(t(clean(value)));
   const boardsHtml = preflight.boards
     .map((board) => {
       const { counts: c, coverage: v, emptyPads: pads } = board;
       const jobsHtml = board.jobs.length
-        ? `<div class="pf-block"><div class="pf-sub">局部工况 (${board.jobs.length})</div><ul class="pf-list">${board.jobs
+        ? `<div class="pf-block"><div class="pf-sub">${t('局部工况')} (${board.jobs.length})</div><ul class="pf-list">${board.jobs
             .map((j) => {
               const val = j.result ? `${j.result.value} ${j.result.unit}` : j.reason || '';
-              return `<li><code>${escapeHtml(clean(j.moduleId))}</code> · <code>${escapeHtml(clean(j.mode))}</code> · <code>${escapeHtml(clean(j.probe))}</code> · <strong>${escapeHtml(clean(j.state))}</strong>${val ? ` · ${escapeHtml(clean(val))}` : ''}${j.assumption ? ` <span class="pf-dim">(${escapeHtml(clean(j.assumption))})</span>` : ''}</li>`;
+              return `<li><code>${escapeHtml(clean(j.moduleId))}</code> · <code>${escapeHtml(clean(j.mode))}</code> · <code>${escapeHtml(clean(j.probe))}</code> · <strong>${escapeHtml(clean(j.state))}</strong>${val ? ` · ${diagnostic(val)}` : ''}${j.assumption ? ` <span class="pf-dim">(${diagnostic(j.assumption)})</span>` : ''}</li>`;
             })
             .join('')}</ul></div>`
         : '';
@@ -699,26 +799,26 @@ function renderSsrPreflightSection(
       const rejSkipItems = [
         ...board.rejected.map(
           (item) =>
-            `<li><span class="pf-tag warn">拒绝 ${escapeHtml(clean(item.code || ''))}</span> <code>${escapeHtml(clean(item.moduleId))}</code> · ${escapeHtml(clean(item.reason))}</li>`,
+            `<li><span class="pf-tag warn">${t('拒绝')} ${escapeHtml(clean(item.code || ''))}</span> <code>${escapeHtml(clean(item.moduleId))}</code> · ${diagnostic(item.reason)}</li>`,
         ),
         ...board.skipped.map(
           (item) =>
-            `<li><span class="pf-tag">跳过</span> <code>${escapeHtml(clean(item.moduleId))}</code> · ${escapeHtml(clean(item.reason))}</li>`,
+            `<li><span class="pf-tag">${t('跳过')}</span> <code>${escapeHtml(clean(item.moduleId))}</code> · ${diagnostic(item.reason)}</li>`,
         ),
       ];
       const rejSkipHtml = rejSkipItems.length
-        ? `<div class="pf-block"><div class="pf-sub">拒绝 (${board.rejected.length}) 与跳过 (${board.skipped.length})</div><ul class="pf-list">${rejSkipItems.join('')}</ul></div>`
+        ? `<div class="pf-block"><div class="pf-sub">${t('拒绝')} (${board.rejected.length}) ${t('与跳过')} (${board.skipped.length})</div><ul class="pf-list">${rejSkipItems.join('')}</ul></div>`
         : '';
 
       const tracesHtml = board.regulatorTraces.length
-        ? `<div class="pf-block"><div class="pf-sub">开关稳压器六步追踪（拓扑证据）</div>${board.regulatorTraces
+        ? `<div class="pf-block"><div class="pf-sub">${t('开关稳压器六步追踪（拓扑证据）')}</div>${board.regulatorTraces
             .map((trace) => {
               const stepsHtml = REGULATOR_STEP_ORDER.map((key) => {
                 const step = trace.steps[key];
                 const pins = step.candidates
                   .map((p) => `${clean(p.ref)}.${clean(p.pin)}=${clean(p.net || p.node)}`)
                   .join(', ');
-                return `<li><strong>${escapeHtml(REGULATOR_STEP_LABELS[key])}</strong>: <code>${escapeHtml(clean(step.result))}</code>${step.reason ? ` · ${escapeHtml(clean(step.reason))}` : ''}${pins ? ` · <code>${escapeHtml(pins)}</code>` : ''}</li>`;
+                return `<li><strong>${escapeHtml(t(REGULATOR_STEP_LABELS[key]))}</strong>: <code>${escapeHtml(clean(step.result))}</code>${step.reason ? ` · ${diagnostic(step.reason)}` : ''}${pins ? ` · <code>${escapeHtml(pins)}</code>` : ''}</li>`;
               }).join('');
               return `<div class="pf-trace"><code>${escapeHtml(clean(trace.moduleId))}</code> [${escapeHtml(trace.refs.map(clean).join(', '))}]<ul class="pf-list">${stepsHtml}</ul></div>`;
             })
@@ -726,30 +826,30 @@ function renderSsrPreflightSection(
         : '';
 
       const padsHtml = !pads.available
-        ? `<div class="pf-block"><div class="pf-sub">空网焊盘</div><div class="pf-dim">UNKNOWN · 未采集 PCB 焊盘（不得解读为零异常）</div></div>`
-        : `<div class="pf-block"><div class="pf-sub">空网焊盘三类归因</div><ul class="pf-list">${EMPTY_PAD_GROUP_ORDER.map((groupKey) => {
+        ? `<div class="pf-block"><div class="pf-sub">${t('空网焊盘')}</div><div class="pf-dim">UNKNOWN · ${t('未采集 PCB 焊盘（不得解读为零异常）')}</div></div>`
+        : `<div class="pf-block"><div class="pf-sub">${t('空网焊盘三类归因')}</div><ul class="pf-list">${EMPTY_PAD_GROUP_ORDER.map((groupKey) => {
             const label = EMPTY_PAD_GROUP_LABELS[groupKey];
             const count = pads.counts[groupKey] ?? 0;
             const groupItems = pads.items
               .filter((p) => p.reason === groupKey)
               .map((p) => `${clean(p.designator)}.${clean(p.pinNumber)}${p.schematicNet ? `(${clean(p.schematicNet)})` : ''}`)
               .join(', ');
-            return `<li><strong>${escapeHtml(label)} (${escapeHtml(groupKey)})</strong>: ${count}${groupItems ? ` · <code>${escapeHtml(groupItems)}</code>` : ''}</li>`;
+            return `<li><strong>${escapeHtml(t(label))} (${escapeHtml(groupKey)})</strong>: ${count}${groupItems ? ` · <code>${escapeHtml(groupItems)}</code>` : ''}</li>`;
           }).join('')}</ul></div>`;
 
       return `<details class="pf-board" open>
-  <summary><strong>${escapeHtml(clean(board.boardId))}</strong> · ${escapeHtml(clean(board.reason))}</summary>
+  <summary><strong>${escapeHtml(clean(board.boardId))}</strong> · ${diagnostic(board.reason)}</summary>
   <div class="pf-stats">
-    <span>元件分类 ${escapeHtml(formatRatio(v.classified))}</span>
-    <span>非 NC 引脚有网 ${escapeHtml(formatRatio(v.connectedPins))}</span>
-    <span>实际求解涉及元件 ${escapeHtml(formatRatio(v.solvedParts))}</span>
-    <span>工况收敛 ${escapeHtml(formatRatio(v.converged))}</span>
-    <span>成功/尝试 ${c.succeeded}/${c.attempted}</span>
-    <span>跳过 ${c.skipped}</span>
-    <span>拒绝 ${c.rejected}</span>
-    <span>执行错误 ${c.errors}</span>
-    <span>范围外 ${c.outOfScope}</span>
-    <span>未运行 ${c.unattempted}</span>
+    <span>${t('元件分类')} ${escapeHtml(formatRatio(v.classified))}</span>
+    <span>${t('非 NC 引脚有网')} ${escapeHtml(formatRatio(v.connectedPins))}</span>
+    <span>${t('实际求解涉及元件')} ${escapeHtml(formatRatio(v.solvedParts))}</span>
+    <span>${t('工况收敛')} ${escapeHtml(formatRatio(v.converged))}</span>
+    <span>${t('成功/尝试')} ${c.succeeded}/${c.attempted}</span>
+    <span>${t('跳过')} ${c.skipped}</span>
+    <span>${t('拒绝')} ${c.rejected}</span>
+    <span>${t('执行错误')} ${c.errors}</span>
+    <span>${t('范围外')} ${c.outOfScope}</span>
+    <span>${t('未运行')} ${c.unattempted}</span>
   </div>
   ${jobsHtml}${rejSkipHtml}${tracesHtml}${padsHtml}
 </details>`;
@@ -758,11 +858,11 @@ function renderSsrPreflightSection(
 
   return `<section class="preflight" id="ow-preflight">
   <div class="pf-head">
-    <strong>${escapeHtml(clean(preflight.scope))}</strong>
-    <span class="pf-tag">功能: ${escapeHtml(clean(preflight.status))}</span>
+    <strong>${diagnostic(preflight.scope)}</strong>
+    <span class="pf-tag">${t('功能:')} ${escapeHtml(clean(preflight.status))}</span>
   </div>
-  <div class="pf-note">${escapeHtml(SIM_PREFLIGHT_BOUNDARY_NOTE)} · ${escapeHtml(clean(preflight.reason))}</div>
-  <div class="pf-dim">首版报告不内嵌直流波形图；如需交互查看直流/瞬态曲线，请在桌面端前往「电路仿真」实验室重新运行。</div>
+  <div class="pf-note">${escapeHtml(t(SIM_PREFLIGHT_BOUNDARY_NOTE))} · ${diagnostic(preflight.reason)}</div>
+  <div class="pf-dim">${t('首版报告不内嵌直流波形图；如需交互查看直流/瞬态曲线，请在桌面端前往「电路仿真」实验室重新运行。')}</div>
   ${boardsHtml}
 </section>`;
 }
@@ -1183,7 +1283,7 @@ function buildReportPayload(
     schemaVersion: '1b-1',
     meta: {
       tool: clean(report.tool || 'OhmWatch'),
-      version: clean(report.version || '1.2.0'),
+      version: clean(report.version || '1.3.0'),
       mode: clean(report.mode || 'offline-readonly'),
       projectName,
       capturedAt: clean(proj.capturedAt || ''),
@@ -1246,8 +1346,9 @@ function buildReportPayload(
   };
 }
 
-function renderSsrFindingCard(f: SanitizedFindingPayload, showBoard: boolean): string {
-  const sevLabel = SEVERITY_LABELS[f.severity] ?? f.severity;
+function renderSsrFindingCard(f: SanitizedFindingPayload, showBoard: boolean, en: boolean): string {
+  const t = (zh: string, english: string) => en ? english : zh;
+  const sevLabel = en ? f.severity : SEVERITY_LABELS[f.severity] ?? f.severity;
   const chips = [
     ...f.designators.map(
       (d) => `<button type="button" class="chip dev" data-focus-des="${escapeHtml(d)}">${escapeHtml(d)}</button>`,
@@ -1261,21 +1362,21 @@ function renderSsrFindingCard(f: SanitizedFindingPayload, showBoard: boolean): s
   );
   return `<article class="card" data-fid="${escapeHtml(f.id)}" data-board="${escapeHtml(f.boardId)}" data-sev="${escapeHtml(f.severity)}" data-stage="${escapeHtml(f.stage)}" data-conc="${escapeHtml(f.conclusion)}" data-stale="${f.waiverStatus === 'stale' ? '1' : '0'}" data-search="${searchHay}">
   <header class="card-head">
-    <label class="chk-wrap" title="标记已人工复核"><input type="checkbox" class="ow-chk" data-fid="${escapeHtml(f.id)}" /></label>
+    <label class="chk-wrap" title="${t('标记已人工复核', 'Mark as reviewed')}"><input type="checkbox" class="ow-chk" data-fid="${escapeHtml(f.id)}" /></label>
     <span class="badge ${escapeHtml(f.severity)}">${escapeHtml(sevLabel)}</span>
     <span class="pill stage">${escapeHtml(f.stage)}</span>
     <span class="pill conc-${escapeHtml(f.conclusion.toLowerCase())}">${escapeHtml(f.conclusion)}</span>
     ${f.authority ? `<span class="pill auth">${escapeHtml(f.authority)}</span>` : ''}
     ${showBoard && f.boardId ? `<span class="pill board">${escapeHtml(f.boardId)}</span>` : ''}
-    ${f.waiverStatus === 'stale' ? `<span class="pill warn">豁免失效</span>` : ''}
+    ${f.waiverStatus === 'stale' ? `<span class="pill warn">${t('豁免失效', 'Stale waiver')}</span>` : ''}
     <span class="title">${f.idx}. ${escapeHtml(f.title)}</span>
   </header>
   <div class="card-body">
     ${chips ? `<div class="chips">${chips}</div>` : ''}
     ${f.evidence ? `<p class="ev">${escapeHtml(f.evidence)}</p>` : ''}
-    ${f.suggestion ? `<div class="sug"><strong>整改建议：</strong>${escapeHtml(f.suggestion)}</div>` : ''}
-    ${f.assumptions ? `<div class="note-line"><strong>适用前提：</strong>${escapeHtml(f.assumptions)}</div>` : ''}
-    ${f.manualCheckStep ? `<div class="note-line"><strong>人工复核：</strong>${escapeHtml(f.manualCheckStep)}</div>` : ''}
+    ${f.suggestion ? `<div class="sug"><strong>${t('整改建议：', 'Recommendation: ')}</strong>${escapeHtml(f.suggestion)}</div>` : ''}
+    ${f.assumptions ? `<div class="note-line"><strong>${t('适用前提：', 'Assumptions: ')}</strong>${escapeHtml(f.assumptions)}</div>` : ''}
+    ${f.manualCheckStep ? `<div class="note-line"><strong>${t('人工复核：', 'Manual check: ')}</strong>${escapeHtml(f.manualCheckStep)}</div>` : ''}
     <div class="meta-row">
       <code>${escapeHtml(f.ruleId)}</code>
       ${f.datasheetUrl ? `<a href="${escapeHtml(f.datasheetUrl)}" target="_blank" rel="noopener noreferrer">查看原厂 Datasheet →</a>` : ''}
@@ -1284,20 +1385,394 @@ function renderSsrFindingCard(f: SanitizedFindingPayload, showBoard: boolean): s
 </article>`;
 }
 
+// Translate planner prose only. Designators, coordinates and thresholds stay in the original model.
+const bringupTerms: Record<string, string> = {
+  "断电外观与极性/焊接目检": "Power-off visual, polarity and solder inspection",
+  "上电前先目视排查连锡、极性反接、漏贴与高危静态告警": "Before applying power, check for bridges, reversed polarity, missing parts and high-risk findings.",
+  "无连锡、无极性反接、无明显焊接缺陷（人工勾选）": "No solder bridges, reversed polarity or visible solder defects (manual check)",
+  "确认所有极性器件（二极管、钽/电解电容、IC 一脚方向、电源接口）与丝印极性一致，无连锡/立碑/错料。": "Check diodes, tantalum and electrolytic capacitors, IC pin 1 and power connectors against the silkscreen. Check for bridges, tombstoning and incorrect parts.",
+  "参考地待确认": "Reference ground unverified",
+  "请核实同域回流路径和地焊盘，确认前禁止接线或上电。": "Verify the return path and ground pad in the same domain before connecting or powering the board.",
+  "缺少唯一同域去耦回路或可定位参考地焊盘，待确认。": "has no unique local decoupling loop or identifiable ground pad. Verify the return path.",
+  "蜂鸣档无长鸣且对地阻值 >= 10Ω（< 10Ω 判 FAIL 短路）": "No sustained beep and resistance to ground ≥ 10Ω (below 10Ω is a short, FAIL)",
+  "常规电源轨断电防短路阈值 (>=10Ω)": "Power-off short check on a standard rail (≥ 10Ω)",
+  "常规电源轨": "Standard rail",
+  "蜂鸣档/电阻档核对无短路": "Check continuity or resistance for shorts",
+  "大封装阻容/无源": "Large passive",
+  "大封装无源器件": "Large passive",
+  "顶层 Top": "Top",
+  "底层 Bottom": "Bottom",
+  "通孔 Multi-Layer": "Through-hole",
+  "，焊盘 ": ", pad ",
+  "，焊盘宽大易测": ", large pad for easy probing",
+  "排针/连接器": "Header / connector",
+  "，便于表笔/鳄鱼夹接触": ", accessible with a probe or clip",
+  "坐标 UNKNOWN": "Coordinates UNKNOWN",
+  "尚未录入实测数据": "No measurement recorded",
+  "尚未录入实测电压": "No voltage recorded",
+  "尚未录入实测结果": "No result recorded",
+  "电压未知": "Unknown voltage",
+  "轨压点测": "rail voltage check",
+  "上游 ": "Upstream ",
+  "（参考地 ": " (ground ",
+  "经验参考 ±5%（由网络名推断，未查器件手册容差）": "Approximate ±5% from net name. Datasheet tolerance unverified.",
+  "策略工况声明": "Policy operating conditions",
+  "晶振/时钟": "Crystal / clock",
+  "起振核对": "startup check",
+  "信号网络": "Signal nets",
+  "负载电容": "load capacitors",
+  "示波器 10x 探头测得频率约": "10× oscilloscope probe, stable waveform near",
+  "（±5%）且波形稳定": " (±5%)",
+  "测量无源晶振必须使用示波器 10x 探头轻触输出端（XTAL_OUT），1x 探头电容易压停起振。": "Lightly touch XTAL_OUT with a 10× probe. A 1× probe may stop oscillation.",
+  "晶振标称频率粗测窗口 ±5%（精确频偏需频率计）": "Approximate frequency window ±5%. Use a counter for precision.",
+  "复位链路": "Reset",
+  "启动/调试引脚": "Boot / debug pin",
+  "电平核对": "level check",
+  "上拉电阻 ": "Pull-up ",
+  "释放态高电平 ": "Released high level ",
+  "（上拉至 ": " (pulled up to ",
+  "确认复位按键未卡死、RC 延时正常且未持续拉低主控复位脚。": "Check for a stuck reset button, incorrect RC delay or reset held low.",
+  "关联器件：": "Related parts: ",
+  "未确定有效电平极性或上拉供电轨（实测后人工确认 MANUAL）": "Active polarity or pull-up rail unknown. Review manually after measurement (MANUAL).",
+  "确认启动模式引脚（如 BOOT0）或 SWD/JTAG 调试接口电平未被异常拉偏或短路。": "Check boot straps (e.g. BOOT0) and SWD/JTAG for incorrect bias or shorts.",
+  "极性/目标电平未声明": "Polarity / target level unspecified",
+  "I2C 总线": "I2C bus",
+  "空闲电平核对": "idle level check",
+  "未检测到本板上拉电阻（需核对是否外置上拉或漏贴）": "No on-board pull-up found. Check for external or missing resistors.",
+  "缺少明确本板上拉轨电压（录入实测电压后判 MANUAL 人工复核）": "Unknown pull-up voltage. Record the reading for manual review (MANUAL).",
+  "未确认本板有效上拉电阻，若测得总线悬空或 0V 请优先检查上拉电阻与从设备拉死问题。": "Pull-ups unverified. If floating or at 0V, check pull-ups and devices holding the bus low.",
+  "USB 接口": "USB port",
+  "核实此端口角色、独立 CC 路径和数据脚极性": "Check port role, independent CC paths and data polarity",
+  "按端口角色和控制器手册确认 CC 接法，复核适用的数据通路": "Verify CC wiring against the port role and controller datasheet. Check applicable data paths.",
+  "请按实际端口用途确认控制器配置与枚举要求。": "Verify controller configuration and enumeration requirements for the intended role.",
+  "UART 串口": "UART",
+  "核对 TX/RX 收发交叉无冲突、空闲高电平与电平域匹配": "Check TX/RX crossover, idle high and matching logic domains.",
+  "串口空闲态 TX 为逻辑高电平，收发回环/日志输出正常（人工复核）": "TX idle high, successful loopback or log output (manual review)",
+  "确认 TX↔RX 交叉连接且跨压域串口无 5V 倒灌 3.3V IO。": "Verify TX↔RX crossover and check for 5V backfeed into 3.3V I/O.",
+  " 核对": " check",
+  "插件": "Through-hole",
+  "——避让优先，严防表笔打滑短接邻脚": ". Avoid probing. A slip can short adjacent pins.",
+  "中封装阻容": "Medium passive",
+  "中封装无源器件": "Medium passive",
+  "优于直接触碰 IC 引脚": "preferable to probing IC pins",
+  "粗脚器件/IC": "Wide-pitch part / IC",
+  "粗脚器件测点": "Wide-pitch pad",
+  "密脚 IC (避让兜底)": "Fine-pitch IC (last resort)",
+  "密脚 IC 兜底测点": "Fine-pitch fallback pad",
+  "（邻近异网间距仅 ": " (other net only ",
+  "）——避让优先，严防表笔打滑短接邻脚": " away). Avoid if possible. Probe slip can short adjacent pins.",
+  "低有效复位上拉轨 ": "Active-low reset pull-up rail ",
+  " 释放高电平参考 ": " released level ",
+  "缺少已确认上拉轨电压": "Pull-up voltage unconfirmed",
+  "USB 静态/枚举核对": "USB wiring and enumeration",
+  "UART 逻辑域取决于主控供电": "UART logic depends on MCU supply",
+  "上拉 ": "Pull-up ",
+  "空闲高电平 ": "Idle high ",
+  "（上拉轨 ": " (pull-up rail ",
+  "I2C 空闲上拉轨 ": "I2C idle pull-up rail ",
+  " 窗口": " window",
+  "空闲态 SDA/SCL 应稳定在高电平，若持续被拉低则排查从设备死锁或总线短路。": "SDA/SCL should remain high at idle. Check for stuck devices or bus shorts if held low.",
+  "0V 无输出排查树": "0V output troubleshooting",
+  " 依赖上游轨 ": " depends on ",
+  "（经 ": " (via ",
+  "稳压/桥接器件": "regulator / bridge",
+  "），请先确认上游输入端电压正常。": "). Check the input voltage first.",
+  " 实测高于允许上限，请立刻切断电源并隔离下游核心负载（MCU/传感器），严禁继续带载通电。": " exceeds the limit. Disconnect power immediately and isolate downstream loads (MCU/sensors). Do not power under load.",
+  " 对 GND 短路/阻值异常排查树": " short or abnormal resistance to ground",
+  " 欠压异常排查树": " undervoltage troubleshooting",
+  " 过压危险排查树": " overvoltage troubleshooting",
+  " 复位/启动链路排查树": " reset / boot troubleshooting",
+  " 时钟/晶振异常排查树": " clock troubleshooting",
+  " 通信接口异常排查树": " interface troubleshooting",
+  " 下拉反馈电阻开路或错料会直接导致输出冲顶；LDO 若输入输出直通或跨压域经保护二极管倒灌也会抬高 ": " incorrect or open feedback resistor can maximize output. An LDO short or diode backfeed can also raise ",
+  "，请断电逐项核查。": ". Disconnect power before checking.",
+  "严禁直接通电！先目检 ": "Do not apply power. Inspect ",
+  " 关联的 TVS/防反接二极管、电解/钽电容极性，以及密脚 IC（QFN/LQFP）相邻电源与 GND 引脚是否存在连锡。": " TVS, protection diodes, electrolytic and tantalum capacitor polarity and solder bridges between adjacent supply and ground pins on QFN/LQFP parts.",
+  "优先复核已命中的 ": "First review ",
+  " 条静态审查告警": " related static findings",
+  "优先拆开串联磁珠/电感/保险丝/0Ω 电阻（": "Isolate the series bead, inductor, fuse or 0Ω resistor (",
+  "），分别测前后两段对 GND 阻值，缩小故障域。": "). Measure both sides to ground to narrow the fault.",
+  "低压限流烧机法（热成像/松香定位发热源）": "Current-limited low-voltage thermal inspection",
+  "使用 10x 示波器探头测量起振引脚（切忌 1x 档压停晶振）": "Probe the clock with a 10× probe. A 1× probe may stop oscillation.",
+  "保持断电，确认电源与回流端属于同一隔离域。": "Keep power disconnected. Verify supply and return share the same isolation domain.",
+  "先查上游输入电源轨是否已建立正常电压": "Verify upstream voltage first",
+  "复核 FB 反馈分压电阻阻值、焊接质量与负载过流": "Check feedback resistance, soldering and load current",
+  "如仍无法定位，可使用可调电源设 0.8V~1.0V、限流 0.5A~1A 注入 ": "If unresolved, the plan suggests current-limited injection at 0.8–1.0V and 0.5–1A into ",
+  "，配合热成像或松香烟雾观察率先升温器件（注意切勿超过该轨耐压）。": " with thermal inspection. Verify the rail limits first and never exceed them.",
+  "对照原理图和 PCB 确认唯一参考焊盘，再更新工单。": "Verify a unique reference pad against schematic and PCB before updating the plan.",
+  "排查 FB 下分压电阻虚焊/开路、LDO 击穿或串压": "Check for open feedback divider, LDO failure or backfeed",
+  "排查看门狗/复位监控芯片或下载器占用": "Check watchdog, reset supervisor or programmer",
+  "断开串联隔离元件二分定位短路在供电侧还是负载侧": "Isolate the series link to distinguish supply and load shorts",
+  "断电检查电源入口、二极管/钽电容极性与焊锡连桥": "With power off, inspect input, diode and capacitor polarity and solder bridges",
+  "断电测量稳压器 FB 上/下分压电阻实际阻值是否错料或虚焊；核查下游负载是否存在发热芯片拉低 ": "Power off and check feedback divider values and solder joints. Check for loads dragging down ",
+  " 电压。": ".",
+  "核实地焊盘": "Verify ground pad",
+  "核实电源域": "Verify supply domain",
+  "核对总线供电、终端电阻（如 CAN/RS-485 120Ω）、TX/RX 收发交叉关系以及跨压域电平兼容性。": "Check bus supply, termination (e.g. CAN/RS-485 120Ω), TX/RX crossover and voltage compatibility.",
+  "核对总线静态空闲电平、上拉/端接电阻与供电域": "Check idle level, pull-ups, termination and supply domain",
+  "核查 4 脚无源晶振封装引脚定义是否旋转 90° 错焊、对地负载电容是否缺贴/虚焊或容值过大，并确认固件已使能外部晶振。": "Check for a rotated 4-pin crystal, missing, poorly soldered or oversized load capacitors and firmware oscillator configuration.",
+  "检查 USB-C CC1/CC2 5.1kΩ 独立下拉电阻、D+/D- 串联阻容与 ESD 器件方向，确认 D+/D- 未接反或对地短路。": "Inspect independent 5.1kΩ CC pull-downs, USB series parts, ESD orientation and swapped or shorted D+/D-.",
+  "检查外部电源是否进入 CC 限流状态；核对上游输入轨（": "Check for current limiting and verify input rail (",
+  "）是否高于稳压器最低压差（Dropout）要求。": ") meets regulator dropout requirements.",
+  "检查晶振焊盘方向、负载电容值及 MCU 时钟配置": "Check crystal orientation, load capacitors and MCU clock configuration",
+  "检查稳压器 EN 使能引脚、串联保险丝/防反接二极管及输入通路": "Check EN, fuse, protection diode and input path",
+  "测量 SDA/SCL 静态高电平是否等于上拉电源轨；确认上拉电阻已贴装且无从设备将总线死锁拉低（Clock Stretching / SDA 卡死）。": "Compare idle SDA/SCL with the pull-up rail. Check resistor population and devices holding the bus low.",
+  "测量 ": "Measure ",
+  "对应稳压器": "regulator",
+  " 的 VIN 与 EN 引脚电平（确认未被拉低或悬空），同时检查串联路径元件（": " VIN and EN. Check for low or floating pins. Check series parts (",
+  "保险丝/二极管/电感": "fuse / diode / inductor",
+  "）两端是否存在压降异常或开路。": ") for voltage drop or opens.",
+  "测量复位/启动引脚静态电平与 RC 复位网络": "Check boot and reset levels and the RC network",
+  "确认复位按键未卡死或封装旋转 90° 导致常通，检查复位上拉电阻与对地延迟电容是否虚焊/错料，核对 BOOT0/EN 启动电平符合预期。": "Check for a stuck or rotated reset switch, incorrect reset RC parts, bad joints and BOOT0/EN levels.",
+  "确认限流电源未限流且上游 VIN 满足压差要求": "Verify supply is below current limit and VIN meets dropout requirements",
+  "立即断电，防止烧毁下游器件！": "Disconnect power immediately to protect downstream devices.",
+  "若复位脚周期性被拉低，排查外部复位 IC、调试器 NRST 引脚占用或供电轨跌落触发 BOR 复位。": "For periodic resets check reset IC, debugger NRST and brownouts.",
+  "若实验室电源电压被拉低且电流顶格，说明 ": "If supply voltage falls at the current limit, ",
+  " 上电后发生过流/门闩或瞬态短路，立即断电并退回 Stage 0 复查该轨对地阻值与极性器件。": " may have overcurrent, latch-up or a transient short. Disconnect immediately. Repeat Stage 0 resistance and polarity checks.",
+  "若板上存在串联电感、磁珠或 0Ω 隔离电阻，先挑开后分段测对 GND 阻值；该轨挂载约 ": "Isolate any series inductor, bead or 0Ω link and check each section to ground. About ",
+  " 颗去耦/滤波电容，重点排查大封装 MLCC 与主供电 IC。": " decoupling capacitors. Check large MLCCs and supply ICs first.",
+  "观察限流电源是否触发 CC 恒流保护": "Check supply current limiting",
+  "请切换示波器探头至 10x 档位优先测 XTAL_OUT 端，避免探头寄生电容导致无源晶振停振；同时核对晶振供电域电压已稳定。": "Use a 10× probe at XTAL_OUT to avoid stopping oscillation. Verify stable clock supply."
+};
+function termPattern(terms: Record<string, string>) {
+  return new RegExp(Object.keys(terms).sort((a, b) => b.length - a.length)
+  .map(key => key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
+
+}
+const bringupPattern = termPattern(bringupTerms);
+
+export function englishBringupText(text: string): string {
+  if (!/[一-龥]/.test(text)) return text;
+  if (text.startsWith('该测点已直接关联规则 ')) {
+    const ids = text.match(/\b[A-Z]+(?:-[A-Z0-9]+){2,}\b/g);
+    if (ids) return `Resolve the linked findings before retesting: ${ids.join(', ')}.`;
+  }
+  return text
+    .replace(/本板存在 (\d+) 项上电前高危静态告警（(.+?)），务必在通电前核查消除。/, 'Resolve $1 high-risk findings before applying power ($2).')
+    .replace(/(.+) 对 (.+) 断电测短路$/, 'Power off · check $1 to $2 for shorts')
+    .replace(/黑表笔接参考地 (.+)，红表笔点测 (.+) 推荐焊盘（待去耦电容充电读数稳定后再记录）。/, 'Black probe on $1, red on the recommended $2 pad. Record after the reading settles.')
+    .replace(/目标 (.+)（允许 (.+)）/, 'Target $1 (allowed $2)')
+    .replace(/拓扑第 (\d+) 级（下游稳压轨）：确认上游轨 (.+) 电压正常后再测 (.+)（经 (.+)）。/, 'Stage $1 · Verify upstream $2 before measuring $3 via $4.')
+    .replace(bringupPattern, term => bringupTerms[term])
+    .replace(/，/g, ', ').replace(/）/g, ')');
+}
+
+// Translate only authored presentation fields. Never rewrite identifiers,
+// connectivity, measurement values, user notes or serialized HTML.
+const reportTerms: Record<string, string> = {
+  "有网名且可比的原理图端点": "Comparable named schematic endpoints",
+  "发现问题": "Issues found",
+  "需要人工复核": "Manual review required",
+  "审查不完整": "Incomplete review",
+  "已执行检查未发现已知问题": "No known findings in executed checks",
+  "历史记录缺少审查状态，请复扫": "Legacy record lacks review status. Rescan.",
+  "存在阻断性失败或高危风险（阶段：": "Blocking failures or high risks in stages ",
+  "），不满足审核放行条件。": ". Release criteria not met.",
+  "已核对 PCB↔Gerber 图形一致（容差内），但该 Gerber 为外部导入且缺少可信导出链记录，未核实导出来源（不以文件名或修改时间证明一致）。": "PCB and Gerber geometry match within tolerance. Imported Gerber provenance is unverified. Filename and timestamp are insufficient proof.",
+  "已完成 Gerber/CAM 审查（工艺基准：": "Gerber/CAM review complete (process: ",
+  "层/": " layers /",
+  "；纯 Gerber 不含完整原理图网络语义）。": ". Gerber alone lacks full schematic connectivity).",
+  "I2C 总线网络未检测到上拉电阻": "No I2C pull-up detected",
+  "检测到 I2C 信号网络": "I2C net",
+  "，未发现连接到正电源轨的已装上拉电阻（含串联电阻后）。": " has no fitted pull-up to a positive supply, including via a series resistor.",
+  "确认开漏模式及外部上拉，按 NXP UM10204 §7.1 核对各段电压、速率、灌电流和总电容。主板提供上拉时可配置 externalPullups。": "Check open-drain mode, external pull-ups, voltage, speed, sink current and capacitance per NXP UM10204 §7.1. Use externalPullups for host pull-ups.",
+  "跨电压域直连（已识别 ": "Direct connection across voltage domains (",
+  " 为 5V-Tolerant FT 引脚，请核对上电时序）": " is 5V-tolerant FT. Check sequencing)",
+  "信号网络 ": "Signal net ",
+  " 连接 ": " connects ",
+  " 的 5V-Tolerant 引脚 ": " 5V-tolerant pin ",
+  "；稳态耐压允许至 ": ". Steady-state limit ",
+  "，但仍需确认掉电状态与 VIH 电平。": ". Verify power-down conditions and VIH.",
+  "若确认两路电源同时上电且高电平满足接收端 VIH，可保留直连或通过 policy waiver 豁免；若存在单侧掉电风险请加隔离/电平转换。": "Check simultaneous power-up and receiver VIH before accepting or waiving this connection. Add isolation or level shifting if either side can lose power independently.",
+  "LED 两端直连电源与地（缺少串联限流电阻）": "LED across supply and ground without a series resistor",
+  "检测到 LED ": "LED ",
+  " 引脚直接接入了 ": " connects directly to ",
+  " 与 ": " and ",
+  "，回路中未串联限流电阻。": " without a series current-limiting resistor.",
+  "请确认 LED 正向压降 Vf、目标电流 I 与电阻功耗后，按简化直流模型 R=(Vdrive-Vf)/I 串联合适限流电阻。": "Verify LED Vf, target current I and resistor dissipation. Estimate series resistance with R=(Vdrive-Vf)/I.",
+  "规格书约束违规：": "Datasheet constraint: ",
+  "LDO 输入端退耦总容值不足（": "Insufficient LDO input decoupling (",
+  " 输入电源轨 ": " input rail ",
+  " 对地总电容仅 ": " has only ",
+  "，低于芯片规格书推荐最小输入电容 ": ", below the recommended minimum ",
+  "，负载阶跃或长走线供电时易引发输入跌落或稳压振荡。": ". Load steps or long traces may cause droop or oscillation.",
+  "请在 ": "At ",
+  " 的 VIN ": " VIN ",
+  " 之间就近放置至少一颗 ": " place at least one nearby ",
+  " 低 ESR 陶瓷电容（X5R/X7R，耐压满足 ≥1.5x 降额）。": " low-ESR ceramic capacitor (X5R/X7R, voltage rating ≥1.5×).",
+  "CH340 在 5V 供电下 V3 内部稳压输出脚悬空": "CH340 V3 regulator output floating at 5V",
+  " 的 ": " pin ",
+  " 引脚悬空。当 VCC 接 5V 时，芯片内部 3.3V LDO 通过 V3 引脚供电给 USB 收发器，V3 悬空会导致枚举失败，误接 5V 可能损坏内部稳压器。": " floats. With 5V VCC the internal 3.3V LDO powers USB via V3. Floating V3 can prevent enumeration. Connecting 5V can damage the regulator.",
+  "在 CH340 的 V3 引脚与 GND 之间就近连接一颗 100nF (0.1uF) 退耦电容。": "Place 100nF (0.1uF) between CH340 V3 and GND close to the IC.",
+  "STM32 BOOT0 启动模式选择脚悬空": "STM32 BOOT0 mode pin floating",
+  " 引脚悬空。上电复位第 4 个 SYSCLK 上升沿锁存 BOOT0 电平，引脚高阻悬空会导致随机进入内置 Bootloader 无法运行用户固件。": " floats. BOOT0 is latched on the fourth rising SYSCLK edge at reset. A floating pin can select the bootloader instead of firmware.",
+  "将 BOOT0 串联 10kΩ 下拉电阻至 GND（若需 ISP 升级可预留跳线至 3V3）。": "Pull BOOT0 down to GND with 10kΩ. Consider a jumper to 3V3 for ISP.",
+  "去耦电容距芯片电源引脚过远：": "Decoupler too far from supply pin: ",
+  " 最近电容 ": " nearest capacitor ",
+  " 达 ": " at ",
+  "芯片 ": "IC ",
+  " 电源焊盘 ": " supply pad ",
+  "（第 ": " (layer ",
+  " 层，坐标 ": " at ",
+  "）到同轨最近去耦电容 ": ") to closest decoupler ",
+  "）的直线物理距离为 ": ") measures ",
+  "，超过建议的 ": ", above ",
+  " 物理就近上限，高频去耦回路寄生电感偏大。": " recommended maximum. Loop inductance may be excessive.",
+  "请将去耦电容 ": "Move decoupler ",
+  " 移至距 ": " near ",
+  " 电源引脚 ": " supply pin, within ",
+  " 内，并为其 GND 焊盘就近打地过孔以缩短回流环路。": ". Add a nearby ground via.",
+  "高速信号换层缺少就近回流地过孔：": "No nearby ground return via: ",
+  "（最近 GND 过孔 ": " (nearest GND via: ",
+  "未找到覆盖所需参考层的地过孔": "none spanning required layers",
+  "高速/时钟网络 ": "High-speed / clock net ",
+  " 在 ": " at ",
+  " 处通过信号过孔换层，但半径 ": " changes layers. Within ",
+  " 内未检测到参考地回流过孔（最近 GND 过孔距离：": " no ground return via detected (nearest distance: ",
+  "）。高频回流路径被迫绕行将增大环路面积与辐射风险（几何回流检查，非 SI/EMC 仿真）。": "). Detours increase loop area and radiation risk. Geometry check only, no SI/EMC simulation.",
+  " 换层过孔旁 ": " layer change, within ",
+  " 范围内添加 ": " add ",
+  " 颗 GND 回流过孔。": " GND return vias.",
+  "高速信号疑似跨越参考地平面分割缝：": "Possible reference plane split: ",
+  "高速网络 ": "High-speed net ",
+  " 的走线段 ": " segment ",
+  " 有一段长 ": " has ",
+  " 的投影未被相邻层已知地铜覆盖，中心 ": " without known adjacent ground coverage near ",
+  "，疑似跨分割走线（静态几何检查，非 SI/EMC 仿真）。": ". Possible split crossing. Geometry only, no SI/EMC simulation.",
+  "请调整 ": "Reroute ",
+  " 走线，使其全程位于连续的 GND 参考平面上方。": " over a continuous ground plane.",
+  "金属化槽孔尺寸不符合 ": "Plated slot outside ",
+  " 制造能力": " process limits",
+  "检测到 ": "Found ",
+  " 个不合规槽孔（首个：": " noncompliant slots (first: ",
+  " 槽宽 ": " width ",
+  " × 长 ": " × length ",
+  "），要求最小金属化槽宽 ": "), required plated width ",
+  " 且槽长 ": " and length ",
+  "槽宽。": " width.",
+  "加宽金属化槽孔至 ": "Increase plated slot width to ",
+  " 并确保长宽比 ": " and aspect ratio to ",
+  " 阻焊桥（Solder Mask Dam）宽度不足": " solder mask dam too narrow",
+  " 处阻焊开窗间阻焊桥过窄，最小 ": " narrow mask dams. Minimum ",
+  "），低于 ": "), below ",
+  " 油墨最小阻焊桥能力 ": " mask limit ",
+  "，回流焊易发生连锡。": ". Solder bridging risk.",
+  "减小阻焊开窗单边扩张或选用绿色阻焊油墨，保证焊盘间阻焊桥 ": "Reduce mask expansion or select green mask for a dam of ",
+  " 丝印上焊盘（Silkscreen Over Pad）": " silkscreen overlaps pads",
+  " 段丝印线条落入阻焊开窗/焊盘区域（首个：": " silkscreen lines overlap pads (first: ",
+  " 覆盖开窗 ": " overlaps ",
+  "），可能影响焊接润湿或被板厂自动削字。": "). Wetting or printing may be affected.",
+  "调整丝印位置避开焊盘阻焊开窗区域（建议保持 ≥ 0.15mm 间距）。": "Move silkscreen outside pad openings (recommended clearance ≥ 0.15mm).",
+  " 丝印线宽低于 ": " silkscreen thinner than ",
+  " 最小可印线宽": " print limit",
+  " 段丝印线宽过细，最细 ": " thin silkscreen strokes. Minimum ",
+  "，低于最小要求 ": ", below minimum ",
+  "，成品字符可能模糊不清。": ". Text may be illegible.",
+  "将丝印线宽调整至 ": "Set silkscreen width to ",
+  "需要明确电源网 ": "Confirm the intended voltage of ",
+  " 的工作电压": "",
+  " 缺少可信电压证据，依赖该电压的结论无法验证。": " lacks reliable voltage evidence. Dependent checks remain UNKNOWN.",
+  "网络 ": "Net ",
+  "任选一项：确认实际电压后改为含值网名（如 +5V 或 VCC_5V）；在项目策略 operatingConditions.railVoltages 声明该网的工作电压；人工核对原理图、供电规格或测量结果。": "Verify the schematic, specification or measurements. Never guess 3.3V or 5V. Label the net or set operatingConditions.railVoltages after confirmation.",
+  "。": ".",
+  "，": ", ",
+  "（": "(",
+  "）": ")",
+  "与 GND": "and GND",
+  "为经验性物理距离上限（常规推荐 ": "is an empirical distance limit (typically ",
+  "），实际可接受距离取决于芯片 di/dt 与原厂 Layout Guidelines；大容值储能电容 ": "). Actual limits depend on IC di/dt and vendor layout guidelines. Bulk capacitors ",
+  " 已排除。": " excluded.",
+  "在 PCB 编辑器中测量 ": "In the PCB editor, measure the loop from ",
+  " 第 ": " pin ",
+  " 焊盘到 ": " to ",
+  " 电源端焊盘的走线与回流过孔总环路长度，并核对是否遵循「过孔 → 电容 → 芯片引脚」顺序。": " supply pad including traces and return vias. Verify via → capacitor → IC pin order.",
+  " 为基于几何距离的回流过孔启发式检查（非电磁仿真）；若信号实际边沿速率较慢（低速 GPIO/低频时钟）则风险较低。": " is a geometric return-via heuristic, without electromagnetic simulation. Slow GPIO or clock edges reduce the risk.",
+  "定位 PCB 坐标 ": "At PCB coordinates ",
+  " 处的 ": ", check ",
+  " 换层过孔，检查其周围 2 mm 内是否存在同参考域 GND 缝合过孔。": " for a same-domain ground stitching via within 2 mm of the signal via.",
+  "PCB 同层铺铜轮廓与过孔网络相符，核对了 ": "PCB pours and via nets agree on the same layer. Checked ",
+  " 个孔的 ": " holes and ",
+  " 段接触。": " contacts.",
+  "电容耐压裕量不足": "Insufficient capacitor voltage margin",
+  " 额定 ": " rated ",
+  " 接在 ": " connected to ",
+  " 电源轨，低于 ": " rail, below ",
+  " 降额要求": " derating requirement",
+  "更换为 ": "Replace with ",
+  " 或 ": " or ",
+  " 电容": " capacitor"
+};
+const reportPattern = termPattern(reportTerms);
+
+function localizeReportData(payload: EmbeddedReportPayload) {
+  const english = (text: string) => text.replace(reportPattern, key => reportTerms[key]);
+  for (const result of payload.coverage.engineeringResults) {
+    result.detail = result.detail.replace('无匹配器件或无完整网表', 'No matching component or incomplete netlist');
+    result.source = result.source.replace(/表(?=\d)/g, 'Table ');
+  }
+  for (const board of payload.boards) {
+    for (const component of board.components) component[3] = component[3].replace(/^插件(?=,|$)/, 'Through-hole');
+  }
+  const { review } = payload;
+  review.label = english(review.label);
+  if (review.overallReleaseVerdict) review.overallReleaseVerdict.message = english(review.overallReleaseVerdict.message);
+  if (review.provenance?.provenanceNote) review.provenance.provenanceNote = english(review.provenance.provenanceNote);
+  for (const stage of payload.stages) stage.note = english(stage.note);
+  for (const f of payload.findings) {
+    f.title = english(f.title);
+    f.evidence = english(f.evidence);
+    f.suggestion = english(f.suggestion);
+    if (f.assumptions) f.assumptions = english(f.assumptions);
+    if (f.manualCheckStep) f.manualCheckStep = english(f.manualCheckStep);
+  }
+  for (const board of payload.bringup) {
+    board.coverageWarnings = board.coverageWarnings.map(englishBringupText);
+    board.topologyWarnings = board.topologyWarnings.map(englishBringupText);
+    if (board.statusReason) board.statusReason = englishBringupText(board.statusReason);
+    for (const item of board.items) {
+      item.title = englishBringupText(item.title);
+      item.targetSummary = englishBringupText(item.targetSummary);
+      if (item.subtitle) item.subtitle = englishBringupText(item.subtitle);
+      if (item.currentLimitAdvice) item.currentLimitAdvice = englishBringupText(item.currentLimitAdvice);
+      if (item.lowResistanceWarning) item.lowResistanceWarning = englishBringupText(item.lowResistanceWarning);
+      item.cautionNotes = item.cautionNotes.map(englishBringupText);
+      if (item.thresholds.toleranceBasis) item.thresholds.toleranceBasis = englishBringupText(item.thresholds.toleranceBasis);
+      for (const pad of [item.bestPad, ...item.recommendedPads]) {
+        if (!pad) continue;
+        pad.categoryLabel = englishBringupText(pad.categoryLabel);
+        pad.layerLabel = englishBringupText(pad.layerLabel);
+        pad.reason = englishBringupText(pad.reason);
+      }
+      for (const tree of Object.values(item.faultTrees)) {
+        tree.headline = englishBringupText(tree.headline);
+        for (const step of tree.steps) {
+          step.title = englishBringupText(step.title);
+          step.action = englishBringupText(step.action);
+        }
+        for (const f of tree.relatedFindings) {
+          f.title = english(f.title);
+          f.evidence = english(f.evidence);
+          f.suggestion = english(f.suggestion);
+        }
+      }
+    }
+  }
+}
+
 const REPORT_CSS = `
 :root {
   --bg:#f4f6fa; --surface:#ffffff; --surface-2:#f8fafc; --canvas-bg:#f6f8fb;
-  --text:#0f172a; --sub:#475569; --muted:#64748b; --border:#dde3ec; --border-strong:#cbd5e1;
-  --accent:#2563eb; --accent-soft:rgba(37,99,235,.11); --teal:#0d9488;
-  --danger:#dc2626; --danger-soft:rgba(220,38,38,.11);
-  --warn:#c2610c; --warn-soft:rgba(217,119,6,.12);
-  --ok:#059669; --ok-soft:rgba(5,150,105,.10);
+  --text:#0f172a; --sub:#475569; --muted:#45556b; --border:#dde3ec; --border-strong:#cbd5e1;
+  --accent:#1744ac; --accent-soft:rgba(37,99,235,.11); --teal:#07645d;
+  --danger:#af1821; --danger-soft:rgba(220,38,38,.11);
+  --warn:#8b4007; --warn-soft:rgba(217,119,6,.12);
+  --ok:#046044; --ok-soft:rgba(5,150,105,.10);
   --shadow:0 1px 2px rgba(15,23,42,.05);
 }
 [data-theme="dark"] {
   --bg:#0b1019; --surface:#121826; --surface-2:#171f30; --canvas-bg:#0a0e16;
-  --text:#edf2fa; --sub:#9aa7bd; --muted:#7b8aa2; --border:#232e42; --border-strong:#33415a;
-  --accent:#5b8cff; --accent-soft:rgba(91,140,255,.16); --teal:#2dd4bf;
+  --text:#edf2fa; --sub:#9aa7bd; --muted:#adbad0; --border:#232e42; --border-strong:#33415a;
+  --accent:#9ebcff; --accent-soft:rgba(91,140,255,.16); --teal:#2dd4bf;
   --danger:#f87171; --danger-soft:rgba(248,113,113,.15);
   --warn:#fbbf24; --warn-soft:rgba(251,191,36,.15);
   --ok:#34d399; --ok-soft:rgba(52,211,153,.14);
@@ -1321,7 +1796,7 @@ button { font:inherit; color:inherit; }
 .brand-row { display:flex; flex-wrap:wrap; align-items:center; gap:10px; min-width:0; }
 .brand-mark {
   display:inline-flex; align-items:center; justify-content:center; padding:3px 9px;
-  border-radius:8px; background:var(--accent); color:#fff; font-weight:700; font-size:12px;
+  border-radius:8px; background:#1e48b1; color:#fff; font-weight:700; font-size:12px;
   letter-spacing:.02em; flex-shrink:0;
 }
 .proj-title { font-size:16px; font-weight:700; word-break:break-word; }
@@ -1332,7 +1807,7 @@ button { font:inherit; color:inherit; }
   transition:border-color .15s, background .15s;
 }
 .btn:hover { border-color:var(--accent); }
-.btn.active, .btn.primary { background:var(--accent); color:#fff; border-color:var(--accent); font-weight:600; }
+.btn.active, .btn.primary { background:#1e48b1; color:#fff; border-color:var(--accent); font-weight:600; }
 .btn.sm { padding:4px 8px; font-size:11.5px; border-radius:7px; }
 
 .board-bar { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-bottom:10px; }
@@ -1421,7 +1896,7 @@ button { font:inherit; color:inherit; }
   border:1px solid var(--border); background:var(--surface-2); color:var(--sub);
   border-radius:8px; padding:5px 10px; font-size:12px; cursor:pointer; white-space:nowrap;
 }
-.tab.active { background:var(--accent); color:#fff; border-color:var(--accent); font-weight:600; }
+.tab.active { background:#1e48b1; color:#fff; border-color:var(--accent); font-weight:600; }
 select.sel, input[type="search"] {
   border:1px solid var(--border); background:var(--surface); color:var(--text);
   border-radius:8px; padding:6px 10px; font-size:12px; max-width:100%;
@@ -1589,7 +2064,9 @@ table.tbl tr:last-child td { border-bottom:none; }
 `;
 
 // Pure safe DOM client script: zero innerHTML / outerHTML / insertAdjacentHTML / eval.
-const CLIENT_SCRIPT = `(function () {
+function clientScript(en: boolean) {
+  const label = (zh: string, english: string) => JSON.stringify(en ? english : zh);
+  return `(function () {
   'use strict';
   var dataEl = document.getElementById('ohmwatch-report-data');
   if (!dataEl) return;
@@ -1663,7 +2140,7 @@ const CLIENT_SCRIPT = `(function () {
     document.documentElement.setAttribute('data-theme', state.theme);
     safeSet('ohmwatch_offline_theme', state.theme);
     var btn = document.getElementById('ow-theme-btn');
-    if (btn) btn.textContent = state.theme === 'dark' ? '浅色主题' : '深色主题';
+    if (btn) btn.textContent = state.theme === 'dark' ? ${label('浅色主题', 'Light theme')} : ${label('深色主题', 'Dark theme')};
     requestRender();
   }
 
@@ -1678,7 +2155,7 @@ const CLIENT_SCRIPT = `(function () {
 
   var layoutCache = new Map();
   var LAYOUT_CACHE_MAX = 4;
-  var SECTION_NAMES = ['电源', '核心 IC', '连接器', '分立/无源'];
+  var SECTION_NAMES = [${label('电源', 'Power')}, ${label('核心 IC', 'Core ICs')}, ${label('连接器', 'Connectors')}, ${label('分立/无源', 'Discrete / passive')}];
   var OVERVIEW_LIMIT = 16;
 
   function arrayMinMax(arr) {
@@ -1907,11 +2384,11 @@ const CLIENT_SCRIPT = `(function () {
     if (badges) {
       clearNode(badges);
       if (state.canvasMode === 'schematic') {
-        badges.appendChild(el('span', 'c-badge', '逻辑拓扑示意图（无原生原理图坐标，非原图排版）'));
+        badges.appendChild(el('span', 'c-badge', ${label('逻辑拓扑示意图（无原生原理图坐标，非原图排版）', 'Logical topology only. Original schematic coordinates unavailable.')}));
       } else if (hasPcb) {
-        badges.appendChild(el('span', 'c-badge', 'PCB 2D 物理板图（坐标单位 mil）'));
+        badges.appendChild(el('span', 'c-badge', ${label('PCB 2D 物理板图（坐标单位 mil）', 'PCB geometry (mil)')}));
         if (board.pcb.truncation && board.pcb.truncation.truncated) {
-          badges.appendChild(el('span', 'c-badge warn', '已裁剪显示 ' + board.pcb.truncation.shownTotal + '/' + board.pcb.truncation.rawTotal + ' 条图元（不影响完整告警列表）'));
+          badges.appendChild(el('span', 'c-badge warn', ${label('已裁剪显示 ', 'Showing ')} + board.pcb.truncation.shownTotal + '/' + board.pcb.truncation.rawTotal + ${label(' 条图元（不影响完整告警列表）', ' primitives (all findings retained)')}));
         }
       }
     }
@@ -1920,16 +2397,16 @@ const CLIENT_SCRIPT = `(function () {
       clearNode(emptyEl);
       if (state.canvasMode === 'pcb' && !hasPcb) {
         emptyEl.classList.remove('hidden');
-        emptyEl.appendChild(el('strong', '', 'UNKNOWN · 无 PCB 几何数据'));
-        emptyEl.appendChild(el('div', '', '当前快照未包含 PCB 走线/焊盘/板框几何，无法绘制物理板图。'));
-        var swBtn = el('button', 'btn primary', '切换到原理图逻辑拓扑视图');
+        emptyEl.appendChild(el('strong', '', ${label('UNKNOWN · 无 PCB 几何数据', 'UNKNOWN · No PCB geometry')}));
+        emptyEl.appendChild(el('div', '', ${label('当前快照未包含 PCB 走线/焊盘/板框几何，无法绘制物理板图。', 'No traces, pads or outline in the snapshot.')}));
+        var swBtn = el('button', 'btn primary', ${label('切换到原理图逻辑拓扑视图', 'Show schematic topology')});
         swBtn.type = 'button';
         swBtn.addEventListener('click', function () { setCanvasMode('schematic'); });
         emptyEl.appendChild(swBtn);
       } else if (state.canvasMode === 'schematic' && (!board || (board.components.length === 0 && board.nets.length === 0))) {
         emptyEl.classList.remove('hidden');
-        emptyEl.appendChild(el('strong', '', 'UNKNOWN · 无原理图器件与网表数据'));
-        emptyEl.appendChild(el('div', '', '当前报告未附带原理图快照，可继续在右侧查看全部告警与规则矩阵。'));
+        emptyEl.appendChild(el('strong', '', ${label('UNKNOWN · 无原理图器件与网表数据', 'UNKNOWN · No schematic components or netlist')}));
+        emptyEl.appendChild(el('div', '', ${label('当前报告未附带原理图快照，可继续在右侧查看全部告警与规则矩阵。', 'No schematic snapshot. Findings and rules remain available.')}));
       } else {
         emptyEl.classList.add('hidden');
       }
@@ -2236,21 +2713,21 @@ const CLIENT_SCRIPT = `(function () {
     clearNode(box);
     var board = currentBoard();
     if (!state.selectedDes && !state.selectedNet) {
-      box.appendChild(el('div', 'insp-meta', '点击画布中的器件或网络可查看引脚、连通关系并高亮关联告警；点击右侧告警可在画布居中定位。'));
+      box.appendChild(el('div', 'insp-meta', ${label('点击画布中的器件或网络可查看引脚、连通关系并高亮关联告警；点击右侧告警可在画布居中定位。', 'Select a component or net to inspect pins and related findings. Select a finding to center it on the canvas.')}));
       return;
     }
     var head = el('div', 'insp-head');
-    var titleText = state.selectedDes ? ('已选器件: ' + state.selectedDes) : ('已选网络: ' + state.selectedNet);
+    var titleText = state.selectedDes ? (${label('已选器件: ', 'Selected component: ')} + state.selectedDes) : (${label('已选网络: ', 'Selected net: ')} + state.selectedNet);
     head.appendChild(el('strong', 'mono', titleText));
     var actions = el('div', 'canvas-tools');
-    var filterBtn = el('button', state.onlyCanvasMatch ? 'btn sm active' : 'btn sm', state.onlyCanvasMatch ? '已筛选关联告警' : '仅看关联告警');
+    var filterBtn = el('button', state.onlyCanvasMatch ? 'btn sm active' : 'btn sm', state.onlyCanvasMatch ? ${label('已筛选关联告警', 'Related only')} : ${label('仅看关联告警', 'Filter related findings')});
     filterBtn.type = 'button';
     filterBtn.addEventListener('click', function () {
       state.onlyCanvasMatch = !state.onlyCanvasMatch;
       renderInspector();
       applyFindingFilters();
     });
-    var clearBtn = el('button', 'btn sm', '清除高亮');
+    var clearBtn = el('button', 'btn sm', ${label('清除高亮', 'Clear highlight')});
     clearBtn.type = 'button';
     clearBtn.addEventListener('click', function () {
       state.selectedDes = null;
@@ -2278,7 +2755,7 @@ const CLIENT_SCRIPT = `(function () {
       var sch = buildSchematicLayout(board, state.selectedNet);
       var comp = sch.byDes[state.selectedDes.toUpperCase()];
       if (comp) {
-        var metaParts = [comp.pn, comp.val, comp.fp, '关联告警 ' + related.length + ' 项'].filter(Boolean);
+        var metaParts = [comp.pn, comp.val, comp.fp, ${label('关联告警 ', 'Related findings: ')} + related.length + ${label(' 项', '')}].filter(Boolean);
         box.appendChild(el('div', 'insp-meta', metaParts.join(' · ')));
         if (comp.pins.length > 0) {
           var pWrap = el('div', 'insp-chips');
@@ -2288,20 +2765,20 @@ const CLIENT_SCRIPT = `(function () {
             ch.addEventListener('click', function () { selectCanvasNet(p.net); });
             pWrap.appendChild(ch);
           });
-          if (comp.pins.length > 14) pWrap.appendChild(el('span', 'pill', '+' + (comp.pins.length - 14) + ' 引脚'));
+          if (comp.pins.length > 14) pWrap.appendChild(el('span', 'pill', '+' + (comp.pins.length - 14) + ${label(' 引脚', ' pins')}));
           box.appendChild(pWrap);
         }
       } else {
-        box.appendChild(el('div', 'insp-meta', '关联告警 ' + related.length + ' 项'));
+        box.appendChild(el('div', 'insp-meta', ${label('关联告警 ', 'Related findings: ')} + related.length + ${label(' 项', '')}));
       }
     } else if (board && state.selectedNet) {
       var netEntry = null;
       for (var i = 0; i < board.nets.length; i++) {
         if (board.netNames[board.nets[i][0]] === state.selectedNet) { netEntry = board.nets[i]; break; }
       }
-      var kindLabel = netEntry ? (netEntry[1] === 'p' ? '电源网络' : netEntry[1] === 'g' ? '地网络' : '信号网络') : '网络';
+      var kindLabel = netEntry ? (netEntry[1] === 'p' ? ${label('电源网络', 'Power net')} : netEntry[1] === 'g' ? ${label('地网络', 'Ground net')} : ${label('信号网络', 'Signal net')}) : ${label('网络', 'Net')};
       var pinCount = netEntry ? netEntry[2].length : 0;
-      box.appendChild(el('div', 'insp-meta', kindLabel + ' · 连接引脚 ' + pinCount + ' 个 · 关联告警 ' + related.length + ' 项'));
+      box.appendChild(el('div', 'insp-meta', kindLabel + ${label(' · 连接引脚 ', ' · Connected pins: ')} + pinCount + ${label(' 个 · 关联告警 ', ' · Related findings: ')} + related.length + ${label(' 项', '')}));
       if (netEntry && netEntry[2].length > 0) {
         var dWrap = el('div', 'insp-chips');
         var seen = Object.create(null);
@@ -2410,16 +2887,16 @@ const CLIENT_SCRIPT = `(function () {
       if (sf.severity in sevCounts) sevCounts[sf.severity]++;
       if (checkedSet.has(sf.id)) checkedInBoard++;
     }
-    var sevLabels = { all: '全部', critical: '致命', high: '高危', medium: '建议', low: '提示' };
+    var sevLabels = { all: ${label('全部', 'All')}, critical: ${label('致命', 'Critical')}, high: ${label('高危', 'High')}, medium: ${label('建议', 'Medium')}, low: ${label('提示', 'Low')} };
     var sevBtnsAll = document.querySelectorAll('[data-sev-btn]');
     for (var sb = 0; sb < sevBtnsAll.length; sb++) {
       var sv = sevBtnsAll[sb].getAttribute('data-sev-btn') || 'all';
       if (sv in sevLabels) sevBtnsAll[sb].textContent = sevLabels[sv] + ' (' + (sevCounts[sv] || 0) + ')';
     }
     var countEl = document.getElementById('ow-visible-count');
-    if (countEl) countEl.textContent = '显示 ' + visibleCount + ' / ' + scoped.length + ' 项 · 已复核 ' + checkedInBoard + ' 项';
+    if (countEl) countEl.textContent = ${label('显示 ', 'Showing ')} + visibleCount + ' / ' + scoped.length + ${label(' 项 · 已复核 ', ' · Reviewed ')} + checkedInBoard + ${label(' 项', '')};
     var fTab = document.querySelector('[data-rtab="findings"]');
-    if (fTab) fTab.textContent = '告警明细 (' + scoped.length + ')';
+    if (fTab) fTab.textContent = ${label('告警明细 (', 'Findings (')} + scoped.length + ')';
 
     var waiverRows = document.querySelectorAll('#ow-panel-waivers tbody tr[data-board]');
     var visibleWaivers = 0;
@@ -2430,14 +2907,14 @@ const CLIENT_SCRIPT = `(function () {
       if (showW) visibleWaivers++;
     }
     var wTab = document.querySelector('[data-rtab="waivers"]');
-    if (wTab) wTab.textContent = '豁免公示 (' + (waiverRows.length ? visibleWaivers : (DATA.waivers || []).length) + ')';
+    if (wTab) wTab.textContent = ${label('豁免公示 (', 'Waivers (')} + (waiverRows.length ? visibleWaivers : (DATA.waivers || []).length) + ')';
     var wPanel = document.getElementById('ow-panel-waivers');
     if (wPanel && waiverRows.length > 0) {
       var wWrap = wPanel.querySelector('.table-wrap');
       if (wWrap) wWrap.style.display = visibleWaivers > 0 ? '' : 'none';
       var wEmpty = document.getElementById('ow-waivers-empty');
       if (!wEmpty) {
-        wEmpty = el('div', 'empty hidden', '当前子板无人工豁免项（Waivers = 0）。');
+        wEmpty = el('div', 'empty hidden', ${label('当前子板无人工豁免项（Waivers = 0）。', 'No manual waivers on this board.')});
         wEmpty.id = 'ow-waivers-empty';
         wPanel.appendChild(wEmpty);
       }
@@ -2446,7 +2923,7 @@ const CLIENT_SCRIPT = `(function () {
     var bpTab = document.querySelector('[data-rtab="bringup"]');
     if (bpTab) {
       var curBp = getCurrentBringupBoard();
-      bpTab.textContent = '上电点测 (' + (curBp && curBp.items ? curBp.items.length : 0) + ')';
+      bpTab.textContent = ${label('上电点测 (', 'Bring-up (')} + (curBp && curBp.items ? curBp.items.length : 0) + ')';
     }
   }
 
@@ -2492,7 +2969,7 @@ const CLIENT_SCRIPT = `(function () {
     if (listEl && cards.length > 0) {
       var listEmpty = document.getElementById('ow-list-empty');
       if (!listEmpty) {
-        listEmpty = el('div', 'empty hidden', '当前筛选条件下无匹配告警（可切换子板、调整筛选或清空搜索词）。');
+        listEmpty = el('div', 'empty hidden', ${label('当前筛选条件下无匹配告警（可切换子板、调整筛选或清空搜索词）。', 'No matches. Change board, filters or search terms.')});
         listEmpty.id = 'ow-list-empty';
         listEl.appendChild(listEmpty);
       }
@@ -2505,8 +2982,8 @@ const CLIENT_SCRIPT = `(function () {
       clearNode(banner);
       if (state.onlyCanvasMatch && (state.selectedDes || state.selectedNet)) {
         banner.classList.remove('hidden');
-        banner.appendChild(el('span', '', '当前按画布对象筛选：' + (state.selectedDes || state.selectedNet)));
-        var btn = el('button', 'btn sm', '显示全部告警');
+        banner.appendChild(el('span', '', ${label('当前按画布对象筛选：', 'Canvas filter: ')} + (state.selectedDes || state.selectedNet)));
+        var btn = el('button', 'btn sm', ${label('显示全部告警', 'Show all findings')});
         btn.type = 'button';
         btn.addEventListener('click', function () {
           state.onlyCanvasMatch = false;
@@ -2601,7 +3078,7 @@ const CLIENT_SCRIPT = `(function () {
           var wx = lastViewport.fromX(sx), wy = lastViewport.fromY(sy);
           coordsEl.textContent = state.canvasMode === 'pcb'
             ? ('X ' + wx.toFixed(1) + ' mil (' + (wx * 0.0254).toFixed(2) + ' mm) · Y ' + wy.toFixed(1) + ' mil (' + (wy * 0.0254).toFixed(2) + ' mm)')
-            : ('拓扑坐标 (' + Math.round(wx) + ', ' + Math.round(wy) + ')');
+            : (${label('拓扑坐标 (', 'Topology coordinates (')} + Math.round(wx) + ', ' + Math.round(wy) + ')');
         }
       }
       if (!dragging) return;
@@ -2651,9 +3128,9 @@ const CLIENT_SCRIPT = `(function () {
 
   bindClick('ow-copy-summary', function () {
     var lines = [
-      'OhmWatch 离线审查复核摘要 — ' + DATA.meta.projectName,
-      '审查状态: ' + DATA.review.label + ' (' + DATA.review.state + ')',
-      '总告警: ' + DATA.findings.length + ' 项 · 已人工复核勾选: ' + checkedSet.size + ' 项 · 豁免: ' + DATA.waivers.length + ' 项',
+      ${label('OhmWatch 离线审查复核摘要 — ', 'OhmWatch offline review summary — ')} + DATA.meta.projectName,
+      ${label('审查状态: ', 'Review status: ')} + DATA.review.label + ' (' + DATA.review.state + ')',
+      ${label('总告警: ', 'Findings: ')} + DATA.findings.length + ${label(' 项 · 已人工复核勾选: ', ' · Reviewed: ')} + checkedSet.size + ${label(' 项 · 豁免: ', ' · Waived: ')} + DATA.waivers.length + ${label(' 项', '')},
       ''
     ];
     DATA.findings.forEach(function (f) {
@@ -2662,7 +3139,7 @@ const CLIENT_SCRIPT = `(function () {
     });
     var text = lines.join('\\n');
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(function () { showToast('已复制复核摘要到剪贴板'); }).catch(function () { fallbackCopy(text); });
+      navigator.clipboard.writeText(text).then(function () { showToast(${label('已复制复核摘要到剪贴板', 'Summary copied to clipboard')}); }).catch(function () { fallbackCopy(text); });
     } else {
       fallbackCopy(text);
     }
@@ -2675,8 +3152,8 @@ const CLIENT_SCRIPT = `(function () {
       document.body.appendChild(ta); ta.select();
       document.execCommand('copy');
       document.body.removeChild(ta);
-      showToast('已复制复核摘要');
-    } catch (_) { showToast('当前环境不允许剪贴板复制'); }
+      showToast(${label('已复制复核摘要', 'Summary copied')});
+    } catch (_) { showToast(${label('当前环境不允许剪贴板复制', 'Clipboard unavailable')}); }
   }
 
   // Layer toggles
@@ -2741,7 +3218,7 @@ const CLIENT_SCRIPT = `(function () {
     return list[0] || null;
   }
   function evalBuItem(item, m) {
-    if (!m) return { verdict: 'PENDING', reason: '尚未录入实测数据', reading: '—', faultMode: null };
+    if (!m) return { verdict: 'PENDING', reason: ${label('尚未录入实测数据', 'No measurement recorded')}, reading: '—', faultMode: null };
     var hasNum = typeof m.measuredValue === 'number' && Number.isFinite(m.measuredValue);
     var v = hasNum ? m.measuredValue : null;
     var beep = Boolean(m.continuityBeep);
@@ -2750,50 +3227,50 @@ const CLIENT_SCRIPT = `(function () {
     if (item.kind === 'rail_short_check') {
       var shortLim = typeof th.shortThresholdOhm === 'number' ? th.shortThresholdOhm : (item.isLowResistanceCoreRail ? 0.5 : 10);
       if (v !== null) {
-        var rStr = (Math.round(v * 100) / 100) + ' Ω' + (beep ? ' (蜂鸣)' : '');
-        if (v < 0) return { verdict: 'MANUAL', reason: '阻值读数为负，请断电放净余电后重测', reading: rStr, faultMode: null };
-        if (v < shortLim) return { verdict: 'FAIL', reason: '实测 ' + (Math.round(v * 100) / 100) + ' Ω 低于短路阈值 ' + shortLim + ' Ω，严禁通电！', reading: rStr, faultMode: 'short_to_gnd' };
+        var rStr = (Math.round(v * 100) / 100) + ' Ω' + (beep ? ${label(' (蜂鸣)', ' (beep)')} : '');
+        if (v < 0) return { verdict: 'MANUAL', reason: ${label('阻值读数为负，请断电放净余电后重测', 'Negative resistance. Disconnect power, discharge and measure again.')}, reading: rStr, faultMode: null };
+        if (v < shortLim) return { verdict: 'FAIL', reason: ${label('实测 ', 'Measured ')} + (Math.round(v * 100) / 100) + ${label(' Ω 低于短路阈值 ', ' Ω below short threshold ')} + shortLim + ${label(' Ω，严禁通电！', ' Ω. Do not apply power!')}, reading: rStr, faultMode: 'short_to_gnd' };
         if (item.isLowResistanceCoreRail && typeof th.manualBandMaxOhm === 'number' && v < th.manualBandMaxOhm) {
-          return { verdict: 'MANUAL', reason: '低阻核轨实测落入人工复核低阻带 (' + shortLim + '~' + th.manualBandMaxOhm + ' Ω)，请对照手册/良板确认', reading: rStr, faultMode: null };
+          return { verdict: 'MANUAL', reason: ${label('低阻核轨实测落入人工复核低阻带 (', 'Low-resistance core rail in manual review band (')} + shortLim + '~' + th.manualBandMaxOhm + ${label(' Ω)，请对照手册/良板确认', ' Ω). Check datasheet or known-good board.')}, reading: rStr, faultMode: null };
         }
-        return { verdict: 'PASS', reason: '实测对地阻值高于安全门槛', reading: rStr, faultMode: null };
+        return { verdict: 'PASS', reason: ${label('实测对地阻值高于安全门槛', 'Resistance to ground exceeds the threshold')}, reading: rStr, faultMode: null };
       }
       if (beep) {
-        if (item.isLowResistanceCoreRail) return { verdict: 'MANUAL', reason: '低阻核轨蜂鸣档易误报，请用电阻档录入精确阻值', reading: '蜂鸣档导通', faultMode: null };
-        return { verdict: 'FAIL', reason: '蜂鸣档导通报警，判定对地短路！', reading: '蜂鸣档短路', faultMode: 'short_to_gnd' };
+        if (item.isLowResistanceCoreRail) return { verdict: 'MANUAL', reason: ${label('低阻核轨蜂鸣档易误报，请用电阻档录入精确阻值', 'Continuity can mislead on low-resistance rails. Enter a resistance reading.')}, reading: ${label('蜂鸣档导通', 'Continuity')}, faultMode: null };
+        return { verdict: 'FAIL', reason: ${label('蜂鸣档导通报警，判定对地短路！', 'Continuity alarm indicates a short to ground.')}, reading: ${label('蜂鸣档短路', 'Continuity short')}, faultMode: 'short_to_gnd' };
       }
-      if (manual) return { verdict: manual, reason: manual === 'PASS' ? '人工确认无短路' : manual === 'FAIL' ? '人工标记短路异常' : '人工复核', reading: manual, faultMode: manual === 'FAIL' ? 'short_to_gnd' : null };
-      return { verdict: 'PENDING', reason: '尚未录入实测数据', reading: '—', faultMode: null };
+      if (manual) return { verdict: manual, reason: manual === 'PASS' ? ${label('人工确认无短路', 'Manually confirmed no short')} : manual === 'FAIL' ? ${label('人工标记短路异常', 'Manually marked short')} : ${label('人工复核', 'Manual review')}, reading: manual, faultMode: manual === 'FAIL' ? 'short_to_gnd' : null };
+      return { verdict: 'PENDING', reason: ${label('尚未录入实测数据', 'No measurement recorded')}, reading: '—', faultMode: null };
     }
     if (item.kind === 'rail_voltage_check') {
       if (v !== null) {
         var vStr = (Math.round(v * 1000) / 1000) + ' V';
         if (item.targetStatus === 'UNSPECIFIED' || typeof th.min !== 'number' || typeof th.max !== 'number') {
-          return { verdict: 'MANUAL', reason: '缺少明确目标电压范围，诚实标为 MANUAL（不瞎判 PASS/FAIL）', reading: vStr, faultMode: null };
+          return { verdict: 'MANUAL', reason: ${label('缺少明确目标电压范围，诚实标为 MANUAL（不瞎判 PASS/FAIL）', 'Target voltage unknown. MANUAL review required.')}, reading: vStr, faultMode: null };
         }
-        if (v >= th.min && v <= th.max) return { verdict: 'PASS', reason: '实测落在允许范围 [' + th.min + 'V, ' + th.max + 'V] 内', reading: vStr, faultMode: null };
-        if (v <= 0.1) return { verdict: 'FAIL', reason: '实测 ' + vStr + '（0V 无输出），期望 [' + th.min + 'V, ' + th.max + 'V]', reading: vStr, faultMode: 'rail_zero_volt' };
-        if (v > th.max) return { verdict: 'FAIL', reason: '实测 ' + vStr + ' 超过上限 ' + th.max + 'V（过压危险，立即断电！）', reading: vStr, faultMode: 'rail_overvoltage' };
-        return { verdict: 'FAIL', reason: '实测 ' + vStr + ' 低于下限 ' + th.min + 'V（欠压异常）', reading: vStr, faultMode: 'rail_undervoltage' };
+        if (v >= th.min && v <= th.max) return { verdict: 'PASS', reason: ${label('实测落在允许范围 [', 'Reading within [')} + th.min + 'V, ' + th.max + ${label('V] 内', 'V]')}, reading: vStr, faultMode: null };
+        if (v <= 0.1) return { verdict: 'FAIL', reason: ${label('实测 ', 'Measured ')} + vStr + ${label('（0V 无输出），期望 [', ' (no output), expected [')} + th.min + 'V, ' + th.max + 'V]', reading: vStr, faultMode: 'rail_zero_volt' };
+        if (v > th.max) return { verdict: 'FAIL', reason: ${label('实测 ', 'Measured ')} + vStr + ${label(' 超过上限 ', ' exceeds ')} + th.max + ${label('V（过压危险，立即断电！）', 'V (overvoltage, switch off immediately!)')}, reading: vStr, faultMode: 'rail_overvoltage' };
+        return { verdict: 'FAIL', reason: ${label('实测 ', 'Measured ')} + vStr + ${label(' 低于下限 ', ' below ')} + th.min + ${label('V（欠压异常）', 'V (undervoltage)')}, reading: vStr, faultMode: 'rail_undervoltage' };
       }
       if (manual) {
         var coerced = (item.targetStatus === 'UNSPECIFIED' && manual !== 'FAIL') ? 'MANUAL' : manual;
-        return { verdict: coerced, reason: coerced === 'FAIL' ? '人工判定轨压异常' : coerced === 'PASS' ? '人工确认轨压正常' : '人工复核', reading: coerced, faultMode: coerced === 'FAIL' ? 'rail_zero_volt' : null };
+        return { verdict: coerced, reason: coerced === 'FAIL' ? ${label('人工判定轨压异常', 'Voltage manually flagged')} : coerced === 'PASS' ? ${label('人工确认轨压正常', 'Voltage manually confirmed')} : ${label('人工复核', 'Manual review')}, reading: coerced, faultMode: coerced === 'FAIL' ? 'rail_zero_volt' : null };
       }
-      return { verdict: 'PENDING', reason: '尚未录入实测电压', reading: '—', faultMode: null };
+      return { verdict: 'PENDING', reason: ${label('尚未录入实测电压', 'No voltage recorded')}, reading: '—', faultMode: null };
     }
     var defMode = item.kind === 'visual_check' ? 'visual_fault' : item.kind === 'clock_check' ? 'clock_fault' : item.kind === 'reset_boot_check' ? 'reset_fault' : 'bus_fault';
     if (v !== null) {
       var unit = th.unit && th.unit !== 'check' ? (' ' + th.unit) : '';
       var fStr = (Math.round(v * 1000) / 1000) + unit;
       if (item.targetStatus === 'UNSPECIFIED' || typeof th.min !== 'number' || typeof th.max !== 'number') {
-        return { verdict: 'MANUAL', reason: '缺少确定性数值阈值，已记录实测并标为 MANUAL', reading: fStr, faultMode: null };
+        return { verdict: 'MANUAL', reason: ${label('缺少确定性数值阈值，已记录实测并标为 MANUAL', 'Threshold unavailable. Recorded for MANUAL review.')}, reading: fStr, faultMode: null };
       }
-      if (v >= th.min && v <= th.max) return { verdict: 'PASS', reason: '实测落在目标范围 [' + th.min + ', ' + th.max + ']' + unit + ' 内', reading: fStr, faultMode: null };
-      return { verdict: 'FAIL', reason: '实测超出目标范围 [' + th.min + ', ' + th.max + ']' + unit, reading: fStr, faultMode: defMode };
+      if (v >= th.min && v <= th.max) return { verdict: 'PASS', reason: ${label('实测落在目标范围 [', 'Reading within [')} + th.min + ', ' + th.max + ']' + unit + ${label(' 内', '')}, reading: fStr, faultMode: null };
+      return { verdict: 'FAIL', reason: ${label('实测超出目标范围 [', 'Reading outside [')} + th.min + ', ' + th.max + ']' + unit, reading: fStr, faultMode: defMode };
     }
-    if (manual) return { verdict: manual, reason: manual === 'PASS' ? '已勾选通过' : manual === 'FAIL' ? '已标记异常' : '人工复核', reading: manual, faultMode: manual === 'FAIL' ? defMode : null };
-    return { verdict: 'PENDING', reason: '尚未录入实测结果', reading: '—', faultMode: null };
+    if (manual) return { verdict: manual, reason: manual === 'PASS' ? ${label('已勾选通过', 'Marked as passed')} : manual === 'FAIL' ? ${label('已标记异常', 'Marked as abnormal')} : ${label('人工复核', 'Manual review')}, reading: manual, faultMode: manual === 'FAIL' ? defMode : null };
+    return { verdict: 'PENDING', reason: ${label('尚未录入实测结果', 'No result recorded')}, reading: '—', faultMode: null };
   }
   function pickFaultTree(item, faultMode) {
     var fts = item.faultTrees || {};
@@ -2812,9 +3289,9 @@ const CLIENT_SCRIPT = `(function () {
       a.click();
       document.body.removeChild(a);
       setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
-      showToast('已导出 ' + filename);
+      showToast(${label('已导出 ', 'Exported ')} + filename);
     } catch (_) {
-      showToast('导出失败：当前环境不支持 Blob 下载');
+      showToast(${label('导出失败：当前环境不支持 Blob 下载', 'Blob downloads unavailable')});
     }
   }
   function exportBringup(format) {
@@ -2843,18 +3320,18 @@ const CLIENT_SCRIPT = `(function () {
       triggerBlobDownload(JSON.stringify(out, null, 2) + '\\n', safeProj + '_bringup_plan.json', 'application/json;charset=utf-8');
       return;
     }
-    var stageNames = ['Stage 0 · 断电外观与测短路', 'Stage 1 · 限流上电按拓扑测轨压', 'Stage 2 · 晶振/复位/通信接口核对'];
+    var stageNames = [${label('Stage 0 · 断电外观与测短路', 'Stage 0 · Visual and short checks with power off')}, ${label('Stage 1 · 限流上电按拓扑测轨压', 'Stage 1 · Current-limited rail checks in topology order')}, ${label('Stage 2 · 晶振/复位/通信接口核对', 'Stage 2 · Clock, reset and interfaces')}];
     var lines = [
-      '# OhmWatch 回板防冒烟上电点测记录 — ' + DATA.meta.projectName,
+      ${label('# OhmWatch 回板防冒烟上电点测记录 — ', '# OhmWatch bring-up measurements — ')} + DATA.meta.projectName,
       '',
-      '- **板卡**：' + bp.boardName + ' (' + bp.boardId + ')',
-      '- **坐标状态**：' + bp.coordinateStatus + ' · **导出时间**：' + nowIso,
+      ${label('- **板卡**：', '- **Board**: ')} + bp.boardName + ' (' + bp.boardId + ')',
+      ${label('- **坐标状态**：', '- **Coordinates**: ')} + bp.coordinateStatus + ${label(' · **导出时间**：', ' · **Exported**: ')} + nowIso,
       ''
     ];
     [0, 1, 2].forEach(function (stId) {
       var stItems = bp.items.filter(function (x) { return x.stage === stId; });
       if (!stItems.length) return;
-      lines.push('## ' + stageNames[stId], '', '| # | 点测项 | 推荐测点 | 目标判据 | 实测值 | 判定 | 备注 |', '| :---: | --- | --- | --- | --- | :---: | --- |');
+      lines.push('## ' + stageNames[stId], '', ${label('| # | 点测项 | 推荐测点 | 目标判据 | 实测值 | 判定 | 备注 |', '| # | Check | Probe | Target | Reading | Verdict | Notes |')}, '| :---: | --- | --- | --- | --- | :---: | --- |');
       stItems.forEach(function (it) {
         var m = buMeas[it.id] || null;
         var ev = evalBuItem(it, m);
@@ -2898,30 +3375,30 @@ const CLIENT_SCRIPT = `(function () {
     clearNode(root);
     var bp = getCurrentBringupBoard();
     if (!bp) {
-      root.appendChild(el('div', 'empty', '当前报告未包含上电点测数据。'));
+      root.appendChild(el('div', 'empty', ${label('当前报告未包含上电点测数据。', 'No bring-up data included.')}));
       return;
     }
 
     var head = el('div', 'bu-head');
     var headLeft = el('div', 'filter-row');
-    headLeft.appendChild(el('strong', '', '回板防冒烟 3 阶段点测 · ' + bp.boardName));
-    headLeft.appendChild(el('span', 'pill', bp.coordinateStatus === 'EXACT' ? 'PCB 坐标精确' : '坐标 UNKNOWN'));
+    headLeft.appendChild(el('strong', '', ${label('回板防冒烟 3 阶段点测 · ', 'Three-stage bring-up · ')} + bp.boardName));
+    headLeft.appendChild(el('span', 'pill', bp.coordinateStatus === 'EXACT' ? ${label('PCB 坐标精确', 'Exact PCB coordinates')} : ${label('坐标 UNKNOWN', 'Coordinates UNKNOWN')}));
     head.appendChild(headLeft);
 
     var actions = el('div', 'filter-row');
-    var btnMd = el('button', 'btn sm', '导出 Markdown');
+    var btnMd = el('button', 'btn sm', ${label('导出 Markdown', 'Export Markdown')});
     btnMd.type = 'button';
     btnMd.addEventListener('click', function () { exportBringup('md'); });
-    var btnJson = el('button', 'btn sm', '导出 JSON');
+    var btnJson = el('button', 'btn sm', ${label('导出 JSON', 'Export JSON')});
     btnJson.type = 'button';
     btnJson.addEventListener('click', function () { exportBringup('json'); });
-    var btnReset = el('button', 'btn sm', '清空记录');
+    var btnReset = el('button', 'btn sm', ${label('清空记录', 'Clear readings')});
     btnReset.type = 'button';
     btnReset.addEventListener('click', function () {
       bp.items.forEach(function (it) { delete buMeas[it.id]; });
       saveBuMeas();
       renderBringupPanel();
-      showToast('已清空本板实测记录');
+      showToast(${label('已清空本板实测记录', 'Readings cleared for this board')});
     });
     actions.appendChild(btnMd);
     actions.appendChild(btnJson);
@@ -2934,7 +3411,7 @@ const CLIENT_SCRIPT = `(function () {
     });
 
     if (bp.status === 'UNKNOWN') {
-      root.appendChild(el('div', 'empty', 'UNKNOWN · ' + (bp.statusReason || '无法生成电气上电点测工单。')));
+      root.appendChild(el('div', 'empty', 'UNKNOWN · ' + (bp.statusReason || ${label('无法生成电气上电点测工单。', 'Cannot generate an electrical bring-up plan.')})));
       return;
     }
 
@@ -2951,11 +3428,11 @@ const CLIENT_SCRIPT = `(function () {
 
     var kpi = el('div', 'kpi-grid');
     [
-      ['总计', counts.total, ''],
+      [${label('总计', 'Total')}, counts.total, ''],
       ['PASS', counts.PASS, 'color:var(--ok)'],
       ['FAIL', counts.FAIL, 'color:var(--danger)'],
       ['MANUAL', counts.MANUAL, 'color:var(--warn)'],
-      ['待测', counts.PENDING, '']
+      [${label('待测', 'Pending')}, counts.PENDING, '']
     ].forEach(function (pair) {
       var k = el('div', 'kpi');
       var num = el('div', 'k-num', String(pair[1]));
@@ -2972,7 +3449,7 @@ const CLIENT_SCRIPT = `(function () {
         if (stCounts[sIdx].t > 0) { buStage = sIdx; break; }
       }
     }
-    ['Stage 0 断电测短路', 'Stage 1 拓扑测轨压', 'Stage 2 晶振/复位/接口'].forEach(function (lbl, idx) {
+    [${label('Stage 0 断电测短路', 'Stage 0 · Shorts')}, ${label('Stage 1 拓扑测轨压', 'Stage 1 · Supply rails')}, ${label('Stage 2 晶振/复位/接口', 'Stage 2 · Interfaces')}].forEach(function (lbl, idx) {
       var sc = stCounts[idx];
       var b = el('button', buStage === idx ? 'tab active' : 'tab', lbl + ' (' + sc.p + '/' + sc.t + (sc.f ? ' · ' + sc.f + 'F' : '') + ')');
       b.type = 'button';
@@ -2988,7 +3465,7 @@ const CLIENT_SCRIPT = `(function () {
 
     var visible = bp.items.filter(function (it) { return it.stage === buStage; });
     if (!visible.length) {
-      root.appendChild(el('div', 'empty', '当前阶段无可执行点测项。'));
+      root.appendChild(el('div', 'empty', ${label('当前阶段无可执行点测项。', 'No checks in this stage.')}));
       return;
     }
 
@@ -3009,14 +3486,14 @@ const CLIENT_SCRIPT = `(function () {
         left.appendChild(netChip);
       }
       if (it.isLowResistanceCoreRail) {
-        left.appendChild(el('span', 'pill warn', '<=1.2V 低阻核轨'));
+        left.appendChild(el('span', 'pill warn', ${label('<=1.2V 低阻核轨', '≤1.2V low-resistance core rail')}));
       }
       ch.appendChild(left);
 
       var right = el('div', 'filter-row');
-      right.appendChild(el('span', 'bu-verdict ' + vCls, ev.verdict === 'PENDING' ? '待测' : ev.verdict));
+      right.appendChild(el('span', 'bu-verdict ' + vCls, ev.verdict === 'PENDING' ? ${label('待测', 'Pending')} : ev.verdict));
       var ftShown = Object.prototype.hasOwnProperty.call(buFaultOpen, it.id) ? Boolean(buFaultOpen[it.id]) : (ev.verdict === 'FAIL');
-      var ftBtn = el('button', 'btn sm', ftShown ? '收起排查树' : '故障树');
+      var ftBtn = el('button', 'btn sm', ftShown ? ${label('收起排查树', 'Collapse fault tree')} : ${label('故障树', 'Fault tree')});
       ftBtn.type = 'button';
       ftBtn.setAttribute('data-bu-focus', 'fault:' + it.id);
       ftBtn.addEventListener('click', function () {
@@ -3030,25 +3507,25 @@ const CLIENT_SCRIPT = `(function () {
       var body = el('div', 'bu-card-body');
       if (it.subtitle) body.appendChild(el('div', 'meta', it.subtitle));
       if (it.lowResistanceWarning) body.appendChild(el('div', 'bu-warn-box', it.lowResistanceWarning));
-      if (it.currentLimitAdvice) body.appendChild(el('div', 'note-line', '上电建议：' + it.currentLimitAdvice));
+      if (it.currentLimitAdvice) body.appendChild(el('div', 'note-line', ${label('上电建议：', 'Power-up advice: ')} + it.currentLimitAdvice));
 
       if (it.bestPad) {
         var padBox = el('div', 'bu-pad-box');
         var padRow = el('div', 'bu-pad-row');
-        padRow.appendChild(el('strong', '', '推荐测点：'));
+        padRow.appendChild(el('strong', '', ${label('推荐测点：', 'Recommended probe: ')}));
         var padBtn = el('button', 'chip dev', it.bestPad.designator + '.' + (it.bestPad.pinNumber || '?'));
         padBtn.type = 'button';
         padBtn.addEventListener('click', function () { selectCanvasDes(it.bestPad.designator); });
         padRow.appendChild(padBtn);
         padRow.appendChild(el('span', 'pill', it.bestPad.categoryLabel));
-        padRow.appendChild(el('span', 'pill', it.bestPad.coordinateStatus === 'EXACT' && it.bestPad.xMm !== null ? (it.bestPad.layerLabel + ' (' + it.bestPad.xMm + ', ' + it.bestPad.yMm + ' mm)') : '坐标 UNKNOWN'));
-        if (it.bestPad.probeWarning === 'FINE_PITCH_AVOID') padRow.appendChild(el('span', 'pill warn', '密脚避让兜底'));
+        padRow.appendChild(el('span', 'pill', it.bestPad.coordinateStatus === 'EXACT' && it.bestPad.xMm !== null ? (it.bestPad.layerLabel + ' (' + it.bestPad.xMm + ', ' + it.bestPad.yMm + ' mm)') : ${label('坐标 UNKNOWN', 'Coordinates UNKNOWN')}));
+        if (it.bestPad.probeWarning === 'FINE_PITCH_AVOID') padRow.appendChild(el('span', 'pill warn', ${label('密脚避让兜底', 'Fine-pitch fallback')}));
         padBox.appendChild(padRow);
         padBox.appendChild(el('div', 'meta', it.bestPad.reason));
         body.appendChild(padBox);
       }
 
-      body.appendChild(el('div', 'note-line', '目标判据：' + it.targetSummary));
+      body.appendChild(el('div', 'note-line', ${label('目标判据：', 'Target: ')} + it.targetSummary));
 
       var inputs = el('div', 'bu-inputs');
       if (it.thresholds && it.thresholds.unit && it.thresholds.unit !== 'check') {
@@ -3056,7 +3533,7 @@ const CLIENT_SCRIPT = `(function () {
         numIn.type = 'number';
         numIn.step = 'any';
         numIn.className = 'bu-num';
-        numIn.placeholder = '实测 (' + it.thresholds.unit + ')';
+        numIn.placeholder = ${label('实测 (', 'Reading (')} + it.thresholds.unit + ')';
         numIn.setAttribute('data-bu-num', it.id);
         numIn.setAttribute('data-bu-focus', 'num:' + it.id);
         if (m && typeof m.measuredValue === 'number' && Number.isFinite(m.measuredValue)) {
@@ -3092,7 +3569,7 @@ const CLIENT_SCRIPT = `(function () {
           renderBringupPanel();
         });
         beepLbl.appendChild(beepCb);
-        beepLbl.appendChild(el('span', 'meta', ' 蜂鸣响'));
+        beepLbl.appendChild(el('span', 'meta', ${label(' 蜂鸣响', ' Beep')}));
         inputs.appendChild(beepLbl);
       }
 
@@ -3117,7 +3594,7 @@ const CLIENT_SCRIPT = `(function () {
       var noteIn = document.createElement('input');
       noteIn.type = 'text';
       noteIn.className = 'bu-note';
-      noteIn.placeholder = '实测备注...';
+      noteIn.placeholder = ${label('实测备注...', 'Measurement notes…')};
       noteIn.setAttribute('data-bu-focus', 'note:' + it.id);
       noteIn.value = (m && m.note) ? String(m.note) : '';
       noteIn.addEventListener('change', function () {
@@ -3128,7 +3605,7 @@ const CLIENT_SCRIPT = `(function () {
       });
       inputs.appendChild(noteIn);
       body.appendChild(inputs);
-      body.appendChild(el('div', 'meta', ev.reason + (ev.reading !== '—' ? (' · 记录：' + ev.reading) : '')));
+      body.appendChild(el('div', 'meta', ev.reason + (ev.reading !== '—' ? (${label(' · 记录：', ' · Recorded: ')} + ev.reading) : '')));
 
       if (ftShown) {
         var ft = pickFaultTree(it, ev.faultMode);
@@ -3141,7 +3618,7 @@ const CLIENT_SCRIPT = `(function () {
               var fHead = el('div', 'bu-pad-row');
               fHead.appendChild(el('span', 'badge ' + rf.severity, rf.ruleId));
               fHead.appendChild(el('strong', '', rf.title));
-              var jmp = el('button', 'btn sm', '查看告警');
+              var jmp = el('button', 'btn sm', ${label('查看告警', 'View finding')});
               jmp.type = 'button';
               jmp.addEventListener('click', function () {
                 switchRightTab('findings');
@@ -3241,12 +3718,36 @@ const CLIENT_SCRIPT = `(function () {
   renderBringupPanel();
   requestRender();
 })();`;
+}
 
 export function renderInteractiveHtmlReport(
   report: ScanReportData,
   options?: InteractiveHtmlReportOptions,
 ): string {
-  const payload = buildReportPayload(report, options);
+  const preflight = report.simulationPreflight
+    ? renderSsrPreflightSection(report.simulationPreflight, options?.locale, options?.knownSecrets, options?.knownPaths)
+    : '';
+  return renderPayload(buildReportPayload(report, options), preflight, options?.locale);
+}
+
+// Both the local fallback and older loopback servers return the same sanitized
+// JSON envelope. Reuse that snapshot rather than recomputing a scan in the UI.
+export function localizedReportDownload(html: string, locale: 'en' | 'zh') {
+  const data = html.match(/<script id="ohmwatch-report-data" type="application\/json">([\s\S]*?)<\/script>/);
+  if (!data) throw new Error(locale === 'zh' ? '报告数据缺失，请重新扫描。' : 'Missing report data. Rescan the project.');
+  const payload: EmbeddedReportPayload = JSON.parse(data[1]);
+  const preflight = html.match(/<section class="preflight" id="ow-preflight">[\s\S]*?<\/section>/)?.[0] ?? '';
+  // Older servers provide only the sanitized section, without structured preflight data.
+  return renderPayload(payload, locale === 'en' ? englishPreflightText(preflight) : preflight, locale);
+}
+
+function renderPayload(payload: EmbeddedReportPayload, preflightHtml: string, locale?: 'en' | 'zh') {
+  const en = locale === 'en';
+  const t = (zh: string, english: string) => en ? english : zh;
+  if (locale) {
+    for (const finding of payload.findings) finding.datasheetUrl = null;
+  }
+  if (en) localizeReportData(payload);
   const counts = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
   for (const f of payload.findings) {
     if (f.severity in counts) counts[f.severity as keyof typeof counts] += 1;
@@ -3254,7 +3755,7 @@ export function renderInteractiveHtmlReport(
 
   const verdictText =
     counts.critical > 0
-      ? `发现 ${counts.critical} 项致命告警 · ${payload.review.label}`
+      ? `${t('发现 ', 'Found ')}${counts.critical}${t(' 项致命告警 · ', ' critical findings · ')}${payload.review.label}`
       : payload.review.label;
   const verdictTone =
     counts.critical > 0 || payload.review.state === 'ISSUES_FOUND'
@@ -3265,7 +3766,7 @@ export function renderInteractiveHtmlReport(
 
   const multiBoard = payload.boards.length > 1;
   const boardSwitcherHtml = multiBoard
-    ? `<div class="board-bar"><span class="board-bar-label">子板视图 (${payload.boards.length})：</span>${payload.boards
+    ? `<div class="board-bar"><span class="board-bar-label">${t('子板视图 (', 'Board (')}${payload.boards.length})：</span>${payload.boards
         .map(
           (b, idx) =>
             `<button type="button" class="btn sm${idx === 0 ? ' active' : ''}" data-board-btn="${escapeHtml(b.boardId)}">${escapeHtml(b.label)}</button>`,
@@ -3288,27 +3789,23 @@ export function renderInteractiveHtmlReport(
     .join('');
 
   const provenanceHtml = payload.review.provenance
-    ? `<div class="meta">版本追溯：解析器 <code>${escapeHtml(payload.review.provenance.parserVersion)}</code> · 工艺 <code>${escapeHtml(payload.review.provenance.fabProfileId ?? '未指定')}${payload.review.provenance.fabProfileVersion ? `@${escapeHtml(payload.review.provenance.fabProfileVersion)}` : ''}</code> · 导出链 <code>${escapeHtml(payload.review.provenance.gerberExportTrust ?? 'not_applicable')}</code>${payload.review.provenance.provenanceNote ? ` · ${escapeHtml(payload.review.provenance.provenanceNote)}` : ''}</div>`
+    ? `<div class="meta">${t('版本追溯：解析器', 'Provenance · Parser')} <code>${escapeHtml(payload.review.provenance.parserVersion)}</code> · ${t('工艺 ', 'Process ')}<code>${escapeHtml(payload.review.provenance.fabProfileId ?? t('未指定', 'Unspecified'))}${payload.review.provenance.fabProfileVersion ? `@${escapeHtml(payload.review.provenance.fabProfileVersion)}` : ''}</code> · ${t('导出链 ', 'Export chain ')}<code>${escapeHtml(payload.review.provenance.gerberExportTrust ?? 'not_applicable')}</code>${payload.review.provenance.provenanceNote ? ` · ${escapeHtml(payload.review.provenance.provenanceNote)}` : ''}</div>`
     : '';
 
   const stageHashesHtml = payload.review.stageHashes
-    ? `<div class="meta">内容哈希：${Object.entries(payload.review.stageHashes)
+    ? `<div class="meta">${t('内容哈希：', 'Content hashes: ')}${Object.entries(payload.review.stageHashes)
         .map(([k, v]) => `${escapeHtml(k)}=<code>${escapeHtml(v)}</code>`)
         .join(' · ')}</div>`
     : '';
 
   const verdictNoteHtml = payload.review.overallReleaseVerdict
-    ? `<div class="meta">综合发布判定：<code>${escapeHtml(payload.review.overallReleaseVerdict.status)}</code> — ${escapeHtml(payload.review.overallReleaseVerdict.message)}</div>`
-    : '';
-
-  const preflightHtml = report.simulationPreflight
-    ? renderSsrPreflightSection(report.simulationPreflight, options?.knownSecrets, options?.knownPaths)
+    ? `<div class="meta">${t('综合发布判定：', 'Release decision: ')}<code>${escapeHtml(payload.review.overallReleaseVerdict.status)}</code> — ${escapeHtml(payload.review.overallReleaseVerdict.message)}</div>`
     : '';
 
   const cardsHtml =
     payload.findings.length === 0
-      ? '<div class="empty">当前 0 项告警；请核对采集与证据覆盖范围。</div>'
-      : payload.findings.map((f) => renderSsrFindingCard(f, multiBoard)).join('\n');
+      ? `<div class="empty">${t('当前 0 项告警；请核对采集与证据覆盖范围。', 'No findings. Verify collection and evidence coverage.')}</div>`
+      : payload.findings.map((f) => renderSsrFindingCard(f, multiBoard, en)).join('\n');
 
   const ruleKpiHtml = `<div class="kpi-grid">
     <div class="kpi"><div class="k-num">${payload.ruleSummary.conclusions.PASS}</div><div class="k-lbl">PASS</div></div>
@@ -3320,46 +3817,46 @@ export function renderInteractiveHtmlReport(
   </div>`;
 
   const ruleRowsHtml = payload.ruleSummary.rows.length
-    ? `<div class="table-wrap"><table class="tbl"><thead><tr><th>规则 ID</th><th>阶段</th><th>层级</th><th>执行态</th><th>结论</th><th>P / F / R / U / NA</th></tr></thead><tbody>${payload.ruleSummary.rows
+    ? `<div class="table-wrap"><table class="tbl"><thead><tr><th>${t('规则 ID', 'Rule ID')}</th><th>${t('阶段', 'Stage')}</th><th>${t('层级', 'Tier')}</th><th>${t('执行态', 'Execution')}</th><th>${t('结论', 'Conclusion')}</th><th>P / F / R / U / NA</th></tr></thead><tbody>${payload.ruleSummary.rows
         .map(
           (r) =>
             `<tr><td><code>${escapeHtml(r.ruleId)}</code></td><td>${escapeHtml(r.stage)}</td><td>${escapeHtml(r.authority)}</td><td>${escapeHtml(r.runState)}</td><td><code>${escapeHtml(r.conclusion)}</code></td><td class="mono">${r.counts.PASS}/${r.counts.FAIL}/${r.counts.RISK}/${r.counts.UNKNOWN}/${r.counts.NOT_APPLICABLE}</td></tr>`,
         )
         .join('')}</tbody></table></div>`
-    : '<div class="empty">当前扫描未附带逐条规则评估明细。</div>';
+    : `<div class="empty">${t('当前扫描未附带逐条规则评估明细。', 'Individual rule evaluations unavailable.')}</div>`;
 
   const blindSpotRows: string[] = [];
   if (payload.coverage.netlistUnavailable) {
-    blindSpotRows.push('<tr><td>网表连通性</td><td>不可用</td><td>canvas_fallback 模式，依赖网表的电气规则未评估</td></tr>');
+    blindSpotRows.push(`<tr><td>${t('网表连通性', 'Netlist connectivity')}</td><td>${t('不可用', 'Unavailable')}</td><td>${t('canvas_fallback 模式，依赖网表的电气规则未评估', 'Canvas fallback. Netlist-dependent checks were not evaluated.')}</td></tr>`);
   }
   if (payload.coverage.unknownRailNets.length) {
-    blindSpotRows.push(`<tr><td>未知电压电源网</td><td>${payload.coverage.unknownRailNets.length}</td><td>${escapeHtml(payload.coverage.unknownRailNets.join(', '))}</td></tr>`);
+    blindSpotRows.push(`<tr><td>${t('未知电压电源网', 'Unknown rail voltages')}</td><td>${payload.coverage.unknownRailNets.length}</td><td>${escapeHtml(payload.coverage.unknownRailNets.join(', '))}</td></tr>`);
   }
   if (payload.coverage.unknownSupplySpecs.length) {
-    blindSpotRows.push(`<tr><td>未知供电规格</td><td>${payload.coverage.unknownSupplySpecs.length}</td><td>${escapeHtml(payload.coverage.unknownSupplySpecs.join(', '))}</td></tr>`);
+    blindSpotRows.push(`<tr><td>${t('未知供电规格', 'Unknown supply specifications')}</td><td>${payload.coverage.unknownSupplySpecs.length}</td><td>${escapeHtml(payload.coverage.unknownSupplySpecs.join(', '))}</td></tr>`);
   }
   if (payload.coverage.unknownCapRated.length) {
-    blindSpotRows.push(`<tr><td>未标注耐压电容</td><td>${payload.coverage.unknownCapRated.length}</td><td>${escapeHtml(payload.coverage.unknownCapRated.join(', '))}</td></tr>`);
+    blindSpotRows.push(`<tr><td>${t('未标注耐压电容', 'Missing capacitor ratings')}</td><td>${payload.coverage.unknownCapRated.length}</td><td>${escapeHtml(payload.coverage.unknownCapRated.join(', '))}</td></tr>`);
   }
   if (payload.coverage.unknownMinVoltage.length) {
-    blindSpotRows.push(`<tr><td>最小工作电压未知</td><td>${payload.coverage.unknownMinVoltage.length}</td><td>${escapeHtml(payload.coverage.unknownMinVoltage.join(', '))}</td></tr>`);
+    blindSpotRows.push(`<tr><td>${t('最小工作电压未知', 'Unknown minimum operating voltage')}</td><td>${payload.coverage.unknownMinVoltage.length}</td><td>${escapeHtml(payload.coverage.unknownMinVoltage.join(', '))}</td></tr>`);
   }
   if (payload.coverage.missingOperatingConditions.length) {
-    blindSpotRows.push(`<tr><td>缺失工作条件</td><td>${payload.coverage.missingOperatingConditions.length}</td><td>${escapeHtml(payload.coverage.missingOperatingConditions.join('；'))}</td></tr>`);
+    blindSpotRows.push(`<tr><td>${t('缺失工作条件', 'Missing operating conditions')}</td><td>${payload.coverage.missingOperatingConditions.length}</td><td>${escapeHtml(payload.coverage.missingOperatingConditions.join('；'))}</td></tr>`);
   }
   if (payload.coverage.datasheetLoadWarnings.length) {
-    blindSpotRows.push(`<tr><td>规格书加载告警</td><td>${payload.coverage.datasheetLoadWarnings.length}</td><td>${escapeHtml(payload.coverage.datasheetLoadWarnings.join('；'))}</td></tr>`);
+    blindSpotRows.push(`<tr><td>${t('规格书加载告警', 'Datasheet warnings')}</td><td>${payload.coverage.datasheetLoadWarnings.length}</td><td>${escapeHtml(payload.coverage.datasheetLoadWarnings.join('；'))}</td></tr>`);
   }
   const blindSpotsHtml = blindSpotRows.length
-    ? `<div class="sec-title">覆盖盲区与未验证项声明</div><div class="table-wrap"><table class="tbl"><thead><tr><th>盲区类别</th><th>数量</th><th>明细</th></tr></thead><tbody>${blindSpotRows.join('')}</tbody></table></div>`
-    : '<div class="sec-title">覆盖盲区与未验证项声明</div><div class="meta">当前未记录额外盲区字段；仍请核对审查状态与分阶段执行态。</div>';
+    ? `<div class="sec-title">${t('覆盖盲区与未验证项声明', 'Coverage gaps and unverified items')}</div><div class="table-wrap"><table class="tbl"><thead><tr><th>${t('盲区类别', 'Gap type')}</th><th>${t('数量', 'Count')}</th><th>${t('明细', 'Details')}</th></tr></thead><tbody>${blindSpotRows.join('')}</tbody></table></div>`
+    : `<div class="sec-title">${t('覆盖盲区与未验证项声明', 'Coverage gaps and unverified items')}</div><div class="meta">${t('当前未记录额外盲区字段；仍请核对审查状态与分阶段执行态。', 'No additional gaps recorded. Check review and stage execution status.')}</div>`;
 
   const deviceCovHtml = payload.coverage.deviceCoverage
-    ? `<div class="sec-title">主动 IC 规格书覆盖率</div><div class="meta">已覆盖 ${payload.coverage.deviceCoverage.matched}/${payload.coverage.deviceCoverage.totalActiveIcs} 颗 · 未匹配 ${payload.coverage.deviceCoverage.unmatched} 颗${payload.coverage.deviceCoverage.unknownParts.length ? `（${escapeHtml(payload.coverage.deviceCoverage.unknownParts.join(', '))}）` : ''}</div>`
+    ? `<div class="sec-title">${t('主动 IC 规格书覆盖率', 'Active IC datasheet coverage')}</div><div class="meta">${t('已覆盖', 'Covered')} ${payload.coverage.deviceCoverage.matched}/${payload.coverage.deviceCoverage.totalActiveIcs}${t(' 颗 · 未匹配 ', ' · Unmatched ')}${payload.coverage.deviceCoverage.unmatched}${t(' 颗', '')}${payload.coverage.deviceCoverage.unknownParts.length ? `（${escapeHtml(payload.coverage.deviceCoverage.unknownParts.join(', '))}）` : ''}</div>`
     : '';
 
   const uncoveredIcsHtml = payload.coverage.uncoveredIcs.length
-    ? `<div class="sec-title">未收录主动 IC 清单 (${payload.coverage.uncoveredIcs.length})</div><div class="table-wrap"><table class="tbl"><thead><tr><th>位号</th><th>型号</th><th>封装</th><th>引脚</th><th>草案文件名</th></tr></thead><tbody>${payload.coverage.uncoveredIcs
+    ? `<div class="sec-title">${t('未收录主动 IC 清单', 'Missing active IC profiles')} (${payload.coverage.uncoveredIcs.length})</div><div class="table-wrap"><table class="tbl"><thead><tr><th>${t('位号', 'Reference')}</th><th>${t('型号', 'Part')}</th><th>${t('封装', 'Package')}</th><th>${t('引脚', 'Pins')}</th><th>${t('草案文件名', 'Draft file')}</th></tr></thead><tbody>${payload.coverage.uncoveredIcs
         .map(
           (g) =>
             `<tr><td><code>${escapeHtml(g.designator)}</code></td><td><code>${escapeHtml(g.partNumber)}</code></td><td>${escapeHtml(g.footprint)}</td><td>${g.pinCount}</td><td><code>${escapeHtml(g.suggestedFileName)}</code></td></tr>`,
@@ -3368,7 +3865,7 @@ export function renderInteractiveHtmlReport(
     : '';
 
   const aiReviewHtml = payload.aiReview
-    ? `<div class="sec-title">AI 独立审查摘要（仅作复核参考）</div><div class="meta">已执行：${payload.aiReview.aiExecuted ? '是' : '否'} · Tokens：${payload.aiReview.totalTokensUsed} · 工具调用次数：${payload.aiReview.toolCallCount}</div>${
+    ? `<div class="sec-title">${t('AI 独立审查摘要（仅作复核参考）', 'Independent AI review (advisory)')}</div><div class="meta">${t('已执行：', 'Executed: ')}${payload.aiReview.aiExecuted ? t('是', 'Yes') : t('否', 'No')} · Tokens：${payload.aiReview.totalTokensUsed} · ${t('工具调用次数：', 'Tool calls: ')}${payload.aiReview.toolCallCount}</div>${
         payload.aiReview.warnings.length
           ? `<ul class="list-plain">${payload.aiReview.warnings.map((w) => `<li>${escapeHtml(w)}</li>`).join('')}</ul>`
           : ''
@@ -3385,22 +3882,22 @@ export function renderInteractiveHtmlReport(
     : '';
 
   const waiversHtml = payload.waivers.length
-    ? `<div class="table-wrap"><table class="tbl"><thead><tr><th>规则 ID</th><th>原始级别/结论</th><th>涉事对象/网络</th><th>豁免理由</th></tr></thead><tbody>${payload.waivers
+    ? `<div class="table-wrap"><table class="tbl"><thead><tr><th>${t('规则 ID', 'Rule ID')}</th><th>${t('原始级别/结论', 'Original severity / conclusion')}</th><th>${t('涉事对象/网络', 'Objects / nets')}</th><th>${t('豁免理由', 'Waiver reason')}</th></tr></thead><tbody>${payload.waivers
         .map(
           (w) =>
             `<tr data-board="${escapeHtml(w.boardId)}"><td><code>${escapeHtml(w.ruleId)}</code></td><td><code>${escapeHtml(w.original)}</code></td><td><code>${escapeHtml(w.subject)}</code></td><td>${escapeHtml(w.reason)}${w.approvedBy ? ` <span class="mono">(${escapeHtml(w.approvedBy)})</span>` : ''}</td></tr>`,
         )
         .join('')}</tbody></table></div>`
-    : '<div class="empty">当前工程无人工豁免项（Waivers = 0）。</div>';
+    : `<div class="empty">${t('当前工程无人工豁免项（Waivers = 0）。', 'No manual waivers.')}</div>`;
 
   const collectionText =
     payload.review.state === 'LEGACY_MISSING'
-      ? '未知'
-      : payload.review.collectionIssues.join(', ') || '无已知缺口';
+      ? t('未知', 'Unknown')
+      : payload.review.collectionIssues.join(', ') || t('无已知缺口', 'No known gaps');
   const evidenceText =
     payload.review.state === 'LEGACY_MISSING'
-      ? '未知'
-      : payload.review.evidenceGaps.join(', ') || '无已知缺口';
+      ? t('未知', 'Unknown')
+      : payload.review.evidenceGaps.join(', ') || t('无已知缺口', 'No known gaps');
   const policyDesc = payload.meta.policyFile
     ? `${payload.meta.presetName} (${payload.meta.policyFile})`
     : payload.meta.presetName;
@@ -3408,16 +3905,16 @@ export function renderInteractiveHtmlReport(
   const firstBoardTrunc = payload.boards[0]?.pcb.truncation;
   const ssrTruncNote =
     firstBoardTrunc && firstBoardTrunc.truncated
-      ? `<span class="c-badge warn">已裁剪显示 ${firstBoardTrunc.shownTotal}/${firstBoardTrunc.rawTotal} 条图元（不影响完整告警列表）</span>`
+      ? `<span class="c-badge warn">${t('已裁剪显示 ', 'Showing ')}${firstBoardTrunc.shownTotal}/${firstBoardTrunc.rawTotal}${t(' 条图元（不影响完整告警列表）', ' primitives (all findings retained)')}</span>`
       : '';
 
   return `<!doctype html>
-<html lang="zh-CN">
+<html lang="${en ? 'en' : 'zh-CN'}">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <meta http-equiv="Content-Security-Policy" content="${OFFLINE_REPORT_CSP}" />
-<title>OhmWatch 离线审查报告 - ${escapeHtml(payload.meta.projectName)}</title>
+<title>OhmWatch ${t('离线审查报告', 'Offline Review Report')} - ${escapeHtml(payload.meta.projectName)}</title>
 <style>${REPORT_CSS}</style>
 </head>
 <body>
@@ -3430,8 +3927,8 @@ export function renderInteractiveHtmlReport(
       <span class="pill">${escapeHtml(payload.meta.mode)}</span>
     </div>
     <div class="top-actions">
-      <button type="button" class="btn" id="ow-copy-summary">复制复核摘要</button>
-      <button type="button" class="btn" id="ow-theme-btn">深色主题</button>
+      <button type="button" class="btn" id="ow-copy-summary">${t('复制复核摘要', 'Copy review summary')}</button>
+      <button type="button" class="btn" id="ow-theme-btn">${t('深色主题', 'Dark theme')}</button>
     </div>
   </header>
 
@@ -3440,99 +3937,99 @@ export function renderInteractiveHtmlReport(
   <section class="banner ${verdictTone}">
     <div class="verdict-row">
       <div class="verdict">${escapeHtml(verdictText)}</div>
-      <div class="meta mono">器件 ${payload.meta.componentCount} · 网络 ${payload.meta.netCount}${payload.meta.sourceHash ? ` · SHA-256 ${escapeHtml(payload.meta.sourceHash)}` : ''}</div>
+      <div class="meta mono">${t('器件 ', 'Components ')}${payload.meta.componentCount} · ${t('网络 ', 'Nets ')}${payload.meta.netCount}${payload.meta.sourceHash ? ` · SHA-256 ${escapeHtml(payload.meta.sourceHash)}` : ''}</div>
     </div>
-    <div class="meta">采集缺口：${escapeHtml(collectionText)} · 证据缺口：${escapeHtml(evidenceText)} · 豁免：${payload.review.waivedCount} 项 · 策略：<code>${escapeHtml(policyDesc)}</code> · 采集时间：<code>${escapeHtml(payload.meta.capturedAt)}</code></div>
-    <div class="meta">原生 DRC：原理图 <code>${escapeHtml(payload.meta.schDrcLabel)}</code> (${payload.meta.schDrcItemCount}) · PCB <code>${escapeHtml(payload.meta.pcbDrcState)}</code> (${payload.meta.pcbDrcCount}) · 格式检查 <code>${payload.meta.offline ? 'NOT_RUN' : `${payload.meta.formatValidationProblems} 项错误`}</code></div>
+    <div class="meta">${t('采集缺口：', 'Collection gaps: ')}${escapeHtml(collectionText)} · ${t('证据缺口：', 'Evidence gaps: ')}${escapeHtml(evidenceText)} · ${t('豁免：', 'Waivers: ')}${payload.review.waivedCount}${t(' 项 · 策略：', ' · Policy: ')}<code>${escapeHtml(policyDesc)}</code> · ${t('采集时间：', 'Captured: ')}<code>${escapeHtml(payload.meta.capturedAt)}</code></div>
+    <div class="meta">${t('原生 DRC：原理图', 'Native DRC · Schematic')} <code>${escapeHtml(payload.meta.schDrcLabel)}</code> (${payload.meta.schDrcItemCount}) · PCB <code>${escapeHtml(payload.meta.pcbDrcState)}</code> (${payload.meta.pcbDrcCount}) · ${t('格式检查', 'Format check')} <code>${payload.meta.offline ? 'NOT_RUN' : `${payload.meta.formatValidationProblems}${t(' 项错误', ' errors')}`}</code></div>
     ${verdictNoteHtml}
     ${provenanceHtml}
     ${stageHashesHtml}
-    <div class="disclaimer">本报告仅覆盖已执行检查，不构成打样许可或硬件安全认证；缺层或缺证据无法确认通过，须结合设计意图与实测进行工程复核。</div>
+    <div class="disclaimer">${t('本报告仅覆盖已执行检查，不构成打样许可或硬件安全认证；缺层或缺证据无法确认通过，须结合设计意图与实测进行工程复核。', 'Only executed checks are covered. This is neither fabrication approval nor hardware safety certification. Missing layers or evidence cannot establish a pass. Review against design intent and measurements.')}</div>
     <div class="stage-grid">${stageChipsHtml}</div>
   </section>
 
   ${preflightHtml}
 
   <div class="workspace">
-    <section class="pane pane-left" aria-label="交互式电路画布">
+    <section class="pane pane-left" aria-label="${t('交互式电路画布', 'Interactive circuit canvas')}">
       <div class="pane-head">
         <div class="tab-group">
-          <button type="button" class="btn sm" id="ow-mode-sch">原理图逻辑拓扑</button>
-          <button type="button" class="btn sm" id="ow-mode-pcb">PCB 2D 板图</button>
+          <button type="button" class="btn sm" id="ow-mode-sch">${t('原理图逻辑拓扑', 'Schematic topology')}</button>
+          <button type="button" class="btn sm" id="ow-mode-pcb">${t('PCB 2D 板图', 'PCB layout')}</button>
         </div>
         <div class="canvas-tools">
-          <button type="button" class="btn sm" id="ow-zoom-out" title="缩小">−</button>
+          <button type="button" class="btn sm" id="ow-zoom-out" title="${t('缩小', 'Zoom out')}">−</button>
           <span class="pill" id="ow-zoom-label">100%</span>
-          <button type="button" class="btn sm" id="ow-zoom-in" title="放大">+</button>
-          <button type="button" class="btn sm" id="ow-zoom-reset">复位</button>
+          <button type="button" class="btn sm" id="ow-zoom-in" title="${t('放大', 'Zoom in')}">+</button>
+          <button type="button" class="btn sm" id="ow-zoom-reset">${t('复位', 'Reset')}</button>
         </div>
       </div>
       <div class="layer-bar" id="ow-layer-bar">
-        <label><input type="checkbox" id="ow-ly-top" checked /><span class="layer-dot" style="background:#ef4444"></span>顶层 Top</label>
-        <label><input type="checkbox" id="ow-ly-bottom" checked /><span class="layer-dot" style="background:#3b82f6"></span>底层 Bottom</label>
-        <label><input type="checkbox" id="ow-ly-inner" checked /><span class="layer-dot" style="background:#f59e0b"></span>内层 Inner</label>
-        <label><input type="checkbox" id="ow-ly-pads" checked /><span class="layer-dot" style="background:#f87171"></span>焊盘</label>
-        <label><input type="checkbox" id="ow-ly-vias" checked /><span class="layer-dot" style="background:#eab308"></span>过孔</label>
-        <label><input type="checkbox" id="ow-ly-silk" checked /><span class="layer-dot" style="background:#94a3b8"></span>丝印</label>
-        <label><input type="checkbox" id="ow-ly-outline" checked /><span class="layer-dot" style="background:#a855f7"></span>板框</label>
+        <label><input type="checkbox" id="ow-ly-top" checked /><span class="layer-dot" style="background:#ef4444"></span>${t('顶层 Top', 'Top')}</label>
+        <label><input type="checkbox" id="ow-ly-bottom" checked /><span class="layer-dot" style="background:#3b82f6"></span>${t('底层 Bottom', 'Bottom')}</label>
+        <label><input type="checkbox" id="ow-ly-inner" checked /><span class="layer-dot" style="background:#f59e0b"></span>${t('内层 Inner', 'Inner')}</label>
+        <label><input type="checkbox" id="ow-ly-pads" checked /><span class="layer-dot" style="background:#f87171"></span>${t('焊盘', 'Pads')}</label>
+        <label><input type="checkbox" id="ow-ly-vias" checked /><span class="layer-dot" style="background:#eab308"></span>${t('过孔', 'Vias')}</label>
+        <label><input type="checkbox" id="ow-ly-silk" checked /><span class="layer-dot" style="background:#94a3b8"></span>${t('丝印', 'Silkscreen')}</label>
+        <label><input type="checkbox" id="ow-ly-outline" checked /><span class="layer-dot" style="background:#a855f7"></span>${t('板框', 'Outline')}</label>
       </div>
       <div class="canvas-stage" id="ow-canvas-stage">
         <canvas id="ow-canvas"></canvas>
         <div class="canvas-badges" id="ow-canvas-badges">
-          <span class="c-badge">逻辑拓扑示意图（无原生原理图坐标，非原图排版）</span>
+          <span class="c-badge">${t('逻辑拓扑示意图（无原生原理图坐标，非原图排版）', 'Logical topology only. Original schematic coordinates unavailable.')}</span>
           ${ssrTruncNote}
         </div>
         <div class="c-coords mono" id="ow-coords"></div>
         <div class="canvas-empty hidden" id="ow-canvas-empty"></div>
       </div>
       <div class="inspector" id="ow-inspector">
-        <div class="insp-meta">点击画布中的器件或网络可查看引脚、连通关系并高亮关联告警；点击右侧告警可在画布居中定位。</div>
+        <div class="insp-meta">${t('点击画布中的器件或网络可查看引脚、连通关系并高亮关联告警；点击右侧告警可在画布居中定位。', 'Select a component or net to inspect pins and related findings. Select a finding to center it on the canvas.')}</div>
       </div>
     </section>
 
-    <section class="pane pane-right" aria-label="审查告警与规则面板">
+    <section class="pane pane-right" aria-label="${t('审查告警与规则面板', 'Findings and rules')}">
       <div class="pane-head">
         <div class="tab-group">
-          <button type="button" class="btn sm active" data-rtab="findings">告警明细 (${payload.findings.length})</button>
-          <button type="button" class="btn sm" data-rtab="rules">规则与覆盖</button>
-          <button type="button" class="btn sm" data-rtab="waivers">豁免公示 (${payload.waivers.length})</button>
-          <button type="button" class="btn sm" data-rtab="bringup">上电点测 (${payload.bringup.reduce((s, b) => s + b.items.length, 0)})</button>
+          <button type="button" class="btn sm active" data-rtab="findings">${t('告警明细', 'Findings')} (${payload.findings.length})</button>
+          <button type="button" class="btn sm" data-rtab="rules">${t('规则与覆盖', 'Rules and coverage')}</button>
+          <button type="button" class="btn sm" data-rtab="waivers">${t('豁免公示', 'Waivers')} (${payload.waivers.length})</button>
+          <button type="button" class="btn sm" data-rtab="bringup">${t('上电点测', 'Bring-up')} (${payload.bringup.reduce((s, b) => s + b.items.length, 0)})</button>
         </div>
-        <span class="meta mono" id="ow-visible-count">显示 ${payload.findings.length} / ${payload.findings.length} 项</span>
+        <span class="meta mono" id="ow-visible-count">${t('显示 ', 'Showing ')}${payload.findings.length} / ${payload.findings.length}${t(' 项', '')}</span>
       </div>
 
       <div class="right-body" id="ow-panel-findings">
         <div class="filter-bar">
           <div class="filter-row">
-            <button type="button" class="tab active" data-sev-btn="all">全部 (${payload.findings.length})</button>
-            <button type="button" class="tab" data-sev-btn="critical">致命 (${counts.critical})</button>
-            <button type="button" class="tab" data-sev-btn="high">高危 (${counts.high})</button>
-            <button type="button" class="tab" data-sev-btn="medium">建议 (${counts.medium})</button>
-            <button type="button" class="tab" data-sev-btn="low">提示 (${counts.low})</button>
+            <button type="button" class="tab active" data-sev-btn="all">${t('全部', 'All')} (${payload.findings.length})</button>
+            <button type="button" class="tab" data-sev-btn="critical">${t('致命', 'Critical')} (${counts.critical})</button>
+            <button type="button" class="tab" data-sev-btn="high">${t('高危', 'High')} (${counts.high})</button>
+            <button type="button" class="tab" data-sev-btn="medium">${t('建议', 'Medium')} (${counts.medium})</button>
+            <button type="button" class="tab" data-sev-btn="low">${t('提示', 'Low')} (${counts.low})</button>
           </div>
           <div class="filter-row">
-            <select class="sel" id="ow-filter-stage" aria-label="按阶段筛选">
-              <option value="all">全部阶段</option>
-              <option value="SCH">SCH 原理图</option>
-              <option value="PCB">PCB 物理板</option>
+            <select class="sel" id="ow-filter-stage" aria-label="${t('按阶段筛选', 'Filter by stage')}">
+              <option value="all">${t('全部阶段', 'All stages')}</option>
+              <option value="SCH">${t('SCH 原理图', 'SCH Schematic')}</option>
+              <option value="PCB">${t('PCB 物理板', 'PCB Layout')}</option>
               <option value="GBR">GBR Gerber</option>
-              <option value="SYNC">SYNC 跨阶段</option>
+              <option value="SYNC">${t('SYNC 跨阶段', 'SYNC Consistency')}</option>
             </select>
-            <select class="sel" id="ow-filter-conc" aria-label="按五态结论筛选">
-              <option value="all">全部五态结论</option>
+            <select class="sel" id="ow-filter-conc" aria-label="${t('按五态结论筛选', 'Filter by conclusion')}">
+              <option value="all">${t('全部五态结论', 'All conclusions')}</option>
               <option value="FAIL">FAIL</option>
               <option value="RISK">RISK</option>
               <option value="UNKNOWN">UNKNOWN</option>
               <option value="PASS">PASS</option>
               <option value="NOT_APPLICABLE">NOT_APPLICABLE</option>
             </select>
-            <select class="sel" id="ow-filter-chk" aria-label="按复核与豁免状态筛选">
-              <option value="all">全部复核态</option>
-              <option value="unchecked">未复核</option>
-              <option value="checked">已复核</option>
-              <option value="stale">豁免已失效</option>
+            <select class="sel" id="ow-filter-chk" aria-label="${t('按复核与豁免状态筛选', 'Filter by review and waiver status')}">
+              <option value="all">${t('全部复核态', 'All review states')}</option>
+              <option value="unchecked">${t('未复核', 'Unchecked')}</option>
+              <option value="checked">${t('已复核', 'Reviewed')}</option>
+              <option value="stale">${t('豁免已失效', 'Stale waivers')}</option>
             </select>
-            <input type="search" id="q" placeholder="搜索位号 / 网络 / 规则 ID / 证据..." />
+            <input type="search" id="q" placeholder="${t('搜索位号 / 网络 / 规则 ID / 证据...', 'Search references, nets, rule IDs or evidence…')}" />
           </div>
           <div class="active-filter-banner hidden" id="ow-canvas-filter-banner"></div>
         </div>
@@ -3540,7 +4037,7 @@ export function renderInteractiveHtmlReport(
       </div>
 
       <div class="right-body hidden" id="ow-panel-rules">
-        <div class="sec-title">五态规则评估统计</div>
+        <div class="sec-title">${t('五态规则评估统计', 'Rule evaluations')}</div>
         ${ruleKpiHtml}
         ${ruleRowsHtml}
         ${blindSpotsHtml}
@@ -3550,7 +4047,7 @@ export function renderInteractiveHtmlReport(
       </div>
 
       <div class="right-body hidden" id="ow-panel-waivers">
-        <div class="sec-title">已人工豁免告警公示（Waivers）</div>
+        <div class="sec-title">${t('已人工豁免告警公示（Waivers）', 'Manual waivers')}</div>
         ${waiversHtml}
       </div>
 
@@ -3560,7 +4057,7 @@ export function renderInteractiveHtmlReport(
 </div>
 <div class="toast" id="ow-toast" role="status" aria-live="polite"></div>
 <script id="ohmwatch-report-data" type="application/json">${safeJsonForHtmlScript(payload)}</script>
-<script>${CLIENT_SCRIPT}</script>
+<script>${clientScript(en)}</script>
 </body>
 </html>`;
 }

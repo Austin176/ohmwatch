@@ -45,11 +45,20 @@ function assertBoardClean(
   name: string,
   snap: ProjectSnapshot,
   policy?: ReturnType<typeof profileBoardFromSnapshot>['suggestedPolicy'],
+  expectedUnknownSupply?: { designator: string; net: string },
 ): void {
   const { findings, coverage } = runDeterministicAuditWithCoverage(snap, {
     policy,
   });
-  const actionable = findings.filter((f) => f.ruleId !== 'ELEC-POWER-COVERAGE-NOTICE');
+  const expectedUnknownFindings = expectedUnknownSupply ? findings.filter(f =>
+    f.conclusion === 'UNKNOWN' &&
+    (f.ruleId === 'ELEC-POWER-VOLTAGE-RANGE' || f.ruleId === 'ELEC-CROSS-VOLTAGE-DOMAIN') &&
+    f.designators.length === 1 && f.designators[0] === expectedUnknownSupply.designator &&
+    f.nets.length === 1 && f.nets[0] === expectedUnknownSupply.net) : [];
+  if (expectedUnknownSupply) {
+    assert.deepEqual(expectedUnknownFindings.map(f => f.ruleId).sort(), ['ELEC-CROSS-VOLTAGE-DOMAIN', 'ELEC-POWER-VOLTAGE-RANGE']);
+  }
+  const actionable = findings.filter(f => f.ruleId !== 'ELEC-POWER-COVERAGE-NOTICE' && !expectedUnknownFindings.includes(f));
   assert.equal(
     actionable.length,
     0,
@@ -601,7 +610,7 @@ test('Clean Board 5: TI C2000 F280049CPZS + Dual-Supply TJA1051TK/3/1J (VIO=VCC)
       ],
     },
   ]);
-  assertBoardClean('Board5', snap);
+  assertBoardClean('Board5', snap, undefined, { designator: 'U9', net: 'VCC' });
 });
 
 test('Clean Board 6: 24V Industrial Buck (MP1584 -> 5V -> AMS1117-3.3) + 50V Caps + KF301 + BSMD1206 Fuse + SMBJ24CA', () => {
@@ -970,7 +979,9 @@ test('Clean Board 9: 6-layer ESP32-P4 (W25Q256 EP->GND, RCLAMP0854P, TLV75533, A
       ],
     },
   ]);
-  assertBoardClean('Board9', snap);
+  // The ESD array rating can only be checked against a specified VBUS.
+  const { suggestedPolicy } = profileBoardFromSnapshot(snap);
+  assertBoardClean('Board9', snap, { ...suggestedPolicy, operatingConditions: { railVoltages: { USB_VBUS: { nom: 5 } } } });
 });
 
 test('Clean Board 10: 6-layer H743 FC+ESC (STM32H743, ICM-42688-P, DPS310, IST8310, MP9943, RT9193, FD6288Q, NTMFS5C430, TF socket)', () => {

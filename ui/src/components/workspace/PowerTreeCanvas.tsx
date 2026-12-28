@@ -10,6 +10,16 @@ import type {
 import { tempToIronbowHex } from './powerOnThermalMath.ts';
 import { useSvgPanZoom } from './useSvgPanZoom.ts';
 
+export function powerEdgeLabel(edge: PowerOnEdge, locale: 'zh' | 'en') {
+  if (locale === 'en') {
+    if (edge.kind === 'fault_backpower_esd') {
+      return edge.label.replace('跨压 ESD 倒灌', 'Cross-domain ESD backfeed').replace('ESD 倒灌', 'ESD backfeed');
+    }
+    if (edge.kind === 'fault_overvoltage') return edge.label.replace(/ 越界$/, ' out of range');
+  }
+  return edge.label;
+}
+
 export type PowerOnSelection =
   | { kind: 'node'; id: string }
   | { kind: 'rail'; id: string }
@@ -371,7 +381,7 @@ export function PowerTreeCanvas({
               fontWeight={700}
               fill={blueprintMode ? '#B91C1C' : '#FFD6D6'}
             >
-              {edge.label}
+              {powerEdgeLabel(edge, locale)}
             </text>
           </g>
         )}
@@ -693,7 +703,7 @@ export function PowerTreeCanvas({
       {/* Compact bottom-left zoom controls */}
       <div
         data-node-interactive="true"
-        className="absolute bottom-3 left-3 z-10 flex items-center gap-0.5 rounded-md border p-0.5"
+        className="absolute bottom-3 left-3 z-10 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-0.5 rounded-md border p-0.5"
         style={{
           background: blueprintMode ? 'rgba(255,255,255,0.92)' : 'rgba(18,25,38,0.88)',
           borderColor: blueprintMode ? '#CBD5E1' : '#263349',
@@ -701,6 +711,7 @@ export function PowerTreeCanvas({
       >
         <button
           type="button"
+          aria-label={t('电源树缩小', 'Power tree zoom out')}
           onClick={panZoom.zoomOut}
           className="flex h-6 w-6 items-center justify-center rounded hover:bg-white/10"
           style={{ color: textMain }}
@@ -712,6 +723,7 @@ export function PowerTreeCanvas({
         </span>
         <button
           type="button"
+          aria-label={t('电源树放大', 'Power tree zoom in')}
           onClick={panZoom.zoomIn}
           className="flex h-6 w-6 items-center justify-center rounded hover:bg-white/10"
           style={{ color: textMain }}
@@ -720,6 +732,7 @@ export function PowerTreeCanvas({
         </button>
         <button
           type="button"
+          aria-label={t('电源树复位', 'Power tree reset view')}
           onClick={panZoom.resetView}
           className="flex h-6 w-6 items-center justify-center rounded hover:bg-white/10"
           style={{ color: textMain }}

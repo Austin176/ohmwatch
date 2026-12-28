@@ -599,6 +599,19 @@ test('POST /api/report supports format: "html" with tamper checks and preserves 
   const parsed = extractEmbeddedJson(htmlJson.html);
   assert.ok(Array.isArray(parsed.boards) && parsed.boards.length >= 1);
 
+  assert.match(htmlJson.html, /<html lang="zh-CN">/);
+  const english = await fetch(`${srv.baseUrl}/api/report`, {
+    method: 'POST', headers,
+    body: JSON.stringify({ projectPath: target, scanId: scanJson.scan.scanId,
+      sourceHash: scanJson.scan.sourceHash, format: 'html', locale: 'en' }),
+  });
+  assert.equal(english.status, 200);
+  const localized = (await english.json() as { html: string }).html;
+  assert.match(localized, /<html lang="en">/);
+  assert.match(localized, /<title>OhmWatch Offline Review Report/);
+  assert.ok(localized.includes(OFFLINE_REPORT_CSP));
+  assert.ok(!localized.includes(target) && !localized.includes(token));
+
   // 3. Stale scanId is still rejected with 409 for format: 'html'
   const staleResp = await fetch(`${srv.baseUrl}/api/report`, {
     method: 'POST',

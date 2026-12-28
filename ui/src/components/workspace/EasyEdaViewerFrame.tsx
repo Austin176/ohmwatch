@@ -57,7 +57,7 @@ interface Props {
   onDocumentsChange?: (docs: ViewerDocumentItem[], activeNodeId: string | null) => void;
   onLayersChange?: (layers: ViewerLayerItem[]) => void;
   onViewChange?: (info: { zoomPct: number; docNodeId: string | null; docKind: string | null }) => void;
-  onCanvasSelectDesignator?: (designator: string | null, label?: string) => void;
+  onCanvasSelectDesignator?: (designator: string | null, label?: string, programmatic?: boolean) => void;
   onMarkerClick?: (designator: string) => void;
   onFallbackToCanvas?: () => void;
 }
@@ -195,7 +195,7 @@ export function EasyEdaViewerFrame({
         pendingAutoFitRef.current = false;
         return;
       }
-      postCmd('fit');
+      postCmd(stageModeRef.current === 'schematic' ? 'fitReadableSchematic' : 'fit');
     };
     const t1 = window.setTimeout(runFit, 60);
     const t2 = window.setTimeout(() => {
@@ -245,12 +245,14 @@ export function EasyEdaViewerFrame({
         pendingAutoFitRef.current = true;
         fittedZoomPctRef.current = 0;
         postCmd('open', { nodeId: target.nodeId });
+      } else if (pendingAutoFitRef.current && autoFitTimersRef.current.length === 0) {
+        scheduleAutoFit();
       }
       if (stage === 'pcb') {
         scheduleLayerQuery();
       }
     },
-    [postCmd, scheduleLayerQuery],
+    [postCmd, scheduleAutoFit, scheduleLayerQuery],
   );
 
   // Listen for viewer postMessage events
@@ -271,6 +273,7 @@ export function EasyEdaViewerFrame({
         docKind?: string | null;
         designator?: string | null;
         label?: string;
+        programmatic?: boolean;
       } | null;
       if (!data || data.source !== 'easyeda-viewer') return;
       const kind = data.event ?? data.type;
@@ -319,7 +322,7 @@ export function EasyEdaViewerFrame({
           docKind: data.docKind ?? null,
         });
       } else if (kind === 'canvas-select') {
-        cbRef.current.onCanvasSelectDesignator?.(data.designator ?? null, data.label);
+        cbRef.current.onCanvasSelectDesignator?.(data.designator ?? null, data.label, data.programmatic === true);
       } else if (kind === 'marker-click') {
         if (typeof data.designator === 'string' && data.designator) {
           cbRef.current.onMarkerClick?.(data.designator);

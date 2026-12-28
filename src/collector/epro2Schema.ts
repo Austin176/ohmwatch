@@ -433,9 +433,14 @@ export function parseEpro2SchematicRecordStream(text: string, pageOffset = 0, bo
       const d = devices.get(c.attrs.get('Device') ?? '') ?? new Map<string, string>();
       const rawPartIdBase = textValue(c.body.partId).replace(/\.\d+$/, '');
       const meaningfulPartId = rawPartIdBase && !/^\d+$/.test(rawPartIdBase) ? rawPartIdBase : '';
+      const placedPart = c.attrs.get('Manufacturer Part')?.trim();
+      const devicePart = d.get('Manufacturer Part')?.trim();
+      const placedId = c.attrs.get('Supplier Part')?.trim();
+      const deviceId = d.get('Supplier Part')?.trim();
+      const conflict = (placedPart && devicePart && placedPart.toUpperCase() !== devicePart.toUpperCase()) ||
+        (placedId && deviceId && placedId.toUpperCase() !== deviceId.toUpperCase());
       const partNumber =
-        d.get('Manufacturer Part') ||
-        c.attrs.get('Manufacturer Part') ||
+        placedPart || devicePart ||
         d.get('Name') ||
         d.get('__title') ||
         c.attrs.get('Name') ||
@@ -447,7 +452,9 @@ export function parseEpro2SchematicRecordStream(text: string, pageOffset = 0, bo
         d.get('__title') ??
         c.attrs.get('Name') ??
         partNumber;
-      const bomTxt = (d.get('Add into BOM') ?? c.attrs.get('Add into BOM') ?? 'yes').toLowerCase();
+      const bomTxt = (c.attrs.get('Add into BOM')?.trim() || d.get('Add into BOM')?.trim() || 'yes').toLowerCase();
+      const identityConflict = conflict ? [designator, 'placement', placedPart, placedId, 'DEVICE', devicePart, deviceId].filter(Boolean).join(' ') : undefined;
+      if (identityConflict) warnings.push('EPRO2_IDENTITY_UNKNOWN: ' + identityConflict);
       const uniqueId = c.attrs.get('Unique ID') || c.id;
       const hiddenPinMap = parseHiddenPinMap(c.attrs, d);
       const pins = entry.pins.map(({ pin }, idx) => {
@@ -499,7 +506,7 @@ export function parseEpro2SchematicRecordStream(text: string, pageOffset = 0, bo
         d.get('Rated Voltage') ||
         d.get('Voltage - Rated') ||
         extractPassiveValueFallback(designator, pins.length, c.attrs, d).ratedVoltage;
-      const ds = d.get('Datasheet'), sp = d.get('Supplier Part');
+      const ds = d.get('Datasheet'), sp = placedId || deviceId;
       const pinOnly = entry.sym && !entry.reuseBlock && entry.pins.some((_, i) =>
         uncertainIndices.has(entry.pinStartIdx + i));
       // Imported libraries may leave a template in Name but retain an
@@ -511,17 +518,20 @@ export function parseEpro2SchematicRecordStream(text: string, pageOffset = 0, bo
         ...(indicator ? { connectionHint: 'indicator' as const } : {}),
         ...(pinOnly ? { uncertainPinsOnly: true } : {}),
         uniqueId, designator, partNumber, displayName,
+        // Keep both identities for review but withhold conflicting profile keys.
+        ...(identityConflict ? { identityConflict, partNumber: '', displayName: partNumber,
+          identityCandidates: [placedPart, devicePart].filter(Boolean) } : {}),
         ...(d.get('Manufacturer') ? { manufacturer: d.get('Manufacturer') } : {}),
-        ...(sp && /^C\d+$/i.test(sp) ? { lcscId: sp } : {}),
+        ...(!identityConflict && sp && /^C\d+$/i.test(sp) ? { lcscId: sp } : {}),
         ...(fp ? { footprint: fp } : {}),
         ...(libFp ? { libraryFootprint: libFp } : {}),
         ...(d.get('JLCPCB Part Class') ? { partClass: d.get('JLCPCB Part Class') } : {}),
         ...(ds && /^https?:\/\//i.test(ds) ? { datasheetUrl: ds } : {}),
-        ...(d.get('Voltage - Supply') ? { supplyVoltage: d.get('Voltage - Supply') } : {}),
+        ...(!identityConflict && d.get('Voltage - Supply') ? { supplyVoltage: d.get('Voltage - Supply') } : {}),
         ...schematicValue(designator, pins.length, c.attrs, d, titleCap ? titleCap[1] + titleCap[2] + 'F' : undefined),
         ...(rv ? { ratedVoltage: rv } : {}),
         ...(description || d.get('Description') ? { description: [...new Set([description, d.get('Description')].filter(Boolean))].join(' ') } : {}),
-        addIntoBom: bomTxt !== 'no' && bomTxt !== 'false',
+        addIntoBom: !/^(?:no|false|0|dnp|dni|nc|nm)$/.test(bomTxt),
         pins,
       });
       if (entry.reuseBlock) warnings.push('EPRO2_HIERARCHY_UNKNOWN: ' + entry.reuseBlock);

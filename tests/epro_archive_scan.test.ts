@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import {
   collectSnapshotFromProject,
   importEproArchiveToIsolatedEprj3,
@@ -199,5 +199,27 @@ test('EPRO-03: executeScan accepts .epro2 archive with snapshotProvider, compute
   } finally {
     rmSync(root, { recursive: true, force: true });
     rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('native archive collection rejects changed EPRO and ZIP sources before dispatch', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ohmwatch-archive-digest-'));
+  try {
+    const archive = join(root, 'board.epro2');
+    writeFileSync(archive, 'original');
+    const expectedSourceHash = computeFileHash(archive);
+    writeFileSync(archive, 'changed');
+    const options = { enforceAllowedRoots: false, expectedSourceHash };
+    await assert.rejects(collectSnapshotFromProject(archive, {
+      ...options,
+      archiveImporter: async () => assert.fail('Changed archive reached the importer'),
+    }), /SOURCE_CHANGED_DURING_SCAN/);
+    const zip = resolve('showcase/stm32f103-minidev/gerber/STM32F103_MiniDev_Rev2_Gerber.zip');
+    await assert.rejects(collectSnapshotFromProject(zip, options), /SOURCE_CHANGED_DURING_SCAN/);
+    await assert.rejects(collectSnapshotFromProject(zip, {
+      ...options, expectedSourceHash: computeFileHash(zip),
+    }), /ZIP/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

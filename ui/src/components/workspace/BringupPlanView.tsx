@@ -1,3 +1,4 @@
+import { englishBringupText } from '../../../../src/report/interactiveHtml.ts';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
@@ -34,7 +35,7 @@ import {
 } from '../../../../src/bringup/index.ts';
 import { saveTextDocument } from '../../lib/desktopActions.ts';
 import type { UiLocale } from '../../lib/i18n.tsx';
-import { normalizeBoardKey } from '../../lib/workbenchStorage.ts';
+import { normalizeBoardKey } from '../../lib/workbenchCore.ts';
 import type {
   BoardPolicyModel,
   Finding,
@@ -151,6 +152,7 @@ export function BringupPlanView({
   onImportProject,
   onNotify,
 }: Props) {
+  const display = (value?: string) => locale === 'en' && value ? englishBringupText(value) : value;
   const t = useCallback((zh: string, en: string) => (locale === 'zh' ? zh : en), [locale]);
 
   const plan = useMemo(() => {
@@ -523,10 +525,10 @@ export function BringupPlanView({
                 <Info className="mt-0.5 h-4 w-4 shrink-0 text-[var(--warn)]" />
                 <div className="space-y-1">
                   {activeBoard.coverageWarnings.map((w, idx) => (
-                    <div key={`cw-${idx}`}>{w}</div>
+                    <div key={`cw-${idx}`}>{display(w)}</div>
                   ))}
                   {activeBoard.topologyWarnings.map((w, idx) => (
-                    <div key={`tw-${idx}`}>{w}</div>
+                    <div key={`tw-${idx}`}>{display(w)}</div>
                   ))}
                 </div>
               </div>
@@ -541,7 +543,7 @@ export function BringupPlanView({
                 UNKNOWN · {t('无法生成电气点测工单', 'Electrical Bring-up Unavailable')}
               </div>
               <p className="mt-1.5 text-[12px] text-[var(--text-secondary)]">
-                {activeBoard.statusReason}
+                {display(activeBoard.statusReason)}
               </p>
             </div>
           ) : (
@@ -652,6 +654,7 @@ function BringupItemCard({
   onLocateInEda,
   onJumpFindingRef,
 }: CardProps) {
+  const display = (value: string) => locale === 'en' ? englishBringupText(value) : value;
   const t = (zh: string, en: string) => (locale === 'zh' ? zh : en);
   const evaluation = useMemo(
     () => evaluateBringupMeasurement(item, measurement),
@@ -686,7 +689,7 @@ function BringupItemCard({
           <span className="inline-flex h-5 min-w-5 items-center justify-center rounded bg-[var(--bg-panel)] px-1 font-mono text-[11px] font-bold text-[var(--text-secondary)]">
             {item.order}
           </span>
-          <h3 className="text-[13px] font-semibold text-[var(--text-primary)]">{item.title}</h3>
+          <h3 className="text-[13px] font-semibold text-[var(--text-primary)]">{display(item.title)}</h3>
           {item.net && (
             <span className="rounded border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[var(--accent)]">
               {item.net}
@@ -720,13 +723,13 @@ function BringupItemCard({
       </div>
 
       <div className="space-y-2.5 px-3.5 py-3 text-[12px]">
-        {item.subtitle && <div className="text-[var(--text-secondary)]">{item.subtitle}</div>}
+        {item.subtitle && <div className="text-[var(--text-secondary)]">{display(item.subtitle)}</div>}
 
         {/* Low-resistance core rail anti-false-positive warning banner */}
         {item.lowResistanceWarning && (
           <div className="flex items-start gap-2 rounded-lg border border-[var(--warn-border)] bg-[var(--warn-soft)] px-3 py-2 text-[11.5px] text-[var(--text-primary)]">
             <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-[var(--warn)]" />
-            <div>{item.lowResistanceWarning}</div>
+            <div>{display(item.lowResistanceWarning)}</div>
           </div>
         )}
 
@@ -734,13 +737,13 @@ function BringupItemCard({
         {item.currentLimitAdvice && (
           <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-1.5 text-[11.5px] text-[var(--text-secondary)]">
             <strong className="text-[var(--text-primary)]">{t('上电建议：', 'Bring-up Advice: ')}</strong>
-            {item.currentLimitAdvice}
+            {display(item.currentLimitAdvice)}
           </div>
         )}
         {item.cautionNotes.length > 0 && (
           <ul className="list-disc space-y-0.5 pl-4 text-[11.5px] text-[var(--text-secondary)]">
             {item.cautionNotes.map((c, idx) => (
-              <li key={idx}>{c}</li>
+              <li key={idx}>{display(c)}</li>
             ))}
           </ul>
         )}
@@ -757,7 +760,7 @@ function BringupItemCard({
                     {item.bestPad.designator}.{item.bestPad.pinNumber || '?'}
                   </span>
                   <span className="rounded border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--accent)]">
-                    {item.bestPad.categoryLabel}
+                    {display(item.bestPad.categoryLabel)}
                   </span>
                   <span
                     className={`rounded border px-1.5 py-0.5 font-mono text-[10.5px] ${
@@ -766,7 +769,7 @@ function BringupItemCard({
                         : 'border-[var(--unknown-border)] bg-[var(--unknown-soft)] text-[var(--unknown)]'
                     }`}
                   >
-                    {formatPadCoords(item.bestPad)}
+                    {display(formatPadCoords(item.bestPad))}
                   </span>
                   {item.bestPad.probeWarning === 'FINE_PITCH_AVOID' && (
                     <span className="rounded border border-[var(--danger-border)] bg-[var(--danger-soft)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--danger)]">
@@ -813,7 +816,7 @@ function BringupItemCard({
           </div>
 
           {item.bestPad && (
-            <div className="mt-1 text-[11px] text-[var(--text-secondary)]">{item.bestPad.reason}</div>
+            <div className="mt-1 text-[11px] text-[var(--text-secondary)]">{display(item.bestPad.reason)}</div>
           )}
 
           {altPadsExpanded && item.recommendedPads.length > 1 && (
@@ -828,10 +831,10 @@ function BringupItemCard({
                       {pad.designator}.{pad.pinNumber || '?'}
                     </span>
                     <span className="rounded bg-[var(--bg-panel)] px-1 py-0.5 text-[10px]">
-                      {pad.categoryLabel}
+                      {display(pad.categoryLabel)}
                     </span>
-                    <span className="font-mono">{formatPadCoords(pad)}</span>
-                    <span>— {pad.reason}</span>
+                    <span className="font-mono">{display(formatPadCoords(pad))}</span>
+                    <span>— {display(pad.reason)}</span>
                   </div>
                   <button
                     type="button"
@@ -851,11 +854,11 @@ function BringupItemCard({
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
             <div>
               <span className="font-medium text-[var(--text-secondary)]">{t('目标判据：', 'Criteria: ')}</span>
-              <span className="text-[var(--text-primary)]">{item.targetSummary}</span>
+              <span className="text-[var(--text-primary)]">{display(item.targetSummary)}</span>
             </div>
             {item.thresholds.toleranceBasis && (
               <span className="text-[10.5px] text-[var(--text-tertiary)]">
-                {item.thresholds.toleranceBasis}
+                {display(item.thresholds.toleranceBasis)}
               </span>
             )}
           </div>
@@ -868,7 +871,7 @@ function BringupItemCard({
                   step="any"
                   value={numericDraft}
                   onChange={(e) => onNumericChange(e.target.value)}
-                  aria-label={`${item.title} 实测值 (${item.thresholds.unit})`}
+                  aria-label={`${display(item.title)} ${t('实测值', 'reading')} (${item.thresholds.unit})`}
                   placeholder={
                     item.thresholds.unit === 'Ω'
                       ? t('实测阻值 (Ω)', 'Measured Ω')
@@ -957,7 +960,7 @@ function BringupItemCard({
                       : 'text-[var(--text-tertiary)]'
               }
             >
-              {evaluation.reason}
+              {display(evaluation.reason)}
             </span>
             {evaluation.formattedReading !== '—' && (
               <span className="font-mono text-[var(--text-secondary)]">
@@ -974,7 +977,7 @@ function BringupItemCard({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 font-semibold text-[var(--danger)]">
                 <Wrench className="h-3.5 w-3.5" />
-                <span>{faultTree.headline}</span>
+                <span>{display(faultTree.headline)}</span>
               </div>
               <span className="rounded border border-[var(--danger-border)] bg-[var(--bg-panel)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--danger)]">
                 {faultTree.faultMode}
@@ -1036,9 +1039,9 @@ function BringupItemCard({
                   className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-2"
                 >
                   <div className="font-medium text-[var(--text-primary)]">
-                    {st.step}. {st.title}
+                    {st.step}. {display(st.title)}
                   </div>
-                  <div className="mt-0.5 text-[11.5px] text-[var(--text-secondary)]">{st.action}</div>
+                  <div className="mt-0.5 text-[11.5px] text-[var(--text-secondary)]">{display(st.action)}</div>
                   {st.involvedDesignators.length > 0 && (
                     <div className="mt-1.5 flex flex-wrap items-center gap-1">
                       {st.involvedDesignators.map((des) => (

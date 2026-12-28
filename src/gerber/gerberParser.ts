@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-export const GERBER_PARSER_VERSION = 'gerber-parser-1.5.0';
+export const GERBER_PARSER_VERSION = 'gerber-parser-1.6.0';
 export type GerberUnit = 'mm' | 'inch';
 export type GerberPolarity = 'dark' | 'clear';
 export interface GerberBBoxMm { minX: number; minY: number; maxX: number; maxY: number }
@@ -14,7 +14,7 @@ export interface GerberAperture {
 }
 export interface GerberSegment {
   x1Mm: number; y1Mm: number; x2Mm: number; y2Mm: number; widthMm: number;
-  apertureCode: number; polarity: GerberPolarity; isArc: boolean; netName?: string;
+  apertureCode: number; polarity: GerberPolarity; isArc: boolean; chordErrorMm?: number; netName?: string;
 }
 export interface GerberFlash {
   clearOutlinesMm?: Outline[]; holeDiameterMm?: number;
@@ -45,6 +45,7 @@ export interface ParsedExcellonFile {
   unitSource?: 'METRIC' | 'INCH' | 'M71' | 'M72';
   coordinateFormat?: { intDigits: number; decDigits: number; source: 'FILE_FORMAT' | 'FORMAT' | 'unit' };
   zeroSuppressionSource?: 'declaration' | 'FORMAT';
+  x2FileFunction?: string;
   plated: boolean; platedSource: 'x2_attribute' | 'type_comment' | 'filename' | 'gbrjob' | 'default_pth'; hasEofM30: boolean;
   tools: Record<string, number>; hits: ExcellonDrillHit[]; slots: ExcellonSlot[];
   bbox: GerberBBoxMm | null; errors: string[]; warnings: string[]; unsupportedFeatures: string[];
@@ -189,7 +190,7 @@ function evaluateMacroDimensions(macro: MacroDefinition, params: number[], unitS
   return { widthMm, heightMm, outlineMm };
 }
 
-function discretizeArc(x1: number, y1: number, x2: number, y2: number, iOff: number, jOff: number, cw: boolean, multiQuadrant: boolean, tolerance: number, remaining: number): Array<{ x: number; y: number }> {
+function discretizeArc(x1: number, y1: number, x2: number, y2: number, iOff: number, jOff: number, cw: boolean, multiQuadrant: boolean, tolerance: number, remaining: number): Array<{ x: number; y: number; error: number }> {
   const r = Math.hypot(iOff, jOff);
   if (!(r > 0)) return [];
   const candidates = new Map<string, { cx: number; cy: number; a1: number; sweep: number }>();
@@ -211,9 +212,12 @@ function discretizeArc(x1: number, y1: number, x2: number, y2: number, iOff: num
   const step = 2 * Math.acos(1 - Math.min(1, 0.001 / r));
   const steps = Math.max(8, Math.ceil(Math.abs(sweep) / step));
   if (!Number.isSafeInteger(steps) || steps > Math.min(16384, remaining)) return [];
+  const sagitta = r * (1 - Math.cos(sweep / (2 * steps)));
+  const endError = Math.abs(Math.hypot(x2 - cx, y2 - cy) - r);
   return Array.from({ length: steps }, (_, i) => {
     const s = i + 1, a = a1 + (sweep * s) / steps;
-    return s === steps ? { x: x2, y: y2 } : { x: cx + r * Math.cos(a), y: cy + r * Math.sin(a) };
+    return s === steps ? { x: x2, y: y2, error: sagitta + endError }
+      : { x: cx + r * Math.cos(a), y: cy + r * Math.sin(a), error: sagitta };
   });
 }
 
@@ -461,7 +465,8 @@ export function parseGerberFile(filePath: string, content: string): ParsedGerber
         const widthMm = ap!.widthMm, apCode = currentAperture ?? -1, half = widthMm / 2;
         let px = curX, py = curY;
         for (const pt of pts) {
-          result.segments.push({ x1Mm: px, y1Mm: py, x2Mm: pt.x, y2Mm: pt.y, widthMm, apertureCode: apCode, polarity, isArc: interpMode !== 'linear', netName: currentNetName });
+          result.segments.push({ x1Mm: px, y1Mm: py, x2Mm: pt.x, y2Mm: pt.y, widthMm, apertureCode: apCode, polarity, isArc: interpMode !== 'linear',
+            ...('error' in pt ? { chordErrorMm: pt.error } : {}), netName: currentNetName });
           result.bbox = updateBBox(updateBBox(result.bbox, px, py, half, half), pt.x, pt.y, half, half);
           px = pt.x; py = pt.y;
         }
@@ -533,7 +538,12 @@ function readDrillProgram(result: ParsedExcellonFile, content: string, jobPlated
       const type = /^;\s*TYPE\s*=\s*(NON[-_ ]?PLATED|PLATED|NPTH|PTH)\b/.exec(line);
       const x2 = /TF\.FILEFUNCTION,\s*(NONPLATED|PLATED)\b/.exec(line);
       if (type) declarePlating('type_comment', !type[1].startsWith('N'));
-      if (x2) declarePlating('x2_attribute', x2[1] === 'PLATED');
+      if (x2) {
+        declarePlating('x2_attribute', x2[1] === 'PLATED');
+        const fn = line.slice(x2.index + 'TF.FILEFUNCTION,'.length).split('*')[0].replace(/\s/g, '');
+        if (result.x2FileFunction && result.x2FileFunction !== fn) unsupported('Conflicting Excellon FileFunction');
+        result.x2FileFunction = fn;
+      }
       const ff = /^;\s*FILE_FORMAT\s*=\s*(\d+)\s*[:.]\s*(\d+)\s*$/.exec(line);
       if (ff) declareFormat(+ff[1], +ff[2], 'FILE_FORMAT');
       else if (/^;\s*FILE_FORMAT\b/.test(line)) unsupported(`Invalid Excellon FILE_FORMAT: ${line}.`);

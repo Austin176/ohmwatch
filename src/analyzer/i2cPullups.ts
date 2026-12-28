@@ -85,7 +85,7 @@ export function auditI2cPullups(snapshot: ProjectSnapshot, ctx: CircuitContext, 
     const branches = peers.flatMap(({ comp, viaNet }) => {
       if (!isResistor(comp)) return [];
       const rail = comp.pins.map((p) => p.net.trim()).find((n) => n && n !== viaNet && !isGroundNet(n) &&
-        (isPositivePowerRailNet(n) || (ctx.resolveNetVoltage(n) ?? 0) > 0));
+        ctx.isRailCandidate(n));
       return rail ? [{ comp, rail }] : [];
     });
     if (!integrated && !branches.length) {

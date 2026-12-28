@@ -1,8 +1,13 @@
+import { scanRequest, scanConflict } from './lib/scanRequest.ts';
+import type { ScanRequest } from './types/scanRequest.ts';
 import { getVendorPreset } from '../../src/llm/vendorRegistry.ts';
-import { requestReport } from './lib/reportRequest.ts';
+import { DeferredView } from './components/DeferredView.tsx';
+import { requestHtmlReport, requestReport } from './lib/reportRequest.ts';
 import { preservePreviousReview } from './aiReviewState';
 import { exampleCategory, exampleTitle } from './lib/exampleDisplay.ts';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { plainTerm, readPlainMode, savePlainMode } from './lib/plainLanguage.ts';
+import { PlainMode } from './components/PlainAdvice.tsx';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertOctagon,
   CheckCircle2,
@@ -39,19 +44,23 @@ import { CommandPalette } from './components/workspace/CommandPalette.tsx';
 import { DashboardView } from './components/workspace/DashboardView.tsx';
 import { FullFlowAuditView } from './components/workspace/FullFlowAuditView.tsx';
 import { CircuitLab } from './components/workspace/CircuitLab.tsx';
-import { PowerOnLabView } from './components/workspace/PowerOnLabView.tsx';
 import { StageWorkbenchView, type RightRailTab } from './components/workspace/StageWorkbenchView.tsx';
 import { StageStatePill } from './components/workspace/StatusBadge.tsx';
 import { TutorialFlowBanner, type TutorialComparisonState } from './components/workspace/TutorialFlowBanner.tsx';
 import type { FeedbackPrefill } from './components/ContributionFeedbackModal.tsx';
 import type { CompilerTarget } from './components/DatasheetCompilerModal.tsx';
-import { FindingsView } from './components/FindingsView.tsx';
 import type { FixPlanData } from './components/FixPlanModal.tsx';
 import type { ModelConfig } from './components/ModelSettingsModal.tsx';
 
 // Lazy-load secondary views, AI Copilot (880 kB agent-sdk), and modals for instant cold startup
 const BringupPlanView = lazy(() =>
   import('./components/workspace/BringupPlanView.tsx').then((m) => ({ default: m.BringupPlanView })),
+);
+const PowerOnLabView = lazy(() =>
+  import('./components/workspace/PowerOnLabView.tsx').then((m) => ({ default: m.PowerOnLabView })),
+);
+const FindingsView = lazy(() =>
+  import('./components/FindingsView.tsx').then((m) => ({ default: m.FindingsView })),
 );
 const AssistantPanel = lazy(() =>
   import('./components/AssistantPanel.tsx').then((m) => ({ default: m.AssistantPanel })),
@@ -85,11 +94,12 @@ const UpdateModal = lazy(() =>
 import type { UpdateCheckInfo } from './components/UpdateModal.tsx';
 import { apiUrl, isTauriEnv } from './lib/api.ts';
 import { openPathInFolder, saveExportedEpro2, saveTextDocument } from './lib/desktopActions.ts';
-import { useI18n } from './lib/i18n.tsx';
+import { liveLocate } from './lib/liveLocate.ts';
+import { createUpdateChecks, messageCode, scanMessageCode, statusMessage, type MessageCode } from './lib/updateState.ts';
+import { localizeFindingDisplay, useI18n } from './lib/i18n.tsx';
 import { getStageTabLabel, summarizeWorkbenchCounts } from './lib/workbenchMetrics.ts';
 import { resolveBoundPreflight } from './lib/simulationPreflightDisplay.ts';
 import {
-  buildInteractiveHtmlReport,
   buildMarkdownReport,
   computeScanDiff,
   WORKBENCH_APP_VERSION,
@@ -106,7 +116,7 @@ import {
   saveRecentProject,
   saveScanSnapshotForDiff,
   type ThemePreference,
-} from './lib/workbenchStorage.ts';
+} from './lib/workbenchCore.ts';
 import {
   DEFAULT_CUSTOM_POLICY,
   SEVERITY_META,
@@ -132,8 +142,22 @@ import {
   type UserLibraryEntry,
 } from './types/workbench.ts';
 
+function tabForFinding(finding: Finding): NavTab {
+  if (finding.stage === 'GBR') return 'gerber';
+  if (finding.stage === 'PCB' || finding.stage === 'SYNC') return 'pcb';
+  return 'schematic';
+}
+
 export function App() {
   const { locale, toggleLocale, t } = useI18n();
+  const [plain, setPlain] = useState(readPlainMode);
+  const hints: Partial<Record<NavTab, string>> = plain ? {
+    schematic: plainTerm('SCH', locale),
+    pcb: plainTerm('PCB', locale),
+    gerber: plainTerm('Gerber', locale) + ' ' + plainTerm('CAM', locale),
+    poweron: plainTerm('poweron', locale),
+    circuit: plainTerm('SPICE', locale),
+  } : {};
   const [themePref, setThemePref] = useState<ThemePreference>(loadSavedTheme);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => resolveEffectiveTheme(loadSavedTheme()));
   const [commandOpen, setCommandOpen] = useState(false);
@@ -158,13 +182,28 @@ export function App() {
 
   const [recentProjects, setRecentProjects] = useState<string[]>(loadRecentProjects);
   const [openMenu, setOpenMenu] = useState(false);
+  const projectMenuTrigger = useRef<HTMLButtonElement>(null);
+  const projectMenuContent = useRef<HTMLDivElement>(null);
+  const auditTrigger = useRef<HTMLButtonElement>(null);
   const [manualPathInput, setManualPathInput] = useState(false);
+  const [manualPathDraft, setManualPathDraft] = useState('');
+  const manualPathField = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    if (openMenu && manualPathInput) manualPathField.current?.focus();
+  }, [openMenu, manualPathInput]);
   const [copilotOpen, setCopilotOpen] = useState(false);
+  const [assistantHost, setAssistantHost] = useState<HTMLDivElement | null>(null);
   const [copilotEverOpened, setCopilotEverOpened] = useState(false);
   useEffect(() => {
     if ((copilotOpen || rightRailTab === 'ai') && !copilotEverOpened) setCopilotEverOpened(true);
   }, [copilotOpen, rightRailTab, copilotEverOpened]);
-  const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
+  const [activeTab, commitActiveTab] = useState<NavTab>('dashboard');
+  const setActiveTab = useCallback((tab: NavTab) => {
+    if (tab === activeTab) return;
+    setSelectedFinding(null);
+    setLocateRequest(null);
+    commitActiveTab(tab);
+  }, [activeTab]);
   useEffect(() => {
     if (activeTab === 'schematic' || activeTab === 'pcb' || activeTab === 'gerber' || activeTab === 'fullflow' || activeTab === 'poweron' || activeTab === 'bringup') {
       setLastWorkbenchStage(activeTab);
@@ -188,9 +227,11 @@ export function App() {
   const [simPreflightEnabled, setSimPreflightEnabled] = useState(false);
   const [planning, setPlanning] = useState(false);
   const [scannedPath,setScannedPath]=useState('');
-  const [scanError, setScanError] = useState('');
+  const [scanFailure, setScanFailure] = useState<{ code: MessageCode; status?: number } | null>(null);
+  const scanError = scanFailure ? statusMessage(locale, scanFailure.code) : '';
   const scanEpochRef = useRef(0);
   const scanAbortRef = useRef<AbortController | null>(null);
+  const retryScanRef = useRef<(() => void) | null>(null);
   const [scan, setScan] = useState<ScanRecord | null>(null);
   const [powerOnModel, setPowerOnModel] = useState<PowerOnSimulationModel | null>(null);
   const [scanDiff, setScanDiff] = useState<ScanDiffSummary | null>(null);
@@ -254,7 +295,10 @@ export function App() {
   });
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckInfo | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [updateStatusMsg, setUpdateStatusMsg] = useState('');
+  const [beginUpdateCheck] = useState(createUpdateChecks);
+  const updateStatusMsg = updateInfo ? statusMessage(locale, messageCode(updateInfo.status, 'network_error')) +
+    (updateInfo.hasUpdate ? ' v' + updateInfo.latestVersion : updateInfo.status === 'up_to_date' ? ' v' + updateInfo.currentVersion : '') : '';
+  const updateTrigger = useRef<HTMLElement | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [lightboxImg, setLightboxImg] = useState<string | null>(null);
@@ -323,6 +367,7 @@ export function App() {
   useEffect(() => {
     const onGlobalKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        if (document.querySelector('dialog[open]:not([data-command-palette])')) return;
         e.preventDefault();
         setCommandOpen((v) => !v);
       }
@@ -424,8 +469,7 @@ export function App() {
     scanEpochRef.current++;
     setScanning(false);
     setScanCancelled(true);
-    showToast(t('已取消当前扫描', 'Scan cancelled'));
-  }, [showToast, t]);
+  }, []);
 
   const clearBoardTransientSelection = useCallback(() => {
     setSelectedFinding(null);
@@ -447,7 +491,7 @@ export function App() {
         engine?: 'offline' | 'lceda';
         simPreflight?: boolean;
       },
-    ) => {
+    ): Promise<void> => {
       const cleanPath = targetPath.trim();
       if (!cleanPath) return;
       // Abort any previous in-flight scan so stale async results can never bleed into the new project
@@ -460,17 +504,46 @@ export function App() {
 
       const effectiveMode = modeOverride ?? policyMode;
       const effectiveCustom = policyOverride ?? customPolicy;
-      const effectiveStage = opts?.stageOverride ?? selectedStage;
+      const effectiveStage = opts?.stageOverride ?? (cleanPath === scannedPath ? selectedStage : 'ALL');
+      setSelectedStage(effectiveStage);
+      if (cleanPath !== projectPath) setPendingPrompt(null);
       const effectiveFab = opts?.fabProfileOverride !== undefined ? opts.fabProfileOverride : fabProfileId;
       const effectiveSimPreflight = opts?.simPreflight ?? simPreflightEnabled;
+      retryScanRef.current = () => void runScan(cleanPath, effectiveMode, effectiveCustom, {
+        engine: opts?.engine,
+        stageOverride: effectiveStage,
+        fabProfileOverride: effectiveFab,
+        simPreflight: effectiveSimPreflight,
+        forceFullRescan: true,
+      });
       aiReviewEpoch.current++;
-    reviewController.current?.abort();
-    setAiReviewing(false);
+      reviewController.current?.abort();
+      setAiReviewing(false);
+      setProjectPath(cleanPath);
+      if (cleanPath !== scannedPath) {
+        setScannedPath('');
+        setScan(null);
+        setScanDiff(null);
+        setImages([]);
+        setCoverage(null);
+        setPowerOnModel(null);
+        setBoardProfile(null);
+        setActivePolicy(null);
+        setAppliedPolicySource('auto-profiled');
+        setInvestigationPacket(null);
+        setCheckedFingerprints([]);
+        setAiFindings([]);
+        setCrossReviewNotes([]);
+        setAiToolCalls([]);
+        setAiReviewStats(null);
+        setLastScanReusedSnapshot(false);
+      }
       clearBoardTransientSelection();
       setScanning(true);
       setScanCancelled(false);
-      setScanError('');
+      setScanFailure(null);
       setActivePlan(null);
+      setPlanning(false);
       try {
         const resp = await fetch(apiUrl('/api/scan'), {
           method: 'POST',
@@ -486,7 +559,7 @@ export function App() {
             forceFullRescan: opts?.forceFullRescan,
             engine: opts?.engine,
             simPreflight: effectiveSimPreflight,
-          }),
+          } satisfies ScanRequest),
         });
         if (myEpoch !== scanEpochRef.current) return;
         const data = await resp.json();
@@ -496,7 +569,7 @@ export function App() {
           return;
         }
         if (!resp.ok) {
-          setScanError(data.error || '扫描失败');
+          setScanFailure({ code: scanMessageCode(data.errorCode, data.error, resp.status), status: resp.status });
           setScan((prev) => (prev?.simulationPreflight ? { ...prev, simulationPreflight: undefined } : prev));
           return;
         }
@@ -510,7 +583,7 @@ export function App() {
         clearBoardTransientSelection();
         setScannedPath(cleanPath);
         setScan(nextScan);
-        if (data.standaloneGerber) setActiveTab('gerber');
+        if (data.standaloneGerber) commitActiveTab('gerber');
         setPowerOnModel(data.powerOnModel ?? null);
         setInvestigationPacket(data.investigationPacket ?? null);
         setAiFindings([]);
@@ -549,7 +622,7 @@ export function App() {
           setScanCancelled(true);
           return;
         }
-        setScanError(err instanceof Error ? err.message : String(err));
+        setScanFailure({ code: 'scan_connection' });
         setScan((prev) => (prev?.simulationPreflight ? { ...prev, simulationPreflight: undefined } : prev));
       } finally {
         if (myEpoch === scanEpochRef.current) {
@@ -558,8 +631,21 @@ export function App() {
         }
       }
     },
-    [clearBoardTransientSelection, policyMode, customPolicy, selectedStage, fabProfileId, simPreflightEnabled],
+    [clearBoardTransientSelection, policyMode, customPolicy, selectedStage, fabProfileId, simPreflightEnabled, scannedPath, projectPath],
   );
+
+  const primaryAuditStage = activeTab === 'schematic' ? 'SCH'
+    : activeTab === 'pcb' ? 'PCB'
+      : activeTab === 'gerber' ? 'GBR' : 'ALL';
+  const runPrimaryAudit = useCallback(() => {
+    setSelectedStage(primaryAuditStage);
+    void runScan(projectPath, undefined, undefined, { stageOverride: primaryAuditStage });
+  }, [primaryAuditStage, projectPath, runScan]);
+
+  const retryScan = () => {
+    auditTrigger.current?.focus({ preventScroll: true });
+    retryScanRef.current?.();
+  };
 
   const handleSaveLcedaPath = useCallback(async (binPath: string) => {
     setLcedaSaving(true);
@@ -572,7 +658,7 @@ export function App() {
       });
       const data = await resp.json();
       if (!resp.ok) {
-        setLcedaError(data.error || '保存路径失败');
+        setLcedaError(t(data.error || '保存路径失败', 'Could not save the path. Check the lceda-pro executable.'));
         return;
       }
       setLcedaStatus({
@@ -581,11 +667,11 @@ export function App() {
         source: data.source ?? null,
       });
     } catch (err) {
-      setLcedaError(err instanceof Error ? err.message : '保存路径失败');
+      setLcedaError(t(err instanceof Error ? err.message : '保存路径失败', 'Could not save the path. Check the local service.'));
     } finally {
       setLcedaSaving(false);
     }
-  }, []);
+  }, [t]);
 
   const handleBrowseLcedaBinary = useCallback(async () => {
     if (!isTauriEnv()) return;
@@ -605,34 +691,28 @@ export function App() {
     }
   }, [handleSaveLcedaPath]);
 
-  const checkForUpdates = useCallback(
-    async (silent = false) => {
-      setCheckingUpdate(true);
-      try {
-        const resp = await fetch(apiUrl('/api/update/check'));
-        const data = (await resp.json()) as UpdateCheckInfo;
-        setUpdateInfo(data);
-        if (!data.ok) {
-          if (!silent) {
-            setUpdateStatusMsg(data.offline ? '当前离线或网络超时，已跳过检查' : data.error || '检查更新失败');
-          }
-          return;
-        }
-        if (data.hasUpdate && data.latestVersion) {
-          setUpdateStatusMsg(`发现新版本 v${data.latestVersion}（当前 v${data.currentVersion}）`);
-          if (!silent) setUpdateModalOpen(true);
-        } else {
-          setUpdateStatusMsg(`当前已是最新版本 v${data.currentVersion}`);
-          if (!silent) showToast(`当前已是最新版本 v${data.currentVersion}`);
-        }
-      } catch {
-        if (!silent) setUpdateStatusMsg('检查更新失败，请检查网络连接');
-      } finally {
-        setCheckingUpdate(false);
-      }
-    },
-    [showToast],
-  );
+  const checkForUpdates = useCallback(async (silent = false) => {
+    const request = beginUpdateCheck(silent, autoCheckUpdates);
+    if (!request) return;
+    if (!silent && document.activeElement instanceof HTMLElement) updateTrigger.current = document.activeElement;
+    setCheckingUpdate(true);
+    let data: UpdateCheckInfo;
+    try {
+      const resp = await fetch(apiUrl('/api/update/check'));
+      const result = await resp.json();
+      data = resp.ok && result?.status ? result : {
+        ok: false, currentVersion: appVersion, status: messageCode(result?.errorCode, 'network_error', resp.status),
+      };
+    } catch {
+      data = { ok: false, currentVersion: appVersion, status: 'network_error' };
+    }
+    const accepted = request.finish(data.ok && data.hasUpdate === true);
+    if (!accepted) return;
+    setCheckingUpdate(false);
+    setUpdateInfo(data);
+    if (!data.hasUpdate || accepted.openModal) setUpdateModalOpen(accepted.openModal);
+    if (!silent && data.status === 'up_to_date') showToast(statusMessage(locale, 'up_to_date') + ' v' + data.currentVersion);
+  }, [appVersion, autoCheckUpdates, beginUpdateCheck, locale, showToast]);
 
   useEffect(() => {
     if (engineStatus !== 'online' || !autoCheckUpdates) return;
@@ -688,48 +768,55 @@ export function App() {
   );
 
   const handleAutoResolveGapsViaCli = useCallback(async () => {
-    if (!projectPath.trim()) return;
+    if (!projectPath.trim() || !scan || projectPath !== scannedPath) return;
+    const parentEpoch = scanEpochRef.current;
     setResolvingGaps(true);
     setResolveGapsMsg('');
     try {
       const resp = await fetch(apiUrl('/api/datasheet/auto-resolve-cli'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ projectPath }),
+        body: JSON.stringify(scanRequest(projectPath, scan)),
       });
       const data = await resp.json();
+      if (parentEpoch !== scanEpochRef.current) return;
       if (!resp.ok) {
-        setResolveGapsMsg(data.error || 'CLI 补全失败');
+        setResolveGapsMsg(scanConflict(locale, resp.status, data.errorCode) || t(data.error || 'CLI 补全失败', 'CLI lookup failed. Check lceda-pro or add a PDF.'));
         return;
       }
       const okCount = Array.isArray(data.resolved) ? data.resolved.length : 0;
       const failCount = Array.isArray(data.unresolved) ? data.unresolved.length : 0;
       if (okCount > 0) {
         setResolveGapsMsg(
-          `已通过 lceda-pro CLI 自动补全 ${okCount} 颗芯片并写入全局库${failCount > 0 ? `（另有 ${failCount} 颗可在芯片手册库上传 PDF 补全）` : ''}，正在自动复扫...`,
+          t(`已通过 lceda-pro CLI 自动补全 ${okCount} 颗芯片并写入全局库${failCount > 0 ? `（另有 ${failCount} 颗可在芯片手册库上传 PDF 补全）` : ''}，正在自动复扫...`, `Added ${okCount} profiles. ${failCount} still need datasheets. Rescanning…`),
         );
         await loadUserLibrary();
-        await runScan(projectPath, undefined, undefined, { reuseSnapshot: true });
+        if (parentEpoch !== scanEpochRef.current) return;
+        const rescan = runScan(projectPath, undefined, undefined, { reuseSnapshot: true });
+        const rescanEpoch = scanEpochRef.current;
+        await rescan;
+        if (rescanEpoch !== scanEpochRef.current) return;
         setResolveGapsMsg(
-          `已通过 lceda-pro CLI 自动补全 ${okCount} 颗芯片并写入全局库${failCount > 0 ? `（另有 ${failCount} 颗可在芯片手册库上传 PDF 补全）` : ''}，已自动完成复扫。`,
+          t(`已通过 lceda-pro CLI 自动补全 ${okCount} 颗芯片并写入全局库${failCount > 0 ? `（另有 ${failCount} 颗可在芯片手册库上传 PDF 补全）` : ''}，已自动完成复扫。`, `Added ${okCount} profiles. ${failCount} still need datasheets. Check rescan status.`),
         );
       } else {
         setResolveGapsMsg(
-          `lceda-pro 官方库暂未直接标明这 ${failCount} 颗芯片的电压范围，可在左侧「芯片手册库」上传原厂 PDF 补全。`,
+          t(`lceda-pro 官方库暂未直接标明这 ${failCount} 颗芯片的电压范围，可在左侧「芯片手册库」上传原厂 PDF 补全。`, `Voltage ranges unavailable for ${failCount} parts. Upload manufacturer PDFs in Datasheets.`),
         );
       }
     } catch (err) {
-      setResolveGapsMsg(err instanceof Error ? err.message : 'CLI 补全失败');
+      if (parentEpoch !== scanEpochRef.current) return;
+      setResolveGapsMsg(t(err instanceof Error ? err.message : 'CLI 补全失败', 'CLI lookup failed. Check lceda-pro or add a PDF.'));
     } finally {
       setResolvingGaps(false);
     }
-  }, [loadUserLibrary, projectPath, runScan]);
+  }, [locale, loadUserLibrary, projectPath, runScan, scan, scannedPath, t]);
 
   const handleRunAiReview = useCallback(async () => {
-    if (!projectPath.trim()) return;
+    if (!projectPath.trim() || !scan || projectPath !== scannedPath) return;
     if (!hasApiKey && !modelConfig.envKey) {
       setSettingsOpen(true);
-      showToast('请先配置模型 Key 或本地 Ollama 再开启 AI 拓扑复核');
+      showToast(t('请先配置模型 Key 或本地 Ollama 再开启 AI 拓扑复核', 'Configure a model key or local Ollama before starting AI review.'));
       return;
     }
     const reviewEpoch = ++aiReviewEpoch.current;
@@ -741,12 +828,12 @@ export function App() {
         signal: controller.signal,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ projectPath, modelConfig }),
+        body: JSON.stringify({ ...scanRequest(projectPath, scan), modelConfig }),
       });
       const data = await resp.json();
       if (reviewEpoch !== aiReviewEpoch.current) return;
       if (!resp.ok) {
-        showToast(data.error || 'AI 拓扑复核失败');
+        showToast(scanConflict(locale, resp.status, data.errorCode) || data.error || 'AI 拓扑复核失败');
         return;
       }
       const nextAi: Finding[] = Array.isArray(data.findings) ? data.findings : [];
@@ -786,33 +873,35 @@ export function App() {
     } finally {
       if (reviewEpoch === aiReviewEpoch.current) setAiReviewing(false);
     }
-  }, [hasApiKey, modelConfig, projectPath, showToast, aiReviewStats]);
+  }, [locale, hasApiKey, modelConfig, projectPath, showToast, aiReviewStats, scan, scannedPath]);
 
   const handleCreatePlan = async () => {
     if (!projectPath.trim()) return;
+    const scanEpoch = scanEpochRef.current;
     setPlanning(true);
-    setScanError('');
     try {
       const resp = await fetch(apiUrl('/api/plan'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          projectPath,
-          scanId: scan?.scanId,
+          ...scanRequest(projectPath, scan),
           policyMode,
           customPolicy: policyMode === 'custom' ? customPolicy : undefined,
         }),
       });
       const data = await resp.json();
+      if (scanEpoch !== scanEpochRef.current) return;
       if (!resp.ok) {
-        setScanError(data.error || '生成修复计划失败');
+        showToast(scanConflict(locale, resp.status, data.errorCode) || data.error || t('生成修复计划失败', 'Could not build the repair plan'), undefined, 'error');
         return;
       }
       setActivePlan(data.plan);
     } catch (err) {
-      setScanError(err instanceof Error ? err.message : String(err));
+      if (scanEpoch === scanEpochRef.current) {
+        showToast(err instanceof Error ? err.message : String(err), undefined, 'error');
+      }
     } finally {
-      setPlanning(false);
+      if (scanEpoch === scanEpochRef.current) setPlanning(false);
     }
   };
 
@@ -861,15 +950,16 @@ export function App() {
     let html = '';
     let filename = `${exportScan.projectId || 'ohmwatch'}-report.html`;
     try {
-      const report = await requestReport(apiUrl('/api/report'), {
+      const report = await requestHtmlReport(apiUrl('/api/report'), {
           projectPath: scannedPath || exportScan.projectPath || projectPath,
           scanId: exportScan.scanId,
           sourceHash: exportScan.sourceHash,
           verbose: true,
-          format: 'html',
-        }, 'html');
-      html = report?.text ?? buildInteractiveHtmlReport(exportScan, label);
-      filename = report?.filename || filename;
+          format: 'html', locale,
+        }, exportScan, label);
+      const { localizedReportDownload } = await import('../../src/report/interactiveHtml.ts');
+      html = localizedReportDownload(report.text, locale);
+      filename = report.filename || filename;
     } catch (error) {
       showToast(error instanceof Error ? error.message : '报告导出失败，请重新扫描。', undefined, 'error');
       return;
@@ -877,12 +967,12 @@ export function App() {
     const res = await saveTextDocument(html, filename, 'html', 'text/html;charset=utf-8');
     if (res.cancelled) return;
     if (!res.ok) {
-      showToast(res.error || '导出交互式离线 HTML 报告失败', undefined, 'error');
+      showToast(res.error || t('导出交互式离线 HTML 报告失败', 'Could not export the offline HTML report'), undefined, 'error');
       return;
     }
     const saved = res.savedPath;
     showToast(
-      `已导出交互式离线 HTML 报告：${filename}`,
+      t(`已导出交互式离线 HTML 报告：${filename}`, `Offline HTML report exported · ${filename}`),
       saved ? { label: '在文件夹中查看', onClick: () => void handleOpenPath(saved) } : undefined,
     );
   };
@@ -939,43 +1029,52 @@ export function App() {
       (f) =>
         f.ruleId.toLowerCase().includes(q) ||
         f.title.toLowerCase().includes(q) ||
+        (locale === 'en' && localizeFindingDisplay(f, locale).title.toLowerCase().includes(q)) ||
         (f.evidence ?? '').toLowerCase().includes(q) ||
         f.designators.some((d) => d.toLowerCase().includes(q)) ||
         f.nets.some((n) => n.toLowerCase().includes(q)),
     );
-  }, [scan, aiFindings, stageFilter, severityFilter, searchQuery]);
+  }, [scan, aiFindings, stageFilter, severityFilter, searchQuery, locale]);
 
-  // Keyboard shortcuts: Ctrl+K search, Ctrl+Enter rescan, J/K navigate, Enter expand
+  // Keyboard shortcuts: Ctrl+K commands, Ctrl+Enter rescan, J/K navigate, Enter expand
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+      const target = e.target instanceof Element ? e.target : null;
+      if (document.querySelector('dialog[open]')) return;
+      if (e.defaultPrevented || e.isComposing) return;
+      if (e.key !== 'Escape' && target?.closest('button,a,summary,input,textarea,select,[contenteditable],[role=button],[role=link]')) return;
 
       if (e.key === 'Escape') {
         setShortcutsOpen(false);
-        setOpenMenu(false);
+        if (openMenu) {
+          if (projectMenuContent.current?.contains(document.activeElement)) {
+            projectMenuTrigger.current?.focus({ preventScroll: true });
+          }
+          setOpenMenu(false);
+          setManualPathInput(false);
+        }
         setLightboxImg(null);
       } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !scanning && projectPath.trim()) {
         e.preventDefault();
-        void runScan(projectPath);
-      } else if (!isTyping && activeTab === 'findings' && filteredFindings.length > 0) {
-        if (e.key.toLowerCase() === 'j' || e.key === 'ArrowDown') {
+        runPrimaryAudit();
+      } else if (activeTab === 'findings' && target?.matches('[data-findings-list]') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const cards = target.querySelectorAll<HTMLButtonElement>('[data-finding-toggle]');
+        if (!cards.length) return;
+        if (e.key === 'Enter' && cards[focusedIndex]) {
           e.preventDefault();
-          setFocusedIndex((i) => Math.min(filteredFindings.length - 1, Math.max(0, i + 1)));
-        } else if (e.key.toLowerCase() === 'k' || e.key === 'ArrowUp') {
+          cards[focusedIndex].click();
+        } else if (['j', 'k', 'arrowdown', 'arrowup'].includes(e.key.toLowerCase())) {
           e.preventDefault();
-          setFocusedIndex((i) => Math.max(0, i - 1));
-        } else if (e.key === 'Enter' && focusedIndex >= 0 && focusedIndex < filteredFindings.length) {
-          e.preventDefault();
-          const f = filteredFindings[focusedIndex];
-          const k = `${f.ruleId}-${focusedIndex}`;
-          setExpandedKeys((prev) => ({ ...prev, [k]: !prev[k] }));
+          const step = ['j', 'arrowdown'].includes(e.key.toLowerCase()) ? 1 : -1;
+          const next = Math.min(cards.length - 1, Math.max(0, focusedIndex + step));
+          setFocusedIndex(next);
+          cards[next].scrollIntoView({ block: 'nearest' });
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTab, filteredFindings, focusedIndex, projectPath, runScan, scanning]);
+  }, [activeTab, filteredFindings, focusedIndex, openMenu, projectPath, runPrimaryAudit, scanning]);
 
   const handleDeleteUserChip = async (profileId: string) => {
     try {
@@ -1038,7 +1137,6 @@ export function App() {
             const dropped = event.payload.paths?.[0];
             if (dropped) {
               setTutorialComparison(null);
-              setProjectPath(dropped);
               setActiveTab('schematic');
               void runScan(dropped);
             }
@@ -1051,7 +1149,7 @@ export function App() {
     return () => {
       if (unlisten) unlisten();
     };
-  }, [runScan]);
+  }, [runScan, setActiveTab]);
 
   const handleNativeBrowse = async (pickDirectory = false, forSimulation = false, gerber = false) => {
     if (!isTauriEnv()) return;
@@ -1067,7 +1165,6 @@ export function App() {
       });
       if (typeof selected === 'string' && selected) {
         setTutorialComparison(null);
-        setProjectPath(selected);
         if (forSimulation) {
           void runScan(selected, undefined, undefined, {engine:'offline',forceFullRescan:true,stageOverride:'ALL'});
           return;
@@ -1081,7 +1178,7 @@ export function App() {
         void runScan(selected);
       }
     } catch (error) {
-      setScanError(String(error));
+      showToast(String(error), undefined, 'error');
     }
   };
 
@@ -1158,6 +1255,9 @@ export function App() {
     if (!projectPath.trim()) return '';
     return projectPath.split(/[/\\]/).filter(Boolean).pop() || projectPath;
   }, [scan, projectPath]);
+  const scanResultContext = scan
+    ? t('当前显示该工程上次完成的审查结果。', 'Showing the last completed audit for this project.')
+    : t('当前工程暂无审查结果。', 'This project has no audit results yet.');
 
   const handleTryDemo = () => {
     const preferred =
@@ -1166,7 +1266,6 @@ export function App() {
       examples[0];
     if (!preferred) return;
     setTutorialComparison(null);
-    setProjectPath(preferred.path);
     setOpenMenu(false);
     setActiveTab('schematic');
     void runScan(preferred.path);
@@ -1217,21 +1316,36 @@ export function App() {
         });
       }
       setSelectedFinding(null);
-      setProjectPath(repairedPath);
       if (activeTab !== 'schematic' && activeTab !== 'pcb' && activeTab !== 'gerber' && activeTab !== 'findings') {
         setActiveTab('schematic');
       }
-      void runScan(repairedPath);
+      void runScan(repairedPath, undefined, undefined, { stageOverride: 'ALL' });
     },
     [activeExample, activeTab, currentBoardName, projectPath, runScan, scan],
   );
+
+  const openManualPath = () => {
+    setManualPathDraft(projectPath);
+    setOpenMenu(true);
+    setManualPathInput(true);
+  };
+
+  const submitManualPath = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!manualPathDraft.trim()) return;
+    projectMenuTrigger.current?.focus({ preventScroll: true });
+    setTutorialComparison(null);
+    setOpenMenu(false);
+    setManualPathInput(false);
+    setActiveTab('schematic');
+    void runScan(manualPathDraft);
+  };
 
   const handleImportProject = () => {
     if (isTauriEnv()) {
       void handleNativeBrowse(false);
     } else {
-      setOpenMenu(true);
-      setManualPathInput(true);
+      openManualPath();
     }
   };
 
@@ -1240,19 +1354,18 @@ export function App() {
     if (isTauriEnv()) {
       gerberPicker.current?.showModal();
     } else {
-      setOpenMenu(true);
-      setManualPathInput(true);
+      openManualPath();
     }
   };
 
   const handleSelectFinding = (f: Finding | null) => {
+    if (f && activeTab !== 'schematic' && activeTab !== 'pcb' && activeTab !== 'gerber') {
+      setActiveTab(tabForFinding(f));
+    }
     setSelectedFinding(f);
     if (!f) return;
     setRightRailOpen(true);
     setRightRailTab('issues');
-    if (activeTab !== 'schematic' && activeTab !== 'pcb' && activeTab !== 'gerber') {
-      setActiveTab(f.stage === 'PCB' ? 'pcb' : f.stage === 'GBR' ? 'gerber' : 'schematic');
-    }
     if (f.designators[0] || f.nets[0]) {
       setLocateRequest({
         designator: f.designators[0],
@@ -1262,34 +1375,11 @@ export function App() {
     }
   };
 
-  const handleLocateInEda = useCallback(async (designator: string) => {
+  const handleLocateInEda = useCallback(async (designator: string, finding?: Finding) => {
     const clean = designator.trim();
     if (!clean) return;
-    try {
-      await navigator.clipboard?.writeText(clean);
-    } catch {
-      // ignore clipboard errors
-    }
-    if (projectPath.trim()) {
-      try {
-        const resp = await fetch(apiUrl('/api/locate'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ projectPath, designator: clean }),
-        });
-        if (resp.ok) {
-          const data = (await resp.json()) as { located?: boolean; pageName?: string };
-          if (data.located) {
-            showToast(`已在嘉立创 EDA 中选中并定位 ${clean}${data.pageName ? ` · ${data.pageName}` : ''}`);
-            return;
-          }
-        }
-      } catch {
-        // fall through to copy hint
-      }
-    }
-    showToast(`已复制位号 ${clean}，切回嘉立创按 Ctrl+F 即可定位改图`);
-  }, [projectPath, showToast]);
+    showToast(await liveLocate(apiUrl('/api/locate'), locale, projectPath, clean, 'designator', scan, finding));
+  }, [locale, projectPath, scan, showToast]);
 
   const applyPolicyWaivers = useCallback((nextPolicy: BoardPolicyModel, persist = true) => {
     setCustomPolicy(nextPolicy);
@@ -1403,14 +1493,14 @@ export function App() {
         : t('跟随系统（点击切浅色）', 'System theme (click for Light)');
 
   const handleLocateTarget = (target: { designator?: string; net?: string; coord?: { x: number; y: number } }) => {
-    setLocateRequest({ ...target, nonce: Date.now() });
     if (activeTab !== 'schematic' && activeTab !== 'pcb' && activeTab !== 'gerber') {
-      const stage = selectedFinding?.stage;
-      setActiveTab(stage === 'PCB' ? 'pcb' : stage === 'GBR' ? 'gerber' : 'schematic');
+      setActiveTab(selectedFinding ? tabForFinding(selectedFinding) : 'schematic');
     }
+    setLocateRequest({ ...target, nonce: Date.now() });
   };
 
   return (
+    <PlainMode.Provider value={plain}>
     <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-main)] text-[var(--text-primary)]">
       {/* Drag-Drop Overlay */}
       {dragging && (
@@ -1431,7 +1521,7 @@ export function App() {
       <header
         data-tauri-drag-region
         onDoubleClick={() => void handleWindowAction('maximize')}
-        className="relative z-30 flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-2.5 select-none"
+        className="app-header glass-chrome relative z-30 flex min-h-11 flex-wrap py-1 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-2.5 select-none"
       >
         {/* Left: Logo + Board Switcher Dropdown */}
         <div className="relative flex min-w-0 items-center gap-2" data-tauri-drag-region>
@@ -1439,11 +1529,16 @@ export function App() {
           <span className="hidden text-[12.5px] font-semibold tracking-tight text-[var(--text-primary)] sm:inline">
             OhmWatch
           </span>
-          <span className="hidden text-[var(--border-strong)] sm:inline">/</span>
+          <span className="hidden text-[var(--text-tertiary)] sm:inline">/</span>
           <button
+            ref={projectMenuTrigger}
             type="button"
-            onClick={() => setOpenMenu((v) => !v)}
-            className="inline-flex max-w-[160px] shrink items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] xl:max-w-[200px]"
+            onClick={() => {
+              if (openMenu) setManualPathInput(false);
+              setOpenMenu(!openMenu);
+            }}
+            className="inline-flex min-w-0 max-w-[160px] shrink items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] xl:max-w-[200px]"
+            aria-expanded={openMenu}
             title={projectPath || t('打开或切换工程', 'Open or switch project')}
           >
             <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
@@ -1460,7 +1555,7 @@ export function App() {
                   setManualPathInput(false);
                 }}
               />
-              <div className="absolute top-9 left-0 z-40 w-80 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-panel)] p-1.5 text-xs shadow-xl">
+              <div ref={projectMenuContent} className="absolute top-9 left-0 z-40 w-80 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-panel)] p-1.5 text-xs shadow-xl">
                 {isTauriEnv() && (
                   <div className="space-y-0.5 border-b border-[var(--border-subtle)] pb-1.5">
                     <button
@@ -1497,45 +1592,34 @@ export function App() {
                 <div className="py-1">
                   <button
                     type="button"
-                    onClick={() => setManualPathInput((v) => !v)}
+                    onClick={() => {
+                      if (manualPathInput) setManualPathInput(false);
+                      else openManualPath();
+                    }}
                     className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
                   >
                     <span>{t('手动粘贴工程路径...', 'Paste project path...')}</span>
                     <ChevronRight className={`h-3.5 w-3.5 transition-transform ${manualPathInput ? 'rotate-90' : ''}`} />
                   </button>
                   {manualPathInput && (
-                    <div className="mt-1 flex gap-1.5 px-1.5">
+                    <form onSubmit={submitManualPath} className="mt-1 flex gap-1.5 px-1.5">
                       <input
+                        ref={manualPathField}
                         type="text"
-                        value={projectPath}
-                        onChange={(e) => setProjectPath(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' && projectPath.trim()) {
-                            setTutorialComparison(null);
-                            setOpenMenu(false);
-                            setManualPathInput(false);
-                            setActiveTab('schematic');
-                            void runScan(projectPath);
-                          }
-                        }}
+                        value={manualPathDraft}
+                        onChange={(e) => setManualPathDraft(e.target.value)}
+                        aria-label={t('本地工程或 Gerber 路径', 'Local board or Gerber path')}
                         placeholder={t('粘贴 .epro2 或工程目录路径', 'Paste .epro2 or folder path')}
-                        className="flex-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel-subtle)] px-2 py-1 font-mono text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                        className="min-w-0 flex-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel-subtle)] px-2 py-1 font-mono text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                       />
                       <button
-                        type="button"
-                        onClick={() => {
-                          if (!projectPath.trim()) return;
-                          setTutorialComparison(null);
-                          setOpenMenu(false);
-                          setManualPathInput(false);
-                          setActiveTab('schematic');
-                          void runScan(projectPath);
-                        }}
-                        className="rounded bg-[var(--accent)] px-2.5 py-1 text-[11px] font-medium text-white"
+                        type="submit"
+                        disabled={!manualPathDraft.trim()}
+                        className="disabled:cursor-not-allowed disabled:opacity-50 rounded bg-[var(--accent)] px-2.5 py-1 text-[11px] font-medium text-white"
                       >
                         {t('打开', 'Open')}
                       </button>
-                    </div>
+                    </form>
                   )}
                 </div>
 
@@ -1550,7 +1634,6 @@ export function App() {
                         type="button"
                         onClick={() => {
                           setTutorialComparison(null);
-                          setProjectPath(rp);
                           setOpenMenu(false);
                           setActiveTab('schematic');
                           void runScan(rp);
@@ -1574,10 +1657,9 @@ export function App() {
                         type="button"
                         onClick={() => {
                           setTutorialComparison(null);
-                          setProjectPath(ex.path);
                           setOpenMenu(false);
                           setActiveTab('schematic');
-                          void runScan(ex.path);
+                          void runScan(ex.path, undefined, undefined, { stageOverride: 'ALL' });
                         }}
                         className="flex w-full items-center justify-between rounded px-2.5 py-1 text-left text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
                       >
@@ -1595,9 +1677,9 @@ export function App() {
         </div>
 
         {/* Center: Stage Segmented Bar (when on Workbench/FullFlow) or Section Title */}
-        <div className="flex shrink-0 items-center gap-1">
+        <div className={isStageOrFlowTab ? "stage-nav flex min-w-0 justify-center" : "flex items-center gap-1"}>
           {isStageOrFlowTab ? (
-            <div className="flex items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-main)] p-0.5">
+            <div className="flex flex-wrap justify-center items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-main)] p-0.5">
               {([
                 { id: 'schematic' as NavTab, label: getStageTabLabel('SCH', locale), sum: scan?.stageSummaries?.SCH, icon: Cpu },
                 { id: 'pcb' as NavTab, label: getStageTabLabel('PCB', locale), sum: scan?.stageSummaries?.PCB, icon: Layers },
@@ -1613,6 +1695,8 @@ export function App() {
                   <button
                     key={s.id}
                     type="button"
+                    aria-pressed={active}
+                    title={hints[s.id]}
                     onClick={() => setActiveTab(s.id)}
                     className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-1 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
                       active
@@ -1678,8 +1762,8 @@ export function App() {
         <div className="relative flex shrink-0 items-center gap-1">
           {projectPath.trim() && (
             <label
-              className="hidden cursor-pointer items-center gap-1 whitespace-nowrap rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[10.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-border)] hover:text-[var(--text-primary)] lg:inline-flex"
-              title={t('仅跑局部直流/工作点预检，默认关闭，不拖慢普通扫描', 'Run local DC/OP preflight only; off by default')}
+              className="inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[10.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-border)] hover:text-[var(--text-primary)]"
+              title={plain ? plainTerm('preflight', locale) : t('仅跑局部直流/工作点预检，默认关闭，不拖慢普通扫描', 'Run local DC/OP preflight only; off by default')}
             >
               <input
                 type="checkbox"
@@ -1697,8 +1781,9 @@ export function App() {
               type="button"
               onClick={() => void runScan(projectPath, undefined, undefined, { forceFullRescan: true, engine: 'lceda' })}
               disabled={scanning}
+              aria-label={t('调用本机嘉立创 EDA 专业版执行官方 DRC 复核', 'Run native EasyEDA Pro DRC')}
               title={t('调用本机嘉立创 EDA 专业版执行官方 DRC 复核', 'Run native EasyEDA Pro DRC')}
-              className="hidden items-center gap-1 whitespace-nowrap rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-border)] hover:text-[var(--text-primary)] disabled:opacity-50 xl:inline-flex"
+              className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-border)] hover:text-[var(--text-primary)] disabled:opacity-50"
             >
               <ShieldCheck className="h-3.5 w-3.5 text-[var(--accent)]" />
               <span>{t('官方 DRC', 'DRC')}</span>
@@ -1708,6 +1793,7 @@ export function App() {
           {projectPath.trim() && (
             scanning ? (
               <button
+                ref={auditTrigger}
                 type="button"
                 onClick={cancelScan}
                 className="inline-flex items-center gap-1 rounded border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--danger)]"
@@ -1717,19 +1803,10 @@ export function App() {
               </button>
             ) : (
               <button
+                ref={auditTrigger}
                 type="button"
-                onClick={() => {
-                  const stageOverride: ReviewStage | 'ALL' =
-                    activeTab === 'schematic'
-                      ? 'SCH'
-                      : activeTab === 'pcb'
-                        ? 'PCB'
-                        : activeTab === 'gerber'
-                          ? 'GBR'
-                          : 'ALL';
-                  setSelectedStage(stageOverride);
-                  void runScan(projectPath, undefined, undefined, { stageOverride });
-                }}
+                onClick={runPrimaryAudit}
+                aria-label={t('重新执行审查 (Ctrl+Enter)', 'Run audit (Ctrl+Enter)')}
                 title={t('重新执行审查 (Ctrl+Enter)', 'Run audit (Ctrl+Enter)')}
                 className="inline-flex items-center gap-1 rounded bg-[var(--accent)] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[var(--accent-hover)]"
               >
@@ -1753,16 +1830,20 @@ export function App() {
               updateInfo.latestVersion !== dismissedUpdateVer && (
                 <button
                   type="button"
-                  onClick={() => setUpdateModalOpen(true)}
+                  onClick={() => {
+                    updateTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+                    setUpdateModalOpen(true);
+                  }}
                   className="mr-1 inline-flex h-7 items-center gap-1 rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 text-[10.5px] font-semibold text-[var(--accent)] hover:brightness-105"
                 >
                   <Sparkles className="h-3 w-3" />
-                  <span>新版本 v{updateInfo.latestVersion}</span>
+                  <span>{t('新版本', 'Update')} v{updateInfo.latestVersion}</span>
                 </button>
               )}
             <button
               type="button"
               onClick={() => setCommandOpen(true)}
+              aria-label={t('命令面板 (Ctrl+K)', 'Command Palette (Ctrl+K)')}
               title={t('命令面板 (Ctrl+K)', 'Command Palette (Ctrl+K)')}
               className="flex h-7 items-center gap-1 rounded px-1.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
             >
@@ -1774,12 +1855,26 @@ export function App() {
 
             <button
               type="button"
+              aria-label={t('通俗说明', 'Plain language')}
+              aria-pressed={plain}
+              title={plain ? t('切到专业模式', 'Switch to compact mode') : t('开启通俗说明', 'Show plain explanations')}
+              onClick={() => {
+                setPlain(!plain);
+                savePlainMode(!plain);
+              }}
+              className="h-7 rounded px-2 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] aria-pressed:bg-[var(--accent-soft)] aria-pressed:text-[var(--accent)]"
+            >
+              {plain ? t('通俗说明', 'Plain') : t('专业', 'Pro')}
+            </button>
+            <button
+              type="button"
               data-testid="locale-toggle"
               onClick={toggleLocale}
+              aria-label={t('Switch UI to English', '切换界面为简体中文')}
               title={t('Switch UI to English', '切换界面为简体中文')}
               className="flex h-7 items-center justify-center rounded px-1.5 font-mono text-[10.5px] font-semibold text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--accent)]"
             >
-              {locale === 'zh' ? 'EN' : '中'}
+              {locale === 'zh' ? 'EN' : 'ZH'}
             </button>
 
             <button
@@ -1795,6 +1890,7 @@ export function App() {
             <button
               type="button"
               onClick={() => setShortcutsOpen((v) => !v)}
+              aria-label={t('键盘快捷键速查', 'Keyboard Shortcuts')}
               title={t('键盘快捷键速查', 'Keyboard Shortcuts')}
               className={`flex h-7 w-7 items-center justify-center rounded ${
                 shortcutsOpen
@@ -1811,6 +1907,8 @@ export function App() {
                 if (isWorkbenchTab) setRightRailOpen((v) => !v);
                 else setCopilotOpen((v) => !v);
               }}
+              aria-label={isWorkbenchTab ? t('问题与证据栏', 'Issues and evidence') : t('AI 助手', 'AI copilot')}
+              aria-expanded={isWorkbenchTab ? rightRailOpen : copilotOpen}
               title={
                 isWorkbenchTab
                   ? (rightRailOpen ? t('收起右侧工作栏', 'Collapse right panel') : t('展开右侧工作栏', 'Expand right panel'))
@@ -1867,6 +1965,8 @@ export function App() {
             <div className="ml-1 flex items-center gap-0.5 border-l border-[var(--border-subtle)] pl-1">
               <button
                 type="button"
+                aria-label="最小化"
+                title="最小化"
                 onClick={() => void handleWindowAction('minimize')}
                 className="flex h-7 w-7 items-center justify-center rounded text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
               >
@@ -1874,6 +1974,8 @@ export function App() {
               </button>
               <button
                 type="button"
+                aria-label="最大化"
+                title="最大化"
                 onClick={() => void handleWindowAction('maximize')}
                 className="flex h-7 w-7 items-center justify-center rounded text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
               >
@@ -1881,6 +1983,8 @@ export function App() {
               </button>
               <button
                 type="button"
+                aria-label="关闭"
+                title="关闭"
                 onClick={() => void handleWindowAction('close')}
                 className="flex h-7 w-7 items-center justify-center rounded text-[var(--text-secondary)] hover:bg-[#E81123] hover:text-white"
               >
@@ -1893,7 +1997,7 @@ export function App() {
 
       {/* EDGE-TO-EDGE DOCKED BODY: 44px Left Activity Rail + Main Content */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <aside className="flex w-11 shrink-0 flex-col items-center justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-secondary)] py-2">
+        <aside className="app-rail glass-chrome flex w-11 shrink-0 flex-col items-center justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-secondary)] py-2">
           <nav className="flex w-full flex-col items-center gap-1">
             {([
               { id: 'workbench', active: isStageOrFlowTab && activeTab !== 'circuit', label: t('审图工作台', 'Workbench'), icon: Cpu, onClick: () => setActiveTab(lastWorkbenchStage) },
@@ -1934,6 +2038,7 @@ export function App() {
                   key={item.id}
                   type="button"
                   onClick={item.onClick}
+                  aria-label={item.label}
                   title={item.label}
                   className={`relative flex h-9 w-9 items-center justify-center rounded-md transition-colors ${
                     item.active
@@ -1965,6 +2070,7 @@ export function App() {
             <button
               type="button"
               onClick={() => setActiveTab('history')}
+              aria-label={t('历史与修复记录', 'History & Repairs')}
               title={t('历史与修复记录', 'History & Repairs')}
               className={`relative flex h-9 w-9 items-center justify-center rounded-md transition-colors ${
                 activeTab === 'history'
@@ -1977,6 +2083,7 @@ export function App() {
             <button
               type="button"
               onClick={() => setActiveTab('policy')}
+              aria-label={t('策略与规则设置', 'Policy & Settings')}
               title={t('策略与规则设置', 'Policy & Settings')}
               className={`relative flex h-9 w-9 items-center justify-center rounded-md transition-colors ${
                 activeTab === 'policy'
@@ -1989,6 +2096,7 @@ export function App() {
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
+              aria-label={t('AI 模型设置（可选）', 'AI Model Settings (Optional)')}
               title={t('AI 模型设置（可选）', 'AI Model Settings (Optional)')}
               className="flex h-9 w-9 items-center justify-center rounded-md text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
             >
@@ -2015,12 +2123,49 @@ export function App() {
 
         {/* Main Content Viewport */}
         <section className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-main)]">
+          <div
+            role="status"
+            data-scan-feedback="status"
+            className={scanCancelled && !scanning
+              ? 'mx-2 my-1 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--warn-border)] bg-[var(--warn-soft)] px-3 py-2 text-xs text-[var(--text-primary)]'
+              : 'sr-only'}
+          >
+            {scanning
+              ? t('正在审查工程。', 'Reviewing the project.')
+              : scanCancelled
+                ? <>
+                  <div><strong>{t('本次扫描已取消。', 'Scan cancelled.')}</strong> {scanResultContext}</div>
+                  <button type="button" className="rounded-md border border-[var(--warn-border)] bg-[var(--bg-panel)] px-3 py-1"
+                    onClick={retryScan}>
+                    {t('重新扫描', 'Run again')}
+                  </button>
+                </>
+                : scan && !scanError
+                  ? t('扫描完成。可查看各阶段结果。', 'Scan complete. Stage results are available.')
+                  : null}
+          </div>
+          {!scanning && scanError && (
+            <div role="alert" data-scan-feedback="error" className="glass-chrome review-error flex max-h-32 shrink-0 flex-wrap items-center gap-2 overflow-auto rounded-lg border bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--text-primary)]">
+              <div className="min-w-0 flex-1">
+                <strong>{t('本次扫描失败。', 'Scan failed.')}</strong> {scanResultContext}
+                <div className="break-words [overflow-wrap:anywhere]">{scanError}</div>
+                {scanFailure && <details><summary>{t('诊断信息', 'Diagnostics')}</summary>
+                  {scanFailure.status && `HTTP ${scanFailure.status} · `}{scanFailure.code}
+                </details>}
+              </div>
+              <button type="button" className="shrink-0 rounded-md border border-[var(--danger-border)] bg-[var(--bg-panel)] px-3 py-2"
+                onClick={retryScan}>
+                {t('重试扫描', 'Retry scan')}
+              </button>
+            </div>
+          )}
           {(isWorkbenchTab || activeTab === 'findings' || activeTab === 'fullflow' || activeTab === 'poweron') && (
             <TutorialFlowBanner
               activeExample={activeExample}
               pairedFixedExample={pairedFixedExample}
               pairedBuggyExample={pairedBuggyExample}
               currentFindings={scan?.findings ?? []}
+              stage={selectedStage}
               scanning={scanning}
               planning={planning}
               comparison={tutorialComparison}
@@ -2037,8 +2182,7 @@ export function App() {
                 if (pairedBuggyExample) {
                   setTutorialComparison(null);
                   setSelectedFinding(null);
-                  setProjectPath(pairedBuggyExample.path);
-                  void runScan(pairedBuggyExample.path);
+                  void runScan(pairedBuggyExample.path, undefined, undefined, { stageOverride: 'ALL' });
                 }
               }}
               onOpenFindings={() => setActiveTab('findings')}
@@ -2047,6 +2191,7 @@ export function App() {
           )}
           {(activeTab === 'dashboard' || activeTab === 'projects') && (
             <DashboardView
+              onTryDemo={handleTryDemo}
               mode={activeTab}
               scan={scan}
               scanning={scanning}
@@ -2059,7 +2204,6 @@ export function App() {
               onNavigate={setActiveTab}
               onSelectProject={(rp) => {
                 setTutorialComparison(null);
-                setProjectPath(rp);
                 setActiveTab('schematic');
                 void runScan(rp);
               }}
@@ -2092,7 +2236,6 @@ export function App() {
 
           <div className={activeTab === 'circuit' ? 'flex min-h-0 flex-1' : 'hidden'}>
             <CircuitLab modelConfig={modelConfig} scan={scan && scannedPath===projectPath&&!scanError?{...scan,projectPath:scannedPath}:null} theme={theme} scanning={scanning} scanError={scanError} browse={isTauriEnv()?()=>void handleNativeBrowse(false,true):undefined} onImport={path=>{
-              setProjectPath(path);
               void runScan(path,undefined,undefined,{engine:'offline',forceFullRescan:true,stageOverride:'ALL'});
             }}/>
           </div>
@@ -2113,10 +2256,10 @@ export function App() {
                 scanning={scanning}
                 powerOnModel={powerOnModel}
                 activePolicy={activePolicy}
-                onLocateInEda={(des) => void handleLocateInEda(des)}
+                onLocateInEda={handleLocateInEda}
                 onJumpToFinding={(f) => {
+                  setActiveTab(tabForFinding(f));
                   setSelectedFinding(f);
-                  setActiveTab(f.stage === 'PCB' ? 'pcb' : f.stage === 'GBR' ? 'gerber' : 'schematic');
                 }}
                 onStartScan={() => {
                   if (projectPath.trim()) void runScan(projectPath);
@@ -2128,24 +2271,26 @@ export function App() {
           )}
 
           {activeTab === 'poweron' && (
-            <PowerOnLabView
-              locale={locale}
-              projectPath={projectPath}
-              scan={scan}
-              scanning={scanning}
-              powerOnModel={powerOnModel}
-              onUpdatePowerOnModel={setPowerOnModel}
-              onLocateInEda={(des) => void handleLocateInEda(des)}
-              onJumpToFinding={(f) => {
-                setSelectedFinding(f);
-                setActiveTab(f.stage === 'PCB' ? 'pcb' : f.stage === 'GBR' ? 'gerber' : 'schematic');
-              }}
-              onAskAi={(prompt) => askAi(prompt)}
-              onStartScan={() => {
-                if (projectPath.trim()) void runScan(projectPath);
-              }}
-              onImportProject={handleImportProject}
-            />
+            <DeferredView key="PowerOnLabView" zh={locale === 'zh'} name={locale === 'zh' ? '上电实验室' : 'Power-on Lab'}>
+              <PowerOnLabView
+                locale={locale}
+                projectPath={projectPath}
+                scan={scan}
+                scanning={scanning}
+                powerOnModel={powerOnModel}
+                onUpdatePowerOnModel={setPowerOnModel}
+                onLocateInEda={handleLocateInEda}
+                onJumpToFinding={(f) => {
+                  setActiveTab(tabForFinding(f));
+                  setSelectedFinding(f);
+                }}
+                onAskAi={(prompt) => askAi(prompt)}
+                onStartScan={() => {
+                  if (projectPath.trim()) void runScan(projectPath);
+                }}
+                onImportProject={handleImportProject}
+              />
+            </DeferredView>
           )}
 
           {isWorkbenchTab && (
@@ -2170,7 +2315,7 @@ export function App() {
               onToggleChecked={handleToggleChecked}
               onToggleHideChecked={() => setHideChecked((v) => !v)}
               onLocateTarget={handleLocateTarget}
-              onLocateInEda={(des) => void handleLocateInEda(des)}
+              onLocateInEda={handleLocateInEda}
               onAskAi={(f) =>
                 askAi(
                   `请结合以下确定性审查证据解释问题并给出可执行修改步骤：\n规则：${f.ruleId}（${f.title}）\n位号：${f.designators.join(', ') || '无'}\n网络：${f.nets.join(', ') || '无'}\n证据：${f.evidence}`,
@@ -2204,154 +2349,132 @@ export function App() {
               }}
               onImportProject={handleImportProject}
               onImportGerber={handleImportGerber}
-              aiSlot={
-                copilotEverOpened ? (
-                  <Suspense
-                    fallback={
-                      <div className="flex h-full items-center justify-center text-xs text-[var(--text-tertiary)]">
-                        <Loader2 className="mr-2 h-4 w-4 animate-spin text-[var(--accent)]" />
-                        Loading AI...
-                      </div>
-                    }
-                  >
-                    <AssistantPanel
-                      embedded
-                      projectPath={projectPath}
-                      presetName={policyMode === 'auto' ? (boardProfile?.recommendedPreset ?? 'mcu-mainboard') : 'custom'}
-                      modelConfig={modelConfig}
-                      pendingPrompt={pendingPrompt}
-                      onOpenModelSettings={() => setSettingsOpen(true)}
-                    />
-                  </Suspense>
-                ) : null
-              }
+              aiSlot={<div className="h-full" ref={setAssistantHost} />}
             />
           )}
 
           {activeTab === 'findings' && (
-            <FindingsView
-              scan={scan}
-              scanning={scanning}
-              scanCancelled={scanCancelled}
-              scanError={scanError}
-              planning={planning}
-              selectedStage={selectedStage}
-              stageFilter={stageFilter}
-              fabProfileId={fabProfileId}
-              fabProfiles={fabProfiles}
-              lcedaStatus={lcedaStatus}
-              lcedaSaving={lcedaSaving}
-              lcedaError={lcedaError}
-              currentBoardName={currentBoardName}
-              projectPath={projectPath}
-              scannedPath={scannedPath}
-              simPreflightEnabled={simPreflightEnabled}
-              examples={examples}
-              recentProjects={recentProjects}
-              images={images}
-              counts={counts}
-              filteredFindings={filteredFindings}
-              severityFilter={severityFilter}
-              searchQuery={searchQuery}
-              hideChecked={hideChecked}
-              checkedFingerprints={checkedFingerprints}
-              scanDiff={scanDiff}
-              expandedKeys={expandedKeys}
-              focusedIndex={focusedIndex}
-              hasApiKey={hasApiKey}
-              aiReviewing={aiReviewing}
-              aiReviewStats={aiReviewStats}
-              crossReviewNotes={crossReviewNotes}
-              aiToolCalls={aiToolCalls}
-              investigationPacket={investigationPacket}
-              activePolicy={activePolicy}
-              customPolicy={customPolicy}
-              coverage={coverage}
-              builtinCount={builtinCount}
-              resolvingGaps={resolvingGaps}
-              resolveGapsMsg={resolveGapsMsg}
-              lastScanReusedSnapshot={lastScanReusedSnapshot}
-              searchInputRef={searchInputRef}
-              onSelectedStageChange={(st) => {
-                setSelectedStage(st);
-                if (projectPath.trim()) {
-                  void runScan(projectPath, undefined, undefined, { stageOverride: st });
-                }
-              }}
-              onStageFilterChange={setStageFilter}
-              onFabProfileChange={(fp) => {
-                setFabProfileId(fp);
-                if (projectPath.trim()) {
-                  void runScan(projectPath, undefined, undefined, { fabProfileOverride: fp });
-                }
-              }}
-              onCancelScan={cancelScan}
-              onSeverityFilterChange={setSeverityFilter}
-              onSearchQueryChange={setSearchQuery}
-              onToggleHideChecked={() => setHideChecked((v) => !v)}
-              onToggleChecked={handleToggleChecked}
-              onClearChecked={handleClearChecked}
-              onToggleExpand={(k) => setExpandedKeys((prev) => ({ ...prev, [k]: !prev[k] }))}
-              onToggleExpandAll={handleToggleExpandAll}
-              onNotify={showToast}
-              onCreatePlan={() => void handleCreatePlan()}
-              onExportMarkdown={() => void handleExportMarkdown()}
-              onExportHtml={() => void handleExportHtml()}
-              onNativeBrowse={(dir) => void handleNativeBrowse(dir)}
-              onOpenManualPath={() => {
-                setOpenMenu(true);
-                setManualPathInput(true);
-              }}
-              onTryDemo={handleTryDemo}
-              onSelectRecentProject={(rp) => {
-                setTutorialComparison(null);
-                setProjectPath(rp);
-                void runScan(rp);
-              }}
-              onAskAi={askAi}
-              onWaiveFinding={applyPolicyWaivers}
-              onForceRescan={() => void runScan(projectPath, undefined, undefined, { forceFullRescan: true })}
-              onOpenLightbox={setLightboxImg}
-              onBrowseLcedaBinary={() => void handleBrowseLcedaBinary()}
-              onSaveLcedaPath={(p) => void handleSaveLcedaPath(p)}
-              onRefreshLcedaStatus={() => void refreshHealth()}
-              onAutoResolveGapsViaCli={() => void handleAutoResolveGapsViaCli()}
-              onRunAiReview={() => void handleRunAiReview()}
-              onOpenModelSettings={() => setSettingsOpen(true)}
-              onToggleSimPreflight={setSimPreflightEnabled}
-              onRunPreflightNow={() => {
-                setSimPreflightEnabled(true);
-                if (projectPath.trim()) {
-                  void runScan(projectPath, undefined, undefined, { simPreflight: true });
-                }
-              }}
-              onOpenCircuitLab={() => setActiveTab('circuit')}
-              onOpenFeedback={(tab = 'feedback', f) => {
-                setFeedbackInitialTab(tab);
-                if (f) {
-                  const comps = (scan?.snapshot?.components ?? []) as Array<{
-                    designator: string;
-                    partNumber?: string;
-                  }>;
-                  const pns = Array.from(
-                    new Set(
-                      f.designators
-                        .map((d) => comps.find((c) => c.designator === d)?.partNumber?.trim())
-                        .filter((x): x is string => Boolean(x)),
-                    ),
-                  );
-                  setFeedbackPrefill({
-                    kind: 'wrong_diagnosis',
-                    ruleId: f.ruleId,
-                    toolClaimed: `[${f.severity}] ${f.title}`,
-                    partNumbers: pns,
-                  });
-                } else {
-                  setFeedbackPrefill(null);
-                }
-                setFeedbackModalOpen(true);
-              }}
-            />
+            <DeferredView key="FindingsView" zh={locale === 'zh'} name={locale === 'zh' ? '问题列表' : 'Findings'}>
+              <FindingsView
+                scan={scan}
+                scanning={scanning}
+                scanCancelled={scanCancelled}
+                scanError={scanError}
+                planning={planning}
+                selectedStage={selectedStage}
+                stageFilter={stageFilter}
+                fabProfileId={fabProfileId}
+                fabProfiles={fabProfiles}
+                lcedaStatus={lcedaStatus}
+                lcedaSaving={lcedaSaving}
+                lcedaError={lcedaError}
+                currentBoardName={currentBoardName}
+                projectPath={projectPath}
+                scannedPath={scannedPath}
+                simPreflightEnabled={simPreflightEnabled}
+                examples={examples}
+                recentProjects={recentProjects}
+                images={images}
+                counts={counts}
+                filteredFindings={filteredFindings}
+                severityFilter={severityFilter}
+                searchQuery={searchQuery}
+                hideChecked={hideChecked}
+                checkedFingerprints={checkedFingerprints}
+                scanDiff={scanDiff}
+                expandedKeys={expandedKeys}
+                focusedIndex={focusedIndex}
+                hasApiKey={hasApiKey}
+                aiReviewing={aiReviewing}
+                aiReviewStats={aiReviewStats}
+                crossReviewNotes={crossReviewNotes}
+                aiToolCalls={aiToolCalls}
+                investigationPacket={investigationPacket}
+                activePolicy={activePolicy}
+                customPolicy={customPolicy}
+                coverage={coverage}
+                builtinCount={builtinCount}
+                resolvingGaps={resolvingGaps}
+                resolveGapsMsg={resolveGapsMsg}
+                lastScanReusedSnapshot={lastScanReusedSnapshot}
+                searchInputRef={searchInputRef}
+                onSelectedStageChange={(st) => {
+                  setSelectedStage(st);
+                  if (projectPath.trim()) {
+                    void runScan(projectPath, undefined, undefined, { stageOverride: st });
+                  }
+                }}
+                onStageFilterChange={setStageFilter}
+                onFabProfileChange={(fp) => {
+                  setFabProfileId(fp);
+                  if (projectPath.trim()) {
+                    void runScan(projectPath, undefined, undefined, { fabProfileOverride: fp });
+                  }
+                }}
+                onCancelScan={cancelScan}
+                onSeverityFilterChange={setSeverityFilter}
+                onSearchQueryChange={setSearchQuery}
+                onToggleHideChecked={() => setHideChecked((v) => !v)}
+                onToggleChecked={handleToggleChecked}
+                onClearChecked={handleClearChecked}
+                onToggleExpand={(k) => setExpandedKeys((prev) => ({ ...prev, [k]: !prev[k] }))}
+                onToggleExpandAll={handleToggleExpandAll}
+                onNotify={showToast}
+                onCreatePlan={() => void handleCreatePlan()}
+                onExportMarkdown={() => void handleExportMarkdown()}
+                onExportHtml={() => void handleExportHtml()}
+                onNativeBrowse={(dir) => void handleNativeBrowse(dir)}
+                onOpenManualPath={openManualPath}
+                onTryDemo={handleTryDemo}
+                onSelectRecentProject={(rp) => {
+                  setTutorialComparison(null);
+                  void runScan(rp);
+                }}
+                onAskAi={askAi}
+                onWaiveFinding={applyPolicyWaivers}
+                onForceRescan={() => void runScan(projectPath, undefined, undefined, { forceFullRescan: true })}
+                onOpenLightbox={setLightboxImg}
+                onBrowseLcedaBinary={() => void handleBrowseLcedaBinary()}
+                onSaveLcedaPath={(p) => void handleSaveLcedaPath(p)}
+                onRefreshLcedaStatus={() => void refreshHealth()}
+                onAutoResolveGapsViaCli={() => void handleAutoResolveGapsViaCli()}
+                onRunAiReview={() => void handleRunAiReview()}
+                onOpenModelSettings={() => setSettingsOpen(true)}
+                onToggleSimPreflight={setSimPreflightEnabled}
+                onRunPreflightNow={() => {
+                  setSimPreflightEnabled(true);
+                  if (projectPath.trim()) {
+                    void runScan(projectPath, undefined, undefined, { simPreflight: true });
+                  }
+                }}
+                onOpenCircuitLab={() => setActiveTab('circuit')}
+                onOpenFeedback={(tab = 'feedback', f) => {
+                  setFeedbackInitialTab(tab);
+                  if (f) {
+                    const comps = (scan?.snapshot?.components ?? []) as Array<{
+                      designator: string;
+                      partNumber?: string;
+                    }>;
+                    const pns = Array.from(
+                      new Set(
+                        f.designators
+                          .map((d) => comps.find((c) => c.designator === d)?.partNumber?.trim())
+                          .filter((x): x is string => Boolean(x)),
+                      ),
+                    );
+                    setFeedbackPrefill({
+                      kind: 'wrong_diagnosis',
+                      ruleId: f.ruleId,
+                      toolClaimed: `[${f.severity}] ${f.title}`,
+                      partNumbers: pns,
+                    });
+                  } else {
+                    setFeedbackPrefill(null);
+                  }
+                  setFeedbackModalOpen(true);
+                }}
+              />
+            </DeferredView>
           )}
 
           {activeTab === 'gaps' && (
@@ -2448,7 +2571,10 @@ export function App() {
                 updateStatusMsg={updateStatusMsg}
                 onToggleAutoCheckUpdates={handleToggleAutoCheckUpdates}
                 onCheckForUpdates={() => void checkForUpdates(false)}
-                onOpenUpdateModal={() => setUpdateModalOpen(true)}
+                onOpenUpdateModal={() => {
+                    updateTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+                    setUpdateModalOpen(true);
+                  }}
               />
             </Suspense>
           )}
@@ -2467,28 +2593,26 @@ export function App() {
         {/* Standalone Docked AI Drawer (non-workbench views only) */}
         {!isWorkbenchTab && copilotOpen && (
           <aside className="w-[360px] max-w-[44vw] shrink-0 overflow-hidden border-l border-[var(--border-subtle)] bg-[var(--bg-panel)]">
-            {copilotEverOpened && (
-              <Suspense
-                fallback={
-                  <div className="flex h-full items-center justify-center text-xs text-[var(--text-tertiary)]">
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin text-[var(--accent)]" />
-                    Loading Copilot...
-                  </div>
-                }
-              >
-                <AssistantPanel
-                  embedded
-                  projectPath={projectPath}
-                  presetName={policyMode === 'auto' ? (boardProfile?.recommendedPreset ?? 'mcu-mainboard') : 'custom'}
-                  modelConfig={modelConfig}
-                  pendingPrompt={pendingPrompt}
-                  onOpenModelSettings={() => setSettingsOpen(true)}
-                />
-              </Suspense>
-            )}
+            <div className="h-full" ref={setAssistantHost} />
           </aside>
         )}
       </div>
+
+      {/* The project owns one lazy runtime across drawer and workbench mounts. */}
+      {copilotEverOpened && (
+        <Suspense fallback={null}>
+          <AssistantPanel
+            key={projectPath}
+            host={assistantHost}
+            embedded
+            projectPath={projectPath}
+            presetName={policyMode === 'auto' ? (boardProfile?.recommendedPreset ?? 'mcu-mainboard') : 'custom'}
+            modelConfig={modelConfig}
+            pendingPrompt={pendingPrompt}
+            onOpenModelSettings={() => setSettingsOpen(true)}
+          />
+        </Suspense>
+      )}
 
       <dialog ref={gerberPicker} aria-label={t('导入 Gerber', 'Import Gerber')}
         className="m-auto rounded-xl bg-[var(--bg-panel)] p-5 text-sm text-[var(--text-primary)] backdrop:bg-black/50">
@@ -2563,6 +2687,7 @@ export function App() {
           <DatasheetCompilerModal
             open={compilerOpen}
             target={compilerTarget}
+            scan={scan}
             projectPath={projectPath}
             modelConfig={modelConfig}
             onClose={() => setCompilerOpen(false)}
@@ -2608,6 +2733,7 @@ export function App() {
         <Suspense fallback={null}>
           <UpdateModal
             open={updateModalOpen}
+            trigger={updateTrigger.current}
             info={updateInfo}
             onClose={() => setUpdateModalOpen(false)}
             onDismissVersion={handleDismissUpdateVersion}
@@ -2630,14 +2756,13 @@ export function App() {
         }))}
         onNavigate={setActiveTab}
         onStartScan={() => {
-          if (projectPath.trim()) void runScan(projectPath);
+          if (projectPath.trim()) void runScan(projectPath, undefined, undefined, { stageOverride: 'ALL' });
           else handleImportProject();
         }}
         onStopScan={cancelScan}
         onImportProject={handleImportProject}
         onImportGerber={handleImportGerber}
         onSelectProject={(rp) => {
-          setProjectPath(rp);
           setActiveTab('schematic');
           void runScan(rp);
         }}
@@ -2681,5 +2806,6 @@ export function App() {
         </div>
       )}
     </div>
+    </PlainMode.Provider>
   );
 }

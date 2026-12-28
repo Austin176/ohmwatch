@@ -4,12 +4,13 @@ import type { BoardPolicy } from '../policy/boardPolicy.ts';
 import type { CircuitContext } from './circuitContext.ts';
 import {
   formatCompLabel,
-  isBidirectionalTvsOrSuppressor,
+  tvsDirection,
   isCapacitor,
   isIcOrActive,
   isLed,
   isMechanicalOrMountingPart,
   isPopulated,
+  isPopulatedResistor,
   isResistor,
   isSinglePinBomAccessoryPlaceholder,
   isTwoPinDiode,
@@ -34,6 +35,7 @@ export interface PassiveAndDfmContext {
   policy?: BoardPolicy;
   circuitContext?: CircuitContext;
   evaluated?: Set<string>;
+  onUnknownRail?: (net: string, component: ProjectComponent) => void;
   bumpSkipped?: (ruleId: string) => void;
   includeSch?: boolean;
   includePcb?: boolean;
@@ -55,38 +57,75 @@ export function runPassiveAndDfmRules(ctx: PassiveAndDfmContext): void {
     snapshot.netlistSource !== 'jlceda_netlist_v2' && uncertainDesSet.has(c.designator.trim().toUpperCase());
 
   if (includeSch) {
-    // Rule 5: ELEC-LED-CURRENT-LIMIT
-    for (const c of snapshot.components) {
-      if (!isLed(c) || c.pins.length !== 2) continue;
-      const connectedNets = c.pins.map((p) => p.net).filter(Boolean);
-      if (connectedNets.length < 2) continue;
-      const hasPower = connectedNets.some((n) => resolveVoltage(n) !== null);
-      const hasGnd = connectedNets.some((n) => GROUND_NET_RE.test(n.trim()));
-      const label = formatCompLabel(c);
-      if (hasPower && hasGnd) {
-        findings.push({
-          ruleId: 'ELEC-LED-CURRENT-LIMIT', category: 'electrical', severity: 'high',
-          title: 'LED 两端直连电源与地（缺少串联限流电阻）', designators: [label], componentIds: COMP_IDS(c), nets: connectedNets,
-          evidence: `检测到 LED ${label} 引脚直接接入了 ${connectedNets.join(' 与 ')}，回路中未串联限流电阻。`,
-          suggestion: '请确认 LED 正向压降 Vf、目标电流 I 与电阻功耗后，按简化直流模型 R=(Vdrive-Vf)/I 串联合适限流电阻。', autoFixable: false,
-        });
-        continue;
-      }
-      if (hasPower || hasGnd) {
-        ctx.evaluated?.add('ELEC-LED-CURRENT-LIMIT');
-        const signalNet = connectedNets.find((n) => resolveVoltage(n) === null && !GROUND_NET_RE.test(n.trim()));
-        if (!signalNet) continue;
-        const compsOnSig = (netToComponents.get(signalNet) ?? []).filter((o) => o !== c);
-        const hasDirect = compsOnSig.some((o) => isIcOrActive(o)) || /(gpio|io|pa\d|pb\d|pc\d|pd\d|pe\d|pin|led_?ctrl|led_?drv)/i.test(signalNet);
-        if (!compsOnSig.some((o) => isResistor(o)) && hasDirect) {
-          findings.push({
-            ruleId: 'ELEC-LED-CURRENT-LIMIT', category: 'electrical', severity: 'high',
-            title: 'LED 与驱动信号直连且未检测到串联限流电阻（过流/IO 损坏风险）', designators: [label], componentIds: COMP_IDS(c), nets: connectedNets,
-            evidence: `检测到 LED ${label} 一端接 ${hasPower ? '电源轨' : '地'}，另一端直连信号网络 ${signalNet}，节点上未发现串联限流电阻。`,
-            suggestion: '请确认驱动芯片是否内置恒流源，否则必须在 LED 支路串联限流电阻（R=(Vdrive-Vf)/I）以防烧毁 LED 或 MCU IO 口。',
-            autoFixable: false, reviewStatus: 'REVIEW_REQUIRED',
-          });
+    // Follow installed resistors only. Zero-ohm paths have priority over
+    // every positive-resistance path, and supply/driver nodes end a path.
+    const traceTerminal = (start: string, other: string) => {
+      const direct = new Set([start]), series = new Set<string>();
+      const seen = new Set<string>();
+      const endpoints: { net: string; kind: 'rail' | 'ground' | 'driver' | 'unknown'; limited: boolean }[] = [];
+      for (const queue of [direct, series]) {
+        const limited = queue === series;
+        for (const net of queue) {
+          if (seen.has(net) || net === other) continue;
+          seen.add(net);
+          const peers = (netToComponents.get(net) ?? []).filter(isPopulated);
+          const drivers = peers.filter(isIcOrActive);
+          const uncertainDriver = drivers.some(d => /constant[- ]current|恒流/i.test([d.partNumber, d.displayName, d.description].join(' ')));
+          const kind = GROUND_NET_RE.test(net) ? 'ground'
+            : (circuitContext?.isRailCandidate(net) ?? isPositivePowerRailNet(net)) ? 'rail'
+            : uncertainDriver ? 'unknown'
+            : drivers.length || /^(?:gpio|io|p[a-e]\d|pin|led_?ctrl|led_?drv)/i.test(net) ? 'driver' : null;
+          if (kind) {
+            endpoints.push({ net, kind, limited });
+            continue;
+          }
+          for (const r of peers) {
+            if (!isPopulatedResistor(r)) continue;
+            const ohms = parseResistanceOhms(r);
+            if (ohms === null || ohms < 0) continue;
+            const pairs = r.pins.length === 2 ? [[r.pins[0].net, r.pins[1].net]]
+              : r.resistorArrayChannels?.map(ch => [ch.netA, ch.netB]) ?? [];
+            for (const [a, b] of pairs) {
+              const next = a.trim() === net ? b.trim() : b.trim() === net ? a.trim() : '';
+              if (next && next !== net) (limited || ohms > 0 ? series : direct).add(next);
+            }
+          }
         }
+        if (endpoints.length) break;
+      }
+      return endpoints;
+    };
+    for (const c of snapshot.components) {
+      if (!isPopulated(c) || !isLed(c) || c.pins.length !== 2) continue;
+      const [a, b] = c.pins.map(p => p.net.trim());
+      if (!a || !b || a === b) continue;
+      const sides = [traceTerminal(a, b), traceTerminal(b, a)];
+      const terminals = sides.flat();
+      const nets = [...new Set([a, b, ...terminals.map(t => t.net)])];
+      const label = formatCompLabel(c);
+      const hasPower = terminals.some(t => t.kind === 'rail');
+      const hasGnd = terminals.some(t => t.kind === 'ground');
+      const limited = terminals.some(t => t.limited);
+      const unknownRails = terminals.filter(t => t.kind === 'rail' && resolveVoltage(t.net) === null).map(t => t.net);
+      for (const net of unknownRails) ctx.onUnknownRail?.(net, c);
+      const direct = !limited && hasPower && hasGnd;
+      const base = { ruleId: 'ELEC-LED-CURRENT-LIMIT', category: 'electrical' as const, severity: 'high' as const,
+        designators: [label], componentIds: COMP_IDS(c), nets, autoFixable: false };
+      if (unknownRails.length || sides.some(s => s.length !== 1) || terminals.some(t => t.kind === 'unknown') ||
+          (terminals[0].kind === terminals[1].kind && terminals[0].kind !== 'driver')) {
+        findings.push({ ...base, conclusion: 'UNKNOWN', reviewStatus: 'REVIEW_REQUIRED',
+          title: 'LED 驱动或供电证据不足，限流无法核实',
+          evidence: `LED ${label} 接入 ${nets.join('、')}。${direct ? '两端直连电源与地，回路中未串联限流电阻。' : ''}` +
+            (unknownRails.length ? unknownRails.join('、') + ' 的电压未知。' : '无法确认唯一电流路径或恒流驱动方式。'),
+          suggestion: '核实驱动方式、电源电压及实装串联电阻。' });
+      } else if (limited) {
+        ctx.evaluated?.add(base.ruleId);
+      } else {
+        findings.push({ ...base, conclusion: direct ? 'FAIL' : 'RISK',
+          title: direct ? 'LED 两端直连电源与地（缺少串联限流电阻）' : 'LED 与驱动信号直连且未检测到串联限流电阻（过流/IO 损坏风险）',
+          evidence: `检测到 LED ${label} 直接接入 ${nets.join(' 与 ')}，回路中未串联限流电阻。`,
+          suggestion: '请确认驱动芯片是否内置恒流源，否则必须在 LED 支路串联合适的限流电阻（R=(Vdrive-Vf)/I）。',
+          reviewStatus: direct ? 'CONFIRMED' : 'REVIEW_REQUIRED' });
       }
     }
 
@@ -169,7 +208,7 @@ export function runPassiveAndDfmRules(ctx: PassiveAndDfmContext): void {
         }
 
         // 8c & 8c2: Resistor short (<=1 ohm) and power derating (>1 ohm)
-        if (isResistor(c) && c.pins.length === 2 && c.addIntoBom !== false) {
+        if (isPopulatedResistor(c) && c.pins.length === 2) {
           const netA = c.pins[0].net?.trim(), netB = c.pins[1].net?.trim();
           const ohms = netA && netB && netA !== netB ? parseResistanceOhms(c) : null;
           if (ohms !== null && netA && netB) {
@@ -253,7 +292,16 @@ export function runPassiveAndDfmRules(ctx: PassiveAndDfmContext): void {
         }
 
         // 8d: Reversed diode
-        if (isTwoPinDiode(c) && c.addIntoBom !== false && !isBidirectionalTvsOrSuppressor(c)) {
+        if (isTwoPinDiode(c) && isPopulated(c)) {
+          const direction = tvsDirection(c);
+          if (direction === 'bidirectional') continue;
+          if (direction === 'conflict') {
+            findings.push({ ruleId: 'ELEC-DIODE-POLARITY-REVERSED', category: 'electrical', severity: 'low', conclusion: 'UNKNOWN',
+              title: 'TVS 极性资料冲突', designators: [formatCompLabel(c)], componentIds: COMP_IDS(c),
+              nets: c.pins.map(p => p.net).filter(Boolean), evidence: [c.partNumber, c.displayName, c.description].join(' '),
+              suggestion: '核对完整型号及单向、双向说明后检查极性。', autoFixable: false });
+            continue;
+          }
           const anodePin = c.pins.find((p) => /^(a|anode|\+)$/i.test(p.name.trim()));
           const cathodePin = c.pins.find((p) => p !== anodePin && /^(k|c|cathode|-)$/i.test(p.name.trim()));
           if (anodePin?.net && cathodePin?.net && anodePin.net !== cathodePin.net && GROUND_NET_RE.test(cathodePin.net.trim())) {

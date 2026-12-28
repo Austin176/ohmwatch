@@ -439,7 +439,27 @@ test('desktop /api/scan and /api/report honor default-off toggle, match offline 
   });
   assert.equal(onAgainResp.status, 200);
   const onAgainData = (await onAgainResp.json()) as { scan: UiScanRecord };
+  const locate = (fields: Record<string, unknown>) => fetch(`${srv.baseUrl}/api/locate`, {
+    method: 'POST', headers: srv.headers,
+    body: JSON.stringify({ projectPath: copyBoard, net: 'GND', ...fields }),
+  });
+  for (const key of ['projectPath', 'net', 'designator', 'boardId', 'boardName', 'pageId', 'pageName',
+    'primitiveId', 'sessionId', 'scanId', 'sourceHash']) {
+    assert.equal((await locate({ [key]: {} })).status, 400, key);
+  }
+  const { scanId, sourceHash } = onAgainData.scan;
+  for (const fields of [{ scanId: 'old' }, { sourceHash: 'old' }]) {
+    const stale = await locate(fields);
+    assert.equal(stale.status, 409);
+    assert.equal((await stale.json()).code, 'stale_scan');
+  }
+  const network = await locate({ scanId, sourceHash });
+  assert.equal(network.status, 200);
+  assert.equal((await network.json()).copyOnly, true);
   appendFileSync(copyBoard, 'modified-after-scan');
+  const dirtyLocate = await locate({ scanId, sourceHash });
+  assert.equal(dirtyLocate.status, 409);
+  assert.equal((await dirtyLocate.json()).code, 'stale_scan');
   const dirtyRepResp = await fetch(`${srv.baseUrl}/api/report`, {
     method: 'POST',
     headers: srv.headers,

@@ -261,6 +261,10 @@ export function runCrossStageSyncRules(
 
   const partial = incompletePcbGeometry(snapshot);
   const hasSch = snapshot.components.length > 0;
+  const coverage = snapshot.coverage;
+  const badSch = snapshot.schDocumentState === 'unknown' || !!coverage && coverage.pagesScanned < coverage.pagesTotal;
+  const badPcb = snapshot.pcbDrcState === 'unknown' || !!coverage && coverage.boardsScanned < coverage.boardsTotal;
+  let endpointNote = '';
   const hasPcb =
     snapshot.pcbDrcState !== 'empty' ||
     Boolean(snapshot.pcbRouting?.hasRouting || snapshot.pcbPadDrills?.length || snapshot.pcbDrillIssues?.length) ||
@@ -269,10 +273,12 @@ export function runCrossStageSyncRules(
   const hasGbr = Boolean(gbrPkg && gbrPkg.parsed && gbrPkg.securityIssues.length === 0);
 
   // Part 1: SCH <-> PCB Consistency
-  if (!hasSch || !hasPcb) {
-    naRules.add('SYNC-SCH-PCB-COMPONENT');
-    naRules.add('SYNC-SCH-PCB-NETLIST');
-  } else {
+  if (badSch || badPcb || !hasSch || !hasPcb) {
+    const blocked = badSch || badPcb ? unknownRules : naRules;
+    blocked.add('SYNC-SCH-PCB-COMPONENT');
+    blocked.add('SYNC-SCH-PCB-NETLIST');
+  }
+  if ((hasSch || badSch) && (hasPcb || badPcb)) {
     const uncertainDesSet = new Set(
       snapshot.netlistSource !== 'jlceda_netlist_v2'
         ? (snapshot.uncertainDesignators ?? []).map((d) => canonicalDesignator(d))
@@ -318,7 +324,8 @@ export function runCrossStageSyncRules(
     const pcbComps = snapshot.pcbComponents ?? [];
     if (partial.components || pcbComps.length === 0) {
       unknownRules.add('SYNC-SCH-PCB-COMPONENT');
-    } else {
+    }
+    if (pcbComps.length) {
       const pcbByDes = new Map(pcbComps.map((pc) => [canonicalDesignator(pc.designator), pc]));
       const missingBom: string[] = [];
       const missingDnpWired: string[] = [];
@@ -328,6 +335,7 @@ export function runCrossStageSyncRules(
         if (isMechanicalOrExemptDesignator(des)) continue;
         const pc = pcbByDes.get(des);
         if (!pc) {
+          if (badPcb || partial.components) continue;
           if (schRec.dnp) { if (schRec.wiredPins.size > 0) missingDnpWired.push(des); }
           else missingBom.push(des);
           continue;
@@ -349,7 +357,7 @@ export function runCrossStageSyncRules(
         if (!pc.footprint?.trim() && ((hasPcbPadData && (pcbPadCountByDes.get(des) ?? 0) === 0) || !/^[A-Z]{1,8}(\d+|\?)/i.test(des))) {
           continue;
         }
-        if (!schByDes.has(des)) unexpectedExtra.push(des);
+        if (!badSch && !schByDes.has(des)) unexpectedExtra.push(des);
       }
 
       if (missingBom.length > 0) {
@@ -381,7 +389,7 @@ export function runCrossStageSyncRules(
     // 1B. SYNC-SCH-PCB-NETLIST
     const pcbPads = snapshot.pcbPads ?? [];
     if (partial.pads || pcbPads.length === 0) unknownRules.add('SYNC-SCH-PCB-NETLIST');
-    if (pcbPads.length) {
+    {
       const epToSchNet = new Map<string, string>();
       const schNetToEps = new Map<string, string[]>();
       for (const [des, rec] of schByDes.entries()) {
@@ -410,7 +418,7 @@ export function runCrossStageSyncRules(
       const pcbNetToEps = new Map<string, string[]>();
       for (const [des, padsOfDes] of pcbPadsByDes.entries()) {
         const schRec = schByDes.get(des);
-        if (partial.pads && schRec?.symmetricTwoPin && padsOfDes.length < 2) continue;
+        if ((badPcb || partial.pads) && schRec?.symmetricTwoPin && padsOfDes.length < 2) continue;
         let mappedPads = padsOfDes;
         if (schRec?.symmetricTwoPin && schRec.wiredPins.size === 2 && padsOfDes.length === 2) {
           const schEntries = [...schRec.wiredPins.entries()];
@@ -437,6 +445,18 @@ export function runCrossStageSyncRules(
           list.push(ep);
         }
       }
+
+      let comparable = 0;
+      for (const ep of epToSchNet.keys()) {
+        if (epToPcbNet.has(ep)) comparable++;
+        else {
+          const rec = schByDes.get(ep.slice(0, ep.lastIndexOf('.')));
+          if (!rec?.netTie && !rec?.dnp) unknownRules.add('SYNC-SCH-PCB-NETLIST');
+        }
+      }
+      if (!comparable || uncertainDesSet.size) unknownRules.add('SYNC-SCH-PCB-NETLIST');
+      endpointNote = ` SCH↔PCB 有网名且可比的原理图端点 ${comparable}/${epToSchNet.size}。`;
+      if (badSch || badPcb) endpointNote += '源文件不完整，未据缺失记录推断同步通过。';
 
       const isBridgedByNetTie = (a: string, b: string): boolean =>
         netTiePairs.some((p) => (p.netA === a && p.netB === b) || (p.netA === b && p.netB === a));
@@ -503,8 +523,8 @@ export function runCrossStageSyncRules(
 
   // Part 2: PCB <-> GBR Consistency
   let verifiedGraphicsMatch: boolean | null = null;
-  if (!hasPcb || !hasGbr || !gbrPkg) {
-    const blocked = hasPcb && gbrPkg ? unknownRules : naRules;
+  if (badPcb || !hasPcb || !hasGbr || !gbrPkg) {
+    const blocked = (badPcb || hasPcb) && gbrPkg ? unknownRules : naRules;
     blocked.add('SYNC-PCB-GBR-LAYERS');
     blocked.add('SYNC-PCB-GBR-DRILLS');
     blocked.add('SYNC-PCB-GBR-COPPER-MASK');
@@ -712,6 +732,6 @@ export function runCrossStageSyncRules(
     findings,
     unknownRules,
     naRules,
-    provenance: { parserVersion: GERBER_PARSER_VERSION, gerberExportTrust, verifiedGraphicsMatch, provenanceNote },
+    provenance: { parserVersion: GERBER_PARSER_VERSION, gerberExportTrust, verifiedGraphicsMatch, provenanceNote: provenanceNote + endpointNote },
   };
 }

@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { copyTutorial } from '../ui/scripts/copyTutorial.ts';
+import { once } from 'node:events';
+import { scanConflict, scanRequest } from '../ui/src/lib/scanRequest.ts';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:net';
+import { pathToFileURL } from 'node:url';
 import { join, resolve } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import type { ExecuteScanResult } from '../src/application/scan.ts';
@@ -107,16 +110,17 @@ describe('Stage 08: Real Workbench Server & Three-Stage UI Workflow', () => {
     const serverEntry = join(REPO_ROOT, 'ui', 'server', 'index.ts');
     PORT = await reserveAvailablePort();
     BASE_URL = `http://127.0.0.1:${PORT}`;
-    serverProc = spawn(process.execPath, [serverEntry], {
+    serverProc = spawn(process.execPath, ['--import', pathToFileURL(join(REPO_ROOT, 'tests/support/chat-scan-fixture.mjs')).href, serverEntry], {
       cwd: REPO_ROOT,
       env: {
         ...process.env,
+        USERPROFILE: desktop, HOME: desktop,
         OHMWATCH_REPO_ROOT: resources,
         OHMWATCH_UI_PORT: String(PORT),
         OHMWATCH_ALLOWED_ROOTS: `${REPO_ROOT};${tmpdir()}`,
         OHMWATCH_SESSION_TOKEN: TEST_SESSION_TOKEN,
       },
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     });
     await waitForHealth();
   });
@@ -129,6 +133,37 @@ describe('Stage 08: Real Workbench Server & Three-Stage UI Workflow', () => {
     if (gerberDir) {
       rmSync(gerberDir, { recursive: true, force: true });
     }
+  });
+
+  it('rejects malformed core requests with structured errors before filesystem or release access', async () => {
+    const post = (path: string, body: unknown) => fetch(BASE_URL + '/api/' + path, {
+      method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body),
+    });
+    const cases: [string, unknown][] = [
+      ['scan', { engine: 'unknown' }], ['scan', { stages: ['invalid'] }],
+      ['scan', { policyMode: 'other' }], ['scan', { simPreflight: 'false' }],
+      ['report', { format: 'pdf' }], ['report', { verbose: 'true' }],
+      ['updates/check', { channel: 'preview' }], ['updates/download', { kind: 'exe', tag: 'v1.4.0' }],
+      ['update/download', { kind: 'msi', tag: 'v1.4.bad' }], ['update/install-msi', { msiPath: 7 }],
+    ];
+    for (const bad of [7, [], {}, false, null]) {
+      cases.push(['scan', { projectPath: CASE1_DIR, gerberPath: bad }],
+        ['scan', { projectPath: CASE1_DIR, fabProfileId: bad }],
+        ['report', { projectPath: bad }], ['report', { sourceHash: bad }],
+        ['locate', { projectPath: CASE1_DIR, designator: bad }],
+        ['updates/check', { channel: bad }],
+        ['updates/download', { kind: 'msi', tag: 'v1.4.0', fileName: bad }],
+        ['updates/install', { msiPath: bad, installId: 'x' }]);
+    }
+    for (const [path, fields] of cases) {
+      const resp = await post(path, path === 'scan' ? { projectPath: CASE1_DIR, ...fields as object } : fields);
+      const result = await resp.json();
+      assert.equal(resp.status, 400, JSON.stringify({ path, fields, result }));
+      assert.ok(result.error && result.errorCode);
+    }
+    const missing = await post('missing-route', {});
+    assert.equal(missing.status, 404);
+    assert.equal((await missing.json()).errorCode, 'not_found');
   });
 
   it('serves built UI HTML, /api/health, and enforces session token on /api/examples', async () => {
@@ -404,6 +439,147 @@ describe('Stage 08: Real Workbench Server & Three-Stage UI Workflow', () => {
     // Server must remain healthy and serve subsequent requests
     const health = await fetch(`${BASE_URL}/api/health`);
     assert.equal(health.status, 200);
+  });
+
+  it('keeps a chat tool scan from replacing workbench evidence for the same project', async () => {
+    const post = (route: string, body: object) => fetch(BASE_URL + route, {
+      method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ projectPath: gerberDir, ...body }),
+    });
+    const original = await post('/api/scan', {});
+    assert.equal(original.status, 200);
+    const { scan } = await original.json() as { scan: ExecuteScanResult };
+    const chat = await post('/api/chat', {
+      modelConfig: { provider: 'ollama', model: 'fixture' },
+      messages: [{ id: 'fixture-user', role: 'user', parts: [{ type: 'text', text: 'Scan the project' }] }],
+    });
+    const stream = await chat.text();
+    assert.equal(chat.status, 200, stream);
+    assert.match(stream, /"type":"tool-output-available"/);
+    const report = await post('/api/report', { scanId: scan.scanId, sourceHash: scan.sourceHash });
+    assert.equal(report.status, 200, await report.text());
+  });
+
+  it('binds offline reuse and dependent operations to the committed scan and live source hash', async () => {
+    const projectPath = mkdtempSync(join(tmpdir(), 'ohmwatch-desktop-scan-'));
+    try {
+      cpSync(CASE1_DIR, projectPath, { recursive: true });
+      const post = (route: string, body: object) => fetch(BASE_URL + route, {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ projectPath, ...body }),
+      });
+      const scan = async (reuseSnapshot: boolean) => {
+        const result = await post('/api/scan', { engine: 'offline', reuseSnapshot });
+        assert.equal(result.status, 200);
+        return result.json() as Promise<{ scan: ExecuteScanResult; reusedSnapshot: boolean }>;
+      };
+      const first = await scan(false);
+      assert.equal(first.reusedSnapshot, false);
+      const reused = await scan(true);
+      assert.equal(reused.reusedSnapshot, true);
+      assert.equal(reused.scan.sourceHash, first.scan.sourceHash);
+      const fresh = await scan(false);
+      assert.equal(fresh.reusedSnapshot, false);
+      assert.notEqual(fresh.scan.scanId, reused.scan.scanId);
+
+      const failed = await post('/api/scan', { engine: 'offline', gerberPath: join(projectPath, 'missing.zip') });
+      assert.equal(failed.status, 400);
+      const stale = await post('/api/power-on/simulate', { scanId: reused.scan.scanId, sourceHash: reused.scan.sourceHash });
+      assert.equal(stale.status, 409);
+      const current = { scanId: fresh.scan.scanId, sourceHash: fresh.scan.sourceHash };
+      assert.equal((await post('/api/power-on/simulate', current)).status, 200);
+      writeFileSync(join(projectPath, 'source-freshness.txt'), 'changed between requests');
+      assert.equal((await post('/api/power-on/simulate', current)).status, 409);
+      const afterChange = await scan(true);
+      assert.equal(afterChange.reusedSnapshot, false);
+      assert.notEqual(afterChange.scan.sourceHash, fresh.scan.sourceHash);
+    } finally {
+      rmSync(projectPath, { recursive: true, force: true });
+    }
+  });
+
+  it('sends both committed identity fields from each downstream UI request', () => {
+    const identity = { scanId: 'generation', sourceHash: 'hash' };
+    assert.deepEqual(scanRequest('board', identity), { projectPath: 'board', ...identity });
+    assert.equal(scanConflict('en', 409, 'source_changed'), 'Project changed. Scan again.');
+    assert.match(scanConflict('zh', 409, 'stale_scan')!, /扫描已更新/);
+    for (const [file, routes] of Object.entries({
+      App: ['plan', 'ai-review', 'datasheet/auto-resolve-cli'],
+      'components/DatasheetCompilerModal': ['datasheet/compile', 'datasheet/save', 'datasheet/validate'],
+      'components/workspace/PowerOnLabView': ['power-on/simulate'],
+      'components/workspace/PdnLab': ['power-on/pdn'],
+    })) {
+      const source = readFileSync(join(REPO_ROOT, 'ui/src', file + '.tsx'), 'utf8');
+      for (const route of routes) {
+        const request = source.split("fetch(apiUrl('/api/" + route + "')")[1]?.split('});')[0];
+        assert.match(request ?? '', /body: JSON\.stringify\([\s\S]*scanRequest\(projectPath, scan\)/, route);
+      }
+    }
+  });
+
+  it('pins downstream HTTP requests and in-flight reviews to committed scans and live sources', async () => {
+    const projectPath = join(desktop, 'downstream');
+    cpSync(CASE1_DIR, projectPath, { recursive: true });
+    const post = (route: string, fields: object) => fetch(BASE_URL + '/api/' + route, {
+      method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ projectPath, ...fields }),
+    });
+    async function check(response: Response, status: number, code?: string) {
+      const data = await response.json() as { error?: string; errorCode?: string; scan?: ExecuteScanResult; plan?: { baselineScanId: string } };
+      assert.equal(response.status, status, response.url + ' ' + data.error);
+      if (code) {
+        assert.ok(data.error);
+        assert.equal(data.errorCode, code, response.url);
+      }
+      return data;
+    }
+    async function scan() {
+      const { scan } = await check(await post('scan', { engine: 'offline' }), 200);
+      return { scanId: scan!.scanId, sourceHash: scan!.sourceHash };
+    }
+    const rawProfile = {
+      profileId: 'TEST-BOARD', partNumberRegex: 'TEST-BOARD', summary: 'Fixture',
+      voltageConstraints: { operatingRange: { min: 1, max: 3, source: 'fixture' } },
+    };
+    const modelConfig = { provider: 'ollama', model: 'fixture' };
+    const cases: [string, object, object][] = [
+      ['power-on/simulate', {}, { loadScale: [] }],
+      ['power-on/pdn', { conditions: {} }, { conditions: 1 }],
+      ['ai-review', { modelConfig }, { modelConfig: { ...modelConfig, model: {} } }],
+      ['datasheet/compile', { mode: 'deterministic', pdfBase64: 'YWJj' }, { pdfUrl: {} }],
+      ['datasheet/validate', { rawProfile }, { rawProfile: [] }],
+      ['datasheet/save', { rawProfile, saveToGlobal: true }, { saveToGlobal: 1 }],
+      ['datasheet/auto-resolve-cli', {}, { projectPath: [] }],
+      ['plan', {}, { customPolicy: [] }],
+    ];
+    const first = await scan();
+    for (const [route, payload, invalid] of cases) {
+      for (const id of [first, {}]) {
+        const data = await check(await post(route, { ...payload, ...id }), 200);
+        if (route === 'plan') assert.equal(data.plan?.baselineScanId, first.scanId);
+      }
+      for (const bad of [{ projectPath: 123 }, { scanId: [] }, { sourceHash: {} }, invalid]) {
+        await check(await post(route, { ...payload, ...bad }), 400, 'invalid_field');
+      }
+      for (const stale of [{ scanId: 'old' }, { sourceHash: 'other' }]) {
+        await check(await post(route, { ...payload, ...first, ...stale }), 409, 'stale_scan');
+      }
+    }
+    async function pausedReview(id: object, change: () => Promise<void>, code: string) {
+      const started = once(serverProc!, 'message', { signal: AbortSignal.timeout(10000) });
+      const pending = post('ai-review', { ...id, modelConfig: { ...modelConfig, model: 'paused' } });
+      assert.equal((await started)[0], 'review-started');
+      try { await change(); } finally { serverProc!.send('resume'); }
+      await check(await pending, 409, code);
+    }
+    let current = first;
+    await pausedReview(first, async () => { current = await scan(); }, 'stale_scan');
+    assert.notEqual(current.scanId, first.scanId);
+    await pausedReview({}, async () => { writeFileSync(join(projectPath, 'changed.txt'), 'drift'); }, 'source_changed');
+    for (const [route, payload] of cases) {
+      for (const id of [current, {}]) await check(await post(route, { ...payload, ...id }), 409, 'source_changed');
+    }
   });
 
   it('preserves scan.coverage.unknownRailNets in /api/report Markdown exports', async () => {
