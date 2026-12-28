@@ -42,12 +42,11 @@ jobs:
           npm ci
           npm ci --prefix ui
 
-      - name: Verify release metadata & run tests
+      - name: Verify release metadata & typecheck
         run: |
           npm run release:versions
           npm run typecheck
           npm run typecheck --prefix ui
-          npm test
 
       - name: Build Tauri Windows x64 (MSI default)
         env:
@@ -59,6 +58,9 @@ jobs:
           } else {
             npm run desktop:build --prefix ui
           }
+
+      - name: Run offline test suite
+        run: npm test
 
       - name: Detect configured signing providers
         id: signing_caps
