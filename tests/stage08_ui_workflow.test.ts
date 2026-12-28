@@ -549,7 +549,7 @@ describe('Stage 08: Real Workbench Server & Three-Stage UI Workflow', () => {
       ['ai-review', { modelConfig }, { modelConfig: { ...modelConfig, model: {} } }],
       ['datasheet/compile', { mode: 'deterministic', pdfBase64: 'YWJj' }, { pdfUrl: {} }],
       ['datasheet/validate', { rawProfile }, { rawProfile: [] }],
-      ['datasheet/save', { rawProfile, saveToGlobal: false }, { saveToGlobal: 1 }],
+      ['datasheet/save', { rawProfile, saveToGlobal: true }, { saveToGlobal: 1 }],
       ['datasheet/auto-resolve-cli', {}, { projectPath: [] }],
       ['plan', {}, { customPolicy: [] }],
     ];

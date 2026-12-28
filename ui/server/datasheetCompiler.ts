@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { HttpInputError } from './requestGuard.ts';
 import { assertPublicDownloadUrl, downloadPublicResource } from '../../src/security/publicDownload.ts';
-import { createHash } from 'node:crypto';
+import { verifyPdfCitation } from '../../src/datasheet/factVerifier.ts';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   existsSync,
+  lstatSync,
+  renameSync,
+  statSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -11,7 +15,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import type { LanguageModel } from 'ai';
 
 import type { ProjectComponent, ProjectSnapshot } from '../../src/collector/lcedaCollector.ts';
@@ -57,6 +61,10 @@ export interface QuoteVerificationItem {
   ruleCode: string;
   sectionRef: string;
   sourceQuote: string;
+  pdfHash: string;
+  page?: number;
+  quoteHash: string;
+  candidatePages?: number[];
   verified: boolean;
 }
 
@@ -66,6 +74,7 @@ export interface SmartPdfExtractionResult {
   selectedPages: number[];
   isScannedPdf: boolean;
   fullTextLower: string;
+  pages: string[];
   excerptText: string;
 }
 
@@ -73,11 +82,46 @@ export function getUserDatasheetDir(): string {
   return join(homedir(), '.ohmwatch', 'user-datasheets');
 }
 
-function ensureUserDatasheetDirs(): { root: string; pdfs: string } {
-  const root = getUserDatasheetDir();
-  const pdfs = join(root, 'pdfs');
-  mkdirSync(pdfs, { recursive: true });
-  return { root, pdfs };
+// Stage every file before publishing anything. Keep previous profiles until both
+// destinations succeed. Shared content-addressed PDFs never need replacement.
+function publishProfiles(files: Array<{ path: string; data: string | Buffer }>) {
+  const staged: Array<{ path: string; temp: string; backup?: string; published: boolean }> = [];
+  const dirs = new Set(files.map(file => dirname(file.path)));
+  for (const dir of dirs) {
+    const existing = lstatSync(dir, { throwIfNoEntry: false });
+    if (existing && !existing.isDirectory()) throw new HttpInputError(400, '保存目录无效。', 'invalid_export_dir');
+  }
+  try {
+    for (const file of files) {
+      mkdirSync(dirname(file.path), { recursive: true });
+      const existing = lstatSync(file.path, { throwIfNoEntry: false });
+      if (existing && !existing.isFile()) throw new HttpInputError(400, '目标不是普通文件。', 'invalid_export_file');
+      if (existing && Buffer.isBuffer(file.data)) {
+        if (existing.size !== file.data.length || !readFileSync(file.path).equals(file.data))
+          throw new HttpInputError(409, '已有 PDF 与摘要不一致。', 'pdf_hash_mismatch');
+        continue;
+      }
+      const temp = file.path + '.' + randomUUID() + '.tmp';
+      staged.push({ path: file.path, temp, published: false });
+      writeFileSync(temp, file.data, { flag: 'wx' });
+    }
+    for (const item of staged) {
+      if (existsSync(item.path)) {
+        const backup = item.temp + '.bak';
+        renameSync(item.path, backup);
+        item.backup = backup;
+      }
+      renameSync(item.temp, item.path);
+      item.published = true;
+    }
+  } catch (error) {
+    for (const item of staged.reverse()) {
+      rmSync(item.published ? item.path : item.temp, { force: true });
+      if (item.backup) renameSync(item.backup, item.path);
+    }
+    throw error;
+  }
+  for (const item of staged) if (item.backup) rmSync(item.backup, { force: true });
 }
 
 function sanitizeFileSlug(raw: string): string {
@@ -162,19 +206,17 @@ export function saveUserDatasheetProfile(params: {
   globalPath?: string;
   projectExportPath?: string;
 } {
-  const { root, pdfs } = ensureUserDatasheetDirs();
+  const root = getUserDatasheetDir();
   const profileCopy: Record<string, unknown> = { ...params.rawProfile };
 
   let pdfSha256 =
     typeof profileCopy.documentSha256 === 'string' ? profileCopy.documentSha256.trim() : '';
 
   if (params.pdfBuffer && params.pdfBuffer.length > 0) {
-    pdfSha256 = createHash('sha256').update(params.pdfBuffer).digest('hex');
-    profileCopy.documentSha256 = pdfSha256;
-    const pdfDest = join(pdfs, `${pdfSha256}.pdf`);
-    if (!existsSync(pdfDest)) {
-      writeFileSync(pdfDest, params.pdfBuffer);
-    }
+    const digest = createHash('sha256').update(params.pdfBuffer).digest('hex');
+    if (pdfSha256 && pdfSha256 !== digest)
+      throw new HttpInputError(400, '草案与 PDF 摘要不一致。', 'pdf_hash_mismatch');
+    profileCopy.documentSha256 = pdfSha256 = digest;
   }
 
   if (params.lcscId && /^C\d+$/i.test(params.lcscId.trim())) {
@@ -201,6 +243,12 @@ export function saveUserDatasheetProfile(params: {
     throw new HttpInputError(400, `规格书 Schema 校验失败：${checked.reason}`);
   }
 
+  const projectDir = params.exportProjectDir?.trim();
+  if (params.exportProjectDir !== undefined && (!projectDir || !isAbsolute(projectDir) || !statSync(projectDir, { throwIfNoEntry: false })?.isDirectory()))
+    throw new HttpInputError(400, '文件型工程需另选有效的导出目录。', 'invalid_export_dir');
+  if (!projectDir && params.saveToGlobal === false)
+    throw new HttpInputError(400, '请选择至少一个有效的保存目标。', 'missing_save_target');
+  const files: Array<{ path: string; data: string | Buffer }> = [];
   const slug = sanitizeFileSlug(checked.profile.profileId);
   let globalPath: string | undefined;
   let projectExportPath: string | undefined;
@@ -218,15 +266,16 @@ export function saveUserDatasheetProfile(params: {
         lcscId: params.lcscId,
       },
     };
-    writeFileSync(globalPath, JSON.stringify(envelope, null, 2), 'utf-8');
+    if (params.pdfBuffer?.length)
+      files.push({ path: join(root, 'pdfs', pdfSha256 + '.pdf'), data: params.pdfBuffer });
+    files.push({ path: globalPath, data: JSON.stringify(envelope, null, 2) });
   }
 
-  if (params.exportProjectDir && existsSync(params.exportProjectDir)) {
-    const dsDir = join(resolve(params.exportProjectDir), 'datasheets');
-    mkdirSync(dsDir, { recursive: true });
-    projectExportPath = join(dsDir, `${slug}.json`);
-    writeFileSync(projectExportPath, JSON.stringify(profileCopy, null, 2), 'utf-8');
+  if (projectDir) {
+    projectExportPath = join(resolve(projectDir), 'datasheets', slug + '.json');
+    files.push({ path: projectExportPath, data: JSON.stringify(profileCopy, null, 2) });
   }
+  publishProfiles(files);
 
   return {
     profile: checked.profile,
@@ -622,22 +671,41 @@ const HARDWARE_PAGE_KEYWORDS: Array<{ re: RegExp; weight: number }> = [
   { re: /do\s+not\s+leave\s+floating|must\s+not\s+float|pull-?up|pull-?down|悬空|上拉|下拉/i, weight: 24 },
 ];
 
+async function openBoundedPdf(bytes: Buffer) {
+  if (bytes.length > MAX_PDF_BYTES) throw new HttpInputError(413, 'PDF 超过 25 MiB 上限。', 'pdf_too_large');
+  const invalid = new HttpInputError(422, 'PDF 结构损坏或不完整，请重新选择文件。', 'invalid_pdf');
+  const trailer = /startxref\s+(\d+)\s+%%EOF\s*$/.exec(bytes.subarray(-4096).toString('latin1'));
+  if (bytes.subarray(0, 5).toString('ascii') !== '%PDF-' || !trailer || Number(trailer[1]) >= bytes.length)
+    throw invalid;
+  const { getDocumentProxy } = await import('unpdf');
+  const doc = await getDocumentProxy(new Uint8Array(bytes), { stopAtErrors: true }).catch(() => { throw invalid; });
+  if (doc.numPages < 1 || doc.numPages > 2000) {
+    await doc.loadingTask.destroy();
+    throw new HttpInputError(422, 'PDF 页数无效或超过 2000 页。', 'invalid_pdf');
+  }
+  return doc;
+}
+
+export async function validatePdfStructure(bytes: Buffer) {
+  const doc = await openBoundedPdf(bytes);
+  try {
+    await doc.getPage(1);
+    if (doc.numPages > 1) await doc.getPage(doc.numPages);
+  } catch {
+    throw new HttpInputError(422, 'PDF 页面损坏。', 'invalid_pdf');
+  } finally { await doc.loadingTask.destroy(); }
+}
+
 export async function extractSmartPdfContext(
   pdfBuffer: Buffer,
   boardPinNames: string[] = [],
 ): Promise<SmartPdfExtractionResult> {
-  if (pdfBuffer.length > MAX_PDF_BYTES) {
-    throw new Error(`PDF 超过 25 MiB 上限。`);
-  }
-  if (pdfBuffer.length < 16 || pdfBuffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
-    throw new Error('上传文件不是有效的 PDF（缺少 %PDF- 文件头）。');
-  }
-
   const sha256 = createHash('sha256').update(pdfBuffer).digest('hex');
   const { extractText } = await import('unpdf');
-  const { totalPages, text: pages } = await extractText(new Uint8Array(pdfBuffer), {
-    mergePages: false,
-  });
+  const doc = await openBoundedPdf(pdfBuffer);
+  const { totalPages, text: pages } = await extractText(doc, { mergePages: false })
+    .catch(() => { throw new HttpInputError(422, 'PDF 页面解析失败。', 'invalid_pdf'); })
+    .finally(() => doc.loadingTask.destroy());
 
   const normalizedPinTokens = Array.from(
     new Set(
@@ -693,6 +761,7 @@ export async function extractSmartPdfContext(
     totalPages,
     selectedPages,
     isScannedPdf,
+    pages,
     fullTextLower: pages.join('\n').replace(/\s+/g, ' ').toLowerCase(),
     excerptText: excerptParts.join('\n\n'),
   };
@@ -700,7 +769,7 @@ export async function extractSmartPdfContext(
 
 export function verifyQuotesAgainstPdf(
   rawProfile: Record<string, unknown>,
-  fullTextLower: string,
+  pdf: Pick<SmartPdfExtractionResult, 'sha256' | 'pages'>,
 ): QuoteVerificationItem[] {
   const results: QuoteVerificationItem[] = [];
   const rawPinRules = Array.isArray(rawProfile.pinRules) ? rawProfile.pinRules : [];
@@ -717,23 +786,26 @@ export function verifyQuotesAgainstPdf(
           ? pr.quote.trim()
           : '';
 
-    if (!sourceQuote || !fullTextLower) {
-      results.push({ ruleCode, sectionRef, sourceQuote, verified: false });
-      continue;
-    }
-
-    const normalizedQuote = sourceQuote.replace(/\s+/g, ' ').toLowerCase();
-    let verified = normalizedQuote.length >= 8 && fullTextLower.includes(normalizedQuote);
-    if (!verified) {
-      const tokens = normalizedQuote
-        .split(/[^a-z0-9.\u4e00-\u9fa5]+/i)
-        .filter((t) => t.length >= 3);
-      if (tokens.length >= 2) {
-        const hitCount = tokens.filter((t) => fullTextLower.includes(t)).length;
-        verified = hitCount / tokens.length >= 0.72;
-      }
-    }
-    results.push({ ruleCode, sectionRef, sourceQuote, verified });
+    const refs = [...sectionRef.matchAll(/(?:\b(?:page|p\.?)\s*[:#]?\s*(\d+)\b(?!\.\d)|第\s*(\d+)\s*页)/gi)]
+      .map(match => Number(match[1] ?? match[2]));
+    const page = pr.page === undefined ? refs[0] : typeof pr.page === 'number' ? pr.page : undefined;
+    const pdfHash = pdf.sha256;
+    const quoteHash = createHash('sha256').update(sourceQuote).digest('hex');
+    // Substring matching must not drop a leading minus, a decimal digit or a unit suffix.
+    const pageText = page === undefined ? '' : pdf.pages[page - 1] ?? '';
+    const exactBoundary = sourceQuote.length >= 6 && pageText.includes(sourceQuote) &&
+      pageText.split(sourceQuote).some((before, i, segments) => i + 1 < segments.length &&
+        !(/^\d/.test(sourceQuote) && /(?:[+\-−]\s*|[\d.])$/.test(before)) &&
+        !(/[\dA-Za-z]$/.test(sourceQuote) && /^(?:[\dA-Za-z]|[.]\d)/.test(segments[i + 1])));
+    const ambiguousPage = /\b(?:page|p\.?)\s*[:#]?\s*\d+\s*(?:[-–,]\s*\d|\.\d)/i.test(sectionRef);
+    const verified = !ambiguousPage && exactBoundary && rawProfile.documentSha256 === pdfHash &&
+      (pr.documentSha256 === undefined || pr.documentSha256 === pdfHash) &&
+      refs.every(ref => ref === page) &&
+      verifyPdfCitation({ documentSha256: pdfHash, pages: pdf.pages },
+        { documentSha256: pdfHash, page, sourceQuote }) === 'PASS';
+    const candidatePages = page === undefined && sourceQuote.length >= 6
+      ? pdf.pages.flatMap((text, i) => text.includes(sourceQuote) ? [i + 1] : []) : undefined;
+    results.push({ ruleCode, sectionRef, sourceQuote, pdfHash, page, quoteHash, candidatePages, verified });
   }
   return results;
 }
@@ -933,7 +1005,7 @@ export async function compileDatasheetWithAi(params: {
     }
   }
 
-  const quoteChecks = verifyQuotesAgainstPdf(draft, extracted.fullTextLower);
+  const quoteChecks = verifyQuotesAgainstPdf(draft, extracted);
 
   return {
     draft,

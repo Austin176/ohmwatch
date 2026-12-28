@@ -6,7 +6,8 @@ import { join } from 'node:path';
 const stages = ['validate', 'queue', 'collect', 'audit', 'preflight', 'prepare', 'commit'] as const;
 type Stage = typeof stages[number];
 const errors = ['invalid_request', 'invalid_field', 'project_missing', 'gerber_missing', 'invalid_policy',
-  'source_changed', 'scan_cancelled', 'request_failed'] as const;
+  'source_changed', 'invalid_archive', 'invalid_gerber', 'manifest_missing', 'ambiguous_project',
+  'unsupported_project', 'offline_no_evidence', 'scan_cancelled', 'request_failed'] as const;
 const defaultLimit = 512 * 1024;
 
 export function scanDiagnostics(dir: string, version: string, mode: string,

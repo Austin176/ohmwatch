@@ -115,7 +115,7 @@ export function selectManifest(abs: string, offlineWarnings?: string[]) {
     const rootDir = dirname(abs);
     const siblings = readdirSync(rootDir).filter((n) => n.toLowerCase().endsWith('.eprj3')).sort();
     if (!offlineWarnings && siblings.length > 1) {
-      throw new Error(`Ambiguous project directory (${rootDir}): found multiple .eprj3 files (${siblings.join(', ')}). Move each project into its own directory before scanning an explicit manifest.`);
+      throw new Error(`Ambiguous project directory (${rootDir}): found multiple .eprj3 files (${siblings.join(', ')}). Move each project into its own directory. 请将每个工程放入单独目录。`);
     }
     return { rootDir, eprj3File: abs };
   }
@@ -124,7 +124,7 @@ export function selectManifest(abs: string, offlineWarnings?: string[]) {
   if (!candidates.length && offlineWarnings) return {rootDir: abs, eprj3File: ''};
   if (!candidates.length) throw new Error(`No .eprj3 manifest file found inside directory: ${abs}`);
   if (candidates.length > 1) {
-    throw new Error(`Ambiguous project directory (${abs}): found multiple .eprj3 files (${candidates.join(', ')}). Please pass the exact .eprj3 file path.`);
+    throw new Error(`Ambiguous project directory (${abs}): found multiple .eprj3 files (${candidates.join(', ')}). Move each project into its own directory. 请将每个工程放入单独目录。`);
   }
   return { rootDir: dirname(candidates[0]!), eprj3File: candidates[0]! };
 }

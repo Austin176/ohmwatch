@@ -1,6 +1,6 @@
 import { useI18n } from '../lib/i18n.tsx';
 import { scanRequest, scanConflict } from '../lib/scanRequest.ts';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertOctagon,
   AlertTriangle,
@@ -19,7 +19,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { apiUrl } from '../lib/api.ts';
+import { apiUrl, isTauriEnv } from '../lib/api.ts';
 import { fetchPdfBlobUrl, openDatasheetPdfExternal } from '../lib/desktopActions.ts';
 import type { ModelConfig } from './ModelSettingsModal.tsx';
 
@@ -65,6 +65,10 @@ interface QuoteCheck {
   ruleCode: string;
   sectionRef: string;
   sourceQuote: string;
+  pdfHash: string;
+  page?: number;
+  candidatePages?: number[];
+  quoteHash: string;
   verified: boolean;
 }
 
@@ -122,6 +126,18 @@ export function DatasheetCompilerModal({
   const [saving, setSaving] = useState(false);
   const [saveToGlobal, setSaveToGlobal] = useState(true);
   const [exportToProject, setExportToProject] = useState(false);
+  const [exportDir, setExportDir] = useState('');
+  const [savedPaths, setSavedPaths] = useState<string[]>([]);
+  const fileProject = /\.(?:eprj3|epro2?|zip|esch2|epcb2|epan2|ecfg)$/i.test(projectPath);
+  const generation = useRef(0);
+  const [dirty, setDirty] = useState(false);
+  const invalidateChecks = () => {
+    generation.current++;
+    setQuoteChecks([]);
+    setCompiling(false);
+    setRevalidating(false);
+    setDirty(true);
+  };
 
   const [previewingPdf, setPreviewingPdf] = useState(false);
   const [previewSha256, setPreviewSha256] = useState('');
@@ -157,8 +173,19 @@ export function DatasheetCompilerModal({
     };
   }, [previewOpen, previewSha256]);
 
+  const changePdfUrl = (url: string) => {
+    invalidateChecks();
+    setPdfMeta(null);
+    setPreviewSha256('');
+    setPreviewOpen(false);
+    setPdfUrl(url);
+    setLocalPdfBase64('');
+    setLocalPdfName('');
+  };
+
   const runLookup = async (pn: string, lcsc: string, existing?: string) => {
     if (!pn.trim() && !lcsc.trim() && !existing?.trim()) return;
+    const lookupGeneration = generation.current;
     setLookingUp(true);
     setLookupWarnings([]);
     try {
@@ -172,12 +199,13 @@ export function DatasheetCompilerModal({
         }),
       });
       const data = await resp.json();
+      if (lookupGeneration !== generation.current) return;
       const list: LookupCandidate[] = data.candidates ?? [];
       setCandidates(list);
       setLookupWarnings(data.warnings ?? []);
       const firstWithPdf = list.find((c) => c.datasheetUrl);
       if (firstWithPdf?.datasheetUrl) {
-        setPdfUrl(firstWithPdf.datasheetUrl);
+        changePdfUrl(firstWithPdf.datasheetUrl);
         setSourceType(firstWithPdf.source === 'lceda-cli' ? 'lcsc' : 'url');
       }
     } catch {
@@ -189,6 +217,10 @@ export function DatasheetCompilerModal({
 
   useEffect(() => {
     if (!open) return;
+    invalidateChecks();
+    setSavedPaths([]);
+    setExportDir('');
+    setExportToProject(false);
     const pn = target?.partNumber ?? '';
     const lcsc = target?.lcscId ?? '';
     const existing = target?.datasheetUrl ?? '';
@@ -222,9 +254,12 @@ export function DatasheetCompilerModal({
 
   const handleLocalFile = (file: File | undefined) => {
     if (!file) return;
+    invalidateChecks();
+    setPdfMeta(null);
+    const fileGeneration = generation.current;
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result === 'string') {
+      if (generation.current === fileGeneration && typeof reader.result === 'string') {
         setLocalPdfBase64(reader.result);
         setLocalPdfName(file.name);
         setSourceType('local-pdf');
@@ -249,6 +284,7 @@ export function DatasheetCompilerModal({
       return;
     }
     if (!targetUrl && !localPdfBase64) return;
+    const previewGeneration = generation.current;
     setPreviewingPdf(true);
     setPreviewError('');
     try {
@@ -262,6 +298,7 @@ export function DatasheetCompilerModal({
         }),
       });
       const data = await resp.json();
+      if (previewGeneration !== generation.current) return;
       if (!resp.ok) {
         setPreviewError(data.error || 'PDF 加载失败');
         return;
@@ -276,6 +313,8 @@ export function DatasheetCompilerModal({
   };
 
   const handleCompile = async (mode: 'ai' | 'deterministic' = 'ai') => {
+    invalidateChecks();
+    const request = generation.current;
     setCompiling(true);
     setCompileError('');
     setCompileNotice('');
@@ -302,6 +341,7 @@ export function DatasheetCompilerModal({
 
       let activeMode = mode;
       let { resp, data } = await invokeCompile(activeMode);
+      if (request !== generation.current) return;
 
       if (
         !resp.ok &&
@@ -310,6 +350,7 @@ export function DatasheetCompilerModal({
       ) {
         const aiErr = data?.error;
         const fallback = await invokeCompile('deterministic');
+        if (request !== generation.current) return;
         if (fallback.resp.ok) {
           resp = fallback.resp;
           data = fallback.data;
@@ -326,6 +367,7 @@ export function DatasheetCompilerModal({
         setCompileError(scanConflict(locale, resp.status, data.errorCode) || data.error || '编译失败');
         return;
       }
+      setDirty(false);
       setDraft(data.draft);
       setDraftText(JSON.stringify(data.draft, null, 2));
       setValidation(data.validation);
@@ -333,13 +375,19 @@ export function DatasheetCompilerModal({
       setPdfMeta(data.pdfMeta);
       setRepairedOnce(Boolean(data.repairedOnce));
     } catch (err) {
-      setCompileError(err instanceof Error ? err.message : String(err));
+      if (request === generation.current) setCompileError(err instanceof Error ? err.message : String(err));
     } finally {
-      setCompiling(false);
+      if (request === generation.current) setCompiling(false);
     }
   };
 
   const handleRevalidateJson = async () => {
+    invalidateChecks();
+    if (!pdfMeta) {
+      setCompileError('已切换 PDF，请重新编译以绑定新文档。');
+      return;
+    }
+    const request = generation.current;
     setRevalidating(true);
     setCompileError('');
     try {
@@ -347,33 +395,27 @@ export function DatasheetCompilerModal({
       const resp = await fetch(apiUrl('/api/datasheet/validate'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...scanRequest(projectPath, scan), rawProfile: parsed }),
+        body: JSON.stringify({ ...scanRequest(projectPath, scan), rawProfile: parsed, pdfSha256: pdfMeta.sha256 }),
       });
       const data = await resp.json();
+      if (request !== generation.current) return;
       if (!resp.ok) {
         setCompileError(scanConflict(locale, resp.status, data.errorCode) || data.error || '校验失败');
         return;
       }
+      setDirty(false);
+      setQuoteChecks(data.quoteChecks ?? []);
       setDraft(parsed);
       setValidation(data.validation);
     } catch (err) {
-      setCompileError(err instanceof Error ? err.message : 'JSON 解析失败');
+      if (request === generation.current) setCompileError(err instanceof Error ? err.message : 'JSON 解析失败');
     } finally {
-      setRevalidating(false);
+      if (request === generation.current) setRevalidating(false);
     }
   };
 
   const handleSave = async () => {
-    if (!draft) return;
-    let payloadProfile = draft;
-    if (reviewTab === 'json') {
-      try {
-        payloadProfile = JSON.parse(draftText) as Record<string, unknown>;
-      } catch {
-        setCompileError('JSON 格式有误，请修正后再保存。');
-        return;
-      }
-    }
+    if (!draft || dirty) return;
     setSaving(true);
     setCompileError('');
     try {
@@ -382,7 +424,7 @@ export function DatasheetCompilerModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...scanRequest(projectPath, scan),
-          rawProfile: payloadProfile,
+          rawProfile: draft,
           pdfSha256: pdfMeta?.sha256,
           pdfBase64: localPdfBase64 || undefined,
           documentName: pdfMeta?.fileName || localPdfName || `${partNumber}.pdf`,
@@ -390,6 +432,7 @@ export function DatasheetCompilerModal({
           lcscId: lcscId.trim() || undefined,
           saveToGlobal,
           exportToProject,
+          exportProjectDir: fileProject && exportToProject ? exportDir.trim() : undefined,
         }),
       });
       const data = await resp.json();
@@ -397,14 +440,28 @@ export function DatasheetCompilerModal({
         setCompileError(scanConflict(locale, resp.status, data.errorCode) || data.error || '保存失败');
         return;
       }
+      if (!data.ok || (saveToGlobal && !data.globalPath) || (exportToProject && !data.projectExportPath)) {
+        setCompileError('未返回完整的保存路径，请检查保存目标。');
+        return;
+      }
+      setSavedPaths([data.globalPath, data.projectExportPath].filter(Boolean));
       onSaved();
-      onClose();
     } catch (err) {
       setCompileError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
   };
+
+  if (savedPaths.length) return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4">
+      <div role="dialog" className="max-w-lg rounded-2xl bg-[var(--surface-card-solid)] p-5 text-sm">
+        <strong>规格书规则已保存</strong>
+        {savedPaths.map(path => <p className="my-3 break-all select-text" key={path}>{path}</p>)}
+        <button className="rounded-xl bg-[var(--accent)] px-4 py-2 text-white" onClick={onClose}>完成</button>
+      </div>
+    </div>
+  );
 
   return (
     <div className="animate-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-md">
@@ -497,11 +554,7 @@ export function DatasheetCompilerModal({
                         if (c.lcscId) setLcscId(c.lcscId);
                         if (c.partNumber) setPartNumber(c.partNumber);
                         if (c.datasheetUrl) {
-                          setPdfUrl(c.datasheetUrl);
-                          setLocalPdfBase64('');
-                          setLocalPdfName('');
-                          setPreviewSha256('');
-                          setPreviewOpen(false);
+                          changePdfUrl(c.datasheetUrl);
                           setSourceType(c.source === 'lceda-cli' ? 'lcsc' : 'url');
                         }
                       }}
@@ -523,9 +576,7 @@ export function DatasheetCompilerModal({
                                 e.stopPropagation();
                                 if (c.lcscId) setLcscId(c.lcscId);
                                 if (c.partNumber) setPartNumber(c.partNumber);
-                                setPdfUrl(c.datasheetUrl!);
-                                setLocalPdfBase64('');
-                                setLocalPdfName('');
+                                changePdfUrl(c.datasheetUrl!);
                                 setSourceType(c.source === 'lceda-cli' ? 'lcsc' : 'url');
                                 void handlePreviewPdf(c.datasheetUrl);
                               }}
@@ -577,11 +628,7 @@ export function DatasheetCompilerModal({
                   type="text"
                   value={pdfUrl}
                   onChange={(e) => {
-                    setPdfUrl(e.target.value);
-                    setLocalPdfBase64('');
-                    setLocalPdfName('');
-                    setPreviewSha256('');
-                    setPreviewOpen(false);
+                    changePdfUrl(e.target.value);
                     setSourceType('url');
                   }}
                   placeholder="https://datasheet.lcsc.com/...pdf"
@@ -802,7 +849,9 @@ export function DatasheetCompilerModal({
                 </div>
               </div>
 
-              {reviewTab === 'visual' ? (
+              {reviewTab === 'visual' && dirty ? (
+                <p role="status">{pdfMeta ? '草案已修改，请在 JSON 编辑中重新校验。' : '请重新编译当前 PDF。'}</p>
+              ) : reviewTab === 'visual' ? (
                 <div className="space-y-3">
                   {/* Errors & Warnings */}
                   {validation.errors.length > 0 && (
@@ -832,11 +881,13 @@ export function DatasheetCompilerModal({
                       <div className="font-semibold text-[var(--text-primary)]">
                         本板真实引脚干跑命中结果：
                       </div>
-                      {validation.pinRuleMatches.map((pm) => {
-                        const qc = quoteChecks.find((q) => q.ruleCode === pm.ruleCode);
+                      {validation.pinRuleMatches.map((pm, index) => {
+                        const check = quoteChecks[index];
+                        const qc = !dirty && check && check.ruleCode === pm.ruleCode && check.pdfHash === pdfMeta?.sha256
+                          ? check : undefined;
                         return (
                           <div
-                            key={pm.ruleCode}
+                            key={qc ? [qc.pdfHash, qc.page, qc.ruleCode, qc.quoteHash, index].join('/') : index}
                             className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] p-3"
                           >
                             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -857,6 +908,7 @@ export function DatasheetCompilerModal({
                                   }`}
                                 >
                                   {qc.verified ? 'PDF 原文引证命中' : '请人工核对原文'}
+                                  {!!qc.candidatePages?.length && ' · 候选页 ' + qc.candidatePages.join(', ')}
                                 </span>
                               )}
                             </div>
@@ -905,7 +957,7 @@ export function DatasheetCompilerModal({
                 <div className="space-y-2">
                   <textarea
                     value={draftText}
-                    onChange={(e) => setDraftText(e.target.value)}
+                    onChange={(e) => { invalidateChecks(); setDraftText(e.target.value); }}
                     rows={14}
                     className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] p-3 font-mono text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                   />
@@ -945,7 +997,21 @@ export function DatasheetCompilerModal({
                   onChange={(e) => setExportToProject(e.target.checked)}
                   className="accent-[var(--accent)]"
                 />
-                <span>同时导出到工程 datasheets/</span>
+                <span>导出到工程 datasheets/</span>
+              </label>
+            )}
+            {fileProject && exportToProject && (
+              <label className="flex flex-wrap items-center gap-2">
+                文件型工程，请选择导出目录
+                <input className="rounded border p-1" value={exportDir} placeholder="请输入绝对目录路径"
+                  onChange={e => setExportDir(e.target.value)} />
+                {isTauriEnv() && <button type="button" onClick={async () => {
+                  try {
+                    const dialog = await import('@tauri-apps/plugin-dialog');
+                    const selected = await dialog.open({ directory: true, multiple: false });
+                    if (selected) setExportDir(selected);
+                  } catch { setCompileError('无法打开目录选择器，请填写绝对目录路径。'); }
+                }}>浏览…</button>}
               </label>
             )}
           </div>
@@ -959,7 +1025,7 @@ export function DatasheetCompilerModal({
             </button>
             <button
               onClick={() => void handleSave()}
-              disabled={saving || !draft || !validation?.ok || (!saveToGlobal && !exportToProject)}
+              disabled={saving || dirty || (exportToProject && fileProject && !exportDir.trim()) || !draft || !validation?.ok || (!saveToGlobal && !exportToProject)}
               className="fluent-press inline-flex items-center gap-1.5 rounded-xl bg-[var(--ok)] px-4 py-1.5 text-xs font-semibold text-white shadow-xs hover:brightness-110 disabled:opacity-45"
             >
               {saving ? (

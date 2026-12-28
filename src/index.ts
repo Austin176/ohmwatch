@@ -16,7 +16,8 @@ import { runDeterministicAuditWithCoverage, type AuditFinding, type Severity } f
 import { schematicDrcLabel } from './analyzer/reviewStatus.ts';
 import { executeApplyFix, executeCleanupOrphanedRuns } from './application/applyFix.ts';
 import { executePlanFix } from './application/planFix.ts';
-import { executeScan } from './application/scan.ts';
+import { ALL_MCP_TOOL_DEFINITIONS } from './mcp/ext.ts';
+import { executeScan, resolveScanFab } from './application/scan.ts';
 import { renderCorpusReportMarkdown, runCorpusCalibration } from './bench/corpusCalibrator.ts';
 import { assertKnownFlags, getArgValue, getBoundedIntegerArg } from './cli/args.ts';
 import { listSessions, selectInteractiveSession } from './cli/lceda.ts';
@@ -156,6 +157,16 @@ async function cmdBrief(args: string[]): Promise<void> {
   else console.log(md);
 }
 
+function parseStages(raw?: string): Array<'SCH' | 'PCB' | 'GBR' | 'SYNC'> | undefined {
+  if (raw === undefined) return;
+  const tokens = raw.split(',').map(value => value.trim().toUpperCase());
+  for (const token of tokens) {
+    if (!['SCH', 'PCB', 'GBR', 'SYNC', 'ALL'].includes(token))
+      throw new Error(`参数错误：未知 --stage "${token}"（可选：SCH, PCB, GBR, SYNC, ALL）。`);
+  }
+  if (!tokens.includes('ALL')) return [...new Set(tokens)] as Array<'SCH' | 'PCB' | 'GBR' | 'SYNC'>;
+}
+
 async function cmdScan(args: string[]): Promise<void> {
   if (args.includes('--help') || args.includes('-h')) { printUsage(); return; }
   assertKnownFlags(
@@ -165,20 +176,15 @@ async function cmdScan(args: string[]): Promise<void> {
   );
 
   const projectPath = getArgValue(args, '--project'), gerberPath = getArgValue(args, '--gerber');
-  const fabProfileId = getArgValue(args, '--fab') ?? (gerberPath ? 'jlcpcb-fr4' : undefined);
+  const requestedFab = getArgValue(args, '--fab');
+  const fab = resolveScanFab(requestedFab, !!gerberPath);
+  const { fabProfileId } = fab;
   const outPath = getArgValue(args, '--out'), outMdPath = getArgValue(args, '--out-md'), outHtmlPath = getArgValue(args, '--out-html');
   const dumpSnapshotPath = getArgValue(args, '--dump-snapshot'), policyPath = getArgValue(args, '--policy');
   const presetName = parsePresetFlag(getArgValue(args, '--preset'));
   const stageRaw = getArgValue(args, '--stage');
 
-  let stages: Array<'SCH' | 'PCB' | 'GBR' | 'SYNC'> | undefined;
-  if (stageRaw) {
-    const tokens = stageRaw.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
-    if (!tokens.includes('ALL')) {
-      for (const tok of tokens) if (!['SCH', 'PCB', 'GBR', 'SYNC'].includes(tok)) throw new Error(`参数错误：未知 --stage "${tok}"（可选：SCH, PCB, GBR, SYNC, ALL）。`);
-      stages = [...new Set(tokens)] as Array<'SCH' | 'PCB' | 'GBR' | 'SYNC'>;
-    }
-  }
+  let stages = parseStages(stageRaw);
   const modeRaw = (getArgValue(args, '--mode') ?? 'quick').trim().toLowerCase();
   if (!['quick', 'dynamic', 'deep', 'debug'].includes(modeRaw)) throw new Error(`参数错误：未知 --mode "${modeRaw}"（可选：quick, dynamic, deep, debug）。`);
   const scanMode: ScanMode = modeRaw === 'debug' ? 'dynamic' : (modeRaw as ScanMode);
@@ -220,7 +226,7 @@ async function cmdScan(args: string[]): Promise<void> {
       quickResolvedPolicy = loadEffectiveBoardPolicy({ projectPath, explicitPolicyPath: policyPath, presetName });
       quickScanRecord = await executeScan({
         projectPath, offline, ...(gerberPath ? { gerberPath } : {}), policy: quickResolvedPolicy.policy, scanMode: 'quick',
-        ...(stages ? { stages } : {}), ...(fabProfileId ? { fabProfileId } : {}),
+        ...(stages ? { stages } : {}), fabProfileId: requestedFab,
         forceRescan: args.includes('--force-rescan'), onSnapshotReuse: (r) => { quickScanReused = r; },
       });
       snapshot = quickScanRecord.snapshot;
@@ -320,6 +326,10 @@ async function cmdScan(args: string[]): Promise<void> {
   const report = {
     ...(simulationPreflight ? { simulationPreflight } : {}),
     tool: 'OhmWatch', version: TOOL_VERSION, mode: modeLabel,
+    ...(quickScanRecord ? {
+      sourceHash: quickScanRecord.sourceHash, reviewStatus: quickScanRecord.reviewStatus,
+      fabProfileId: quickScanRecord.fabProfileId, fabProfileSource: quickScanRecord.fabProfileSource,
+    } : fab),
     project: {
       name: snapshot.projectName, uuid: snapshot.projectUuid, boardName: snapshot.boardName, capturedAt: snapshot.capturedAt,
       netlistSource: snapshot.netlistSource, schDocumentState: snapshot.schDocumentState, formatValidationProblems, formatValidationWarnings,
@@ -765,7 +775,7 @@ async function cmdMcp(args: string[]): Promise<void> {
   if (args.includes('--help') || args.includes('-h')) {
     console.log([
       'Usage:',
-      '  node src/index.ts mcp                 Start standard stdio MCP server (17 read-only/plan-only tools)',
+      `  node src/index.ts mcp                 Start standard stdio MCP server (${ALL_MCP_TOOL_DEFINITIONS.length} read-only/plan-only tools)`,
       '  node src/index.ts mcp --print-config  Print ready-to-paste mcpServers JSON snippet for AI clients',
       '',
       'Security:',
@@ -818,18 +828,7 @@ async function cmdDiff(args: string[]): Promise<void> {
   const offline = args.includes('--offline');
   const asJson = args.includes('--json');
 
-  let stages: Array<'SCH' | 'PCB' | 'GBR' | 'SYNC'> | undefined;
-  if (stageRaw) {
-    const tokens = stageRaw.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
-    if (!tokens.includes('ALL')) {
-      for (const tok of tokens) {
-        if (!['SCH', 'PCB', 'GBR', 'SYNC'].includes(tok)) {
-          throw new Error(`参数错误：未知 --stage "${tok}"（可选：SCH, PCB, GBR, SYNC, ALL）。`);
-        }
-      }
-      stages = [...new Set(tokens)] as Array<'SCH' | 'PCB' | 'GBR' | 'SYNC'>;
-    }
-  }
+  const stages = parseStages(stageRaw);
 
   const resolvedPolicy = policyPath || presetName
     ? loadEffectiveBoardPolicy({ explicitPolicyPath: policyPath, presetName }).policy
@@ -858,7 +857,7 @@ function printUsage(): void {
     '  node src/index.ts brief [--chips <list>] [--project <path>] [--preset <name>] [--interfaces <list>] [--layers <2|4|6>] [--out <file.md>] [--json]',
     '  node src/index.ts policy presets | init --project <path> [--preset <name>] [--out <file>] | validate --file <file>',
     '  --sim-preflight (quick only) 离线局部直流/电路预检（非整板功能/实板硬件签核）',
-    '  node src/index.ts scan [--project <dir|.eprj3|.epro|.epro2>] [--gerber <dir|zip>] [--fab <profileId>] [--stage <SCH,PCB,GBR,SYNC|ALL>] [--mode quick|dynamic|deep] [--force-rescan] [--offline] [--sim-preflight] [--local-pdf <mpn=file.pdf>] [--policy <file>] [--preset <name>] [--dump-snapshot <file.json>] [--verbose] [--json] [--out <file.json>] [--out-md <file.md>] [--out-html <file.html>]',
+    '  node src/index.ts scan [--project <dir|.eprj3|.epro|.epro2>] [--gerber <dir|zip>] [--fab <profileId|none>] [--stage <SCH,PCB,GBR,SYNC|ALL>] [--mode quick|dynamic|deep] [--force-rescan] [--offline] [--sim-preflight] [--local-pdf <mpn=file.pdf>] [--policy <file>] [--preset <name>] [--dump-snapshot <file.json>] [--verbose] [--json] [--out <file.json>] [--out-md <file.md>] [--out-html <file.html>]',
     '    AI / LLM options (deep mode only): [--ai] [--ai-brief] [--allow-external-upload] [--enable-web-search] [--provider <id>] [--vendor <id>] [--protocol <openai-compatible|openai-responses|anthropic|gemini|azure>] [--base-url <url>] [--model <id>] [--api-key-env <ENV_VAR>] [--reasoning-effort <low|medium|high|xhigh>] [--thinking-budget <tokens>] [--include-thoughts <true|false>] [--cross-review-model <id>] [--external-budget-ms <ms>] [--external-request-timeout-ms <ms>] [--external-max-concurrency <1-4>]',
     '  node src/index.ts diff --base <path> --head <path> [--offline] [--policy <file>] [--preset <name>] [--json] [--out <file.json>] [--out-md <file.md>]',
     '  node src/index.ts knowledge list | clear [--mpn <mpn>] | revalidate [--mpn <mpn>] | audit-builtin [--json]',

@@ -75,8 +75,8 @@ test('HTTP scan diagnostics correlate commit, reuse, failure and client disconne
   const badArchive = join(mkdtempSync(join(tmpdir(), 'bad-input-')), secret + '.epro2');
   writeFileSync(badArchive, 'NET_PRIVATE U1.1 U2.2');
   const broken = await scan(badArchive);
-  assert.equal(broken.status, 500);
-  await broken.arrayBuffer();
+  assert.equal(broken.status, 422);
+  assert.equal((await broken.json()).errorCode, 'invalid_archive');
   const controller = new AbortController();
   const paused = once(child, 'message', { signal: AbortSignal.timeout(15000) });
   const pending = scan(project, controller.signal);
@@ -90,7 +90,7 @@ test('HTTP scan diagnostics correlate commit, reuse, failure and client disconne
   const events = raw.trim().split('\n').map(row => JSON.parse(row));
   const results = events.filter(e => e.result !== 'running');
   assert.deepEqual(results.map(e => e.result), ['committed', 'failed', 'failed', 'cancelled']);
-  assert.deepEqual(results.map(e => e.errorCode), [null, 'project_missing', 'request_failed', 'scan_cancelled']);
+  assert.deepEqual(results.map(e => e.errorCode), [null, 'project_missing', 'invalid_archive', 'scan_cancelled']);
   assert.equal(new Set(results.map(e => e.requestId)).size, 4);
   for (const e of results) {
     assert.ok(events.some(row => row.requestId === e.requestId && row.result === 'running'));

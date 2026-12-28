@@ -66,13 +66,9 @@ export async function prepareDesktopBundle({
       }));
     },
   }];
-  await build({
+  /** @type {import('esbuild').BuildOptions} */
+  const options = {
     plugins,
-    entryPoints: {
-      'ohmwatch-server': join(UI_ROOT, 'server', 'index.ts'),
-      tiWorker: join(UI_ROOT, 'server', 'tiWorker.ts'),
-      ngspice: fileURLToPath(import.meta.resolve('@o.z/ngspice-wasm')),
-    },
     outdir: server,
     outExtension: { '.js': '.mjs' },
     bundle: true,
@@ -90,6 +86,21 @@ export async function prepareDesktopBundle({
       ].join('\n'),
     },
     logLevel: 'info',
+  };
+  await build({
+    ...options,
+    splitting: true,
+    entryPoints: {
+      'ohmwatch-server': join(UI_ROOT, 'server', 'index.ts'),
+      'ohmwatch-mcp': join(UI_ROOT, 'server', 'mcpEntry.mjs'),
+    },
+  });
+  await build({
+    ...options,
+    entryPoints: {
+      tiWorker: join(UI_ROOT, 'server', 'tiWorker.ts'),
+      ngspice: fileURLToPath(import.meta.resolve('@o.z/ngspice-wasm')),
+    },
   });
   await buildSimulationWorker(server, plugins);
   for (const file of ['solve.py', 'requirements.txt']) {
@@ -105,7 +116,7 @@ export async function prepareDesktopBundle({
   copyFileSync(join(tutorial, walkthrough), join(root, sample, walkthrough));
 
   const required = [
-    binary, 'viewer/easyeda-viewer.html', 'server/ohmwatch-server.mjs', 'server/tiWorker.mjs',
+    binary, 'viewer/easyeda-viewer.html', 'server/ohmwatch-server.mjs', 'server/ohmwatch-mcp.mjs', 'server/tiWorker.mjs',
     'server/simulationWorker.mjs', 'server/ngspice.mjs', 'server/ngspice-licenses.txt',
     'server/solve.py', 'server/requirements.txt',
     ...requiredTutorial.map(file => `${sample}/${file}`),

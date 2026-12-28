@@ -3,7 +3,7 @@ import { assetChecksum, publishVerifiedUpdate, readOfficialUpdate, readUpdateByt
 import { trustedMsiSigner } from './updateSignature.ts';
 import type { ScanRequest } from '../src/types/scanRequest.ts';
 import { scanDiagnostics } from './diagnostics.ts';
-import { clientSignal, configureTimeouts } from './httpLifecycle.ts';
+import { clientSignal, configureTimeouts, scanPublication } from './httpLifecycle.ts';
 import { listProjectExamples } from './examples.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import {
@@ -40,8 +40,8 @@ import { z } from 'zod';
 import { lookupDevicesWithStatus } from '../../src/datasheet/cliDeviceLookup.ts';
 import { transientDeck, savedModel, verifyAndSave, lookupSchema, jobSchema, currentPrompt } from './boardModels.ts';
 
-import { MCP_TOOL_DEFINITIONS } from '../../src/agent/toolRegistry.ts';
-import { executeScan, isStandaloneGerberTarget, persistScan, type ExecuteScanResult } from '../../src/application/scan.ts';
+import { ALL_MCP_TOOL_DEFINITIONS } from '../../src/mcp/ext.ts';
+import { attachmentCurrent, executeScan, isStandaloneGerberTarget, persistScan, type ExecuteScanResult } from '../../src/application/scan.ts';
 import { runSimulationPreflight, type SimulationPreflight } from '../../src/application/simulationPreflight.ts';
 import { BUILTIN_FAB_PROFILES } from '../../src/gerber/processProfile.ts';
 import { renderScanMarkdown } from '../../src/report/markdown.ts';
@@ -110,6 +110,9 @@ import {
   compileDatasheetWithAi,
   deleteUserDatasheetProfile,
   downloadPdfBuffer,
+  extractSmartPdfContext,
+  validatePdfStructure,
+  verifyQuotesAgainstPdf,
   getUserDatasheetDir,
   getUserDatasheetProfiles,
   getUserPdfPath,
@@ -140,7 +143,7 @@ const store = new WorkflowStore();
 const latestScansByProject = new Map<string, CachedScanResult>();
 const latestPoliciesByProject = new Map<string, BoardPolicy>();
 const inFlightScanTails = new Map<string, Promise<void>>();
-const recentPdfBuffers = new Map<string, { buf: Buffer; fileName: string; at: number }>();
+const recentPdfBuffers = new Map<string, { buf: Buffer; fileName: string }>();
 const scannedProjectRoots = new Set<string>();
 const registeredImages = new Map<string, string>();
 const allowedOpenPaths = new Set<string>();
@@ -208,8 +211,8 @@ function assertCurrentScan(scan: CachedScanResult | undefined, identity: { scanI
     actualHash = statSync(scan.projectPath).isDirectory()
       ? computeDirectoryHash(scan.projectPath) : computeFileHash(scan.projectPath);
   } catch { /* A missing or unreadable source cannot be used as current evidence. */ }
-  if (actualHash !== scan.sourceHash) {
-    throw new HttpInputError(409, 'Source changed / 工程源文件已变更，请重新扫描', 'source_changed');
+  if (actualHash !== scan.sourceHash || (scan.gerberAttachment && !attachmentCurrent(scan.gerberAttachment))) {
+    throw new HttpInputError(409, 'Source changed / 工程或外接 Gerber 文件已变更，请重新扫描', 'source_changed');
   }
 }
 
@@ -230,16 +233,6 @@ async function runSerializedProjectScan<T>(projectKey: string, task: () => Promi
       inFlightScanTails.delete(projectKey);
     }
   }
-}
-
-async function commitProjectScan(scan: ExecuteScanResult, signal: AbortSignal, res: ServerResponse): Promise<void> {
-  // Let the HTTP transport deliver a disconnect before entering the synchronous commit.
-  await new Promise<void>((done) => setImmediate(done));
-  if (signal.aborted || res.destroyed) {
-    throw new Error('SCAN_CANCELLED: client cancelled before publishing scan.');
-  }
-  assertCurrentScan(scan, {});
-  persistScan(store, scan);
 }
 
 function isAllowedSystemPath(target: string): boolean {
@@ -386,23 +379,27 @@ async function fetchAllowedReleaseUrl(rawUrl: string, maxBytes: number): Promise
 function normalizeProjectInput(rawPath: string): string {
   const resolved = resolve(stripWinLocalVerbatimPrefix(rawPath));
   if (!existsSync(resolved)) return resolved;
-  const st = statSync(resolved);
-  if (st.isFile()) {
-    const ext = extname(resolved).toLowerCase();
-    // If user picked an inner schematic/PCB file (.esch2/.epcb2/.epan2), resolve up to its project directory
-    if (ext === '.esch2' || ext === '.epcb2' || ext === '.epan2' || ext === '.ecfg') {
-      return dirname(resolved);
-    }
+  const directory = statSync(resolved).isDirectory();
+  if (!directory && !/\.(eprj3|esch2|epcb2|epan2|ecfg)$/i.test(resolved)) return resolved;
+  if (directory && isStandaloneGerberTarget(resolved)) return resolved;
+  // Only ascend from a selected directory or a known project document. Never walk down
+  // into neighbouring projects or cross a junction to infer a parent project.
+  let dir = directory ? resolved : dirname(resolved);
+  for (let level = 0; level <= 4; level++) {
+    const manifests = readdirSync(dir, { withFileTypes: true })
+      .filter(entry => entry.isFile() && /\.eprj3$/i.test(entry.name));
+    if (manifests.length > 1) throw new HttpInputError(400, '请将每个工程放入单独目录。', 'ambiguous_project');
+    if (manifests.length === 1) return dir;
+    const parent = dirname(dir);
+    if (parent === dir || dirname(parent) === parent || lstatSync(dir).isSymbolicLink()) break;
+    dir = parent;
   }
+  if (!directory) throw new HttpInputError(400, '未找到所属工程，请选择含唯一 .eprj3 清单的工程目录。', 'manifest_missing');
   return resolved;
 }
 
 function cachePdfBuffer(sha256: string, buf: Buffer, fileName: string) {
-  recentPdfBuffers.set(sha256, { buf, fileName, at: Date.now() });
-  if (recentPdfBuffers.size > 6) {
-    const oldestKey = Array.from(recentPdfBuffers.entries()).sort((a, b) => a[1].at - b[1].at)[0]?.[0];
-    if (oldestKey) recentPdfBuffers.delete(oldestKey);
-  }
+  setBoundedLru(recentPdfBuffers, sha256, { buf, fileName }, 6);
 }
 
 let cachedCatalog: { fetchedAt: number; source: 'models.dev' | 'fallback'; providers: CatalogProvider[] } | null = null;
@@ -531,9 +528,9 @@ const compileSchema = identitySchema.extend({
   pdfUrl: textField.optional(), pdfBase64: textField.optional(), pdfFileName: textField.optional(),
   mode: z.enum(['ai', 'deterministic']).optional(), modelConfig: modelField,
 });
-const profileSchema = identitySchema.extend({ rawProfile: objectField });
+const profileSchema = identitySchema.extend({ rawProfile: objectField, pdfSha256: z.string().regex(/^[a-f0-9]{64}$/).optional() });
 const saveSchema = profileSchema.extend({
-  pdfSha256: textField.optional(), pdfBase64: textField.optional(), documentName: textField.optional(),
+  exportProjectDir: textField.optional(), pdfBase64: textField.optional(), documentName: textField.optional(),
   sourceType: z.enum(['lcsc', 'url', 'local-pdf', 'manual']).optional(), lcscId: textField.optional(),
   saveToGlobal: z.boolean().optional(), exportToProject: z.boolean().optional(),
 });
@@ -1136,6 +1133,13 @@ const server = createServer(async (req, res) => {
 
     if (req.method === 'GET' && url.pathname === '/api/health') {
       const lcedaInfo = detectLcedaBinaryInfo();
+      const bundled = import.meta.url.endsWith('.mjs');
+      const command = bundled ? join(__dirname, '..', 'runtime', process.platform === 'win32' ? 'node.exe' : 'node') : process.execPath;
+      const args = bundled ? [join(__dirname, 'ohmwatch-mcp.mjs')] : [join(REPO_ROOT, 'src', 'index.ts'), 'mcp'];
+      const mcpAvailable = [command, args[0]].every(path => {
+        const file = statSync(path, { throwIfNoEntry: false });
+        return file?.isFile() && file.size > 0;
+      });
       return sendJson(res, 200, {
         ok: true,
         version: APP_VERSION,
@@ -1148,15 +1152,9 @@ const server = createServer(async (req, res) => {
         lcedaBinarySource: lcedaInfo.source,
         builtinChipCount: BUILTIN_DATASHEET_PROFILES.length,
         userChipCount: listUserDatasheetEntries().length,
-        mcpToolCount: MCP_TOOL_DEFINITIONS.length,
-        mcpConfig: {
-          mcpServers: {
-            ohmwatch: {
-              command: 'node',
-              args: [join(REPO_ROOT, 'src', 'index.ts'), 'mcp'],
-            },
-          },
-        },
+        mcpToolCount: ALL_MCP_TOOL_DEFINITIONS.length,
+        mcpAvailable,
+        mcpConfig: mcpAvailable ? { mcpServers: { ohmwatch: { command, args } } } : null,
       });
     }
 
@@ -1316,7 +1314,7 @@ const server = createServer(async (req, res) => {
       }
       let pdfPath = getUserPdfPath(sha256);
       if (!pdfPath) {
-        const cached = recentPdfBuffers.get(sha256);
+        const cached = getBoundedLru(recentPdfBuffers, sha256);
         if (!cached?.buf) return sendJson(res, 404, { error: '未找到该 PDF 文件（缓存可能已过期）' });
         const cacheDir = join(getUserDatasheetDir(), 'preview-cache');
         mkdirSync(cacheDir, { recursive: true });
@@ -1442,7 +1440,7 @@ const server = createServer(async (req, res) => {
       if (!/^[a-f0-9]{64}$/.test(sha256)) {
         return sendJson(res, 400, { error: '无效的 PDF SHA256 标识。' });
       }
-      const cached = recentPdfBuffers.get(sha256);
+      const cached = getBoundedLru(recentPdfBuffers, sha256);
       let buf: Buffer | undefined = cached?.buf;
       let fileName = cached?.fileName || `${sha256.slice(0, 12)}.pdf`;
       if (!buf) {
@@ -1489,9 +1487,7 @@ const server = createServer(async (req, res) => {
         return sendJson(res, 400, { error: '请提供 PDF 链接或本地 PDF 文件。' });
       }
 
-      if (pdfBuffer.length < 16 || pdfBuffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
-        return sendJson(res, 400, { error: '目标文件不是有效的 PDF（缺少 %PDF- 文件头）。' });
-      }
+      await validatePdfStructure(pdfBuffer);
       const sha256 = createHash('sha256').update(pdfBuffer).digest('hex');
       cachePdfBuffer(sha256, pdfBuffer, pdfFileName);
       return sendJson(res, 200, {
@@ -1654,35 +1650,41 @@ const server = createServer(async (req, res) => {
 
     if (req.method === 'POST' && url.pathname === '/api/datasheet/validate') {
       const body = validateRequest(profileSchema, await readJsonBody(req));
-      const { scan } = bindScan(body);
+      const { scan, recheck } = bindScan(body);
+      const hash = body.pdfSha256 ?? body.rawProfile.documentSha256;
+      const pdf = typeof hash === 'string' ? getBoundedLru(recentPdfBuffers, hash) : undefined;
+      if (body.pdfSha256 && !pdf) throw new HttpInputError(400, 'PDF 缓存已过期，请重新载入。', 'pdf_unavailable');
+      const quoteChecks = pdf ? verifyQuotesAgainstPdf(body.rawProfile, await extractSmartPdfContext(pdf.buf)) : [];
+      recheck();
       const validation = validateDatasheetDraft({
         rawProfile: body.rawProfile,
         snapshot: scan?.snapshot,
         strictQuotes: false,
       });
-      return sendJson(res, 200, { validation });
+      return sendJson(res, 200, { validation, quoteChecks });
     }
 
     if (req.method === 'POST' && url.pathname === '/api/datasheet/save') {
       const body = validateRequest(saveSchema, await readJsonBody(req));
-      const { scan } = bindScan(body);
-      const resolvedProject = body.projectPath?.trim() ? normalizeProjectInput(body.projectPath) : '';
+      const { scan, recheck } = bindScan(body);
+      // A file selection authorizes no writes in its containing directory.
+      const exportProjectDir = body.exportToProject ? body.exportProjectDir?.trim() || body.projectPath?.trim() || '' : undefined;
       let pdfBuffer: Buffer | undefined;
       let docName = body.documentName;
       if (body.pdfBase64 && body.pdfBase64.trim()) {
         pdfBuffer = Buffer.from(body.pdfBase64.replace(/^data:application\/pdf;base64,/i, ''), 'base64');
       } else if (body.pdfSha256) {
-        const cached = recentPdfBuffers.get(body.pdfSha256);
+        const cached = getBoundedLru(recentPdfBuffers, body.pdfSha256);
         if (cached) {
           pdfBuffer = cached.buf;
           if (!docName) docName = cached.fileName;
         }
       }
 
-      const exportProjectDir =
-        body.exportToProject && resolvedProject && existsSync(resolvedProject) && statSync(resolvedProject).isDirectory()
-          ? resolvedProject
-          : undefined;
+      if (body.pdfSha256 && (!pdfBuffer || createHash('sha256').update(pdfBuffer).digest('hex') !== body.pdfSha256))
+        throw new HttpInputError(400, 'PDF 不可用或摘要不一致，请重新载入。', 'pdf_unavailable');
+      if (body.pdfBase64 && pdfBuffer) await validatePdfStructure(pdfBuffer);
+      recheck();
 
       const saved = saveUserDatasheetProfile({
         rawProfile: body.rawProfile,
@@ -1993,7 +1995,7 @@ const server = createServer(async (req, res) => {
       const gerberPath = explicitGerberPath ?? (matchedExample?.gerberPath && existsSync(matchedExample.gerberPath) ? matchedExample.gerberPath : undefined);
       const fabProfileId = body.fabProfileId?.trim() || undefined;
       const standaloneGerber = isStandaloneGerberTarget(projectPath);
-      const projectCacheKey = canonicalPathKey(projectPath);
+      const projectCacheKey = getProjectCacheKey(projectPath);
       const rootForImages = statSync(projectPath).isDirectory() ? projectPath : dirname(projectPath);
 
       let resolvedCustomPolicy: BoardPolicy | undefined;
@@ -2010,6 +2012,7 @@ const server = createServer(async (req, res) => {
       }
 
       try {
+        const publication = scanPublication(trace.requestId, signal, res);
         trace.select(standaloneGerber, body.engine === 'lceda');
         trace.enter('queue');
         const payload = await runSerializedProjectScan(projectCacheKey, async () => {
@@ -2047,6 +2050,7 @@ const server = createServer(async (req, res) => {
             store,
             offline,
             deferPersistence: true,
+            checkpoint: publication.checkpoint,
             enforceAllowedRoots: false,
             extraTrustedProfiles: getUserDatasheetProfiles(),
           };
@@ -2135,12 +2139,15 @@ const server = createServer(async (req, res) => {
             projectPath: finalScan.projectPath,
           });
           trace.enter('commit');
-          await commitProjectScan(finalScan, signal, res);
+          await publication.commit(() => {
+            assertCurrentScan(finalScan, {});
+            persistScan(store, finalScan);
+            setBoundedLru(latestScansByProject, projectCacheKey, finalScan, MAX_PROJECT_CACHE_ENTRIES);
+            setBoundedLru(latestPoliciesByProject, projectCacheKey, activePolicy, MAX_PROJECT_CACHE_ENTRIES);
+            scannedProjectRoots.add(rootForImages);
+            for (const [path, real] of imageEntries) registeredImages.set(path, real);
+          });
           trace.finish('committed');
-          setBoundedLru(latestScansByProject, projectCacheKey, finalScan, MAX_PROJECT_CACHE_ENTRIES);
-          setBoundedLru(latestPoliciesByProject, projectCacheKey, activePolicy, MAX_PROJECT_CACHE_ENTRIES);
-          scannedProjectRoots.add(rootForImages);
-          for (const [path, real] of imageEntries) registeredImages.set(path, real);
           return {
             scan: finalScan,
             images,
@@ -2168,6 +2175,19 @@ const server = createServer(async (req, res) => {
           }
           return;
         }
+        if (/^No \.eprj3 manifest/.test(msg))
+          throw new HttpInputError(400, '未找到 .eprj3 清单，请选择工程目录。', 'manifest_missing');
+        if (/^Ambiguous project directory/.test(msg))
+          throw new HttpInputError(400, '请将每个工程放入单独目录。', 'ambiguous_project');
+        if (/^Expected a \.eprj3/.test(msg))
+          throw new HttpInputError(400, '不支持的工程文件，请选择工程清单、归档或 Gerber。', 'unsupported_project');
+        if (/^OFFLINE_NO_EVIDENCE/.test(msg))
+          throw new HttpInputError(422, '无法解析有效的原理图或 PCB 证据，请检查工程内容。', 'offline_no_evidence');
+        if (/^(EPRO2_|ZIP_|Archive file is empty|Security error \[ARCHIVE_TOO_LARGE\])/.test(msg) ||
+            (err instanceof Error && 'code' in err && ['Z_BUF_ERROR', 'Z_DATA_ERROR'].includes(String(err.code))))
+          throw new HttpInputError(422, '工程归档无效、损坏或超出限制，请重新导出。', 'invalid_archive');
+        if (msg.startsWith('GERBER_INPUT_INVALID'))
+          throw new HttpInputError(422, msg, 'invalid_gerber');
         if (msg.includes('SOURCE_CHANGED_DURING_SCAN')) throw new HttpInputError(409, msg, 'source_changed');
         throw err;
       }
@@ -2210,17 +2230,7 @@ const server = createServer(async (req, res) => {
       if (!scan) {
         return sendJson(res, 404, { error: '请先执行扫描后再导出全流程报告。' });
       }
-      if (body.scanId && scan.scanId !== body.scanId) {
-        return sendJson(res, 409, { error: '扫描已更新或切换，请重新扫描后再导出报告。' });
-      }
-      if (body.sourceHash && scan.sourceHash !== body.sourceHash) {
-        return sendJson(res, 409, { error: '工程源文件已变化，请重新扫描后再导出报告。' });
-      }
-      const sourceMatches = existsSync(scan.projectPath) && scan.sourceHash ===
-        (statSync(scan.projectPath).isDirectory() ? computeDirectoryHash(scan.projectPath) : computeFileHash(scan.projectPath));
-      if (!sourceMatches) {
-        return sendJson(res, 409, { error: '工程源文件已变化，请重新扫描后再导出报告。' });
-      }
+      assertCurrentScan(scan, body);
       const policy = latestPoliciesByProject.get(scanKey);
       const review = reviews.get(scan);
       const snap = scan.snapshot;
@@ -2267,7 +2277,8 @@ const server = createServer(async (req, res) => {
         },
         findings: scan.findings,
       };
-      const safeSlug = scan.projectId.replace(/[^a-zA-Z0-9._-]+/g, '_');
+      const clean = scan.projectId.replace(/[<>:"/\\|?*\x00-\x1f]/g, '').trim().replace(/[ .]+$/, '');
+      const safeSlug = Array.from(clean).slice(0, 90).join('') || scan.scanId.slice(-12);
       if (body.format === 'html') {
         const html = renderInteractiveHtmlReport(reportData, {
           snapshot: snap,
@@ -2494,8 +2505,9 @@ const server = createServer(async (req, res) => {
 
       const messages = body.messages ?? [];
       const projectPath = body.projectPath ? normalizeProjectInput(body.projectPath) : '';
-      const projectCacheKey = projectPath ? canonicalPathKey(projectPath) : '';
+      const projectCacheKey = projectPath ? getProjectCacheKey(projectPath) : '';
       const activeScan = projectCacheKey ? latestScansByProject.get(projectCacheKey) : undefined;
+      assertCurrentScan(activeScan, {});
       const cfg: ModelConfigInput = body.modelConfig ?? { provider: 'deepseek', model: 'deepseek-flash' };
       const model = buildLanguageModel(cfg);
 
@@ -2521,7 +2533,7 @@ const server = createServer(async (req, res) => {
               projectPath: z.string().optional().describe('工程路径，不填则使用当前选中工程'),
             }),
             execute: async ({ projectPath: argPath }) => {
-              if (!projectPath || (argPath?.trim() && resolve(argPath) !== projectPath)) {
+              if (!projectPath || (argPath?.trim() && getProjectCacheKey(argPath) !== projectCacheKey)) {
                 throw new Error('只能操作当前用户选定的工程。');
               }
               const target = projectPath;
@@ -2537,7 +2549,10 @@ const server = createServer(async (req, res) => {
                   enforceAllowedRoots: false,
                   extraTrustedProfiles: getUserDatasheetProfiles(),
                 });
-                await commitProjectScan(prepared, signal, res);
+                await scanPublication(prepared.scanId, signal, res).commit(() => {
+                  assertCurrentScan(prepared, {});
+                  persistScan(store, prepared);
+                });
                 return prepared;
               });
               return {
@@ -2562,7 +2577,7 @@ const server = createServer(async (req, res) => {
               projectPath: z.string().optional().describe('工程路径，不填则使用当前选中工程'),
             }),
             execute: async ({ projectPath: argPath }) => {
-              if (!projectPath || (argPath?.trim() && resolve(argPath) !== projectPath)) {
+              if (!projectPath || (argPath?.trim() && getProjectCacheKey(argPath) !== projectCacheKey)) {
                 throw new Error('只能操作当前用户选定的工程。');
               }
               const target = projectPath;
