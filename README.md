@@ -17,8 +17,7 @@
 
 <p align="center">
   <a href="https://github.com/Austin176/ohmwatch/actions/workflows/ci.yml"><img src="https://github.com/Austin176/ohmwatch/actions/workflows/ci.yml/badge.svg" alt="Offline CI" /></a>
-  <a href="https://github.com/Austin176/ohmwatch/releases/tag/v1.2.0"><img src="https://img.shields.io/badge/release-v1.2.0-0284C7?style=flat-square" alt="Latest Release v1.2.0" /></a>
-  <a href="docs/ROADMAP.md"><img src="https://img.shields.io/badge/source-v1.3.0%20candidate-0EA5E9?style=flat-square" alt="Source v1.3.0 Candidate" /></a>
+  <a href="https://github.com/Austin176/ohmwatch/releases/tag/v1.3.0"><img src="https://img.shields.io/badge/release-v1.3.0-0284C7?style=flat-square" alt="Latest Release v1.3.0" /></a>
   <img src="https://img.shields.io/badge/MCP-22%20Read--Only%20Tools-6366F1?style=flat-square" alt="22 Read-Only MCP Tools" />
   <img src="https://img.shields.io/badge/IC%20Profiles-95%20Families-10B981?style=flat-square" alt="95 Built-In IC Family Profiles" />
   <img src="https://img.shields.io/badge/Simulator-ngspice%2046%20WASM-8B5CF6?style=flat-square" alt="Offline ngspice 46 WASM" />
@@ -149,11 +148,11 @@ Pick the workflow that matches how you work:
 
 ### Path 1: Windows Desktop App (Zero CLI · 100% Offline)
 
-1. **Download Latest Published Release ([`v1.2.0`](https://github.com/Austin176/ohmwatch/releases/tag/v1.2.0)):** Get [`OhmWatch_1.2.0_x64_en-US.msi`](https://github.com/Austin176/ohmwatch/releases/download/v1.2.0/OhmWatch_1.2.0_x64_en-US.msi) (recommended) or [`OhmWatch-Portable.zip`](https://github.com/Austin176/ohmwatch/releases/download/v1.2.0/OhmWatch-Portable.zip) together with [`SHA256SUMS.txt`](https://github.com/Austin176/ohmwatch/releases/download/v1.2.0/SHA256SUMS.txt). Bundles the embedded Node.js runtime and offline viewer — **no Node.js or API key required**.
+1. **Download Latest Published Release ([`v1.3.0`](https://github.com/Austin176/ohmwatch/releases/tag/v1.3.0)):** Get [`OhmWatch_1.3.0_x64_en-US.msi`](https://github.com/Austin176/ohmwatch/releases/download/v1.3.0/OhmWatch_1.3.0_x64_en-US.msi) (recommended) or [`OhmWatch-Portable.zip`](https://github.com/Austin176/ohmwatch/releases/download/v1.3.0/OhmWatch-Portable.zip) together with [`SHA256SUMS.txt`](https://github.com/Austin176/ohmwatch/releases/download/v1.3.0/SHA256SUMS.txt). Bundles the embedded Node.js runtime and offline viewer — **no Node.js or API key required**.
    ```powershell
-   Get-FileHash .\OhmWatch_1.2.0_x64_en-US.msi -Algorithm SHA256
+   Get-FileHash .\OhmWatch_1.3.0_x64_en-US.msi -Algorithm SHA256
    ```
-   > **Unsigned Community Build Notice (`signed=false`):** Community builds are currently unsigned and may trigger Windows SmartScreen on first launch. Verify `SHA256SUMS.txt` first, then click **More info → Run anyway** — or run the latest `v1.3.0` candidate directly from source via `npm ci && npm run ui` ([Windows Code Signing &amp; AV Guide](docs/WINDOWS_CODE_SIGNING_AND_AV.md)).
+   > **Unsigned Community Build Notice (`signed=false`):** Community builds are currently unsigned and may trigger Windows SmartScreen on first launch. Verify `SHA256SUMS.txt` first, then click **More info → Run anyway** — or run the latest `v1.3.0` directly from source via `npm ci && npm run ui` ([Windows Code Signing &amp; AV Guide](docs/WINDOWS_CODE_SIGNING_AND_AV.md)).
 2. **Open Any Board:** Click the built-in MiniDev demo board or drop an `.epro2` / `.eprj3` / Gerber `.zip`. Offline parsing works without EasyEDA Pro installed; local `lceda-pro` (V4.1.70+) unlocks live highlight/zoom and native DRC enrichment.
 
 ### Path 2: Drive OhmWatch from Frontier AI (MCP + `SKILL.md`)
@@ -328,7 +327,7 @@ node src/index.ts verify --run <RUN_ID>
 
 | Validation Dimension | Scope &amp; Measured Result | Details |
 |---|---|---|
-| **Offline Automated Suite (`v1.3.0` candidate)** | **1,645 passed**, `0` failed, `5` optional PDN tests skipped (missing optional `scipy`/`shapely`) — verified across **Ubuntu &amp; Windows × Node 22 &amp; Node 24** in GitHub Actions, plus core/UI typechecks, UI/server builds, PR gate (`9/9`), and Rust `cargo check --locked`. Excludes live EDA integration (`npm run test:integration`). | `npm test` (`node --test tests/*.test.ts`) |
+| **Offline Automated Suite (`v1.3.0`)** | **1,646 passed**, `0` failed, `5` optional PDN tests skipped (missing optional `scipy`/`shapely`) — verified across **Ubuntu &amp; Windows × Node 22 &amp; Node 24** in GitHub Actions, plus core/UI typechecks, UI/server builds, PR gate (`9/9`), and Rust `cargo check --locked`. Excludes live EDA integration (`npm run test:integration`). | `npm test` (`node --test tests/*.test.ts`) |
 | **Real Headless EDA Integration** | `npm run test:integration` PASS (`case1`–`case3` scans + `case2` controlled fix idempotent loop, source SHA-256 unchanged) | [`evidence/stage-f/manifest.json`](evidence/stage-f/manifest.json) |
 | **Batch 2 Blind Benchmark &amp; 5-Model Dual-Engine Eval (`v1.1.0`)** | **6 unseen GitHub boards** (`ext-07..09` Dev `10 TP / 0 FP = 100.0%`; `ext-10..12` one-shot Holdout `24 TP / 8 FP = 75.0%`); `deepseek-v4.1-flash` reached **`88.9%` (`8/9`) precision** with **5 real blindspot catches**; `qwen3.8-flash` **`3/3` complete**; `qwen3.8-max` caught **`7/8` `ext-10` FPs** in cross-review | [`benchmarks/external/BATCH2_EXTERNAL_BENCHMARK_SUMMARY.md`](benchmarks/external/BATCH2_EXTERNAL_BENCHMARK_SUMMARY.md) |
 | **Independent Open-Source Board Evaluation** | **18 independent open-source boards** (6 `dev_validation` + 12 unseen `blind_test`, incl. 4 real Gerber ZIPs) + **5 complete (+1 partial) GitHub issue/errata fix pairs**; **32 independently confirmed defects** (`29 TP / 3 FN / 0 FP`, 90.6% recall; unconfirmed blind alerts isolated strictly as `unconfirmed alerts`) | [`docs/BENCHMARK.md`](docs/BENCHMARK.md) · [`docs/BLIND_BENCHMARK_PROTOCOL.md`](docs/BLIND_BENCHMARK_PROTOCOL.md) |
@@ -384,17 +383,18 @@ We ran capacitor v2 and the public [MiniDev Rev1 schematic](showcase/stm32f103-m
 
 ## Download &amp; Releases
 
-**Latest Published Release:** **[`v1.2.0`](https://github.com/Austin176/ohmwatch/releases/tag/v1.2.0)** · **Current Source Tree:** `v1.3.0` candidate (unpublished; local build artifacts produce `OhmWatch_1.3.0_x64_en-US.msi`, `OhmWatch-Portable.zip`, and `SHA256SUMS.txt`).
+**Latest Published Release:** **[`v1.3.0`](https://github.com/Austin176/ohmwatch/releases/tag/v1.3.0)**
 
-| Package (`v1.2.0` Latest) | Format | Download |
+| Package (`v1.3.0` Latest) | Format | Download |
 |---|---|---|
-| **Windows x64 Installer (Recommended)** | `.msi` | [`OhmWatch_1.2.0_x64_en-US.msi`](https://github.com/Austin176/ohmwatch/releases/download/v1.2.0/OhmWatch_1.2.0_x64_en-US.msi) |
-| **Windows x64 Portable Archive** | `.zip` | [`OhmWatch-Portable.zip`](https://github.com/Austin176/ohmwatch/releases/download/v1.2.0/OhmWatch-Portable.zip) |
-| **Integrity Checksums &amp; Notes** | `.txt` / `.md` | [`SHA256SUMS.txt`](https://github.com/Austin176/ohmwatch/releases/download/v1.2.0/SHA256SUMS.txt) · [Release Notes (`v1.2.0`)](https://github.com/Austin176/ohmwatch/releases/tag/v1.2.0) |
+| **Windows x64 Installer (Recommended)** | `.msi` | [`OhmWatch_1.3.0_x64_en-US.msi`](https://github.com/Austin176/ohmwatch/releases/download/v1.3.0/OhmWatch_1.3.0_x64_en-US.msi) |
+| **Windows x64 Portable Archive** | `.zip` | [`OhmWatch-Portable.zip`](https://github.com/Austin176/ohmwatch/releases/download/v1.3.0/OhmWatch-Portable.zip) |
+| **Integrity Checksums &amp; Notes** | `.txt` / `.md` | [`SHA256SUMS.txt`](https://github.com/Austin176/ohmwatch/releases/download/v1.3.0/SHA256SUMS.txt) · [Release Notes (`v1.3.0`)](https://github.com/Austin176/ohmwatch/releases/tag/v1.3.0) |
 
 <details>
-<summary><b>Historical Releases (<code>v1.1.0</code> / <code>v1.0.0</code>)</b></summary>
+<summary><b>Historical Releases (<code>v1.2.0</code> / <code>v1.1.0</code> / <code>v1.0.0</code>)</b></summary>
 
+- **`v1.2.0`**: [`OhmWatch_1.2.0_x64_en-US.msi`](https://github.com/Austin176/ohmwatch/releases/download/v1.2.0/OhmWatch_1.2.0_x64_en-US.msi) · [`OhmWatch-Portable.zip`](https://github.com/Austin176/ohmwatch/releases/download/v1.2.0/OhmWatch-Portable.zip) · [`SHA256SUMS.txt`](https://github.com/Austin176/ohmwatch/releases/download/v1.2.0/SHA256SUMS.txt) · [Release Notes](https://github.com/Austin176/ohmwatch/releases/tag/v1.2.0)
 - **`v1.1.0`**: [`OhmWatch_1.1.0_x64_en-US.msi`](https://github.com/Austin176/ohmwatch/releases/download/v1.1.0/OhmWatch_1.1.0_x64_en-US.msi) · [`OhmWatch-Portable.zip`](https://github.com/Austin176/ohmwatch/releases/download/v1.1.0/OhmWatch-Portable.zip) · [`SHA256SUMS.txt`](https://github.com/Austin176/ohmwatch/releases/download/v1.1.0/SHA256SUMS.txt) · [Release Notes](https://github.com/Austin176/ohmwatch/releases/tag/v1.1.0)
 - **`v1.0.0`**: [`releases/v1.0.0` Archive](https://github.com/Austin176/ohmwatch/tree/releases/v1.0.0)
 
@@ -415,7 +415,7 @@ We ran capacitor v2 and the public [MiniDev Rev1 schematic](showcase/stm32f103-m
 
 | Horizon | Focus | Status |
 |---|---|:---:|
-| **Current Source (`v1.3.0`)** | Offline `ngspice 46` WASM preflight, PCB/Gerber open-circuit &amp; unresolved `VCC` checks, beginner Plain Mode, bilingual offline HTML, scan cancellation &amp; bundle hardening | **Candidate** |
+| **Published (`v1.3.0`)** | Offline `ngspice 46` WASM preflight, PCB/Gerber open-circuit &amp; unresolved `VCC` checks, beginner Plain Mode, bilingual offline HTML, scan cancellation &amp; bundle hardening | **Released** |
 | **Published (`v1.2.0`)** | 95 IC profiles, grounded PDF retrieval, Gerber CAM viewer &amp; PR gate template | **Released** |
 | **Published (`v1.1.0`)** | Board investigation packet, cross-review &amp; Session Token hardening | **Released** |
 | **Next** | Hosted CI &amp; Windows code signing, external PR trials, live API evaluations | **Planned** |

@@ -4,14 +4,9 @@
 
 ---
 
-## Current milestone — `v1.3.0` source candidate
-
-- [x] Improve scan cancellation, bind reports to current inputs and refine bilingual desktop navigation.
-- [x] Strengthen supply and open-circuit checks and report incomplete evidence as `UNKNOWN`.
-- [ ] Verify hosted CI, Windows signing and installation before release.
-
 ## Released milestones
 
+- [x] [`v1.3.0`](https://github.com/Austin176/ohmwatch/releases/tag/v1.3.0) added offline ngspice 46 WASM preflight, missing-via and unresolved supply checks, three-stage bring-up checklists, Plain Mode and bilingual offline HTML reports. It also improved scan cancellation, report-to-input matching and Windows packaging.
 - [x] [`v1.2.0`](https://github.com/Austin176/ohmwatch/releases/tag/v1.2.0) shipped 95 IC family profiles, vendor PDF evidence retrieval and a [PR check template](../templates/lceda-pr/README.md).
 
 ### `v1.1.0` foundation
@@ -36,6 +31,9 @@
 ---
 
 ## Next steps — Grounded Datasheet-RAG & Workflow Polish
+
+- [ ] Add Windows code signing and verify installation on a clean system. The v1.3.0 community packages are unsigned.
+- [ ] Trial the PR check template on external pull requests and collect maintainer feedback.
 
 - [ ] **Grounded Datasheet-RAG Experiment (`P1-C`)**: Re-evaluate LLM semantic review *only* when official PDF datasheet excerpts are explicitly supplied in context (zero parameter fabrication from memory), gated strictly by the **≥ 60% external precision & ≥ 2 blindspot catches** Go/No-Go threshold.
 - [ ] **Interactive Terminal Demo & Visual Diff Reports**: Add recorded CLI walkthrough GIFs and optional HTML/visual schematic pin-highlight audit reports.

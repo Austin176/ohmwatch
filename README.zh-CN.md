@@ -17,8 +17,7 @@
 
 <p align="center">
   <a href="https://github.com/Austin176/ohmwatch/actions/workflows/ci.yml"><img src="https://github.com/Austin176/ohmwatch/actions/workflows/ci.yml/badge.svg" alt="Offline CI" /></a>
-  <a href="https://github.com/Austin176/ohmwatch/releases/tag/v1.2.0"><img src="https://img.shields.io/badge/最新发布-v1.2.0-0284C7?style=flat-square" alt="最新发布 v1.2.0" /></a>
-  <a href="docs/ROADMAP.md"><img src="https://img.shields.io/badge/当前源码-v1.3.0%20候选版-0EA5E9?style=flat-square" alt="当前源码 v1.3.0 候选版" /></a>
+  <a href="https://github.com/Austin176/ohmwatch/releases/tag/v1.3.0"><img src="https://img.shields.io/badge/release-v1.3.0-0284C7?style=flat-square" alt="最新发布 v1.3.0" /></a>
   <img src="https://img.shields.io/badge/MCP-22%20只读工具-6366F1?style=flat-square" alt="22 个只读 MCP 工具" />
   <img src="https://img.shields.io/badge/内置芯片档案-95%20系列-10B981?style=flat-square" alt="95 个内置芯片系列档案" />
   <img src="https://img.shields.io/badge/离线仿真-ngspice%2046%20WASM-8B5CF6?style=flat-square" alt="离线 ngspice 46 WASM" />
@@ -149,11 +148,11 @@
 
 ### 方式 1：Windows 桌面工作台（零命令行 · 100% 离线）
 
-1. **下载最新发布版（[`v1.2.0`](https://github.com/Austin176/ohmwatch/releases/tag/v1.2.0)）：** 下载 [`OhmWatch_1.2.0_x64_en-US.msi`](https://github.com/Austin176/ohmwatch/releases/download/v1.2.0/OhmWatch_1.2.0_x64_en-US.msi)（推荐）或绿色版 [`OhmWatch-Portable.zip`](https://github.com/Austin176/ohmwatch/releases/download/v1.2.0/OhmWatch-Portable.zip)，同时下载 [`SHA256SUMS.txt`](https://github.com/Austin176/ohmwatch/releases/download/v1.2.0/SHA256SUMS.txt)。内置运行时与离线查看器，**无需 Node.js、无需 API Key**。
+1. **下载最新发布版（[`v1.3.0`](https://github.com/Austin176/ohmwatch/releases/tag/v1.3.0)）：** 下载 [`OhmWatch_1.3.0_x64_en-US.msi`](https://github.com/Austin176/ohmwatch/releases/download/v1.3.0/OhmWatch_1.3.0_x64_en-US.msi)（推荐）或绿色版 [`OhmWatch-Portable.zip`](https://github.com/Austin176/ohmwatch/releases/download/v1.3.0/OhmWatch-Portable.zip)，同时下载 [`SHA256SUMS.txt`](https://github.com/Austin176/ohmwatch/releases/download/v1.3.0/SHA256SUMS.txt)。内置运行时与离线查看器，**无需 Node.js、无需 API Key**。
    ```powershell
-   Get-FileHash .\OhmWatch_1.2.0_x64_en-US.msi -Algorithm SHA256
+   Get-FileHash .\OhmWatch_1.3.0_x64_en-US.msi -Algorithm SHA256
    ```
-   > **未签名社区版本提示（`signed=false`）：** 当前社区包暂未购置商业签名，首次运行可能弹出 Windows SmartScreen。核对 `SHA256SUMS.txt` 一致后点击 **「更多信息」→「仍要运行」** 即可；也可直接从源码运行当前 `v1.3.0` 候选版（`npm ci && npm run ui`，详见 [Windows 代码签名与杀毒误报治理指南](docs/WINDOWS_CODE_SIGNING_AND_AV.md)）。
+   > **未签名社区版本提示（`signed=false`）：** 当前社区包暂未购置商业签名，首次运行可能弹出 Windows SmartScreen。核对 `SHA256SUMS.txt` 一致后点击 **「更多信息」→「仍要运行」** 即可；也可直接从源码运行当前 `v1.3.0`（`npm ci && npm run ui`，详见 [Windows 代码签名与杀毒误报治理指南](docs/WINDOWS_CODE_SIGNING_AND_AV.md)）。
 2. **拖入工程开扫：** 点击内置 MiniDev 教学板或拖入 `.epro2` / `.eprj3` / Gerber `.zip`。不装嘉立创 EDA 也能离线解析；本机装有 `lceda-pro`（V4.1.70+）时自动解锁实时高亮定位与原生 DRC 增强。
 
 ### 方式 2：用强 AI 一句话审板（MCP + `SKILL.md`）
@@ -328,7 +327,7 @@ node src/index.ts verify --run <RUN_ID>
 
 | 验证维度 | 范围与实测结果 | 详细证据 |
 |---|---|---|
-| **离线自动化回归（`v1.3.0` 候选）** | **`1,645` 通过**、`0` 失败、`5` 项可选 PDN 测试跳过（缺可选 `scipy`/`shapely`）——已在 GitHub Actions **Ubuntu &amp; Windows × Node 22 &amp; Node 24** 全矩阵通过，核心与 UI `typecheck`、前端/服务端构建、PR 门禁（`9/9`）与 Rust `cargo check --locked` 全绿；不含真机 EDA 集成（`npm run test:integration`） | `npm test` (`node --test tests/*.test.ts`) |
+| **离线自动化回归（`v1.3.0`）** | **`1,646` 通过**、`0` 失败、`5` 项可选 PDN 测试跳过（缺可选 `scipy`/`shapely`）——已在 GitHub Actions **Ubuntu &amp; Windows × Node 22 &amp; Node 24** 全矩阵通过，核心与 UI `typecheck`、前端/服务端构建、PR 门禁（`9/9`）与 Rust `cargo check --locked` 全绿；不含真机 EDA 集成（`npm run test:integration`） | `npm test` (`node --test tests/*.test.ts`) |
 | **真机无头 EDA 集成** | `npm run test:integration` 通过（`case1`–`case3` 扫描 + `case2` 受控修复幂等闭环，源工程 SHA-256 零改动） | [`evidence/stage-f/manifest.json`](evidence/stage-f/manifest.json) |
 | **Batch 2 盲测与 5 模型双引擎横评（`v1.1.0`）** | **6 块未见开源板**（`ext-07..09` Dev `10 TP / 0 FP = 100.0%`；`ext-10..12` 一次性 Holdout `24 TP / 8 FP = 75.0%`）；`deepseek-v4.1-flash` 达 **`88.9%` (`8/9`) 精确率**与 **5 项真实盲区命中**；`qwen3.8-flash` **`3/3` 全板完成**；`qwen3.8-max` 在 `ext-10` 交叉复核捕获 **`7/8` 误报** | [`benchmarks/external/BATCH2_EXTERNAL_BENCHMARK_SUMMARY.md`](benchmarks/external/BATCH2_EXTERNAL_BENCHMARK_SUMMARY.md) |
 | **独立真实开源工程评测** | **18 块独立开源工程**（6 块 `dev_validation` + 12 块未见 `blind_test`，含 4 套真实 Gerber ZIP）+ **5 组完整（+1 组部分）公开 issue/errata 修复前后对照**；**32 条独立确认真实缺陷**（已核验子集 `29 TP / 3 FN / 0 FP`，召回率 90.6%；未逐条核验告警严格归为 `unconfirmed alerts`） | [`docs/BENCHMARK.md`](docs/BENCHMARK.md) · [`docs/BLIND_BENCHMARK_PROTOCOL.md`](docs/BLIND_BENCHMARK_PROTOCOL.md) |
@@ -384,17 +383,18 @@ node src/index.ts verify --run <RUN_ID>
 
 ## 下载与版本发布
 
-**最新正式发布：** **[`v1.2.0`](https://github.com/Austin176/ohmwatch/releases/tag/v1.2.0)** · **当前源码树：** `v1.3.0` 候选版（尚未发布至 Releases；本地打包产物示例为 `OhmWatch_1.3.0_x64_en-US.msi`、`OhmWatch-Portable.zip` 与 `SHA256SUMS.txt`）。
+**最新正式发布：** **[`v1.3.0`](https://github.com/Austin176/ohmwatch/releases/tag/v1.3.0)**
 
-| 安装包类型（`v1.2.0` 最新发布） | 格式 | 下载入口 |
+| 安装包类型（`v1.3.0` 最新发布） | 格式 | 下载入口 |
 |---|---|---|
-| **Windows x64 MSI 安装包（推荐）** | `.msi` | [`OhmWatch_1.2.0_x64_en-US.msi`](https://github.com/Austin176/ohmwatch/releases/download/v1.2.0/OhmWatch_1.2.0_x64_en-US.msi) |
-| **Windows x64 绿色免安装便携版** | `.zip` | [`OhmWatch-Portable.zip`](https://github.com/Austin176/ohmwatch/releases/download/v1.2.0/OhmWatch-Portable.zip) |
-| **校验和与发布说明** | `.txt` / `.md` | [`SHA256SUMS.txt`](https://github.com/Austin176/ohmwatch/releases/download/v1.2.0/SHA256SUMS.txt) · [发布说明（`v1.2.0`）](https://github.com/Austin176/ohmwatch/releases/tag/v1.2.0) |
+| **Windows x64 MSI 安装包（推荐）** | `.msi` | [`OhmWatch_1.3.0_x64_en-US.msi`](https://github.com/Austin176/ohmwatch/releases/download/v1.3.0/OhmWatch_1.3.0_x64_en-US.msi) |
+| **Windows x64 绿色免安装便携版** | `.zip` | [`OhmWatch-Portable.zip`](https://github.com/Austin176/ohmwatch/releases/download/v1.3.0/OhmWatch-Portable.zip) |
+| **校验和与发布说明** | `.txt` / `.md` | [`SHA256SUMS.txt`](https://github.com/Austin176/ohmwatch/releases/download/v1.3.0/SHA256SUMS.txt) · [发布说明（`v1.3.0`）](https://github.com/Austin176/ohmwatch/releases/tag/v1.3.0) |
 
 <details>
-<summary><b>历史版本归档（<code>v1.1.0</code> / <code>v1.0.0</code>）</b></summary>
+<summary><b>历史版本归档（<code>v1.2.0</code> / <code>v1.1.0</code> / <code>v1.0.0</code>）</b></summary>
 
+- **`v1.2.0`**：[`OhmWatch_1.2.0_x64_en-US.msi`](https://github.com/Austin176/ohmwatch/releases/download/v1.2.0/OhmWatch_1.2.0_x64_en-US.msi) · [`OhmWatch-Portable.zip`](https://github.com/Austin176/ohmwatch/releases/download/v1.2.0/OhmWatch-Portable.zip) · [`SHA256SUMS.txt`](https://github.com/Austin176/ohmwatch/releases/download/v1.2.0/SHA256SUMS.txt) · [发布说明](https://github.com/Austin176/ohmwatch/releases/tag/v1.2.0)
 - **`v1.1.0`**：[`OhmWatch_1.1.0_x64_en-US.msi`](https://github.com/Austin176/ohmwatch/releases/download/v1.1.0/OhmWatch_1.1.0_x64_en-US.msi) · [`OhmWatch-Portable.zip`](https://github.com/Austin176/ohmwatch/releases/download/v1.1.0/OhmWatch-Portable.zip) · [`SHA256SUMS.txt`](https://github.com/Austin176/ohmwatch/releases/download/v1.1.0/SHA256SUMS.txt) · [发布说明](https://github.com/Austin176/ohmwatch/releases/tag/v1.1.0)
 - **`v1.0.0`**：[`releases/v1.0.0` 归档](https://github.com/Austin176/ohmwatch/tree/releases/v1.0.0)
 
@@ -415,7 +415,7 @@ node src/index.ts verify --run <RUN_ID>
 
 | 阶段 | 重点内容 | 状态 |
 |---|---|:---:|
-| **当前源码（`v1.3.0`）** | 离线 `ngspice 46` WASM 预检、PCB/Gerber 断路与未知 `VCC` 检查、新手通俗模式、双语离线 HTML、扫描取消与打包加固 | **候选版** |
+| **已发布（`v1.3.0`）** | 离线 `ngspice 46` WASM 预检、PCB/Gerber 断路与未知 `VCC` 检查、新手通俗模式、双语离线 HTML、扫描取消与打包加固 | **已发布** |
 | **已发布（`v1.2.0`）** | 95 个芯片档案、原厂 PDF 证据检索、Gerber CAM 视图与 PR 门禁模板 | **已发布** |
 | **已发布（`v1.1.0`）** | 板级调查任务包、双模型交叉复核与 Session Token 加固 | **已发布** |
 | **后续计划** | 远端 CI 与 Windows 代码签名、外部仓库 PR 实测与真实 API 评测 | **规划中** |
