@@ -679,20 +679,119 @@ function formatRatio(ratio: { n: number; d: number }): string {
   return ratio.d > 0 ? `${ratio.n}/${ratio.d}` : 'UNKNOWN';
 }
 
+const preflightTerms: Record<string, string> = {
+  "离线局部直流/电路预检（非整板功能/实板硬件签核）": "Offline local DC and circuit preflight (no board-level functional or hardware sign-off)",
+  "功能:": "Function:",
+  "求解收敛仅代表所列工况，未验证功能为 UNKNOWN": "Convergence applies only to the listed cases. Unverified functionality remains UNKNOWN",
+  "仅验证所列工况，功能未核实": "Only the listed cases were checked. Functionality remains unverified",
+  "逐板结果见明细，收敛不代表功能通过": "See individual boards. Convergence does not establish functional correctness",
+  "首版报告不内嵌直流波形图；如需交互查看直流/瞬态曲线，请在桌面端前往「电路仿真」实验室重新运行。": "This report omits DC plots. Rerun in the desktop Circuit Simulation lab to explore DC and transient curves.",
+  "缺少原理图元件，无法预检": "No schematic components available for preflight",
+  "没有可执行的局部直流工况": "No runnable local DC cases",
+  "部分或全部工况求解失败": "One or more cases failed to solve",
+  "预检求解不可用或中断": "Preflight solver unavailable or interrupted",
+  "预检总时限已到，未运行": "Preflight timed out before execution",
+  "预检总时限已到": "Preflight timed out",
+  "单工况求解超时": "Case timed out",
+  "缺少预检求解资源 simulationWorker.mjs，请安装完整发行包": "Missing simulationWorker.mjs. Install the complete distribution",
+  "元件分类": "Parts classified",
+  "非 NC 引脚有网": "Connected non-NC pins",
+  "实际求解涉及元件": "Parts included in solutions",
+  "工况收敛": "Cases converged",
+  "成功/尝试": "Succeeded/attempted",
+  "跳过": "Skipped",
+  "拒绝": "Rejected",
+  "执行错误": "Execution errors",
+  "范围外": "Out of scope",
+  "未运行": "Not run",
+  "局部工况": "Local cases",
+  "与跳过": "and skipped",
+  "开关稳压器六步追踪（拓扑证据）": "Six-step switching regulator trace (topology evidence)",
+  "电感": "Inductor",
+  "反馈": "Feedback",
+  "输入电容": "Input capacitor",
+  "输出电容": "Output capacitor",
+  "输出": "Output",
+  "空网焊盘三类归因": "Unassigned pads by cause",
+  "空网焊盘": "Unassigned pads",
+  "未采集 PCB 焊盘（不得解读为零异常）": "PCB pads were not collected. Issues cannot be ruled out",
+  "显式 NC": "Explicit NC",
+  "仅 PCB 空网": "Unassigned on PCB only",
+  "映射缺失": "Missing mapping",
+  "仅支持 op/dc": "Only op/dc supported",
+  "无附加负载": "No added load",
+  "假设电源上升沿为 RC 时间常数的 0.1%，仅测充电时序，不推断门限": "Assumed supply rise time of 0.1% of the RC time constant. Charging time only, no threshold inference",
+  "仅原图无源支路，不含芯片、传输线或协议验证": "Original passive branch only. ICs, transmission lines and protocols excluded",
+  "隔离局部理想测试，未计区外器件": "Isolated ideal local test excluding external components",
+  "假设 1 Hz–1 MHz 测量输入电流": "Assumed 1 Hz–1 MHz sweep for input current",
+  "按标称时间尺度扫描频率": "Frequency sweep based on nominal time scale",
+  "假设脉冲，按标称 RC 定时": "Assumed pulse with nominal RC timing",
+  "假设输入 ±5% 扫描，仅检查固定比例传递，无稳压反馈": "Assumed ±5% input sweep, fixed ratio only, no regulation feedback",
+  "假设输入 ": "Assumed input ",
+  "（器件档案与变换方向可用区间中点）": " (midpoint of the valid range for the device profile and conversion direction)",
+  "档案设定": "profile setting",
+  "无附加电阻": "No added resistance",
+  "仅理想导通平均双端口，按工作点固定变比，假设已使能；未模拟闭环、开关、限流、外部支路和寄生": "Ideal averaged conducting two-port with fixed operating-point ratio, assumed enabled. No feedback, switching, current limiting, external branches or parasitics",
+  "静态工作点": "DC operating point",
+  "仅隔离端口测试，区外连接与负载不参与": "Isolated port test excluding external connections and loads",
+  "激励 ": "Stimulus ",
+  " V 假设": " V assumed",
+  " 原图 ": " original circuit ",
+  "假设通用结模型": "Assumed generic junction model",
+  "不验证击穿、浪涌、反向恢复或发光性能": "Breakdown, surge, reverse recovery and light output unverified",
+  "正反扫，电流以流入激励源为正": "Forward and reverse sweeps. Positive current flows into the source",
+  "通用 UART 端口帧等效，假设固件启用 115200、8N1、LSB 先发、3.3 V，50 Ω 输出、10 pF 输入，外接 100 Ω 回环夹具，采样阈值 0.25/0.75 VIO。隔离外部驱动，不推断板上已有回环、外设寄存器、固件、USB 或芯片功能": "Generic UART frame model assuming firmware enables 115200 baud, 8N1, LSB first, 3.3 V, 50 Ω output, 10 pF input, external 100 Ω loopback fixture and 0.25/0.75 VIO thresholds. External drivers isolated. No inference about onboard loopback, peripheral registers, firmware, USB or IC functionality",
+  "局部诊断": "Local diagnostic",
+  "端口灵敏度测试，": "Port sensitivity test, ",
+  " 路，每脚假设 ": " channels, assumed per pin ",
+  "、源阻 ": ", source resistance ",
+  "、单端负载 ": ", single-ended load ",
+  "、差分负载 ": ", differential load ",
+  "，1 V 阶跃。无 IBIS、互连、协议或时序结论": ", 1 V step. No IBIS, interconnect, protocol or timing conclusions",
+  "未标明来源的参数均为假设，未验证芯片内部或整板行为": "Unsourced parameters are assumptions. Internal IC and board behavior unverified",
+  "假设 PHY 已正常供电，单端输出阻抗合计 ": "Assumed powered PHY, total single-ended output impedance ",
+  "，外接每端 25 pF 和 15 kΩ，测 J/K 与双低电平，仅端口线态，无枚举、PD 或眼图合规结论": ", external 25 pF and 15 kΩ per pin. J/K and both-low line states only. No enumeration, PD or eye diagram compliance conclusions",
+  "仅下拉电阻钳位电流，参考端取电阻接地端，不推断 MCU 采样状态": "Pull-down clamp current only, referenced to the grounded resistor terminal. MCU sampling state unknown",
+  "局部端口测量，仅标称支路，负端为测试参考，不推断板上地或工作电压": "Local nominal branch measurement with negative terminal as reference. No inference about board ground or operating voltage",
+  "测试源内阻假设 ": "Assumed source resistance ",
+  "假设 ": "Assumed ",
+  "直流扫描": "DC sweep",
+  "按键两端接线明确，测试释放和闭合两个假设状态": "Switch terminals identified. Testing assumed open and closed states",
+  "假设常开，触点 ": "Assumed normally open, contact resistance ",
+  "，回线 ": ", return path ",
+  "，上拉 ": ", pull-up ",
+  "，测试方向为假设，仅局部通路，不含区外负载、抖动及协议": ", assumed direction. Local path only, excluding other loads, contact bounce and protocols",
+  "板上并联支路": "Onboard parallel branch",
+  "每触点假设 ": "Assumed resistance per contact ",
+  "，仅选定一对引脚，仅板上支路": ", one selected pin pair, onboard branch only",
+  "，仅选定一对引脚，外部负载 ": ", one selected pin pair, external load ",
+  "未匹配可核验的端口模型、脚序及负载": "No verifiable port model, pin order and load matched",
+  "需验证有源器件模型及负载": "Verify active device model and load",
+  "参考地未知": "Unknown ground reference"
+};
+const preflightPattern = termPattern(preflightTerms);
+
+function englishPreflightText(text: string) {
+  return text.replace(preflightPattern, key => preflightTerms[key]);
+}
+
 function renderSsrPreflightSection(
   preflight: SimulationPreflight,
+  locale?: InteractiveHtmlReportOptions['locale'],
   knownSecrets?: ReadonlyArray<string | undefined>,
   knownPaths?: ReadonlyArray<string | undefined>,
 ): string {
   const clean = (v: unknown) => sanitizeText(v, knownSecrets, knownPaths);
+  const t = locale === 'en' ? englishPreflightText : (text: string) => text;
+  const diagnostic = (value: unknown) => escapeHtml(t(clean(value)));
   const boardsHtml = preflight.boards
     .map((board) => {
       const { counts: c, coverage: v, emptyPads: pads } = board;
       const jobsHtml = board.jobs.length
-        ? `<div class="pf-block"><div class="pf-sub">局部工况 (${board.jobs.length})</div><ul class="pf-list">${board.jobs
+        ? `<div class="pf-block"><div class="pf-sub">${t('局部工况')} (${board.jobs.length})</div><ul class="pf-list">${board.jobs
             .map((j) => {
               const val = j.result ? `${j.result.value} ${j.result.unit}` : j.reason || '';
-              return `<li><code>${escapeHtml(clean(j.moduleId))}</code> · <code>${escapeHtml(clean(j.mode))}</code> · <code>${escapeHtml(clean(j.probe))}</code> · <strong>${escapeHtml(clean(j.state))}</strong>${val ? ` · ${escapeHtml(clean(val))}` : ''}${j.assumption ? ` <span class="pf-dim">(${escapeHtml(clean(j.assumption))})</span>` : ''}</li>`;
+              return `<li><code>${escapeHtml(clean(j.moduleId))}</code> · <code>${escapeHtml(clean(j.mode))}</code> · <code>${escapeHtml(clean(j.probe))}</code> · <strong>${escapeHtml(clean(j.state))}</strong>${val ? ` · ${diagnostic(val)}` : ''}${j.assumption ? ` <span class="pf-dim">(${diagnostic(j.assumption)})</span>` : ''}</li>`;
             })
             .join('')}</ul></div>`
         : '';
@@ -700,26 +799,26 @@ function renderSsrPreflightSection(
       const rejSkipItems = [
         ...board.rejected.map(
           (item) =>
-            `<li><span class="pf-tag warn">拒绝 ${escapeHtml(clean(item.code || ''))}</span> <code>${escapeHtml(clean(item.moduleId))}</code> · ${escapeHtml(clean(item.reason))}</li>`,
+            `<li><span class="pf-tag warn">${t('拒绝')} ${escapeHtml(clean(item.code || ''))}</span> <code>${escapeHtml(clean(item.moduleId))}</code> · ${diagnostic(item.reason)}</li>`,
         ),
         ...board.skipped.map(
           (item) =>
-            `<li><span class="pf-tag">跳过</span> <code>${escapeHtml(clean(item.moduleId))}</code> · ${escapeHtml(clean(item.reason))}</li>`,
+            `<li><span class="pf-tag">${t('跳过')}</span> <code>${escapeHtml(clean(item.moduleId))}</code> · ${diagnostic(item.reason)}</li>`,
         ),
       ];
       const rejSkipHtml = rejSkipItems.length
-        ? `<div class="pf-block"><div class="pf-sub">拒绝 (${board.rejected.length}) 与跳过 (${board.skipped.length})</div><ul class="pf-list">${rejSkipItems.join('')}</ul></div>`
+        ? `<div class="pf-block"><div class="pf-sub">${t('拒绝')} (${board.rejected.length}) ${t('与跳过')} (${board.skipped.length})</div><ul class="pf-list">${rejSkipItems.join('')}</ul></div>`
         : '';
 
       const tracesHtml = board.regulatorTraces.length
-        ? `<div class="pf-block"><div class="pf-sub">开关稳压器六步追踪（拓扑证据）</div>${board.regulatorTraces
+        ? `<div class="pf-block"><div class="pf-sub">${t('开关稳压器六步追踪（拓扑证据）')}</div>${board.regulatorTraces
             .map((trace) => {
               const stepsHtml = REGULATOR_STEP_ORDER.map((key) => {
                 const step = trace.steps[key];
                 const pins = step.candidates
                   .map((p) => `${clean(p.ref)}.${clean(p.pin)}=${clean(p.net || p.node)}`)
                   .join(', ');
-                return `<li><strong>${escapeHtml(REGULATOR_STEP_LABELS[key])}</strong>: <code>${escapeHtml(clean(step.result))}</code>${step.reason ? ` · ${escapeHtml(clean(step.reason))}` : ''}${pins ? ` · <code>${escapeHtml(pins)}</code>` : ''}</li>`;
+                return `<li><strong>${escapeHtml(t(REGULATOR_STEP_LABELS[key]))}</strong>: <code>${escapeHtml(clean(step.result))}</code>${step.reason ? ` · ${diagnostic(step.reason)}` : ''}${pins ? ` · <code>${escapeHtml(pins)}</code>` : ''}</li>`;
               }).join('');
               return `<div class="pf-trace"><code>${escapeHtml(clean(trace.moduleId))}</code> [${escapeHtml(trace.refs.map(clean).join(', '))}]<ul class="pf-list">${stepsHtml}</ul></div>`;
             })
@@ -727,30 +826,30 @@ function renderSsrPreflightSection(
         : '';
 
       const padsHtml = !pads.available
-        ? `<div class="pf-block"><div class="pf-sub">空网焊盘</div><div class="pf-dim">UNKNOWN · 未采集 PCB 焊盘（不得解读为零异常）</div></div>`
-        : `<div class="pf-block"><div class="pf-sub">空网焊盘三类归因</div><ul class="pf-list">${EMPTY_PAD_GROUP_ORDER.map((groupKey) => {
+        ? `<div class="pf-block"><div class="pf-sub">${t('空网焊盘')}</div><div class="pf-dim">UNKNOWN · ${t('未采集 PCB 焊盘（不得解读为零异常）')}</div></div>`
+        : `<div class="pf-block"><div class="pf-sub">${t('空网焊盘三类归因')}</div><ul class="pf-list">${EMPTY_PAD_GROUP_ORDER.map((groupKey) => {
             const label = EMPTY_PAD_GROUP_LABELS[groupKey];
             const count = pads.counts[groupKey] ?? 0;
             const groupItems = pads.items
               .filter((p) => p.reason === groupKey)
               .map((p) => `${clean(p.designator)}.${clean(p.pinNumber)}${p.schematicNet ? `(${clean(p.schematicNet)})` : ''}`)
               .join(', ');
-            return `<li><strong>${escapeHtml(label)} (${escapeHtml(groupKey)})</strong>: ${count}${groupItems ? ` · <code>${escapeHtml(groupItems)}</code>` : ''}</li>`;
+            return `<li><strong>${escapeHtml(t(label))} (${escapeHtml(groupKey)})</strong>: ${count}${groupItems ? ` · <code>${escapeHtml(groupItems)}</code>` : ''}</li>`;
           }).join('')}</ul></div>`;
 
       return `<details class="pf-board" open>
-  <summary><strong>${escapeHtml(clean(board.boardId))}</strong> · ${escapeHtml(clean(board.reason))}</summary>
+  <summary><strong>${escapeHtml(clean(board.boardId))}</strong> · ${diagnostic(board.reason)}</summary>
   <div class="pf-stats">
-    <span>元件分类 ${escapeHtml(formatRatio(v.classified))}</span>
-    <span>非 NC 引脚有网 ${escapeHtml(formatRatio(v.connectedPins))}</span>
-    <span>实际求解涉及元件 ${escapeHtml(formatRatio(v.solvedParts))}</span>
-    <span>工况收敛 ${escapeHtml(formatRatio(v.converged))}</span>
-    <span>成功/尝试 ${c.succeeded}/${c.attempted}</span>
-    <span>跳过 ${c.skipped}</span>
-    <span>拒绝 ${c.rejected}</span>
-    <span>执行错误 ${c.errors}</span>
-    <span>范围外 ${c.outOfScope}</span>
-    <span>未运行 ${c.unattempted}</span>
+    <span>${t('元件分类')} ${escapeHtml(formatRatio(v.classified))}</span>
+    <span>${t('非 NC 引脚有网')} ${escapeHtml(formatRatio(v.connectedPins))}</span>
+    <span>${t('实际求解涉及元件')} ${escapeHtml(formatRatio(v.solvedParts))}</span>
+    <span>${t('工况收敛')} ${escapeHtml(formatRatio(v.converged))}</span>
+    <span>${t('成功/尝试')} ${c.succeeded}/${c.attempted}</span>
+    <span>${t('跳过')} ${c.skipped}</span>
+    <span>${t('拒绝')} ${c.rejected}</span>
+    <span>${t('执行错误')} ${c.errors}</span>
+    <span>${t('范围外')} ${c.outOfScope}</span>
+    <span>${t('未运行')} ${c.unattempted}</span>
   </div>
   ${jobsHtml}${rejSkipHtml}${tracesHtml}${padsHtml}
 </details>`;
@@ -759,11 +858,11 @@ function renderSsrPreflightSection(
 
   return `<section class="preflight" id="ow-preflight">
   <div class="pf-head">
-    <strong>${escapeHtml(clean(preflight.scope))}</strong>
-    <span class="pf-tag">功能: ${escapeHtml(clean(preflight.status))}</span>
+    <strong>${diagnostic(preflight.scope)}</strong>
+    <span class="pf-tag">${t('功能:')} ${escapeHtml(clean(preflight.status))}</span>
   </div>
-  <div class="pf-note">${escapeHtml(SIM_PREFLIGHT_BOUNDARY_NOTE)} · ${escapeHtml(clean(preflight.reason))}</div>
-  <div class="pf-dim">首版报告不内嵌直流波形图；如需交互查看直流/瞬态曲线，请在桌面端前往「电路仿真」实验室重新运行。</div>
+  <div class="pf-note">${escapeHtml(t(SIM_PREFLIGHT_BOUNDARY_NOTE))} · ${diagnostic(preflight.reason)}</div>
+  <div class="pf-dim">${t('首版报告不内嵌直流波形图；如需交互查看直流/瞬态曲线，请在桌面端前往「电路仿真」实验室重新运行。')}</div>
   ${boardsHtml}
 </section>`;
 }
@@ -1461,6 +1560,7 @@ export function englishBringupText(text: string): string {
 // Translate only authored presentation fields. Never rewrite identifiers,
 // connectivity, measurement values, user notes or serialized HTML.
 const reportTerms: Record<string, string> = {
+  "有网名且可比的原理图端点": "Comparable named schematic endpoints",
   "发现问题": "Issues found",
   "需要人工复核": "Manual review required",
   "审查不完整": "Incomplete review",
@@ -3625,7 +3725,7 @@ export function renderInteractiveHtmlReport(
   options?: InteractiveHtmlReportOptions,
 ): string {
   const preflight = report.simulationPreflight
-    ? renderSsrPreflightSection(report.simulationPreflight, options?.knownSecrets, options?.knownPaths)
+    ? renderSsrPreflightSection(report.simulationPreflight, options?.locale, options?.knownSecrets, options?.knownPaths)
     : '';
   return renderPayload(buildReportPayload(report, options), preflight, options?.locale);
 }
@@ -3637,7 +3737,8 @@ export function localizedReportDownload(html: string, locale: 'en' | 'zh') {
   if (!data) throw new Error(locale === 'zh' ? '报告数据缺失，请重新扫描。' : 'Missing report data. Rescan the project.');
   const payload: EmbeddedReportPayload = JSON.parse(data[1]);
   const preflight = html.match(/<section class="preflight" id="ow-preflight">[\s\S]*?<\/section>/)?.[0] ?? '';
-  return renderPayload(payload, preflight, locale);
+  // Older servers provide only the sanitized section, without structured preflight data.
+  return renderPayload(payload, locale === 'en' ? englishPreflightText(preflight) : preflight, locale);
 }
 
 function renderPayload(payload: EmbeddedReportPayload, preflightHtml: string, locale?: 'en' | 'zh') {

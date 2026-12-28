@@ -188,8 +188,20 @@ export function localizeFindingDisplay(f: Finding, locale: UiLocale): {
       }
       break;
     case 'ELEC-LED-CURRENT-LIMIT':
-      evidence = evidence?.replace(/检测到 LED (\S+) 引脚直接接入了 (\S+) 与 (\S+)，回路中未串联限流电阻。/, '$1 connects directly to $2 and $3 without a series resistor.');
-      suggestion = 'Check forward voltage Vf, target current I and resistor power rating. Estimate series resistance with R=(Vdrive-Vf)/I.';
+      if (f.conclusion === 'UNKNOWN') {
+        title = 'LED current limiting could not be verified';
+        evidence = evidence?.replace(/^LED (.+?) 接入 (.+?)。/, 'LED $1 connects to $2. ')
+          .replaceAll('、', ', ')
+          .replace('两端直连电源与地，回路中未串联限流电阻。', 'Direct supply-to-ground connection without a series resistor. ')
+          .replace(' 的电压未知。', ' voltage is unknown.')
+          .replace('无法确认唯一电流路径或恒流驱动方式。', 'A unique current path or constant-current drive could not be confirmed.');
+        suggestion = 'Verify the driver, supply voltage and installed series resistor.';
+      } else {
+        if (f.conclusion === 'RISK') title = 'LED connected to a driver without a detected series resistor';
+        evidence = evidence?.replace(/检测到 LED (.+?) (?:引脚直接接入了|直接接入) (.+?)，回路中未串联限流电阻。/,
+          (_, led, nets) => `LED ${led} connects directly to ${nets.replaceAll(' 与 ', ' and ')} without a series resistor.`);
+        suggestion = 'Check for a constant-current driver. Otherwise verify forward voltage Vf, target current I and resistor power rating. Estimate series resistance with R=(Vdrive-Vf)/I.';
+      }
       break;
     case 'DS-LDO-INPUT-CAP-INSUFFICIENT':
       title += f.title.match(/（[^）]+<[^）]+）$/)?.[0] ?? '';

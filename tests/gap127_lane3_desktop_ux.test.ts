@@ -1,5 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createRequire, registerHooks } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import { transformSync } from 'esbuild';
 import test from 'node:test';
 import { partitionFindingsByTier, summarizeRisks } from '../ui/src/lib/findingTiers.ts';
 import { plainFinding, plainStatus } from '../ui/src/lib/plainLanguage.ts';
@@ -84,5 +93,74 @@ test('localized HTML uses the same sanitized snapshot offline, including client-
       assert.match(client, /No matching|No matches/);
       assert.doesNotMatch(client, /[一-龥]/);
     }
+  }
+});
+
+test('Rev2 English offline exports have no Han text or external resources with either preflight setting', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'lane3-'));
+  const token = randomUUID();
+  const child = spawn(process.execPath, [resolve('ui/server/index.ts')], {
+    cwd: root, windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'],
+    env: { ...process.env, HOME: root, USERPROFILE: root, OHMWATCH_STATE_DIR: join(root, 'state'),
+      OHMWATCH_UI_PORT: '0', OHMWATCH_TAURI_MODE: '1', OHMWATCH_SESSION_TOKEN: token },
+  });
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      const closed = once(child, 'close');
+      child.kill();
+      await closed;
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+  const [line] = await once(createInterface({ input: child.stdout }), 'line', { signal: AbortSignal.timeout(30000) });
+  assert.match(line, /^OHMWATCH_UI_PORT=\d+$/);
+  const projectPath = resolve('showcase/stm32f103-minidev/rev2');
+  async function post(route: string, body: object) {
+    const res = await fetch(`http://127.0.0.1:${line.split('=')[1]}/api/${route}`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-ohmwatch-token': token },
+      body: JSON.stringify({ projectPath, ...body }), signal: AbortSignal.timeout(100000),
+    });
+    assert.equal(res.status, 200);
+    return res.json();
+  }
+  for (const simPreflight of [false, true]) {
+    const { scan } = await post('scan', { engine: 'offline', simPreflight });
+    assert.equal(Boolean(scan.simulationPreflight), simPreflight);
+    const { html } = await post('report', { scanId: scan.scanId, sourceHash: scan.sourceHash, format: 'html', locale: 'en' });
+    assert.ok(html.includes('lang="en"'));
+    assert.equal(html.includes('id="ow-preflight"'), simPreflight);
+    assert.equal(html.match(/\p{Script=Han}/gu)?.length ?? 0, 0);
+    assert.equal(html.match(/\b(?:href|src|srcset|action|poster)\s*=\s*["']?(?:https?:)?\/\//gi)?.length ?? 0, 0);
+    assert.ok(html.includes('Comparable named schematic endpoints 117/117'));
+    if (simPreflight) assert.ok(html.includes('Function: UNKNOWN'));
+  }
+});
+
+test('LED evidence retains the actual nets and uncertainty in English', () => {
+  const hooks = registerHooks({
+    load(url, context, next) {
+      if (!url.endsWith('.tsx')) return next(url, context);
+      const { code } = transformSync(readFileSync(new URL(url)), { loader: 'tsx', jsx: 'automatic', format: 'esm' });
+      return { format: 'module', source: code, shortCircuit: true };
+    },
+  });
+  try {
+    const { localizeFindingDisplay } = createRequire(import.meta.url)('../ui/src/lib/i18n.tsx');
+    for (const evidence of [
+      '检测到 LED D1 直接接入 +3V3 与 GND，回路中未串联限流电阻。',
+      '检测到 LED D1 引脚直接接入了 +3V3 与 GND，回路中未串联限流电阻。',
+      'LED D1 接入 VCC、GND。两端直连电源与地，回路中未串联限流电阻。VCC 的电压未知。',
+      'LED D1 接入 IO、GND。无法确认唯一电流路径或恒流驱动方式。',
+    ]) {
+      const conclusion = evidence.startsWith('LED') ? 'UNKNOWN' : 'FAIL';
+      const finding = { ...pcb, ruleId: 'ELEC-LED-CURRENT-LIMIT', conclusion, evidence };
+      const en = localizeFindingDisplay(finding, 'en');
+      assert.match(en.evidence, /D1.*GND/);
+      assert.equal(en.evidence.match(/\p{Script=Han}/gu)?.length ?? 0, 0);
+      if (evidence.includes('VCC')) assert.match(en.evidence, /VCC.*unknown/i);
+      assert.equal(localizeFindingDisplay(finding, 'zh').evidence, evidence);
+    }
+  } finally {
+    hooks.deregister();
   }
 });
