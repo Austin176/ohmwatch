@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+const invalidArchive = ['工程包损坏或不完整，请从原工程重新导出 .epro2 文件。', 'The project archive is damaged or incomplete. Export a new .epro2 file from the source project.'] as const;
 const messages = {
+  EPRO2_ARCHIVE_SIZE_INVALID: ['工程包不完整或超过大小限制，请重新导出 .epro2 文件。', 'The archive is incomplete or too large. Export a new .epro2 file.'],
+  EPRO2_ZIP_DIRECTORY_MISSING: invalidArchive,
+  EPRO2_ZIP_DIRECTORY_CORRUPT: invalidArchive,
+  CORRUPT_ARCHIVE: invalidArchive,
+  OFFLINE_NO_EVIDENCE: ['没有读到可检查的电路数据，请确认工程包含原理图或 PCB 后重新导出。', 'No usable offline circuit data. Include the schematic or PCB and export again.'],
   up_to_date: ['已是最新版本', 'Up to date'],
   update_available: ['发现新版本', 'Update available'],
   no_matching_asset: ['新版本缺少适用的更新包或校验清单', 'No compatible package with checksums is available for the new version.'],
@@ -34,6 +40,17 @@ export type MessageCode = keyof typeof messages;
 export function messageCode(code: unknown, fallback: MessageCode, httpStatus?: number): MessageCode {
   if (httpStatus === 404) return 'not_found';
   return typeof code === 'string' && Object.hasOwn(messages, code) ? code as MessageCode : fallback;
+}
+
+// The server may wrap an importer code in a generic request_failed error.
+// Only surface known codes, never arbitrary paths or exception text.
+export function scanMessageCode(code: unknown, detail: unknown, status: number): MessageCode {
+  const fallback = messageCode(code, 'scan_failed', status);
+  if (fallback !== 'scan_failed' || typeof detail !== 'string') return fallback;
+  for (const token of detail.match(/\b[A-Z][A-Z0-9_]+\b/g) ?? []) {
+    if (Object.hasOwn(messages, token)) return token as MessageCode;
+  }
+  return fallback;
 }
 
 export function statusMessage(locale: 'zh' | 'en', code: MessageCode) {

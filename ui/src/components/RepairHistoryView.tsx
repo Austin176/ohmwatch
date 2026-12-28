@@ -72,7 +72,7 @@ export function RepairHistoryView({ runs, onOpenPath, onDownloadExport }: Repair
         <div>
           <span className="mb-1 inline-flex items-center gap-1.5 rounded-md border border-[var(--ok-border)] bg-[var(--ok-soft)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--ok)]">
             <ShieldCheck className="h-3 w-3" />
-            IMMUTABLE AUDIT LOG · {runs.length} RUNS
+            {t('审查记录', 'Audit history')} · {runs.length}
           </span>
           <h2 className="hero-metallic-title text-lg font-bold tracking-tight">
             {t('自动修复历史记录', 'Controlled Repair History')}

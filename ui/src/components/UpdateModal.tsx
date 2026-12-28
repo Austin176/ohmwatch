@@ -1,6 +1,6 @@
 import { useI18n } from '../lib/i18n.tsx';
 import { downloadStatus, messageCode, statusMessage, type MessageCode } from '../lib/updateState.ts';
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import {
   AlertOctagon,
   CheckCircle2,
@@ -44,6 +44,7 @@ export interface UpdateCheckInfo {
 
 export function UpdateModal({
   open,
+  trigger,
   info,
   onClose,
   onDismissVersion,
@@ -51,6 +52,7 @@ export function UpdateModal({
   onNotify,
 }: {
   open: boolean;
+  trigger?: HTMLElement | null;
   info: UpdateCheckInfo | null;
   onClose: () => void;
   onDismissVersion: (version: string) => void;
@@ -67,6 +69,18 @@ export function UpdateModal({
     tag?: string;
     installId?: string;
   } | null>(null);
+
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const node = dialog.current;
+    if (!open || !info?.hasUpdate || !node) return;
+    const restore = trigger ?? document.activeElement;
+    node.showModal();
+    return () => {
+      node.close();
+      if (restore instanceof HTMLElement && restore.isConnected) restore.focus({ preventScroll: true });
+    };
+  }, [open, info?.hasUpdate, trigger]);
 
   if (!open || !info || !info.hasUpdate) return null;
 
@@ -168,7 +182,9 @@ export function UpdateModal({
   };
 
   return (
-    <div className="animate-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-md">
+    <dialog ref={dialog} aria-label={t('发现新版本', 'Update available')}
+      onCancel={(event) => { event.preventDefault(); onClose(); }}
+      className="m-auto w-full max-w-xl rounded-3xl bg-transparent p-0 backdrop:bg-black/40 backdrop:backdrop-blur-md">
       <div
         className="liquid-glass-floating animate-modal-enter flex max-h-[85vh] w-full max-w-xl flex-col overflow-hidden rounded-3xl"
         style={{ boxShadow: 'var(--shadow-modal)' }}
@@ -190,6 +206,7 @@ export function UpdateModal({
           </div>
           <button
             type="button"
+            aria-label={t('关闭更新窗口', 'Close update dialog')}
             onClick={onClose}
             className="fluent-press rounded-lg p-1.5 text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
           >
@@ -322,6 +339,6 @@ export function UpdateModal({
           </div>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }

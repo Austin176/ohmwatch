@@ -305,6 +305,7 @@ export function StageWorkbenchView({
         ? [...tieredStageFindings.hardFails, ...tieredStageFindings.aiInferred]
         : uncheckedStageFindings;
     for (const f of markerSource) {
+      const { title } = localizeFindingDisplay(f, locale);
       const c = canonicalFindingConclusion(f);
       const sev: 'fail' | 'risk' | 'unknown' = c === 'FAIL' ? 'fail' : c === 'RISK' ? 'risk' : 'unknown';
       for (const raw of f.designators) {
@@ -312,19 +313,19 @@ export function StageWorkbenchView({
         if (!d) continue;
         const prev = map.get(d);
         if (!prev) {
-          map.set(d, { severity: sev, count: 1, title: f.title, ruleId: f.ruleId });
+          map.set(d, { severity: sev, count: 1, title, ruleId: f.ruleId });
         } else {
           prev.count += 1;
           if (sev === 'fail' || (sev === 'risk' && prev.severity === 'unknown')) {
             prev.severity = sev;
-            prev.title = f.title;
+            prev.title = title;
             prev.ruleId = f.ruleId;
           }
         }
       }
     }
     return map;
-  }, [issueFilter, showAdvisoriesDrawer, tieredStageFindings, uncheckedStageFindings]);
+  }, [issueFilter, showAdvisoriesDrawer, tieredStageFindings, uncheckedStageFindings, locale]);
 
   const viewerMarkers = useMemo<ViewerMarkerItem[]>(
     () => [...issueDesignators.entries()].map(([designator, v]) => ({ designator, ...v })),
@@ -1952,7 +1953,12 @@ export function StageWorkbenchView({
                       >
                         <div className="flex min-w-0 items-center gap-2">
                           <span className={`truncate ${layer.visible ? 'text-[var(--text-primary)]' : 'text-[var(--text-tertiary)] line-through'}`}>
-                            {layer.name}
+                            {en ? ({
+                              '顶层焊盘编号': 'Top pad numbers', '底层焊盘编号': 'Bottom pad numbers',
+                              '顶层网络名': 'Top net names', '底层网络名': 'Bottom net names',
+                              '顶层铺铜': 'Top copper pour', '底层铺铜': 'Bottom copper pour',
+                              '原点轴线': 'Origin axes',
+                            } as Record<string, string>)[layer.name] ?? layer.name : layer.name}
                           </span>
                           <span className="font-mono text-[9.5px] text-[var(--text-tertiary)]">{layer.count}</span>
                         </div>

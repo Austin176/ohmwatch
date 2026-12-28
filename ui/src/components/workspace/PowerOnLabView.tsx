@@ -1,3 +1,4 @@
+import { localizeFindingDisplay } from '../../lib/i18n.tsx';
 import { useContext } from 'react';
 import { PlainMode } from '../PlainAdvice.tsx';
 import { plainTerm } from '../../lib/plainLanguage.ts';
@@ -32,10 +33,36 @@ import type {
   ScanRecord,
 } from '../../types/workbench.ts';
 import { applyLocalThermalWhatIf, tempToIronbowHex } from './powerOnThermalMath.ts';
-import { PowerTreeCanvas, type PowerOnSelection } from './PowerTreeCanvas.tsx';
+import { powerEdgeLabel, PowerTreeCanvas, type PowerOnSelection } from './PowerTreeCanvas.tsx';
 import { PcbThermalCanvas } from './PcbThermalCanvas.tsx';
 
 import { PdnLab } from './PdnLab.tsx';
+
+const eventNotes: Record<string, string> = {
+  '上电瞬间形成低阻死短路路径，电流急剧飙升并可能瞬间烧毁走线或器件。': 'A low-resistance short at startup may damage traces or components.',
+  '二极管反接导致上电即正向导通，将电源轨直接钳位对地短路。': 'A reversed diode may conduct at startup and short the supply to ground.',
+  '电容额定耐压低于或接近母线电压，上电浪涌下存在介质击穿/漏电风险。': 'The capacitor rating is near or below the rail voltage. Startup surges may cause breakdown or leakage.',
+  '稳压或输入轨电压越过芯片工作范围或极限耐压，存在击穿或欠压无法启动风险。': 'The rail exceeds operating limits. Check for breakdown or undervoltage at startup.',
+  '该 USB-C 端口 CC 端接异常，按未握手建模': 'USB-C CC termination issue. The model assumes no handshake.',
+  '未标注数值且无稳压器推导来源': 'No voltage specified or inferred from a regulator.',
+  "启动配置脚、总线或关键无源件悬空/缺上拉，导致上电状态不确定或通信失败。": "Floating pins or missing pull-ups may prevent startup or communication.",
+  "高低压芯片 IO 直连，高电平通过低压芯片内部 ESD 钳位二极管产生倒灌电流。": "Direct connections between voltage domains can cause backfeed via input protection diodes. Verify pin tolerance and supply sequencing.",
+  "LED 支路缺乏串联限流电阻，导通后电流仅受内阻限制，极易烧毁 LED 或驱动 IO。": "Without series current limiting, the LED or driver may be damaged.",
+  "稳压建立阶段退耦不足或工作点越界，易引发电压跌落、自激振荡或异常重启。": "Insufficient decoupling or operation outside limits can cause voltage droop, oscillation or unexpected resets."
+};
+
+function powerNote(text: string, locale: UiLocale) {
+  if (locale === 'zh') return text;
+  return eventNotes[text] ?? text
+    .replace('手动注入测试电压', 'Manual test voltage')
+    .replace(' 输入供电至 ', ' supplies ')
+    .replace(/ 经防反\/隔离器件 (.+) 输入$/, ' feeds protection or isolation device $1')
+    .replace(' 导通至下游母线 ', ' conducts to downstream rail ')
+    .replace(' 为稳压/电源器件 ', ' supplies regulator or power device ')
+    .replace(' 输入供电', '')
+    .replace(' 建立受控电源轨 ', ' regulates ')
+    .replace(/^(.+) 为 (.+) 供电$/, '$1 powers $2');
+}
 
 type ViewMode = 'topology' | 'split' | 'pcb' | 'pdn';
 
@@ -325,7 +352,7 @@ export function PowerOnLabView({
     Object.keys(displayModel.conditions.componentPowerOverridesW ?? {}).length > 0;
 
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-main)]">
+    <div className="@container/lab flex min-h-0 flex-1 flex-col overflow-y-auto bg-[var(--bg-main)]">
       {/* Instrument controls */}
       <div className="flex min-h-9.5 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 py-1 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -392,10 +419,10 @@ export function PowerOnLabView({
           {viewMode !== 'pdn' && displayModel.boardSummary.worstTjC !== null && (
             <span
               className="hidden items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-main)] px-1.5 py-0.5 font-mono text-[10px] font-semibold sm:inline-flex"
-              style={{ color: tempToIronbowHex(Math.max(60, displayModel.boardSummary.worstTjC)) }}
+              style={{ color: 'var(--text-primary)' }}
               title={t('当前工况估算最高结温', 'Estimated peak junction temperature')}
             >
-              <Flame className="h-3 w-3" />
+              <Flame className="h-3 w-3" style={{ color: tempToIronbowHex(Math.max(60, displayModel.boardSummary.worstTjC)) }} />
               {`${displayModel.boardSummary.worstThermalDesignator ?? ''} ${displayModel.boardSummary.worstTjC.toFixed(1)}°C`}
             </span>
           )}
@@ -436,11 +463,11 @@ export function PowerOnLabView({
 
       {simError && <div role="alert" className="px-4 text-sm text-red-500">{simError}</div>}
       {viewMode === 'pdn' ? (scan && !scanning && <PdnLab key={scan.scanId + projectPath} projectPath={projectPath} scan={scan} rails={displayModel.rails} t={t} />) : (
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          <div className="flex min-h-0 flex-1">
+      <div className="flex min-h-fit @3xl/lab:h-full flex-1 flex-col @3xl/lab:min-h-[280px] @3xl/lab:flex-row">
+        <div className="@container/graphs flex min-w-0 flex-1 flex-col">
+          <div className="flex h-[300px] flex-none flex-col @[520px]/graphs:flex-row @3xl/lab:h-auto @3xl/lab:min-h-[280px] @3xl/lab:flex-1">
             {(viewMode === 'topology' || viewMode === 'split') && (
-              <div className={`min-h-0 min-w-0 ${viewMode === 'split' ? 'w-[44%] shrink-0 border-r border-[var(--border-subtle)]' : 'flex-1'}`}>
+              <div className={`min-h-0 min-w-0 ${viewMode === 'split' ? 'flex-1 border-b @[520px]/graphs:w-[44%] @[520px]/graphs:flex-none @[520px]/graphs:border-r border-[var(--border-subtle)]' : 'flex-1'}`}>
                 <PowerTreeCanvas
                   model={displayModel}
                   activePhase={activePhase}
@@ -603,7 +630,7 @@ export function PowerOnLabView({
         </div>
 
         {/* RIGHT PRECISION PROBE INSPECTOR (300px docked) */}
-        <aside className="flex w-[min(300px,40%)] shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-panel)]">
+        <aside className="flex h-64 w-full @3xl/lab:h-auto shrink-0 flex-col @3xl/lab:min-h-0 @3xl/lab:w-[min(300px,40%)] border-l border-[var(--border-subtle)] bg-[var(--bg-panel)]">
           <div className="flex shrink-0 items-center border-b border-[var(--border-subtle)] px-2 pt-1.5">
             <button
               type="button"
@@ -675,7 +702,7 @@ export function PowerOnLabView({
                           <span>{ev.ruleId}</span>
                         </div>
                         <div className="mt-0.5 text-[11.5px] font-semibold leading-snug text-[var(--text-primary)]">
-                          {ev.title}
+                          {localizeFindingDisplay(ev, locale).title}
                         </div>
                         <div className="mt-1 flex flex-wrap gap-1 font-mono text-[9.5px] text-[var(--text-secondary)]">
                           {ev.designators.slice(0, 3).map((d) => (
@@ -739,7 +766,7 @@ export function PowerOnLabView({
                       {selectedEntity.data.thermal.tjC !== null && (
                         <span
                           className="font-mono font-bold"
-                          style={{ color: tempToIronbowHex(Math.max(60, selectedEntity.data.thermal.tjC)) }}
+                          style={{ color: 'var(--text-primary)' }}
                         >
                           {`Tj ≈ ${selectedEntity.data.thermal.tjC.toFixed(1)}°C`}
                         </span>
@@ -844,7 +871,7 @@ export function PowerOnLabView({
                     {selectedEntity.data.voltageV !== null ? `${selectedEntity.data.voltageV}V` : 'UNKNOWN'}
                   </div>
                   <div className="mt-1.5 text-[10px] text-[var(--text-secondary)]">
-                    {selectedEntity.data.basis}
+                    {powerNote(selectedEntity.data.basis, locale)}
                   </div>
                 </div>
                 {selectedEntity.data.healthyPassiveGroup && (
@@ -861,10 +888,10 @@ export function PowerOnLabView({
             ) : selectedEntity.kind === 'edge' ? (
               <div className="space-y-2.5">
                 <div className="font-mono text-[11px] font-bold text-[var(--text-primary)]">
-                  {selectedEntity.data.label || selectedEntity.data.net}
+                  {powerEdgeLabel(selectedEntity.data, locale) || selectedEntity.data.net}
                 </div>
                 <p className="text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
-                  {selectedEntity.data.mechanism}
+                  {powerNote(selectedEntity.data.mechanism, locale)}
                 </p>
                 {selectedEntity.data.findingRuleId && (
                   <button
@@ -887,10 +914,10 @@ export function PowerOnLabView({
                   <span>{selectedEntity.data.ruleId}</span>
                 </div>
                 <div className="text-[12.5px] font-bold leading-snug text-[var(--text-primary)]">
-                  {selectedEntity.data.title}
+                  {localizeFindingDisplay(selectedEntity.data, locale).title}
                 </div>
                 <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
-                  {selectedEntity.data.pathologySummary}
+                  {t(selectedEntity.data.pathologySummary, eventNotes[selectedEntity.data.pathologySummary] ?? localizeFindingDisplay(selectedEntity.data, locale).evidence ?? selectedEntity.data.pathologySummary)}
                 </p>
                 {selectedEntity.data.formula && (
                   <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-main)] p-2 font-mono text-[10px] leading-relaxed text-[var(--text-primary)]">
@@ -905,7 +932,7 @@ export function PowerOnLabView({
                 )}
                 <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-main)] p-2 text-[10.5px] leading-relaxed text-[var(--text-secondary)]">
                   <div className="mb-0.5 font-semibold text-[var(--text-primary)]">{t('整改建议', 'Remediation')}</div>
-                  {selectedEntity.data.suggestion}
+                  {localizeFindingDisplay(selectedEntity.data, locale).suggestion}
                 </div>
                 <div className="flex flex-col gap-1.5">
                   {selectedEntity.data.designators[0] && (

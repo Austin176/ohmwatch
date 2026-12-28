@@ -95,8 +95,8 @@ import type { UpdateCheckInfo } from './components/UpdateModal.tsx';
 import { apiUrl, isTauriEnv } from './lib/api.ts';
 import { openPathInFolder, saveExportedEpro2, saveTextDocument } from './lib/desktopActions.ts';
 import { liveLocate } from './lib/liveLocate.ts';
-import { createUpdateChecks, messageCode, statusMessage, type MessageCode } from './lib/updateState.ts';
-import { useI18n } from './lib/i18n.tsx';
+import { createUpdateChecks, messageCode, scanMessageCode, statusMessage, type MessageCode } from './lib/updateState.ts';
+import { localizeFindingDisplay, useI18n } from './lib/i18n.tsx';
 import { getStageTabLabel, summarizeWorkbenchCounts } from './lib/workbenchMetrics.ts';
 import { resolveBoundPreflight } from './lib/simulationPreflightDisplay.ts';
 import {
@@ -192,6 +192,7 @@ export function App() {
     if (openMenu && manualPathInput) manualPathField.current?.focus();
   }, [openMenu, manualPathInput]);
   const [copilotOpen, setCopilotOpen] = useState(false);
+  const [assistantHost, setAssistantHost] = useState<HTMLDivElement | null>(null);
   const [copilotEverOpened, setCopilotEverOpened] = useState(false);
   useEffect(() => {
     if ((copilotOpen || rightRailTab === 'ai') && !copilotEverOpened) setCopilotEverOpened(true);
@@ -297,6 +298,7 @@ export function App() {
   const [beginUpdateCheck] = useState(createUpdateChecks);
   const updateStatusMsg = updateInfo ? statusMessage(locale, messageCode(updateInfo.status, 'network_error')) +
     (updateInfo.hasUpdate ? ' v' + updateInfo.latestVersion : updateInfo.status === 'up_to_date' ? ' v' + updateInfo.currentVersion : '') : '';
+  const updateTrigger = useRef<HTMLElement | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [lightboxImg, setLightboxImg] = useState<string | null>(null);
@@ -502,7 +504,9 @@ export function App() {
 
       const effectiveMode = modeOverride ?? policyMode;
       const effectiveCustom = policyOverride ?? customPolicy;
-      const effectiveStage = opts?.stageOverride ?? selectedStage;
+      const effectiveStage = opts?.stageOverride ?? (cleanPath === scannedPath ? selectedStage : 'ALL');
+      setSelectedStage(effectiveStage);
+      if (cleanPath !== projectPath) setPendingPrompt(null);
       const effectiveFab = opts?.fabProfileOverride !== undefined ? opts.fabProfileOverride : fabProfileId;
       const effectiveSimPreflight = opts?.simPreflight ?? simPreflightEnabled;
       retryScanRef.current = () => void runScan(cleanPath, effectiveMode, effectiveCustom, {
@@ -565,7 +569,7 @@ export function App() {
           return;
         }
         if (!resp.ok) {
-          setScanFailure({ code: messageCode(data.errorCode, 'scan_failed', resp.status), status: resp.status });
+          setScanFailure({ code: scanMessageCode(data.errorCode, data.error, resp.status), status: resp.status });
           setScan((prev) => (prev?.simulationPreflight ? { ...prev, simulationPreflight: undefined } : prev));
           return;
         }
@@ -627,7 +631,7 @@ export function App() {
         }
       }
     },
-    [clearBoardTransientSelection, policyMode, customPolicy, selectedStage, fabProfileId, simPreflightEnabled, scannedPath],
+    [clearBoardTransientSelection, policyMode, customPolicy, selectedStage, fabProfileId, simPreflightEnabled, scannedPath, projectPath],
   );
 
   const primaryAuditStage = activeTab === 'schematic' ? 'SCH'
@@ -654,7 +658,7 @@ export function App() {
       });
       const data = await resp.json();
       if (!resp.ok) {
-        setLcedaError(data.error || '保存路径失败');
+        setLcedaError(t(data.error || '保存路径失败', 'Could not save the path. Check the lceda-pro executable.'));
         return;
       }
       setLcedaStatus({
@@ -663,11 +667,11 @@ export function App() {
         source: data.source ?? null,
       });
     } catch (err) {
-      setLcedaError(err instanceof Error ? err.message : '保存路径失败');
+      setLcedaError(t(err instanceof Error ? err.message : '保存路径失败', 'Could not save the path. Check the local service.'));
     } finally {
       setLcedaSaving(false);
     }
-  }, []);
+  }, [t]);
 
   const handleBrowseLcedaBinary = useCallback(async () => {
     if (!isTauriEnv()) return;
@@ -690,6 +694,7 @@ export function App() {
   const checkForUpdates = useCallback(async (silent = false) => {
     const request = beginUpdateCheck(silent, autoCheckUpdates);
     if (!request) return;
+    if (!silent && document.activeElement instanceof HTMLElement) updateTrigger.current = document.activeElement;
     setCheckingUpdate(true);
     let data: UpdateCheckInfo;
     try {
@@ -776,14 +781,14 @@ export function App() {
       const data = await resp.json();
       if (parentEpoch !== scanEpochRef.current) return;
       if (!resp.ok) {
-        setResolveGapsMsg(scanConflict(locale, resp.status, data.errorCode) || data.error || 'CLI 补全失败');
+        setResolveGapsMsg(scanConflict(locale, resp.status, data.errorCode) || t(data.error || 'CLI 补全失败', 'CLI lookup failed. Check lceda-pro or add a PDF.'));
         return;
       }
       const okCount = Array.isArray(data.resolved) ? data.resolved.length : 0;
       const failCount = Array.isArray(data.unresolved) ? data.unresolved.length : 0;
       if (okCount > 0) {
         setResolveGapsMsg(
-          `已通过 lceda-pro CLI 自动补全 ${okCount} 颗芯片并写入全局库${failCount > 0 ? `（另有 ${failCount} 颗可在芯片手册库上传 PDF 补全）` : ''}，正在自动复扫...`,
+          t(`已通过 lceda-pro CLI 自动补全 ${okCount} 颗芯片并写入全局库${failCount > 0 ? `（另有 ${failCount} 颗可在芯片手册库上传 PDF 补全）` : ''}，正在自动复扫...`, `Added ${okCount} profiles. ${failCount} still need datasheets. Rescanning…`),
         );
         await loadUserLibrary();
         if (parentEpoch !== scanEpochRef.current) return;
@@ -792,26 +797,26 @@ export function App() {
         await rescan;
         if (rescanEpoch !== scanEpochRef.current) return;
         setResolveGapsMsg(
-          `已通过 lceda-pro CLI 自动补全 ${okCount} 颗芯片并写入全局库${failCount > 0 ? `（另有 ${failCount} 颗可在芯片手册库上传 PDF 补全）` : ''}，已自动完成复扫。`,
+          t(`已通过 lceda-pro CLI 自动补全 ${okCount} 颗芯片并写入全局库${failCount > 0 ? `（另有 ${failCount} 颗可在芯片手册库上传 PDF 补全）` : ''}，已自动完成复扫。`, `Added ${okCount} profiles. ${failCount} still need datasheets. Check rescan status.`),
         );
       } else {
         setResolveGapsMsg(
-          `lceda-pro 官方库暂未直接标明这 ${failCount} 颗芯片的电压范围，可在左侧「芯片手册库」上传原厂 PDF 补全。`,
+          t(`lceda-pro 官方库暂未直接标明这 ${failCount} 颗芯片的电压范围，可在左侧「芯片手册库」上传原厂 PDF 补全。`, `Voltage ranges unavailable for ${failCount} parts. Upload manufacturer PDFs in Datasheets.`),
         );
       }
     } catch (err) {
       if (parentEpoch !== scanEpochRef.current) return;
-      setResolveGapsMsg(err instanceof Error ? err.message : 'CLI 补全失败');
+      setResolveGapsMsg(t(err instanceof Error ? err.message : 'CLI 补全失败', 'CLI lookup failed. Check lceda-pro or add a PDF.'));
     } finally {
       setResolvingGaps(false);
     }
-  }, [locale, loadUserLibrary, projectPath, runScan, scan, scannedPath]);
+  }, [locale, loadUserLibrary, projectPath, runScan, scan, scannedPath, t]);
 
   const handleRunAiReview = useCallback(async () => {
     if (!projectPath.trim() || !scan || projectPath !== scannedPath) return;
     if (!hasApiKey && !modelConfig.envKey) {
       setSettingsOpen(true);
-      showToast('请先配置模型 Key 或本地 Ollama 再开启 AI 拓扑复核');
+      showToast(t('请先配置模型 Key 或本地 Ollama 再开启 AI 拓扑复核', 'Configure a model key or local Ollama before starting AI review.'));
       return;
     }
     const reviewEpoch = ++aiReviewEpoch.current;
@@ -950,9 +955,10 @@ export function App() {
           scanId: exportScan.scanId,
           sourceHash: exportScan.sourceHash,
           verbose: true,
-          format: 'html',
+          format: 'html', locale,
         }, exportScan, label);
-      html = report.text;
+      const { localizedReportDownload } = await import('../../src/report/interactiveHtml.ts');
+      html = localizedReportDownload(report.text, locale);
       filename = report.filename || filename;
     } catch (error) {
       showToast(error instanceof Error ? error.message : '报告导出失败，请重新扫描。', undefined, 'error');
@@ -961,12 +967,12 @@ export function App() {
     const res = await saveTextDocument(html, filename, 'html', 'text/html;charset=utf-8');
     if (res.cancelled) return;
     if (!res.ok) {
-      showToast(res.error || '导出交互式离线 HTML 报告失败', undefined, 'error');
+      showToast(res.error || t('导出交互式离线 HTML 报告失败', 'Could not export the offline HTML report'), undefined, 'error');
       return;
     }
     const saved = res.savedPath;
     showToast(
-      `已导出交互式离线 HTML 报告：${filename}`,
+      t(`已导出交互式离线 HTML 报告：${filename}`, `Offline HTML report exported · ${filename}`),
       saved ? { label: '在文件夹中查看', onClick: () => void handleOpenPath(saved) } : undefined,
     );
   };
@@ -1023,18 +1029,20 @@ export function App() {
       (f) =>
         f.ruleId.toLowerCase().includes(q) ||
         f.title.toLowerCase().includes(q) ||
+        (locale === 'en' && localizeFindingDisplay(f, locale).title.toLowerCase().includes(q)) ||
         (f.evidence ?? '').toLowerCase().includes(q) ||
         f.designators.some((d) => d.toLowerCase().includes(q)) ||
         f.nets.some((n) => n.toLowerCase().includes(q)),
     );
-  }, [scan, aiFindings, stageFilter, severityFilter, searchQuery]);
+  }, [scan, aiFindings, stageFilter, severityFilter, searchQuery, locale]);
 
-  // Keyboard shortcuts: Ctrl+K search, Ctrl+Enter rescan, J/K navigate, Enter expand
+  // Keyboard shortcuts: Ctrl+K commands, Ctrl+Enter rescan, J/K navigate, Enter expand
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
+      const target = e.target instanceof Element ? e.target : null;
       if (document.querySelector('dialog[open]')) return;
-      const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+      if (e.defaultPrevented || e.isComposing) return;
+      if (e.key !== 'Escape' && target?.closest('button,a,summary,input,textarea,select,[contenteditable],[role=button],[role=link]')) return;
 
       if (e.key === 'Escape') {
         setShortcutsOpen(false);
@@ -1049,18 +1057,18 @@ export function App() {
       } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !scanning && projectPath.trim()) {
         e.preventDefault();
         runPrimaryAudit();
-      } else if (!isTyping && activeTab === 'findings' && filteredFindings.length > 0) {
-        if (e.key.toLowerCase() === 'j' || e.key === 'ArrowDown') {
+      } else if (activeTab === 'findings' && target?.matches('[data-findings-list]') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const cards = target.querySelectorAll<HTMLButtonElement>('[data-finding-toggle]');
+        if (!cards.length) return;
+        if (e.key === 'Enter' && cards[focusedIndex]) {
           e.preventDefault();
-          setFocusedIndex((i) => Math.min(filteredFindings.length - 1, Math.max(0, i + 1)));
-        } else if (e.key.toLowerCase() === 'k' || e.key === 'ArrowUp') {
+          cards[focusedIndex].click();
+        } else if (['j', 'k', 'arrowdown', 'arrowup'].includes(e.key.toLowerCase())) {
           e.preventDefault();
-          setFocusedIndex((i) => Math.max(0, i - 1));
-        } else if (e.key === 'Enter' && focusedIndex >= 0 && focusedIndex < filteredFindings.length) {
-          e.preventDefault();
-          const f = filteredFindings[focusedIndex];
-          const k = `${f.ruleId}-${focusedIndex}`;
-          setExpandedKeys((prev) => ({ ...prev, [k]: !prev[k] }));
+          const step = ['j', 'arrowdown'].includes(e.key.toLowerCase()) ? 1 : -1;
+          const next = Math.min(cards.length - 1, Math.max(0, focusedIndex + step));
+          setFocusedIndex(next);
+          cards[next].scrollIntoView({ block: 'nearest' });
         }
       }
     };
@@ -1311,7 +1319,7 @@ export function App() {
       if (activeTab !== 'schematic' && activeTab !== 'pcb' && activeTab !== 'gerber' && activeTab !== 'findings') {
         setActiveTab('schematic');
       }
-      void runScan(repairedPath);
+      void runScan(repairedPath, undefined, undefined, { stageOverride: 'ALL' });
     },
     [activeExample, activeTab, currentBoardName, projectPath, runScan, scan],
   );
@@ -1606,7 +1614,8 @@ export function App() {
                       />
                       <button
                         type="submit"
-                        className="rounded bg-[var(--accent)] px-2.5 py-1 text-[11px] font-medium text-white"
+                        disabled={!manualPathDraft.trim()}
+                        className="disabled:cursor-not-allowed disabled:opacity-50 rounded bg-[var(--accent)] px-2.5 py-1 text-[11px] font-medium text-white"
                       >
                         {t('打开', 'Open')}
                       </button>
@@ -1650,7 +1659,7 @@ export function App() {
                           setTutorialComparison(null);
                           setOpenMenu(false);
                           setActiveTab('schematic');
-                          void runScan(ex.path);
+                          void runScan(ex.path, undefined, undefined, { stageOverride: 'ALL' });
                         }}
                         className="flex w-full items-center justify-between rounded px-2.5 py-1 text-left text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
                       >
@@ -1821,7 +1830,10 @@ export function App() {
               updateInfo.latestVersion !== dismissedUpdateVer && (
                 <button
                   type="button"
-                  onClick={() => setUpdateModalOpen(true)}
+                  onClick={() => {
+                    updateTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+                    setUpdateModalOpen(true);
+                  }}
                   className="mr-1 inline-flex h-7 items-center gap-1 rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 text-[10.5px] font-semibold text-[var(--accent)] hover:brightness-105"
                 >
                   <Sparkles className="h-3 w-3" />
@@ -2153,6 +2165,7 @@ export function App() {
               pairedFixedExample={pairedFixedExample}
               pairedBuggyExample={pairedBuggyExample}
               currentFindings={scan?.findings ?? []}
+              stage={selectedStage}
               scanning={scanning}
               planning={planning}
               comparison={tutorialComparison}
@@ -2169,7 +2182,7 @@ export function App() {
                 if (pairedBuggyExample) {
                   setTutorialComparison(null);
                   setSelectedFinding(null);
-                  void runScan(pairedBuggyExample.path);
+                  void runScan(pairedBuggyExample.path, undefined, undefined, { stageOverride: 'ALL' });
                 }
               }}
               onOpenFindings={() => setActiveTab('findings')}
@@ -2336,27 +2349,7 @@ export function App() {
               }}
               onImportProject={handleImportProject}
               onImportGerber={handleImportGerber}
-              aiSlot={
-                copilotEverOpened ? (
-                  <Suspense
-                    fallback={
-                      <div className="flex h-full items-center justify-center text-xs text-[var(--text-tertiary)]">
-                        <Loader2 className="mr-2 h-4 w-4 animate-spin text-[var(--accent)]" />
-                        Loading AI...
-                      </div>
-                    }
-                  >
-                    <AssistantPanel
-                      embedded
-                      projectPath={projectPath}
-                      presetName={policyMode === 'auto' ? (boardProfile?.recommendedPreset ?? 'mcu-mainboard') : 'custom'}
-                      modelConfig={modelConfig}
-                      pendingPrompt={pendingPrompt}
-                      onOpenModelSettings={() => setSettingsOpen(true)}
-                    />
-                  </Suspense>
-                ) : null
-              }
+              aiSlot={<div className="h-full" ref={setAssistantHost} />}
             />
           )}
 
@@ -2578,7 +2571,10 @@ export function App() {
                 updateStatusMsg={updateStatusMsg}
                 onToggleAutoCheckUpdates={handleToggleAutoCheckUpdates}
                 onCheckForUpdates={() => void checkForUpdates(false)}
-                onOpenUpdateModal={() => setUpdateModalOpen(true)}
+                onOpenUpdateModal={() => {
+                    updateTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+                    setUpdateModalOpen(true);
+                  }}
               />
             </Suspense>
           )}
@@ -2597,28 +2593,26 @@ export function App() {
         {/* Standalone Docked AI Drawer (non-workbench views only) */}
         {!isWorkbenchTab && copilotOpen && (
           <aside className="w-[360px] max-w-[44vw] shrink-0 overflow-hidden border-l border-[var(--border-subtle)] bg-[var(--bg-panel)]">
-            {copilotEverOpened && (
-              <Suspense
-                fallback={
-                  <div className="flex h-full items-center justify-center text-xs text-[var(--text-tertiary)]">
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin text-[var(--accent)]" />
-                    Loading Copilot...
-                  </div>
-                }
-              >
-                <AssistantPanel
-                  embedded
-                  projectPath={projectPath}
-                  presetName={policyMode === 'auto' ? (boardProfile?.recommendedPreset ?? 'mcu-mainboard') : 'custom'}
-                  modelConfig={modelConfig}
-                  pendingPrompt={pendingPrompt}
-                  onOpenModelSettings={() => setSettingsOpen(true)}
-                />
-              </Suspense>
-            )}
+            <div className="h-full" ref={setAssistantHost} />
           </aside>
         )}
       </div>
+
+      {/* The project owns one lazy runtime across drawer and workbench mounts. */}
+      {copilotEverOpened && (
+        <Suspense fallback={null}>
+          <AssistantPanel
+            key={projectPath}
+            host={assistantHost}
+            embedded
+            projectPath={projectPath}
+            presetName={policyMode === 'auto' ? (boardProfile?.recommendedPreset ?? 'mcu-mainboard') : 'custom'}
+            modelConfig={modelConfig}
+            pendingPrompt={pendingPrompt}
+            onOpenModelSettings={() => setSettingsOpen(true)}
+          />
+        </Suspense>
+      )}
 
       <dialog ref={gerberPicker} aria-label={t('导入 Gerber', 'Import Gerber')}
         className="m-auto rounded-xl bg-[var(--bg-panel)] p-5 text-sm text-[var(--text-primary)] backdrop:bg-black/50">
@@ -2739,6 +2733,7 @@ export function App() {
         <Suspense fallback={null}>
           <UpdateModal
             open={updateModalOpen}
+            trigger={updateTrigger.current}
             info={updateInfo}
             onClose={() => setUpdateModalOpen(false)}
             onDismissVersion={handleDismissUpdateVersion}

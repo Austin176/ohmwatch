@@ -25,6 +25,7 @@ interface Props {
   pairedFixedExample: ExampleItem | null;
   pairedBuggyExample: ExampleItem | null;
   currentFindings: Finding[];
+  stage?: string;
   scanning: boolean;
   planning: boolean;
   comparison: TutorialComparisonState | null;
@@ -40,6 +41,7 @@ export function TutorialFlowBanner({
   pairedFixedExample,
   pairedBuggyExample,
   currentFindings,
+  stage = 'ALL',
   scanning,
   planning,
   comparison,
@@ -61,6 +63,7 @@ export function TutorialFlowBanner({
     : comparison?.baselineLabel === '修改前' ? t('修改前', 'Before') : comparison?.baselineLabel;
   const beforeCount = comparison?.baselineFindings.length ?? 0;
   const afterCount = currentFindings.length;
+  const scope = stage === 'ALL' ? t('全工程', 'All stages') : stage;
   const delta = beforeCount - afterCount;
 
   // Compute resolved rule IDs from real scan comparison when comparison is active
@@ -132,7 +135,7 @@ export function TutorialFlowBanner({
                 className="inline-flex items-center gap-1 rounded border border-[var(--border-strong)] bg-[var(--bg-panel)] px-2 py-0.5 text-[11px] hover:border-[var(--accent-border)]"
               >
                 <span className="font-mono font-semibold text-[var(--accent)]">1</span>
-                {t(`查错与定位（${scanning ? '...' : `全工程 ${afterCount} 项`}）`, `Locate findings (${scanning ? '…' : afterCount})`)}
+                {t(`查错与定位（${scanning ? '...' : `${scope} ${afterCount} 项`}）`, `Locate findings (${scope} · ${scanning ? '…' : afterCount})`)}
               </button>
               <span className="text-[var(--text-tertiary)]">→</span>
               <button
@@ -160,7 +163,7 @@ export function TutorialFlowBanner({
             </div>
           ) : (
             <span className="text-[var(--text-primary)]">
-              <strong>{t('Rev2 完整人工修订参考板', 'Rev2 manually revised reference')}</strong> ({scanning ? t('扫描中...', 'Scanning…') : t(`${afterCount} 项告警`, `Findings: ${afterCount}`)}) · {t('对照 Rev1 学习如何处理 SCH / PCB / Gerber 问题。', 'Compare with Rev1 to review schematic, PCB and Gerber fixes.')}
+              <strong>{t('Rev2 完整人工修订参考板', 'Rev2 manually revised reference')}</strong> ({scope} · {scanning ? t('扫描中...', 'Scanning…') : t(`${afterCount} 项告警`, `Findings: ${afterCount}`)}) · {t('对照 Rev1 学习如何处理 SCH / PCB / Gerber 问题。', 'Compare with Rev1 to review schematic, PCB and Gerber fixes.')}
             </span>
           )}
         </div>

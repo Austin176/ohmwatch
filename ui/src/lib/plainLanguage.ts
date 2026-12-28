@@ -53,7 +53,12 @@ const rules: [RegExp, ...Advice][] = [
   [/DATASHEET.*(MISSING|GAP)|缺.*手册|手册缺失/i,'缺少器件资料，无法核对使用条件。','确认完整型号并补充对应的原厂手册。','Part limits cannot be verified without documentation.','Confirm the exact part number and provide its manufacturer datasheet.'],
 ];
 
-const genericRail: Advice = ['只写 VCC 或 VDD，无法判断是 3.3V 还是 5V。','先确认实际设计电压，再标成 +5V、+3V3 等，或在策略里填写电压。','VCC or VDD alone cannot distinguish 3.3V from 5V.','Verify the intended voltage, then label the net +5V or +3V3 as appropriate, or set it in policy.'];
+const genericRail: Advice = ['泛名电源网没有标明电压，不能猜是 3.3V 还是 5V。','先确认实际设计电压，再标成 +5V、+3V3 等，或在策略里填写电压。','A generic supply name gives no voltage. Never guess 3.3V or 5V.','Verify the intended voltage, then label the net +5V or +3V3 as appropriate, or set it in policy.'];
+
+export function genericSupply(f: { ruleId: string; nets?: string[] }, state?: string) {
+  if (state !== 'UNKNOWN' || !['ELEC-POWER-COVERAGE-NOTICE', 'ELEC-POWER-VOLTAGE-RANGE'].includes(f.ruleId)) return;
+  return f.nets?.find(net => /^(?:VCC|VDD|V\+|PWR|VPP)$/i.test(net));
+}
 
 export function plainFinding(f: { ruleId: string; title: string; evidence?: string; nets?: string[] }, state: keyof typeof states, locale: Locale) {
   if (state === 'PASS' || state === 'INCOMPLETE') return plainStatus(state, locale);
@@ -65,8 +70,7 @@ export function plainFinding(f: { ruleId: string; title: string; evidence?: stri
       'Verify the endpoints, check for a broken trace or missing via, then correct and re-export for review.',
     ], locale);
   }
-  const detail = [f.ruleId, f.title, f.evidence, ...(f.nets ?? [])].join(' ');
-  if (state === 'UNKNOWN' && /\b(VCC|VDD)\b/i.test(detail) && /电压未知|未知电压|泛名|无法.*电压|unknown voltage|voltage.*unknown|generic.rail/i.test(detail)) {
+  if (genericSupply(f, state)) {
     return localize(genericRail, locale);
   }
   const match = rules.find(([pattern]) => pattern.test(f.ruleId)) ?? rules.find(([pattern]) => pattern.test(f.title));

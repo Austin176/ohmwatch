@@ -27,6 +27,7 @@ export interface CommandItem {
   id: string;
   group: string;
   label: string;
+  aliases?: string;
   subtitle?: string;
   icon: React.ReactNode;
   onSelect: () => void;
@@ -98,32 +99,32 @@ export function CommandPalette({
 
   const commands = useMemo<CommandItem[]>(() => {
     const base: CommandItem[] = [
-      { id: 'nav-dashboard', group: '工作区导航', label: '工程总览', icon: <LayoutDashboard className="h-4 w-4" />, onSelect: () => onNavigate('dashboard') },
-      { id: 'nav-projects', group: '工作区导航', label: '工程库与最近打开', icon: <FolderOpen className="h-4 w-4" />, onSelect: () => onNavigate('projects') },
-      { id: 'nav-sch', group: '审查工作台', label: '原理图工作台', icon: <Cpu className="h-4 w-4" />, onSelect: () => onNavigate('schematic') },
-      { id: 'nav-pcb', group: '审查工作台', label: 'PCB 物理审查', icon: <Layers className="h-4 w-4" />, onSelect: () => onNavigate('pcb') },
-      { id: 'nav-gbr', group: '审查工作台', label: 'Gerber 制造查看器', icon: <FileCode2 className="h-4 w-4" />, onSelect: () => onNavigate('gerber') },
-      { id: 'nav-fullflow', group: '审查工作台', label: '一致性与全链路审查', icon: <GitBranch className="h-4 w-4" />, onSelect: () => onNavigate('fullflow') },
-      { id: 'nav-poweron', group: '审查工作台', label: '虚拟上电与热成像实验台', icon: <Zap className="h-4 w-4 text-[var(--warn)]" />, onSelect: () => onNavigate('poweron') },
-      { id: 'nav-findings', group: '审查工作台', label: '全部问题报告', icon: <Activity className="h-4 w-4" />, onSelect: () => onNavigate('findings') },
-      { id: 'nav-history', group: '工作区导航', label: '历史修复记录', icon: <History className="h-4 w-4" />, onSelect: () => onNavigate('history') },
-      { id: 'nav-policy', group: '工作区导航', label: '板级策略与规则配置', icon: <SlidersHorizontal className="h-4 w-4" />, onSelect: () => onNavigate('policy') },
+      { id: 'nav-dashboard', group: t('工作区导航', 'Workspace'), label: t('工程总览', 'Overview'), aliases: t('Overview', '工程总览'), icon: <LayoutDashboard className="h-4 w-4" />, onSelect: () => onNavigate('dashboard') },
+      { id: 'nav-projects', group: t('工作区导航', 'Workspace'), label: t('工程库与最近打开', 'Projects and recent boards'), aliases: t('Projects and recent boards', '工程库与最近打开'), icon: <FolderOpen className="h-4 w-4" />, onSelect: () => onNavigate('projects') },
+      { id: 'nav-sch', group: t('审查工作台', 'Review'), label: t('原理图工作台', 'Schematic'), aliases: t('Schematic', '原理图工作台'), icon: <Cpu className="h-4 w-4" />, onSelect: () => onNavigate('schematic') },
+      { id: 'nav-pcb', group: t('审查工作台', 'Review'), label: t('PCB 物理审查', 'PCB review'), aliases: t('PCB review', 'PCB 物理审查'), icon: <Layers className="h-4 w-4" />, onSelect: () => onNavigate('pcb') },
+      { id: 'nav-gbr', group: t('审查工作台', 'Review'), label: t('Gerber 制造查看器', 'Gerber viewer'), aliases: t('Gerber viewer', 'Gerber 制造查看器'), icon: <FileCode2 className="h-4 w-4" />, onSelect: () => onNavigate('gerber') },
+      { id: 'nav-fullflow', group: t('审查工作台', 'Review'), label: t('一致性与全链路审查', 'Full-flow and consistency audit'), aliases: t('Full-flow and consistency audit', '一致性与全链路审查'), icon: <GitBranch className="h-4 w-4" />, onSelect: () => onNavigate('fullflow') },
+      { id: 'nav-poweron', group: t('审查工作台', 'Review'), label: t('虚拟上电与热成像实验台', 'Power-on and thermal lab'), aliases: t('Power-on and thermal lab', '虚拟上电与热成像实验台'), icon: <Zap className="h-4 w-4 text-[var(--warn)]" />, onSelect: () => onNavigate('poweron') },
+      { id: 'nav-findings', group: t('审查工作台', 'Review'), label: t('全部问题报告', 'All findings'), aliases: t('All findings', '全部问题报告'), icon: <Activity className="h-4 w-4" />, onSelect: () => onNavigate('findings') },
+      { id: 'nav-history', group: t('工作区导航', 'Workspace'), label: t('历史修复记录', 'Repair history'), aliases: t('Repair history', '历史修复记录'), icon: <History className="h-4 w-4" />, onSelect: () => onNavigate('history') },
+      { id: 'nav-policy', group: t('工作区导航', 'Workspace'), label: t('板级策略与规则配置', 'Board policy and rules'), aliases: t('Board policy and rules', '板级策略与规则配置'), icon: <SlidersHorizontal className="h-4 w-4" />, onSelect: () => onNavigate('policy') },
       scanning
-        ? { id: 'act-stop', group: '快捷操作', label: '停止当前审查', icon: <Square className="h-4 w-4 text-[var(--danger)]" />, onSelect: onStopScan }
-        : { id: 'act-scan', group: '快捷操作', label: '开始全流程审查', icon: <Play className="h-4 w-4 text-[var(--accent)]" />, onSelect: onStartScan },
-      { id: 'act-import-proj', group: '快捷操作', label: '导入工程 (.epro2 / .eprj3)', icon: <FolderOpen className="h-4 w-4" />, onSelect: onImportProject },
-      { id: 'act-import-gbr', group: '快捷操作', label: '导入 Gerber / CAM 压缩包或目录', icon: <Upload className="h-4 w-4" />, onSelect: onImportGerber },
-      { id: 'act-settings', group: '系统与主题', label: '打开模型与系统设置', icon: <Settings className="h-4 w-4" />, onSelect: onOpenSettings },
-      { id: 'theme-light', group: '系统与主题', label: '切换为浅色主题 (Light)', icon: <Sun className="h-4 w-4" />, onSelect: () => onSetTheme('light') },
-      { id: 'theme-dark', group: '系统与主题', label: '切换为深色主题 (Dark)', icon: <Moon className="h-4 w-4" />, onSelect: () => onSetTheme('dark') },
-      { id: 'theme-system', group: '系统与主题', label: '主题跟随操作系统 (System)', icon: <Monitor className="h-4 w-4" />, onSelect: () => onSetTheme('system') },
+        ? { id: 'act-stop', group: t('快捷操作', 'Actions'), label: t('停止当前审查', 'Stop audit'), aliases: t('Stop audit', '停止当前审查'), icon: <Square className="h-4 w-4 text-[var(--danger)]" />, onSelect: onStopScan }
+        : { id: 'act-scan', group: t('快捷操作', 'Actions'), label: t('开始全流程审查', 'Run full audit'), aliases: t('Run full audit', '开始全流程审查'), icon: <Play className="h-4 w-4 text-[var(--accent)]" />, onSelect: onStartScan },
+      { id: 'act-import-proj', group: t('快捷操作', 'Actions'), label: t('导入工程 (.epro2 / .eprj3)', 'Import project (.epro2 / .eprj3)'), aliases: t('Import project (.epro2 / .eprj3)', '导入工程 (.epro2 / .eprj3)'), icon: <FolderOpen className="h-4 w-4" />, onSelect: onImportProject },
+      { id: 'act-import-gbr', group: t('快捷操作', 'Actions'), label: t('导入 Gerber / CAM 压缩包或目录', 'Import Gerber / CAM archive or folder'), aliases: t('Import Gerber / CAM archive or folder', '导入 Gerber / CAM 压缩包或目录'), icon: <Upload className="h-4 w-4" />, onSelect: onImportGerber },
+      { id: 'act-settings', group: t('系统与主题', 'System and appearance'), label: t('打开模型与系统设置', 'Model settings'), aliases: t('Model settings', '打开模型与系统设置'), icon: <Settings className="h-4 w-4" />, onSelect: onOpenSettings },
+      { id: 'theme-light', group: t('系统与主题', 'System and appearance'), label: t('切换为浅色主题 (Light)', 'Light theme'), aliases: t('Light theme', '切换为浅色主题 (Light)'), icon: <Sun className="h-4 w-4" />, onSelect: () => onSetTheme('light') },
+      { id: 'theme-dark', group: t('系统与主题', 'System and appearance'), label: t('切换为深色主题 (Dark)', 'Dark theme'), aliases: t('Dark theme', '切换为深色主题 (Dark)'), icon: <Moon className="h-4 w-4" />, onSelect: () => onSetTheme('dark') },
+      { id: 'theme-system', group: t('系统与主题', 'System and appearance'), label: t('主题跟随操作系统 (System)', 'Use system theme'), aliases: t('Use system theme', '主题跟随操作系统 (System)'), icon: <Monitor className="h-4 w-4" />, onSelect: () => onSetTheme('system') },
     ];
 
     for (const p of recentProjects.slice(0, 5)) {
       const name = p.split(/[/\\]/).filter(Boolean).pop() || p;
       base.push({
         id: `proj-${p}`,
-        group: '最近工程',
+        group: t('最近工程', 'Recent projects'),
         label: name,
         subtitle: p,
         icon: <FolderOpen className="h-4 w-4 text-[var(--accent-secondary)]" />,
@@ -134,21 +135,22 @@ export function CommandPalette({
     for (const c of components.slice(0, 40)) {
       base.push({
         id: `comp-${c.designator}`,
-        group: '定位器件',
-        label: `定位器件 ${c.designator}`,
+        group: t('定位器件', 'Locate component'),
+        label: `${t('定位器件', 'Locate component')} ${c.designator}`,
+        aliases: t('Locate component', '定位器件'),
         subtitle: [c.partNumber, c.value].filter(Boolean).join(' · '),
         icon: <Cpu className="h-4 w-4 text-[var(--accent)]" />,
         onSelect: () => onLocateComponent(c.designator),
       });
     }
     return base;
-  }, [scanning, recentProjects, components, onNavigate, onStartScan, onStopScan, onImportProject, onImportGerber, onSelectProject, onLocateComponent, onSetTheme, onOpenSettings]);
+  }, [t, scanning, recentProjects, components, onNavigate, onStartScan, onStopScan, onImportProject, onImportGerber, onSelectProject, onLocateComponent, onSetTheme, onOpenSettings]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return commands.slice(0, 18);
     return commands
-      .filter((c) => c.label.toLowerCase().includes(q) || c.group.toLowerCase().includes(q) || (c.subtitle && c.subtitle.toLowerCase().includes(q)))
+      .filter((c) => c.label.toLowerCase().includes(q) || c.aliases?.toLowerCase().includes(q) || c.group.toLowerCase().includes(q) || (c.subtitle && c.subtitle.toLowerCase().includes(q)))
       .slice(0, 24);
   }, [commands, query]);
 
@@ -205,7 +207,7 @@ export function CommandPalette({
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleSearchKey}
             aria-label={t('搜索命令', 'Search commands')}
-            placeholder="搜索工程、切换审查阶段、定位器件或执行命令..."
+            placeholder={t('搜索工程、切换审查阶段、定位器件或执行命令...', 'Search projects, stages, components or commands…')}
             className="w-full bg-transparent text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] focus:outline-none"
           />
           <kbd className="rounded border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">ESC</kbd>
@@ -214,7 +216,7 @@ export function CommandPalette({
 
         <div ref={listRef} className="min-h-0 overflow-y-auto p-1.5">
           {filtered.length === 0 ? (
-            <div className="py-10 text-center text-[12px] text-[var(--text-secondary)]">未匹配到相关命令、工程或器件</div>
+            <div className="py-10 text-center text-[12px] text-[var(--text-secondary)]">{t('未匹配到相关命令、工程或器件', 'No matching commands, projects or components')}</div>
           ) : (
             filtered.map((item, idx) => {
               const selected = idx === activeIndex;

@@ -378,7 +378,7 @@ export function PcbThermalCanvas({
       {/* Compact bottom-right zoom controls (avoids floating center What-If dock) */}
       <div
         data-pcb-interactive="true"
-        className="absolute right-14 bottom-3 z-10 flex items-center gap-0.5 rounded-md border p-0.5"
+        className="absolute right-14 bottom-3 z-10 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-0.5 rounded-md border p-0.5"
         style={{
           background: blueprintMode ? 'rgba(255,255,255,0.92)' : 'rgba(18,25,38,0.88)',
           borderColor: blueprintMode ? '#CBD5E1' : '#263349',
@@ -386,6 +386,7 @@ export function PcbThermalCanvas({
       >
         <button
           type="button"
+          aria-label={t('PCB 热图缩小', 'PCB thermal map zoom out')}
           onClick={panZoom.zoomOut}
           className="flex h-6 w-6 items-center justify-center rounded hover:bg-white/10"
           style={{ color: textMain }}
@@ -397,6 +398,7 @@ export function PcbThermalCanvas({
         </span>
         <button
           type="button"
+          aria-label={t('PCB 热图放大', 'PCB thermal map zoom in')}
           onClick={panZoom.zoomIn}
           className="flex h-6 w-6 items-center justify-center rounded hover:bg-white/10"
           style={{ color: textMain }}
@@ -405,6 +407,7 @@ export function PcbThermalCanvas({
         </button>
         <button
           type="button"
+          aria-label={t('PCB 热图复位', 'PCB thermal map reset view')}
           onClick={panZoom.resetView}
           className="flex h-6 w-6 items-center justify-center rounded hover:bg-white/10"
           style={{ color: textMain }}

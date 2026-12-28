@@ -30,6 +30,13 @@ export function classifyFindingTier(f: Finding): FindingDisplayTier {
   return 'advisory_notice';
 }
 
+export function summarizeRisks(findings: Finding[]) {
+  const counts = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
+  const risks = findings.filter(f => canonicalFindingConclusion(f) === 'RISK');
+  for (const risk of risks) counts[risk.severity]++;
+  return { risks, counts };
+}
+
 export function partitionFindingsByTier(findings: Finding[]): {
   hardFails: Finding[];
   aiInferred: Finding[];

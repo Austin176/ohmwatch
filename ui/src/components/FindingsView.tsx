@@ -1,5 +1,5 @@
 import { PlainAdvice } from './PlainAdvice.tsx';
-import { useEffect, useState, type RefObject } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import {
   AlertOctagon,
   AlertTriangle,
@@ -29,13 +29,13 @@ import {
 import { liveLocate } from '../lib/liveLocate.ts';
 import { apiMediaUrl, apiUrl, isTauriEnv } from '../lib/api.ts';
 import { fetchPdfBlobUrl, openDatasheetPdfExternal, openExternalUrl } from '../lib/desktopActions.ts';
-import { getSeverityDisplay, localizeFindingDisplay, useI18n } from '../lib/i18n.tsx';
+import { stageNote, getSeverityDisplay, localizeFindingDisplay, useI18n } from '../lib/i18n.tsx';
 import { HeroWorkbench } from './HeroWorkbench.tsx';
 import { LiquidGlass } from './LiquidGlass.tsx';
 import { handleSpotlightMove } from './LiquidGlassFilters.tsx';
 import { OpticalScanLoader } from './OpticalScanLoader.tsx';
 import { buildAiPromptForFinding, buildMcpHandoffPrompt, findingFingerprint, withWaiver } from '../lib/workbenchCore.ts';
-import { isAiInferredFinding, partitionFindingsByTier } from '../lib/findingTiers.ts';
+import { canonicalFindingConclusion, summarizeRisks, isAiInferredFinding, partitionFindingsByTier } from '../lib/findingTiers.ts';
 import { normalizeRigorState, rigorBadgeClass, rigorStateLabel } from './workspace/autoLabDisplay.ts';
 import { SimulationPreflightCard } from './workspace/SimulationPreflightCard.tsx';
 import {
@@ -174,11 +174,29 @@ export function FindingsView(props: FindingsViewProps) {
   } = props;
 
   const { locale, t } = useI18n();
+  const describeGap = (code: string) => {
+    if (/DRC/.test(code)) return `${code} · ${t('缺少完整的设计规则检查结果，请在 EDA 中复查。', 'Run design rule checks in the editor and review the results.')}`;
+    if (/UNKNOWN_RULE_EVALUATIONS/.test(code)) return `${code} · ${t('部分规则缺少依据，请补齐网表、手册或工作条件。', 'Some checks need a netlist, datasheet or operating conditions.')}`;
+    return code;
+  };
   const [waivingKey, setWaivingKey] = useState<string | null>(null);
   const [waiveReason, setWaiveReason] = useState('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [showFixedList, setShowFixedList] = useState(false);
   const [showWaiversList, setShowWaiversList] = useState(false);
+  const scrollArea = useRef<HTMLDivElement>(null);
+  const [toolsOpen, setToolsOpen] = useState<boolean | null>(null);
+  const [compact, setCompact] = useState(true);
+  useEffect(() => {
+    const node = scrollArea.current;
+    if (!node) return;
+    const observer = new ResizeObserver(([entry]) => {
+      setCompact(entry.contentRect.width < 1024 || entry.contentRect.height < 600);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+  const showTools = toolsOpen ?? !compact;
   const [showLowDrawer, setShowLowDrawer] = useState(false);
   const [visibleRiskLimit, setVisibleRiskLimit] = useState(80);
   const [manualLcedaInputOpen, setManualLcedaInputOpen] = useState(false);
@@ -298,14 +316,9 @@ export function FindingsView(props: FindingsViewProps) {
     ? (activePolicy ?? customPolicy)!.waivers
     : [];
   const tiered = partitionFindingsByTier(visibleFindings);
-  const deterministicFindings =
-    severityFilter === 'all'
-      ? tiered.hardFails
-      : visibleFindings.filter((f) => !isAiInferredFinding(f));
-  const aiIndependentFindings =
-    severityFilter === 'all'
-      ? tiered.aiInferred
-      : visibleFindings.filter(isAiInferredFinding);
+  const { risks, counts: riskCounts } = summarizeRisks(tiered.advisoriesAndNotices);
+  const deterministicFindings = [...tiered.hardFails, ...risks];
+  const aiIndependentFindings = tiered.aiInferred;
   const aiStrongFindings = aiIndependentFindings.filter(
     (f) => f.verificationStatus === 'VERIFIED' || f.verificationStatus === 'SUPPORTED_RISK' || f.conclusion === 'RISK',
   );
@@ -322,10 +335,10 @@ export function FindingsView(props: FindingsViewProps) {
   }, [focusedIndex, visibleRiskLimit, riskFindings.length]);
   const displayedRiskFindings =
     riskFindings.length > visibleRiskLimit ? riskFindings.slice(0, visibleRiskLimit) : riskFindings;
-  const lowNotices =
-    severityFilter === 'all'
-      ? tiered.advisoriesAndNotices
-      : [];
+  const lowNotices = tiered.advisoriesAndNotices.filter(f => canonicalFindingConclusion(f) !== 'RISK');
+  useEffect(() => {
+    if (searchQuery.trim() || severityFilter !== 'all') setShowLowDrawer(true);
+  }, [searchQuery, severityFilter]);
 
   const crossReviewNotes = props.crossReviewNotes ?? [];
   const aiToolCalls = props.aiToolCalls ?? [];
@@ -524,9 +537,17 @@ export function FindingsView(props: FindingsViewProps) {
   const progressPct = totalFindings > 0 ? Math.round((checkedInCurrentScan / totalFindings) * 100) : 100;
 
   return (
-    <div className="@container flex min-h-0 flex-1 flex-col overflow-hidden">
+    <div className="@container min-h-0 flex-1 overflow-y-auto [overflow-wrap:anywhere]" data-findings-scroll ref={scrollArea}>
       {scan && verdict && (
         <div className="animate-view-enter space-y-2.5 px-4 pt-4 pb-3 @lg:px-5">
+          <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
+            <strong className={verdict.titleClass}>{showTools ? t('审查结果', 'Review results') : verdict.title}</strong>
+            <button type="button" className="rounded-lg border border-[var(--border-subtle)] px-2 py-1 text-[var(--text-primary)]"
+              aria-expanded={showTools} onClick={() => setToolsOpen(!showTools)}>
+              {t('审查详情与工具', 'Review details and tools')}
+            </button>
+          </div>
+          <div className={showTools ? 'space-y-2' : 'hidden'}>
           {/* Tapeout Red/Yellow/Green Verdict HUD */}
           <LiquidGlass
             radius={22}
@@ -583,13 +604,6 @@ export function FindingsView(props: FindingsViewProps) {
                   <p className="mt-0.5 text-xs leading-relaxed text-[var(--text-secondary)]">
                     {verdict.subtitle}
                   </p>
-                  {scan.reviewStatus && (scan.reviewStatus.collectionIssues.length > 0 || scan.reviewStatus.evidenceGaps.length > 0 || scan.reviewStatus.waivedCount > 0) && (
-                    <details className="mt-2 text-xs text-[var(--text-secondary)]">
-                      <summary className="cursor-pointer">{t(`查看采集与证据缺口 · 豁免 ${scan.reviewStatus.waivedCount} 项`, `Collection and evidence gaps · Waived: ${scan.reviewStatus.waivedCount}`)}</summary>
-                      <p className="mt-1 break-all">采集：{scan.reviewStatus.collectionIssues.join(' · ') || '无已知缺口'}</p>
-                      <p className="mt-1 break-all">证据：{scan.reviewStatus.evidenceGaps.join(' · ') || '无已知缺口'}</p>
-                    </details>
-                  )}
                 </div>
               </div>
 
@@ -600,7 +614,7 @@ export function FindingsView(props: FindingsViewProps) {
                   <span className="font-semibold text-[var(--text-primary)]">
                     {scan.snapshot?.components?.length ?? '—'}
                   </span>
-                  <span className="mx-1.5 text-[var(--border-strong)]">·</span>
+                  <span className="mx-1.5 text-[var(--text-secondary)]">·</span>
                   <span className="text-[var(--text-tertiary)]">{t('网络', 'Nets')} </span>
                   <span className="font-semibold text-[var(--text-primary)]">
                     {scan.snapshot?.nets?.length ?? '—'}
@@ -676,7 +690,7 @@ export function FindingsView(props: FindingsViewProps) {
                       type="button"
                       disabled={scanning}
                       onClick={() => props.onSelectedStageChange?.(st)}
-                      title={summary?.errorMessage || summary?.staleReason || summary?.coverageNote || summary?.reason || `${st}: ${runState} / ${conclusion}`}
+                      title={stageNote(summary?.errorMessage || summary?.staleReason || summary?.coverageNote || summary?.reason || `${st}: ${runState} / ${conclusion}`, locale)}
                       className={`fluent-press inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 font-mono text-[10.5px] transition-colors disabled:opacity-50 ${toneClass} ${
                         isActiveStage ? 'ring-1 ring-[var(--accent)]' : ''
                       }`}
@@ -684,7 +698,7 @@ export function FindingsView(props: FindingsViewProps) {
                       <span className="font-bold">{st}</span>
                       <span className="opacity-85">{stateTag}</span>
                       {summary && (summary.findingsCount ?? summary.findingCount ?? 0) > 0 && (
-                        <span className="rounded bg-black/10 px-1 text-[9.5px] dark:bg-white/15">
+                        <span className="rounded bg-[var(--bg-panel)] px-1 text-[9.5px] text-[var(--text-primary)]">
                           {summary.findingsCount ?? summary.findingCount}
                         </span>
                       )}
@@ -737,8 +751,8 @@ export function FindingsView(props: FindingsViewProps) {
                       {r.conclusion}
                     </span>{' '}
                     {r.disposition} · {r.ruleId}@{r.ruleVersion} · {[...r.designators, ...r.nets].join(' / ')}
-                    <div>{r.detail}</div>
-                    {r.conclusion !== 'NOT_RUN' && <div className="opacity-75">{r.source} {r.inputs && JSON.stringify(r.inputs)}</div>}
+                    <div>{stageNote(r.detail, locale)}</div>
+                    {r.conclusion !== 'NOT_RUN' && <div className="opacity-75">{stageNote(r.source, locale)} {r.inputs && JSON.stringify(r.inputs)}</div>}
                   </div>
                 ))}
               </details>
@@ -781,19 +795,19 @@ export function FindingsView(props: FindingsViewProps) {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <PartyPopper className="h-4 w-4 text-[var(--ok)]" />
-                  <span className="font-semibold text-[var(--text-primary)]">复扫对比：</span>
+                  <span className="font-semibold text-[var(--text-primary)]">{t('复扫对比', 'Rescan changes')}</span>
                   <span className="rounded-full bg-[var(--ok-soft)] px-2 py-0.5 font-semibold text-[var(--ok)]">
-                    已修复 {scanDiff.fixed.length} 项
+                    {t('已修复', 'Fixed')} {scanDiff.fixed.length}
                   </span>
                   <span className="rounded-full bg-[var(--surface-card-solid)] px-2 py-0.5 text-[var(--text-secondary)]">
-                    剩余 {scanDiff.remaining.length} 项
+                    {t('剩余', 'Remaining')} {scanDiff.remaining.length}
                   </span>
                   {scanDiff.waived.length > 0 && <span>{t('已豁免', 'Waived')} {scanDiff.waived.length}</span>}
                   {scanDiff.changed.length > 0 && <span>{t('证据变化', 'Changed')} {scanDiff.changed.length}</span>}
                   {scanDiff.unverified.length > 0 && <span>{t('未证实修复', 'Unverified')} {scanDiff.unverified.length}</span>}
                   {scanDiff.added.length > 0 && (
                     <span className="rounded-full bg-[var(--warn-soft)] px-2 py-0.5 font-semibold text-[var(--warn)]">
-                      新增 {scanDiff.added.length} 项
+                      {t('新增', 'New')} {scanDiff.added.length}
                     </span>
                   )}
                 </div>
@@ -803,7 +817,7 @@ export function FindingsView(props: FindingsViewProps) {
                     onClick={() => setShowFixedList((v) => !v)}
                     className="text-[11px] font-medium text-[var(--ok)] hover:underline"
                   >
-                    {showFixedList ? '收起已修复项' : '查看刚刚修掉的问题'}
+                    {showFixedList ? t('收起已修复项', 'Hide fixes') : t('查看刚刚修掉的问题', 'Show fixes')}
                   </button>
                 )}
               </div>
@@ -816,7 +830,7 @@ export function FindingsView(props: FindingsViewProps) {
                       className="flex items-center gap-2 text-[11px] text-[var(--text-secondary)]"
                     >
                       <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]" />
-                      <span className="line-through">{f.title}</span>
+                      <span className="line-through">{localizeFindingDisplay(f, locale).title}</span>
                       {f.designators.length > 0 && (
                         <span className="font-mono text-[10px] text-[var(--text-tertiary)]">
                           ({f.designators.join(', ')})
@@ -842,18 +856,18 @@ export function FindingsView(props: FindingsViewProps) {
               <div className="fluent-card flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--accent-border)] bg-[var(--accent-soft)]/50 px-4 py-2.5 text-xs">
                 <div className="min-w-0 flex-1">
                   <span className="font-semibold text-[var(--text-primary)]">
-                    发现 {icGaps.length} 颗未收录芯片：
+                    {t(`发现 ${icGaps.length} 颗未收录芯片`, `${icGaps.length} missing IC profiles`)} ·
                   </span>
                   <span className="font-mono text-[11px] text-[var(--accent)]">
                     {icGaps
                       .slice(0, 4)
                       .map((g) => g.partNumber || g.designator)
                       .join('、')}
-                    {icGaps.length > 4 ? ' 等' : ''}
+                    {icGaps.length > 4 ? t(' 等', ' and more') : ''}
                   </span>
                   {capUnratedCount > 0 && (
                     <span className="ml-1.5 text-[11px] text-[var(--text-tertiary)]">
-                      （另有 {capUnratedCount} 颗电容未标耐压，可在「芯片手册库」查看）
+                      {t(`另有 ${capUnratedCount} 颗电容未标耐压，可在「芯片手册库」查看`, `See Datasheets for ${capUnratedCount} capacitors without voltage ratings.`)}
                     </span>
                   )}
                   {resolveGapsMsg && (
@@ -870,7 +884,7 @@ export function FindingsView(props: FindingsViewProps) {
                   ) : (
                     <BookOpen className="h-3.5 w-3.5" />
                   )}
-                  {resolvingGaps ? '正在通过 lceda-pro CLI 查询...' : '通过 lceda-pro CLI 一键补全并复扫'}
+                  {resolvingGaps ? t('正在通过 lceda-pro CLI 查询...', 'Checking lceda-pro…') : t('通过 lceda-pro CLI 一键补全并复扫', 'Find profiles with lceda-pro and rescan')}
                 </button>
               </div>
             );
@@ -881,16 +895,16 @@ export function FindingsView(props: FindingsViewProps) {
             <div className="space-y-1.5 rounded-xl border border-indigo-500/25 bg-indigo-500/8 px-3.5 py-2 text-[11px] text-indigo-700 dark:text-indigo-300">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span>
-                  {aiReviewStats.warnings?.length ? 'AI 复核存在未完成范围' : 'AI 复核已返回'}：新增 <strong>{aiReviewStats.keptCount}</strong> 条独立建议（已验证/拓扑支持 {aiStrongFindings.length} · 假设 {aiHypothesisFindings.length}）
+                  {aiReviewStats.warnings?.length ? t('AI 复核存在未完成范围', 'Partial AI review') : t('AI 复核已返回', 'AI review returned')} · <strong>{aiReviewStats.keptCount}</strong> {t('条独立建议', 'suggestions')} ({t('已验证/拓扑支持', 'Supported')} {aiStrongFindings.length} · {t('假设', 'Hypotheses')} {aiHypothesisFindings.length})
                   {aiReviewStats.droppedHallucinations > 0
-                    ? `（${aiReviewStats.droppedHallucinations} 条未通过证据核验）`
+                    ? t(`（${aiReviewStats.droppedHallucinations} 条未通过证据核验）`, ` (${aiReviewStats.droppedHallucinations} rejected by evidence checks)`)
                     : ''}
                   {typeof aiReviewStats.crossReviewCount === 'number' && aiReviewStats.crossReviewCount > 0
-                    ? ` · 确定性旁注 ${aiReviewStats.crossReviewCount} 条`
+                    ? t(` · 确定性旁注 ${aiReviewStats.crossReviewCount} 条`, ` · ${aiReviewStats.crossReviewCount} annotations`)
                     : ''}
-                  {aiReviewStats.crossReviewModel ? `（复核模型: ${aiReviewStats.crossReviewModel}）` : ''}
+                  {aiReviewStats.crossReviewModel ? t(`（复核模型: ${aiReviewStats.crossReviewModel}）`, ` (${aiReviewStats.crossReviewModel})`) : ''}
                 </span>
-                <span className="font-mono text-[10px] opacity-80">确定性告警不自动删除 · AI 结论绝不进入自动改图</span>
+                <span className="font-mono text-[10px] opacity-80">{t('确定性告警不自动删除 · AI 结论绝不进入自动改图', 'Deterministic findings retained. AI findings cannot trigger automatic edits.')}</span>
               </div>
               {!!aiReviewStats.warnings?.length && <div className="w-full">{aiReviewStats.warnings.join('；')}</div>}
               {aiToolCalls.length > 0 && (
@@ -913,11 +927,19 @@ export function FindingsView(props: FindingsViewProps) {
             </div>
           )}
 
+          </div>
+          {scan.reviewStatus && (scan.reviewStatus.collectionIssues.length > 0 || scan.reviewStatus.evidenceGaps.length > 0 || scan.reviewStatus.waivedCount > 0) && (
+            <details className="mt-2 text-xs text-[var(--text-secondary)]">
+              <summary className="cursor-pointer">{t(`查看采集与证据缺口 · 豁免 ${scan.reviewStatus.waivedCount} 项`, `Collection and evidence gaps · Waived: ${scan.reviewStatus.waivedCount}`)}</summary>
+              <p className="mt-1 break-all">{t('采集', 'Collection')} · {scan.reviewStatus.collectionIssues.map(describeGap).join(' · ') || t('无已知缺口', 'No known gaps')}</p>
+              <p className="mt-1 break-all">{t('证据', 'Evidence')} · {scan.reviewStatus.evidenceGaps.map(describeGap).join(' · ') || t('无已知缺口', 'No known gaps')}</p>
+            </details>
+          )}
           {/* Filter + Search + Auto-Fix + Export Bar (clean 2-row layout) */}
           <div className="space-y-2 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex items-center gap-0.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-1">
+              <div className="inline-flex flex-wrap items-center gap-0.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-1">
                 {(
                   [
                     { id: 'all', label: `${t('全部', 'All')} (${totalFindings})` },
@@ -942,7 +964,7 @@ export function FindingsView(props: FindingsViewProps) {
               </div>
 
               {props.onStageFilterChange && (
-                <div className="inline-flex items-center gap-0.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-1">
+                <div className="inline-flex flex-wrap items-center gap-0.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-1">
                   {(
                     [
                       { id: 'all', label: t('全阶段', 'All Stages') },
@@ -977,7 +999,7 @@ export function FindingsView(props: FindingsViewProps) {
                       : 'border-[var(--border-subtle)] bg-[var(--surface-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  {hideChecked ? '已隐藏改好项' : '隐藏已改好'}
+                  {hideChecked ? t('已隐藏改好项', 'Show fixed') : t('隐藏已改好', 'Hide fixed')}
                 </button>
               )}
 
@@ -991,7 +1013,7 @@ export function FindingsView(props: FindingsViewProps) {
                       : 'border-[var(--border-subtle)] bg-[var(--surface-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  已忽略 ({activeWaivers.length})
+                  {t('已忽略', 'Waived')} ({activeWaivers.length})
                 </button>
               )}
             </div>
@@ -1004,7 +1026,7 @@ export function FindingsView(props: FindingsViewProps) {
                   type="text"
                   value={searchQuery}
                   onChange={(e) => props.onSearchQueryChange(e.target.value)}
-                  placeholder={t('搜位号/网络 (Ctrl+K)', 'Search ref/net (Ctrl+K)')}
+                  placeholder={t('搜索位号、网络或规则', 'Search ref/net or rule')}
                   className="w-full bg-transparent text-xs text-[var(--text-primary)] placeholder-[var(--text-tertiary)] outline-none"
                 />
                 {searchQuery && (
@@ -1019,7 +1041,7 @@ export function FindingsView(props: FindingsViewProps) {
 
               <button
                 onClick={() =>
-                  props.onToggleExpandAll(visibleFindings.map((f, idx) => `${f.ruleId}-${idx}`))
+                  props.onToggleExpandAll(riskFindings.map((f, idx) => `${f.ruleId}-${idx}`))
                 }
                 title={t('全部展开或收起告警详情', 'Expand or collapse all findings')}
                 className="fluent-press inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
@@ -1030,7 +1052,7 @@ export function FindingsView(props: FindingsViewProps) {
             </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className={showTools ? 'flex flex-wrap items-center justify-between gap-2' : 'hidden'}>
               <div className="flex flex-wrap items-center gap-1.5">
 
               <button
@@ -1040,7 +1062,7 @@ export function FindingsView(props: FindingsViewProps) {
                   '复制含 scanId、工程路径与 MCP 审查指令的提示词，直接发给 Antigravity / Claude Code / Codex 等强 AI 深度排查',
                   'Copy structured MCP handoff prompt with scanId & project path for Antigravity / Claude Code / Codex',
                 )}
-                className="fluent-press inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-600 hover:text-white dark:text-emerald-300"
+                className="fluent-press inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-800 hover:text-white dark:text-emerald-300"
               >
                 <Copy className="h-3.5 w-3.5" />
                 {t('发给强 AI (MCP)', 'Hand off to AI (MCP)')}
@@ -1159,7 +1181,7 @@ export function FindingsView(props: FindingsViewProps) {
             <div className="animate-view-enter space-y-1.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3 text-xs">
               <div className="flex items-center justify-between">
                 <span className="font-semibold text-[var(--text-primary)]">
-                  当前工程已忽略告警（{activeWaivers.length}）
+                  {t('当前工程已忽略告警', 'Waived findings in this project')} ({activeWaivers.length})
                 </span>
                 <div className="flex items-center gap-2">
                   <button
@@ -1167,14 +1189,14 @@ export function FindingsView(props: FindingsViewProps) {
                     onClick={handleRestoreAllWaivers}
                     className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)] hover:border-[var(--accent-border)]"
                   >
-                    全部恢复
+                    {t('全部恢复', 'Restore all')}
                   </button>
                   <button
                     type="button"
                     onClick={() => setShowWaiversList(false)}
                     className="text-[11px] text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
                   >
-                    收起
+                    {t('收起', 'Collapse')}
                   </button>
                 </div>
               </div>
@@ -1196,7 +1218,7 @@ export function FindingsView(props: FindingsViewProps) {
                       onClick={() => handleRestoreWaiver(idx)}
                       className="fluent-press rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
                     >
-                      恢复并复扫
+                      {t('恢复并复扫', 'Restore and rescan')}
                     </button>
                   </div>
                 ))}
@@ -1207,7 +1229,7 @@ export function FindingsView(props: FindingsViewProps) {
       )}
 
       {/* Main Findings Scrollable Body */}
-      <div className={`flex-1 space-y-2.5 overflow-y-auto px-5 pb-5 ${!scan ? 'pt-5' : ''}`}>
+      <div data-findings-list role="region" tabIndex={0} aria-label={t('问题列表', 'Findings list')} className={`space-y-2.5 px-4 pb-5 ${!scan ? 'pt-5' : ''}`}>
         {/* Friendly lceda-pro Detection & One-Click Locate Banner */}
         {lcedaStatus.detected === false && (
           <div className="animate-view-enter space-y-2.5 rounded-2xl border border-[var(--warn-border)] bg-[var(--warn-soft)] p-3.5 text-xs text-[var(--warn)]">
@@ -1215,9 +1237,10 @@ export function FindingsView(props: FindingsViewProps) {
               <div className="flex items-start gap-2">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                 <div>
-                  <div className="font-semibold">未自动找到本机嘉立创 EDA 专业版（lceda-pro）</div>
+                  <div className="font-semibold">{t('未自动找到本机嘉立创 EDA 专业版（lceda-pro）', 'EasyEDA Pro (lceda-pro) was not detected')}</div>
                   <p className="mt-0.5 text-[11px] opacity-90">
-                    体检真实工程需要本机安装嘉立创 EDA 专业版 V4.1.70+。若你已安装在自定义目录，直接点右侧按钮定位 <code className="font-mono font-semibold">lceda-pro.exe</code> 即可永久生效。
+                    {t('体检真实工程需要本机安装嘉立创 EDA 专业版 V4.1.70+。若你已安装在自定义目录，请定位 ', 'Live audits require EasyEDA Pro V4.1.70+. For a custom installation, locate ')}
+                    <code className="font-mono font-semibold">lceda-pro.exe</code>
                   </p>
                 </div>
               </div>
@@ -1230,7 +1253,7 @@ export function FindingsView(props: FindingsViewProps) {
                     className="fluent-press inline-flex items-center gap-1 rounded-xl bg-[var(--surface-card-solid)] px-3 py-1.5 text-[11px] font-semibold text-[var(--accent)] shadow-2xs hover:brightness-105 disabled:opacity-50"
                   >
                     <FolderOpen className="h-3.5 w-3.5" />
-                    定位 lceda-pro.exe
+                    {t('定位 lceda-pro.exe', 'Locate lceda-pro.exe')}
                   </button>
                 ) : (
                   <button
@@ -1238,16 +1261,16 @@ export function FindingsView(props: FindingsViewProps) {
                     className="fluent-press inline-flex items-center gap-1 rounded-xl bg-[var(--surface-card-solid)] px-3 py-1.5 text-[11px] font-semibold text-[var(--accent)] shadow-2xs"
                   >
                     <FolderOpen className="h-3.5 w-3.5" />
-                    手动填写路径
+                    {t('手动填写路径', 'Enter path manually')}
                   </button>
                 )}
                 <button
                   onClick={props.onRefreshLcedaStatus}
-                  title="重新探测本机嘉立创 EDA"
+                  title={t('重新探测本机嘉立创 EDA', 'Detect EasyEDA Pro again')}
                   className="fluent-press inline-flex items-center gap-1 rounded-xl border border-[var(--warn-border)] bg-[var(--surface-card-solid)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-primary)]"
                 >
                   <RefreshCw className="h-3 w-3" />
-                  重测
+                  {t('重测', 'Retry')}
                 </button>
               </div>
             </div>
@@ -1258,7 +1281,7 @@ export function FindingsView(props: FindingsViewProps) {
                   type="text"
                   value={manualLcedaPath}
                   onChange={(e) => setManualLcedaPath(e.target.value)}
-                  placeholder="例如：D:\JLCEDA-Pro\lceda-pro.exe 或安装目录"
+                  placeholder={t('例如：D:\\JLCEDA-Pro\\lceda-pro.exe 或安装目录', 'Path to lceda-pro.exe or its installation folder')}
                   className="flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-3 py-1.5 font-mono text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                 />
                 <button
@@ -1270,7 +1293,7 @@ export function FindingsView(props: FindingsViewProps) {
                   disabled={lcedaSaving || !manualLcedaPath.trim()}
                   className="fluent-press rounded-xl bg-[var(--accent)] px-3 py-1.5 text-[11px] font-semibold text-white disabled:opacity-50"
                 >
-                  保存路径
+                  {t('保存路径', 'Save path')}
                 </button>
               </div>
             )}
@@ -1309,19 +1332,19 @@ export function FindingsView(props: FindingsViewProps) {
           />
         )}
 
-        {scan && riskFindings.length === 0 && (
-          <div className="fluent-card flex flex-col items-center justify-center rounded-3xl py-12 text-center">
-            <CheckCircle2 className="mb-2 h-9 w-9 text-[var(--ok)]" />
-            <p className="text-sm font-semibold text-[var(--ok)]">
-              {searchQuery
-                ? '未匹配到相关告警'
-                : hideChecked && filteredFindings.length > 0
-                  ? '本筛选条件下的问题已标记核对；仍需复扫确认'
-                  : lowNotices.length > 0
-                    ? `当前筛选无风险告警；仍有 ${lowNotices.length} 条低危优化或覆盖提示`
-                    : '当前筛选条件下 0 项告警'}
-            </p>
-          </div>
+        {scan && !visibleFindings.length && (
+          <p role="status" className="py-8 text-center text-sm text-[var(--text-secondary)]">
+            {hideChecked && filteredFindings.length > 0
+              ? t('匹配项均已标记核对，仍需复扫确认', 'All matches are marked for review. Rescan to confirm.')
+              : t('当前筛选没有匹配项', 'No matching findings')}
+          </p>
+        )}
+        {risks.length > 0 && (
+          <p role="status" className="text-xs font-semibold text-[var(--text-primary)]">
+            RISK ({risks.length}) · {(['critical', 'high', 'medium', 'low', 'info'] as const)
+              .filter(severity => riskCounts[severity])
+              .map(severity => `${getSeverityDisplay(severity, locale).label} ${riskCounts[severity]}`).join(' · ')}
+          </p>
         )}
 
         {displayedRiskFindings.map((f, idx) => {
@@ -1379,8 +1402,11 @@ export function FindingsView(props: FindingsViewProps) {
                 </button>
 
                 <button
+                  data-finding-toggle
+                  aria-expanded={expanded}
+                  aria-label={`${sevMeta.label} · ${f.stage ?? ''} ${f.conclusion ?? 'UNKNOWN'} · ${localized.title}`}
                   onClick={() => props.onToggleExpand(key)}
-                  className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                  className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-left"
                 >
                   <ChevronRight
                     className={`h-3.5 w-3.5 shrink-0 text-[var(--text-tertiary)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
@@ -1435,7 +1461,8 @@ export function FindingsView(props: FindingsViewProps) {
                   })()}
 
                   <span
-                    className={`min-w-0 flex-1 truncate text-[13px] font-semibold text-[var(--text-primary)] ${
+                    title={localized.title}
+                    className={`line-clamp-2 min-w-0 flex-1 basis-48 text-[13px] font-semibold text-[var(--text-primary)] ${
                       isChecked ? 'line-through' : ''
                     }`}
                   >
@@ -1705,8 +1732,10 @@ export function FindingsView(props: FindingsViewProps) {
                     {waivingKey === key && (
                       <div className="mt-2 space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] p-2.5">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-[10px] text-[var(--text-tertiary)]">快捷理由（可选）：</span>
-                          {['已确认电路无误', '引脚支持耐压容忍', '外部已接上拉', '刻意悬空无需处理', '可接受工艺费用'].map(
+                          <span className="text-[10px] text-[var(--text-tertiary)]">{t('快捷理由（可选）：', 'Quick reasons (optional)')}</span>
+                          {[t('已确认电路无误', 'Circuit verified'), t('引脚支持耐压容忍', 'Pin tolerates this voltage'),
+                            t('外部已接上拉', 'External pull-up fitted'), t('刻意悬空无需处理', 'Intentionally floating'),
+                            t('可接受工艺费用', 'Process cost accepted')].map(
                             (preset) => (
                               <button
                                 key={preset}
@@ -1730,7 +1759,7 @@ export function FindingsView(props: FindingsViewProps) {
                                 submitWaiver(f);
                               }
                             }}
-                            placeholder="忽略理由可留空直接点右侧忽略，或按回车提交..."
+                            placeholder={t('忽略理由可留空直接点右侧忽略，或按回车提交...', 'Optional reason. Press Enter to waive and rescan.')}
                             className="flex-1 rounded-lg bg-[var(--surface-subtle)] px-2.5 py-1 text-[11px] text-[var(--text-primary)] placeholder-[var(--text-tertiary)] outline-none"
                           />
                           <button
@@ -1738,7 +1767,7 @@ export function FindingsView(props: FindingsViewProps) {
                             onClick={() => submitWaiver(f)}
                             className="fluent-press rounded-lg bg-[var(--accent)] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[var(--accent-hover)]"
                           >
-                            一键忽略并复扫
+                            {t('一键忽略并复扫', 'Waive and rescan')}
                           </button>
                         </div>
                       </div>
@@ -1915,7 +1944,7 @@ export function FindingsView(props: FindingsViewProps) {
                     className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-1 text-xs text-[var(--text-secondary)] hover:text-[var(--accent)]"
                   >
                     <ExternalLink className="h-3.5 w-3.5" />
-                    在系统 PDF 应用打开
+                    {t('在系统 PDF 应用打开', 'Open in system PDF viewer')}
                   </button>
                   <button
                     type="button"

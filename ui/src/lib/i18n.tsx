@@ -1,3 +1,4 @@
+import { genericSupply } from './plainLanguage.ts';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { SEVERITY_META, type Finding } from '../types/workbench.ts';
 
@@ -84,6 +85,17 @@ const EN_SEVERITY_LABELS: Record<Finding['severity'], { label: string; shortLabe
   info: { label: 'Info', shortLabel: 'Info' },
 };
 
+export function stageNote(note: string, locale: UiLocale) {
+  if (locale === 'zh') return note;
+  return note
+    .replace(/已完成 Gerber\/CAM 审查（工艺基准：(.+?)，(\d+)层\/(.+?)；纯 Gerber 不含完整原理图网络语义）。/, 'Gerber/CAM review complete ($1, $2 layers / $3). Gerber alone lacks complete schematic net information.')
+    .replace('已核对 PCB↔Gerber 图形一致（容差内），但该 Gerber 为外部导入且缺少可信导出链记录，未核实导出来源（不以文件名或修改时间证明一致）。', 'PCB and Gerber geometry match within tolerance. The imported Gerber export history is unverified. Filenames and timestamps are insufficient proof.')
+    .replace(/PCB 同层铺铜轮廓与过孔网络相符，核对了 (\d+) 个孔的 (\d+) 段接触。/, 'Copper pours match via nets on the same layer. Checked $2 contacts across $1 holes.')
+    .replace('无匹配器件或无完整网表', 'No matching component or incomplete netlist')
+    .replace('未指定检查工况', 'Operating conditions not specified')
+    .replace(/表(?=\d)/g, 'Table ');
+}
+
 export function getSeverityDisplay(severity: Finding['severity'], locale: UiLocale) {
   const base = SEVERITY_META[severity] ?? SEVERITY_META.info;
   if (locale !== 'en') return base;
@@ -150,11 +162,21 @@ export function localizeFindingDisplay(f: Finding, locale: UiLocale): {
     return { title: f.title, evidence: f.evidence, suggestion: f.suggestion };
   }
 
+  const rail = genericSupply(f, f.conclusion);
+  if (rail) return {
+    title: `Confirm the intended voltage of supply net ${rail}`,
+    evidence: `No reliable voltage evidence for ${rail}. Checks that depend on this voltage remain UNKNOWN.`,
+    suggestion: `Check the schematic, supply specification or measurements first. Never assume 3.3V or 5V. Once verified, label ${rail} with its voltage or declare it in operatingConditions.railVoltages.`,
+  };
+
   let title = Object.hasOwn(RULE_TITLE_EN, f.ruleId) ? RULE_TITLE_EN[f.ruleId] : f.title;
   let evidence = f.evidence;
   let suggestion = Object.hasOwn(RULE_SUGGESTION_EN, f.ruleId) ? RULE_SUGGESTION_EN[f.ruleId] : f.suggestion;
   // Some checks share an ID across different failure modes. Translate only known templates.
   switch (f.ruleId) {
+    case 'SIM-THERMAL-HOTSPOT':
+      title = f.title.replace(/实验工况热预警：(.+) 估算结温 (.+)/, 'Thermal warning for $1 · estimated junction temperature $2');
+      break;
     case 'ELEC-POWER-VOLTAGE-RANGE':
       if (f.designators.length) title = `IC supply overvoltage / out-of-range (${f.designators.join(', ')})`;
       break;
@@ -183,6 +205,7 @@ export function localizeFindingDisplay(f: Finding, locale: UiLocale): {
       if (f.title.includes('换层缺少')) title = 'No nearby ground return via at layer change';
       evidence = evidence
         ?.replace(/高速网络 (\S+) 在 (\S+) 的走线段 (.+?) 有一段长 (.+?) 的投影未被相邻层已知地铜覆盖，中心 (.+?)，疑似跨分割走线（静态几何检查，非 SI\/EMC 仿真）。/, '$1 on $2, $3 has $4 without known adjacent ground coverage near $5. Possible split crossing. Geometry only, no SI/EMC simulation.')
+        .replace(/高速\/时钟网络 (\S+) 在 (.+?) 处通过信号过孔换层，但半径 (.+?) 内未检测到参考地回流过孔（最近 GND 过孔距离：([\d.]+ mm)）。高频回流路径被迫绕行将增大环路面积与辐射风险（几何回流检查，非 SI\/EMC 仿真）。/, '$1 changes layers at $2. No return via within $3. Nearest GND via: $4. A longer return path may increase emissions. Geometry only, no SI/EMC simulation.')
         .replace(/高速\/时钟网络 (\S+) 在 (.+?) 处通过信号过孔换层，但半径 (.+?) 内未检测到参考地回流过孔（最近 GND 过孔距离：未找到覆盖所需参考层的地过孔）。高频回流路径被迫绕行将增大环路面积与辐射风险（几何回流检查，非 SI\/EMC 仿真）。/, '$1 changes layers at $2. No ground via spanning the reference layers was found within $3. A longer return path may increase emissions. Geometry only, no SI/EMC simulation.');
       suggestion = suggestion
         ?.replace(/请调整 (\S+) 走线，使其全程位于连续的 GND 参考平面上方。/, 'Route $1 over a continuous ground plane.')
