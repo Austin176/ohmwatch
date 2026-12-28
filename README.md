@@ -21,7 +21,7 @@
 
 <p align="center">
   <a href="https://github.com/Austin176/ohmwatch/actions/workflows/ci.yml"><img src="https://github.com/Austin176/ohmwatch/actions/workflows/ci.yml/badge.svg" alt="Offline CI" /></a>
-  <a href="docs/RELEASE_NOTES_v1.2.0-draft.md"><img src="https://img.shields.io/badge/candidate-v1.2.0-0EA5E9?style=flat-square" alt="v1.2.0 RC" /></a>
+  <a href="docs/ROADMAP.md"><img src="https://img.shields.io/badge/candidate-v1.3.0-0EA5E9?style=flat-square" alt="v1.3.0 RC" /></a>
   <img src="https://img.shields.io/badge/MCP-22%20Read--Only%20Tools-6366F1?style=flat-square" alt="22 Read-Only MCP Tools" />
   <img src="https://img.shields.io/badge/Built--In%20IC%20Families-95%20Profiles-10B981?style=flat-square" alt="95 Built-In IC Family Profiles (Working Tree; v1.1.0: 83)" />
   <img src="https://img.shields.io/badge/Windows%20x64-Desktop%20%2B%20CLI-0284C7?style=flat-square" alt="Windows x64 Desktop + CLI" />
@@ -30,7 +30,7 @@
 </p>
 
 <p align="center">
-  <a href="#whats-new-in-v120"><b>✨ What's New in v1.2.0</b></a> ·
+  <a href="#whats-new-in-v130"><b>✨ What's New in v1.3.0</b></a> ·
   <a href="#30-second-quick-start-pick-your-workflow"><b>⚡ 30s Quick Start (AI / Desktop)</b></a> ·
   <a href="#22-mcp-tools--3-built-in-prompts"><b>MCP Tools</b></a> ·
   <a href="#see-it-in-action"><b>Showcase</b></a> ·
@@ -68,9 +68,9 @@ Multi-board projects are audited one board at a time. Switch boards below the sc
 3. Paste the JSON reply and click **Check locally**. Check the pin order and function against the datasheet before selecting a mapping. Use an existing local subcircuit or supply your own R, C, L or current sink equivalent in Ω, F, H or A.
 4. Confirm the selection, set the reference ground, stimulus and probe, then **Run in place**. Mappings apply to this import only. The source project and audit results stay unchanged. Local checks cover model availability and pin connectivity. Function still requires independent validation.
 
-## What's New in v1.2.0
+## What's New in v1.3.0
 
-[Bilingual candidate notes](docs/RELEASE_NOTES_v1.2.0-draft.md) · All 1,143 offline tests passed with optional PDN dependencies installed.
+**The current source is the unreleased v1.3.0 candidate.** It improves scan cancellation, evidence navigation and bilingual offline reports, and strengthens power and open-circuit checks. The features below carry over from [v1.2.0](https://github.com/Austin176/ohmwatch/releases/tag/v1.2.0).
 
 | Area | What you can check |
 |---|---|
@@ -143,12 +143,12 @@ Ready-to-paste JSON (also available via the 1-click **Copy MCP Config** button i
 
 ### Way 2: Windows Desktop Workbench (Zero Setup / 100% Offline)
 
-1. **Download &amp; Verify SHA-256**: Get **[`OhmWatch_1.1.0_x64_en-US.msi`](https://github.com/Austin176/ohmwatch/releases/download/v1.1.0/OhmWatch_1.1.0_x64_en-US.msi)** (recommended) or [`OhmWatch-Portable.zip`](https://github.com/Austin176/ohmwatch/releases/download/v1.1.0/OhmWatch-Portable.zip) together with [`SHA256SUMS.txt`](https://github.com/Austin176/ohmwatch/releases/download/v1.1.0/SHA256SUMS.txt) from [GitHub Releases (`v1.1.0`)](https://github.com/Austin176/ohmwatch/releases/tag/v1.1.0). Embedded runtime — **no Node.js or API key required**. Before running, you can verify file integrity in PowerShell:
+1. **Download &amp; Verify SHA-256**: Get **[`OhmWatch_1.2.0_x64_en-US.msi`](https://github.com/Austin176/ohmwatch/releases/download/v1.2.0/OhmWatch_1.2.0_x64_en-US.msi)** (recommended) or [`OhmWatch-Portable.zip`](https://github.com/Austin176/ohmwatch/releases/download/v1.2.0/OhmWatch-Portable.zip) together with [`SHA256SUMS.txt`](https://github.com/Austin176/ohmwatch/releases/download/v1.2.0/SHA256SUMS.txt) from [GitHub Releases (`v1.2.0`)](https://github.com/Austin176/ohmwatch/releases/tag/v1.2.0). Embedded runtime — **no Node.js or API key required**. Before running, you can verify file integrity in PowerShell:
    ```powershell
-   Get-FileHash .\OhmWatch_1.1.0_x64_en-US.msi -Algorithm SHA256
-   # Compare the hash against SHA256SUMS.txt from the v1.1.0 Release page
+   Get-FileHash .\OhmWatch_1.2.0_x64_en-US.msi -Algorithm SHA256
+   # Compare the hash against SHA256SUMS.txt from the v1.2.0 Release page
    ```
-   > **Unsigned Community Build Notice (`signed=false`):** Because `v1.1.0` community releases do not yet carry a commercial EV/OV code-signing certificate, Windows SmartScreen may show *"Windows protected your PC"* on first launch. After checking `SHA256SUMS.txt`, click **More info → Run anyway** — or run from source via `npm ci && npm run ui` for zero unsigned-binary alerts (see [Windows Code Signing &amp; AV Guide](docs/WINDOWS_CODE_SIGNING_AND_AV.md)).
+   > **Unsigned Community Build Notice (`signed=false`):** If you download an unsigned community build, Windows SmartScreen may show *"Windows protected your PC"* on first launch. After checking `SHA256SUMS.txt`, click **More info → Run anyway** — or run from source via `npm ci && npm run ui` for zero unsigned-binary alerts (see [Windows Code Signing &amp; AV Guide](docs/WINDOWS_CODE_SIGNING_AND_AV.md)).
 2. **Open a Board**: Click a built-in demo board, drop an `.epro2` / `.eprj3` project, or drop a Gerber `.zip` (offline parsing works without EasyEDA Pro installed; local `lceda-pro` V4.1.70+ unlocks live highlight/zoom and native DRC enrichment).
 3. **Locate, Export Leads, or Cross-Review**: Click designators to highlight/zoom inside a live `lceda-pro` window (`POST /api/locate`); click **Copy Guided Prompt** or **Hand off to AI (MCP)** to copy structured divider/uncovered-IC leads or `scanId` handoff prompts; or run controlled dual-model AI review (optional separate `crossReviewModel` + off-by-default web search toggle) with inline side-note and tool-call evidence.
 
@@ -331,7 +331,7 @@ Full walkthrough and raw reports: [DESIGN_AND_AUDIT_WALKTHROUGH.md](showcase/stm
 
 ## Download v1.2.0
 
-**Unpublished candidate.** Local builds produce `OhmWatch_1.2.0_x64_en-US.msi`, `OhmWatch-Portable.zip`, `SHA256SUMS.txt`. [Candidate notes](docs/RELEASE_NOTES_v1.2.0-draft.md) · The table links to the published v1.1.0 builds.
+**The latest release is [v1.2.0](https://github.com/Austin176/ohmwatch/releases/tag/v1.2.0).** The v1.3.0 candidate is unpublished. Local build examples include `OhmWatch_1.3.0_x64_en-US.msi`, `OhmWatch-Portable.zip` and `SHA256SUMS.txt`. The table below preserves historical v1.1.0 downloads.
 
 Pre-built **Windows x64** desktop packages bundle the standalone UI, audit engine, embedded Node.js runtime, official offline EasyEDA viewer, and built-in demo boards (**no Node.js installation required**):
 
@@ -456,9 +456,10 @@ node src/index.ts verify --run <RUN_ID>
 
 | Horizon | Focus | Status |
 |---|---|:---:|
-| Current v1.2.0 | 95 IC profiles, grounded PDF retrieval, PR gate template, 1,143 tests | Candidate |
+| Current source v1.3.0 | Scan cancellation, evidence navigation, power and open-circuit checks, bilingual offline reports | Candidate |
+| Published v1.2.0 | 95 IC profiles, grounded PDF retrieval and PR gate template | Released |
 | Published v1.1.0 | Board investigation and cross-review | Released |
-| Next v1.2.x | Live API evaluations, external PR trials and Windows signing | Pending |
+| Next | Live API evaluations, external PR trials and Windows signing | Pending |
 | **Long-Term (`v2.0+`)** | Multi-EDA adapters (e.g., KiCad) after real-board benchmark parity | **Exploring** |
 
 Full roadmap: **[docs/ROADMAP.md](docs/ROADMAP.md)** · Full history: **[CHANGELOG.md](CHANGELOG.md)**.

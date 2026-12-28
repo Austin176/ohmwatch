@@ -21,7 +21,7 @@
 
 <p align="center">
   <a href="https://github.com/Austin176/ohmwatch/actions/workflows/ci.yml"><img src="https://github.com/Austin176/ohmwatch/actions/workflows/ci.yml/badge.svg" alt="Offline CI" /></a>
-  <a href="docs/RELEASE_NOTES_v1.2.0-draft.md"><img src="https://img.shields.io/badge/candidate-v1.2.0-0EA5E9?style=flat-square" alt="v1.2.0 RC" /></a>
+  <a href="docs/ROADMAP.md"><img src="https://img.shields.io/badge/candidate-v1.3.0-0EA5E9?style=flat-square" alt="v1.3.0 RC" /></a>
   <img src="https://img.shields.io/badge/MCP-22%20只读工具-6366F1?style=flat-square" alt="22 个只读 MCP 工具" />
   <img src="https://img.shields.io/badge/内置芯片系列档案-95%20个-10B981?style=flat-square" alt="95 个内置芯片系列档案（当前工作树；v1.1.0 发布版：83）" />
   <img src="https://img.shields.io/badge/Windows%20x64-桌面端%20%2B%20CLI-0284C7?style=flat-square" alt="Windows x64 桌面端 + CLI" />
@@ -30,7 +30,7 @@
 </p>
 
 <p align="center">
-  <a href="#v120-核心升级亮点"><b>✨ v1.2.0 亮点</b></a> ·
+  <a href="#v130-核心升级亮点"><b>✨ v1.3.0 亮点</b></a> ·
   <a href="#30-秒上手选一种最适合你的用法"><b>⚡ 30 秒上手（AI / 桌面端）</b></a> ·
   <a href="#22-个-mcp-工具与-3-个内置-prompt"><b>MCP 工具表</b></a> ·
   <a href="#真实产品演示"><b>真实演示</b></a> ·
@@ -68,9 +68,9 @@
 3. 粘贴 JSON 并点「本地校验」。对照手册核对引脚和功能，勾选需要的映射。可选已有子电路，或只做电阻、电容、电感、恒流负载的端口等效。等效值由你按 Ω、F、H、A 填写。
 4. 确认后在原图中指定参考地、激励和测点，运行仿真。映射仅适用于本次导入，原工程与审查结论不变。校验只检查模型是否存在和引脚连接，功能仍需独立验证。
 
-## v1.2.0 核心升级亮点
+## v1.3.0 核心升级亮点
 
-[双语封板说明](docs/RELEASE_NOTES_v1.2.0-draft.md) · 含可选 PDN 依赖的离线回归为 1,143 项全部通过。
+**当前源码为 v1.3.0 候选版，尚未发布。** 本轮改进了扫描取消、证据定位与双语离线报告，并加强了电源和断路检查。下表列出从 [v1.2.0](https://github.com/Austin176/ohmwatch/releases/tag/v1.2.0) 延续的功能。
 
 | 领域 | 工程师可以做什么 |
 |---|---|
@@ -143,12 +143,12 @@ node src/index.ts mcp --print-config
 
 ### 方式 2：Windows 桌面工作台（零配置 / 100% 离线）
 
-1. **下载与 SHA-256 校验**：前往 [GitHub Releases (`v1.1.0`)](https://github.com/Austin176/ohmwatch/releases/tag/v1.1.0) 下载推荐的 **[`OhmWatch_1.1.0_x64_en-US.msi`](https://github.com/Austin176/ohmwatch/releases/download/v1.1.0/OhmWatch_1.1.0_x64_en-US.msi)** 或绿色版 [`OhmWatch-Portable.zip`](https://github.com/Austin176/ohmwatch/releases/download/v1.1.0/OhmWatch-Portable.zip)，并同时下载 [`SHA256SUMS.txt`](https://github.com/Austin176/ohmwatch/releases/download/v1.1.0/SHA256SUMS.txt)。内置运行时，**无需 Node.js、无需 API Key**。运行前可在 PowerShell 核对安装包完整性：
+1. **下载与 SHA-256 校验**：前往 [GitHub Releases (`v1.2.0`)](https://github.com/Austin176/ohmwatch/releases/tag/v1.2.0) 下载推荐的 **[`OhmWatch_1.2.0_x64_en-US.msi`](https://github.com/Austin176/ohmwatch/releases/download/v1.2.0/OhmWatch_1.2.0_x64_en-US.msi)** 或绿色版 [`OhmWatch-Portable.zip`](https://github.com/Austin176/ohmwatch/releases/download/v1.2.0/OhmWatch-Portable.zip)，并同时下载 [`SHA256SUMS.txt`](https://github.com/Austin176/ohmwatch/releases/download/v1.2.0/SHA256SUMS.txt)。内置运行时，**无需 Node.js、无需 API Key**。运行前可在 PowerShell 核对安装包完整性：
    ```powershell
-   Get-FileHash .\OhmWatch_1.1.0_x64_en-US.msi -Algorithm SHA256
-   # 将输出哈希与 v1.1.0 Release 页面的 SHA256SUMS.txt 逐字比对
+   Get-FileHash .\OhmWatch_1.2.0_x64_en-US.msi -Algorithm SHA256
+   # 将输出哈希与 v1.2.0 Release 页面的 SHA256SUMS.txt 逐字比对
    ```
-   > **未签名社区版本提示（`signed=false`）：** 因当前 `v1.1.0` 社区版暂未购置商业 EV/OV 代码签名证书，Windows 首次运行可能弹出 SmartScreen「Windows 已保护你的电脑」。核对 `SHA256SUMS.txt` 一致后点击 **「更多信息」→「仍要运行」** 即可；开发者亦可直接源码执行 `npm ci && npm run ui` 零弹窗启动（详见 [Windows 代码签名与杀毒误报治理指南](docs/WINDOWS_CODE_SIGNING_AND_AV.md)）。
+   > **未签名社区版本提示（`signed=false`）：** 若下载的是未签名社区版，Windows 首次运行可能弹出 SmartScreen「Windows 已保护你的电脑」。核对 `SHA256SUMS.txt` 一致后点击 **「更多信息」→「仍要运行」** 即可；开发者亦可直接源码执行 `npm ci && npm run ui` 零弹窗启动（详见 [Windows 代码签名与杀毒误报治理指南](docs/WINDOWS_CODE_SIGNING_AND_AV.md)）。
 2. **开扫**：点击内置示例板、拖入 `.epro2` / `.eprj3` 工程，或拖入制造 Gerber `.zip`（不装嘉立创 EDA 也能离线解析；本机装有 `lceda-pro` V4.1.70+ 时自动解锁实时高亮定位与原生 DRC 增强）。
 3. **定位、导出线索或启动双模型复核**：点击器件位号在实时 `lceda-pro` 会话中高亮缩放定位（`POST /api/locate`）；点击 **「复制板级引导提示词」** 或 **「发给强 AI (MCP)」** 一键复制分压/未收录 IC 线索与 `scanId` 指令；也可在工作台启用受控双模型交叉复核（独立 `crossReviewModel` + 默认关闭的联网检索开关）并在卡片查看旁注核验与工具调用证据。
 
@@ -331,7 +331,7 @@ node src/index.ts datasheet gaps --project ./my_board.epro2
 
 ## 下载 v1.2.0
 
-**候选包尚未发布。** 本地构建产物为 `OhmWatch_1.2.0_x64_en-US.msi`, `OhmWatch-Portable.zip`, `SHA256SUMS.txt`. [封板说明](docs/RELEASE_NOTES_v1.2.0-draft.md) · 下表提供已发布的 v1.1.0 下载。
+**最新发布版为 [v1.2.0](https://github.com/Austin176/ohmwatch/releases/tag/v1.2.0)。** v1.3.0 候选版尚未发布。本地构建产物示例为 `OhmWatch_1.3.0_x64_en-US.msi`、`OhmWatch-Portable.zip` 和 `SHA256SUMS.txt`。下表保留历史版本 v1.1.0 的下载链接。
 
 预构建的 **Windows x64** 桌面包已内置独立工作台界面、审查引擎、嵌入式 Node.js 运行时、官方离线 EasyEDA 查看器与内置示例板（**开箱即用，无需手动安装 Node.js**）：
 
@@ -456,9 +456,10 @@ node src/index.ts verify --run <RUN_ID>
 
 | 阶段 | 重点内容 | 状态 |
 |---|---|:---:|
-| 当前 v1.2.0 | 95 个芯片档案、原厂 PDF 证据检索、PR 检查模板、1,143 项测试 | 候选版 |
+| 当前源码 v1.3.0 | 扫描取消、证据定位、电源与断路检查、双语离线报告 | 候选版 |
+| 已发布 v1.2.0 | 95 个芯片档案、原厂 PDF 证据检索、PR 检查模板 | 已发布 |
 | 已发布 v1.1.0 | 板级调查与双模型复核 | 已发布 |
-| 后续 v1.2.x | 真实 API 评测、外部仓库 PR 实测与 Windows 代码签名 | 待验证 |
+| 后续 | 真实 API 评测、外部仓库 PR 实测与 Windows 代码签名 | 待验证 |
 | **长期（`v2.0+`）** | 探索 KiCad 等多 EDA 适配器（以真实板卡评测达标为前提） | **探索中** |
 
 完整路线图见 **[docs/ROADMAP.md](docs/ROADMAP.md)** · 完整版本历史见 **[CHANGELOG.md](CHANGELOG.md)**。

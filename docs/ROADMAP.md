@@ -4,7 +4,17 @@
 
 ---
 
-## Current Milestone: `v1.1.0` (Released `v1.1.0`)
+## Current milestone — `v1.3.0` source candidate
+
+- [x] Improve scan cancellation, bind reports to current inputs and refine bilingual desktop navigation.
+- [x] Strengthen supply and open-circuit checks and report incomplete evidence as `UNKNOWN`.
+- [ ] Verify hosted CI, Windows signing and installation before release.
+
+## Released milestones
+
+- [x] [`v1.2.0`](https://github.com/Austin176/ohmwatch/releases/tag/v1.2.0) shipped 95 IC family profiles, vendor PDF evidence retrieval and a [PR check template](../templates/lceda-pr/README.md).
+
+### `v1.1.0` foundation
 
 - [x] **Three-Stage Evidence-First Engine (`SCH → PCB → Gerber/CAM + SYNC`)**: Deterministic rules across schematic electrical/datasheet, PCB physical implementation, zero-dependency Gerber RS-274X + Excellon DRL CAM, and cross-stage `SCH↔PCB` / `PCB↔Gerber` sync with explicit 5-state conclusions (`PASS / FAIL / RISK / UNKNOWN / NOT_APPLICABLE`).
 - [x] **Bilingual Desktop & Web Workbench (`ui/`)**: React 19 + Vite + Tauri v2 workbench with offline EasyEDA viewer, live `lceda-pro` component highlighting (`POST /api/locate`), and EN/中文 toggle.
@@ -13,7 +23,7 @@
 
 ---
 
-## `v1.1.0` Completed & Next: Unseen-Domain Generalization & Community Adoption
+## `v1.1.0` Follow-up: Unseen-Domain Generalization & Community Adoption
 
 - [x] **Datasheet Module Refactor**: Split `src/datasheet/specs.ts` (~1,473 lines) into clean validation, loader, coverage-policy, and rule-execution modules (`types.ts`, `profileValidation.ts`, `profileLoader.ts`, `coveragePolicy.ts`, `ruleExecutor.ts`, plus backwards-compatible `specs.ts` facade) before expanding past 30+ built-in ICs.
 - [x] **Pre-`v1.1.0` Reliability & Security Consolidation**: Align `assessReviewStatus` with UI `UNKNOWN` semantics, unify `/api/ai-review` across all providers under `ControlledLLMGateway` + `EvidenceVerifier`, and enforce per-launch random `X-OhmWatch-Token` session authentication on the local API.
@@ -25,11 +35,11 @@
 
 ---
 
-## Mid-Term: `v1.2.x` — Grounded Datasheet-RAG & Workflow Polish
+## Next steps — Grounded Datasheet-RAG & Workflow Polish
 
 - [ ] **Grounded Datasheet-RAG Experiment (`P1-C`)**: Re-evaluate LLM semantic review *only* when official PDF datasheet excerpts are explicitly supplied in context (zero parameter fabrication from memory), gated strictly by the **≥ 60% external precision & ≥ 2 blindspot catches** Go/No-Go threshold.
 - [ ] **Interactive Terminal Demo & Visual Diff Reports**: Add recorded CLI walkthrough GIFs and optional HTML/visual schematic pin-highlight audit reports.
-- [ ] **CI / Pre-Tapeout Gate Templates**: Provide ready-to-use GitHub Actions workflows for automated `.epro2` / `.eprj3` pre-manufacturing checks.
+- [ ] **External PR trials** — Validate the published PR check template in external hardware repositories.
 
 ---
 

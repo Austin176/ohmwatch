@@ -277,10 +277,20 @@ test('T07/T08 Responses retries only explicit budget exhaustion and compatible U
   }
 });
 
+// Recursive cpSync can crash on Windows Node 22 with Unicode destination paths.
+function copyFixture(source: string, target: string) {
+  mkdirSync(target);
+  for (const entry of readdirSync(source, { withFileTypes: true })) {
+    const from = join(source, entry.name), to = join(target, entry.name);
+    if (entry.isDirectory()) copyFixture(from, to);
+    else copyFileSync(from, to);
+  }
+}
+
 test('Track 5 T1/T4/T5/T7/T9 canonical project identity, attachment freshness, Unicode exports and 4xx input errors', async t => {
   const { root, check } = await server(t);
   const projectPath = join(root, '电源 板 #甲'), other = join(root, '电源 板 #乙');
-  for (const dir of [projectPath,other]) cpSync(join(sample,'rev1'), dir, {recursive:true});
+  for (const dir of [projectPath, other]) copyFixture(join(sample, 'rev1'), dir);
   const manifest = join(projectPath,'STM32F103_MiniDev_Rev1.eprj3');
   const zip = join(root,'打样 文件 #1.zip');
   copyFileSync(gerber(1),zip);
