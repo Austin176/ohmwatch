@@ -24,6 +24,24 @@ export interface SeriesPeer {
   viaSeriesOhms: number;
 }
 
+export function hasNonGroundReference(c: ProjectComponent): boolean {
+  return c.pins.some(p => /^(?:[APDS]?GND|VSS)\d*$/i.test(p.name.trim()) && !!p.net.trim() && !GROUND_NET_RE.test(p.net.trim()));
+}
+
+// A pad assignment contradicts a schematic open. It does not prove copper continuity.
+export function assignedPadNet(snapshot: ProjectSnapshot, c: ProjectComponent, pin: string): string | undefined {
+  const des = c.designator.trim().toUpperCase();
+  if (!des || des.includes('?') || !pin.trim() || !snapshot.pcbPads?.length) return;
+  const pads = snapshot.pcbPads.filter(p => p.designator.trim().toUpperCase() === des &&
+    p.pinNumber.trim().toUpperCase() === pin.trim().toUpperCase());
+  if (!pads.length || pads.some(p => p.uniqueId && c.uniqueId && p.uniqueId !== c.uniqueId)) return;
+  if (snapshot.components.some(other => other !== c && other.designator.trim().toUpperCase() === des &&
+      (!c.uniqueId || other.uniqueId !== c.uniqueId))) return;
+  const nets = new Set(pads.map(p => p.net?.trim()));
+  const net = pads[0].net?.trim();
+  if (nets.size === 1 && net && !/^(?:NC|N\/C|NO[_ ]?NET|UNCONNECTED)$/i.test(net)) return net;
+}
+
 export interface CircuitContext {
   readonly netToComponents: Map<string, ProjectComponent[]>;
   readonly resolvedRails: Map<string, ResolvedRailVoltage>;
@@ -37,11 +55,34 @@ export interface CircuitContext {
   getDerivedRailTelemetry(): DerivedRailTelemetry[];
 }
 
+export const INCOMPLETE_PIN_WARNING = 'Incomplete pin data: ';
+
+export function normalizeComponentPins(snapshot: ProjectSnapshot): ProjectSnapshot {
+  const valid = (pin: ProjectComponent['pins'][number]) => pin &&
+    typeof pin.number === 'string' && typeof pin.name === 'string' && typeof pin.net === 'string';
+  const warnings: string[] = [];
+  let components: ProjectComponent[] | undefined;
+  for (const [index, c] of snapshot.components.entries()) {
+    if (Array.isArray(c.pins)) {
+      let complete = true;
+      for (const pin of c.pins) if (!valid(pin)) { complete = false; break; }
+      if (complete) continue;
+    }
+    const pins = Array.isArray(c.pins) ? c.pins.filter(valid) : [];
+    warnings.push(INCOMPLETE_PIN_WARNING + c.designator);
+    components ??= snapshot.components.slice();
+    components[index] = { ...c, pins, uncertainPinsOnly: true };
+  }
+  return components ? { ...snapshot, components,
+    offlineCoverageWarnings: [...(snapshot.offlineCoverageWarnings ?? []), ...warnings] } : snapshot;
+}
+
 export function buildCircuitContext(
   snapshot: ProjectSnapshot,
   trustedProfiles: DatasheetConstraintProfile[],
   policy?: BoardPolicy,
 ): CircuitContext {
+  snapshot = normalizeComponentPins(snapshot);
   const netToComponents = new Map<string, ProjectComponent[]>();
   const netToSets = new Map<string, Set<ProjectComponent>>();
   for (const c of snapshot.components) {
@@ -125,7 +166,7 @@ export function buildCircuitContext(
         }
       }
 
-      if (profile.fbVrefV && profile.fbVrefV > 0 && !/[-_](?:3\.?3|5\.?0|12)\b|AP6320[35]/i.test(c.partNumber)) {
+      if (!hasNonGroundReference(c) && profile.fbVrefV && profile.fbVrefV > 0 && !/[-_](?:3\.?3|5\.?0|12)\b|AP6320[35]/i.test(c.partNumber)) {
         const fbNet = c.pins.find((p) => p.net && /^(fb|vfb|feedback)$/i.test(p.name.trim()))?.net;
         if (fbNet) {
           const peers = netToComponents.get(fbNet) ?? [];

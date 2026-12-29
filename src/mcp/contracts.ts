@@ -3,6 +3,9 @@ import type { ReviewStage } from '../analyzer/ruleContract.ts';
 import type { WorkflowStore } from '../security/approval.ts';
 
 export type Batch2McpToolName =
+  | 'ohmwatch_fab_readiness_summary'
+  | 'ohmwatch_build_diagnostic_brief'
+  | 'ohmwatch_focus_desktop_target'
   | 'ohmwatch_diff_revisions'
   | 'ohmwatch_bom_costdown'
   | 'ohmwatch_whatif_preview'

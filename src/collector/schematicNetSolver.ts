@@ -7,6 +7,9 @@ import type { ComponentPin, ProjectNet } from './lcedaCollector.ts';
 export class BoardNets {
   private groups = new Map<string, Map<string, {pins: ComponentPin[]; endpoints: ProjectNet['pins']}>>();
 
+  // These hints only qualify a suspected PCB merge. Never union electrical nets.
+  readonly mergeHints = new Map<string, Set<string>>();
+
   add(pin: ComponentPin, uniqueId: string, designator: string, scope: string) {
     if (!pin.net) return;
     let scopes = this.groups.get(pin.net);
@@ -28,7 +31,9 @@ export class BoardNets {
         for (const pin of group.pins) pin.net = name;
       }
       // Preserve electrical evidence without deriving it from arbitrary user @ suffixes.
-      nets.push({name, pins: group.endpoints, ...(name !== label ? { sourceLabel: label } : {})});
+      const peers = scopes.size === 1 ? [...(this.mergeHints.get(label) ?? [])]
+        .filter(other => !other || this.groups.get(other)?.size === 1) : [];
+      nets.push({name, pins: group.endpoints, ...(peers.length ? { mergePeers: peers } : {}), ...(name !== label ? { sourceLabel: label } : {})});
     }
     return nets.sort((a,b) => a.name.localeCompare(b.name));
   }
@@ -98,6 +103,7 @@ export function solvePageSchematicNets(
   wires: SchematicWireInput[],
   markers: SchematicNetMarkerInput[],
   pins: SchematicPinInput[],
+  review?: { bridges: SchematicPoint[][]; hints: Map<string, Set<string>> },
 ): SolvedPageNets {
   const wireCount = wires.length;
   const totalWireSegments = wires.reduce((s, w) => s + w.segments.length, 0);
@@ -206,6 +212,39 @@ export function solvePageSchematicNets(
     if (!pins[p]!.pos) continue;
     const root = findRoot(wireCount + p);
     pinCountByRoot.set(root, (pinCountByRoot.get(root) ?? 0) + 1);
+  }
+
+  if (review) {
+    const hint = (a: string, b: string) => {
+      if (!a || a === b) return;
+      let peers = review.hints.get(a);
+      if (!peers) review.hints.set(a, peers = new Set());
+      peers.add(b);
+    };
+    const at = (pt: SchematicPoint, anonymousOnly = false) => {
+      const roots = new Set<number>();
+      visit(pt, id => roots.add(findRoot(id)));
+      if (roots.size !== 1) return '';
+      const root = [...roots][0]!;
+      const names = labelsByRoot.get(root);
+      if (names) return !anonymousOnly && names.size === 1 ? [...names][0]! : '';
+      return (pinCountByRoot.get(root) ?? 0) >= 2 ? `$N_P${boardPageIndex}_${root}` : '';
+    };
+    for (const root of conflictingRoots) {
+      const names = labelsByRoot.get(root)!;
+      if (names.size !== 2) continue;
+      const [a, b] = [...names];
+      hint(a!, b!);
+      hint(b!, a!);
+    }
+    for (const points of review.bridges) {
+      const [a, b] = points.map(point => at(point));
+      if (a && b) { hint(a, b); hint(b, a); }
+    }
+    // A nameless power marker leaves a generated fragment without a reliable label.
+    for (const marker of markers) if (!marker.label) for (const point of marker.points) {
+      hint(at(point, true), '');
+    }
   }
 
   const scopes = pins.map(() => 'P' + boardPageIndex);

@@ -334,6 +334,7 @@ export function parseEpro2SchematicRecordStream(text: string, pageOffset = 0, bo
     }
     for (const l of page.lines) wireById.get(l.lineGroup)?.segments.push({ startX: l.startX, startY: l.startY, endX: l.endX, endY: l.endY });
 
+    const bridges: Array<Array<{ x: number; y: number }>> = [];
     const netMarkers: Array<{ label: string; global: boolean; points: Array<{ x: number; y: number }> }> = [];
     const compEntries: Array<{
       component: MutableComponent;
@@ -348,6 +349,11 @@ export function parseEpro2SchematicRecordStream(text: string, pageOffset = 0, bo
     for (const c of page.components) {
       const dev = devices.get(c.attrs.get('Device') ?? '');
       const sym = symbols.get(c.attrs.get('Symbol') || dev?.get('Symbol') || '');
+      if (sym?.docType === 22 && sym.pins.size === 2 && !c.attrs.get('Designator')) {
+        const points = [...sym.pins.values()].map(p => transformPin(c, p, sym, page.yAxisUp));
+        if (points[0] && points[1]) bridges.push([points[0], points[1]]);
+        continue;
+      }
       const markerSymbol = NET_MARKER_SYMBOL_DOCTYPES.has(sym?.docType ?? -1);
       const globalName = c.attrs.get('Global Net Name');
       if (markerSymbol || globalName != null) {
@@ -362,7 +368,7 @@ export function parseEpro2SchematicRecordStream(text: string, pageOffset = 0, bo
         const label = globalName || name || inherited || '';
         const global = !!(globalName || (inherited && inherited === dev?.get('Global Net Name')));
         const x = numberValue(c.body.x), y = numberValue(c.body.y);
-        if (label && x !== null && y !== null) {
+        if ((label || markerSymbol) && x !== null && y !== null) {
           const pts: Array<{ x: number; y: number }> = [];
           if (sym && sym.pins.size > 0) {
             for (const p of sym.pins.values()) {
@@ -416,7 +422,19 @@ export function parseEpro2SchematicRecordStream(text: string, pageOffset = 0, bo
       });
     }
 
-    const solved = solvePageSchematicNets(pageOffset + pageIndex, page.wires, netMarkers, solverPins);
+    const hints = new Map<string, Set<string>>();
+    const solved = solvePageSchematicNets(pageOffset + pageIndex, page.wires, netMarkers, solverPins, { bridges, hints });
+    // A bridge on another sheet must not qualify same-spelled local nets here.
+    const pageNames = new Set(solved.pinNets);
+    for (const [name, peers] of hints) {
+      if (!pageNames.has(name)) continue;
+      for (const peer of peers) {
+        if (peer && !pageNames.has(peer)) continue;
+        let targets = registry.mergeHints.get(name);
+        if (!targets) registry.mergeHints.set(name, targets = new Set());
+        targets.add(peer);
+      }
+    }
     totalWireSegments += solved.totalWireSegments;
     conflictingNetLabelCount += solved.conflictingNetLabelCount;
     const uncertainIndices = new Set(solved.uncertainPinIndices);

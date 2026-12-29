@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { boardDigest, projectProofV1 } from './projectProof.ts';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, extname, resolve } from 'node:path';
@@ -230,6 +231,8 @@ export async function executeScan(options: ExecuteScanOptions): Promise<ExecuteS
 
   const cov = audit.coverage;
   const scanRecord = {
+    projectProof: projectProofV1(target.recordPath, target.sourceHash),
+    boardDigest: boardDigest(snapshot),
     scanId: generateId('scan'), projectId: target.projectId, projectPath: target.recordPath,
     sourceHash: target.sourceHash, createdAt: new Date().toISOString(), edaExecuted, snapshot, findings,
     formatValidationProblems, formatValidationWarnings,

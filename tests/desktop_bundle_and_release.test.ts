@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 
+import { BUILTIN_DATASHEET_PROFILES } from '../src/datasheet/builtinProfiles.ts';
+
 const { prepareDesktopBundle } = await import(new URL('../ui/scripts/prepare-desktop-bundle.mjs', import.meta.url).href);
 const { refreshReleaseMetadata } = await import(new URL('../scripts/export-release-artifacts.mjs', import.meta.url).href);
 const source = (path: string) => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
@@ -106,6 +108,8 @@ test('release metadata tracks final bytes and inspected signatures after replace
     assert.equal(manifest.signed, signed);
     assert.equal(manifest.signing, signed ? 'Signed (Authenticode verified)' : 'Unsigned community build');
     assert.ok(notes.includes(manifest.signing));
+    assert.doesNotMatch(notes, /built-in verified IC family profiles/i);
+    assert.ok(notes.includes(`**${BUILTIN_DATASHEET_PROFILES.length} built-in IC family profiles**`));
     assert.equal(manifest.artifacts.length, names.length);
     const sums = names.map((file, i) => {
       const path = join(win, file);

@@ -18,7 +18,31 @@ const hooks = registerHooks({
 const { I18nProvider, localizeFindingDisplay } = ui('./src/lib/i18n.tsx');
 const { TutorialFlowBanner } = ui('./src/components/workspace/TutorialFlowBanner.tsx');
 const { DashboardView } = ui('./src/components/workspace/DashboardView.tsx');
+const { retryableLazy } = ui('./src/components/LazyChunkBoundary.tsx');
 hooks.deregister();
+
+test('a rejected lazy panel retries with a fresh import and localized controls', async () => {
+  const { renderToReadableStream } = ui('react-dom/server');
+  let attempts = 0;
+  const Panel = retryableLazy(async () => {
+    if (++attempts === 1) throw new Error('interrupted');
+    return { default: () => createElement('strong', null, 'Recovered') };
+  });
+  const element = Panel({ onChunkClose: () => {} });
+  const boundary = new element.type(element.props);
+  const stream = () => renderToReadableStream(boundary.render(), { onError: () => {} });
+  await assert.rejects(stream(), /interrupted/);
+  boundary.state = element.type.getDerivedStateFromError();
+  boundary.componentDidCatch();
+  const en = render('en', boundary.render());
+  assert.match(en, /Retry.*Close/);
+  assert.doesNotMatch(en, /[\u3400-\u9fff]/);
+  assert.match(render('zh', boundary.render()), /重试.*关闭/);
+  boundary.setState = (state: object) => { boundary.state = state; };
+  boundary.render().props.retry();
+  assert.match(await new Response(await stream()).text(), /Recovered/);
+  assert.equal(attempts, 2);
+});
 
 function render(locale: string, child: unknown): string {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');

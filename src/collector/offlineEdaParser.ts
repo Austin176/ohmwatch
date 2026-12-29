@@ -607,6 +607,8 @@ export function parsePcbRecordStream(text: string, source = 'PCB'): ParsedPcbDat
     warnings.push(`检测到 ${reuseBlockCount} 个层次化复用块 (Reuse Block) 实例，若离线网表存在缺漏请切换本机 lceda-pro 官方引擎复核。`);
   }
 
+  const unnamed = rawComps.size - components.length;
+  if (unnamed) warnings.push('PCB_UNNAMED_PLACEMENTS:' + unnamed);
   const boardOutlineMil = computeOutlineBounds(outlinePaths);
 
   return {
@@ -763,7 +765,11 @@ export function collectOfflineSnapshotFromProject(inputPath: string): ProjectSna
             meta.default_sheet ? 1 : 0);
           declaredBoards = Math.max(declaredBoards, multipleOwners ? Math.min(1, pcbCount) : pcbCount,
             Number.isSafeInteger(meta.pcb_count) ? meta.pcb_count : 0);
-        } catch { failures.push(file.name + ':1'); badSch = badPcb = true; }
+        } catch {
+          if (sourceFormat === 'eprj3') discoveryWarnings.push('EPRJ3_INVALID_MANIFEST');
+          failures.push(file.name + ':1');
+          badSch = badPcb = true;
+        }
       } else if (/\.(epru|esch2|epcb2)$/i.test(file.name)) {
         // Count before partitioning. Shared library records may be copied to several boards.
         const lines = file.text.split(/\r?\n/);

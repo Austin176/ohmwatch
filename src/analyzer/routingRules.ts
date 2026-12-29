@@ -10,6 +10,7 @@ import { pointToSegmentDist, segmentCoordsDist } from './geometry2d.ts';
 import { incompletePcbGeometry } from './pcbCopperGeometry.ts';
 import { checkPcbNetOpen } from './pcbNetOpen.ts';
 import { runPcbPhysicalRules } from './pcbPhysicalRules.ts';
+import { runPcbPhysicalTraps } from './wave1_pcb_physical_traps.ts';
 import type { AuditFinding } from './types.ts';
 
 const MIL_PER_MM = 39.3701;
@@ -171,12 +172,14 @@ export function runRoutingRules(
     const minAnnularMm = (minAnnularMil / MIL_PER_MM).toFixed(2);
     const annularVias = (pcb.annularRingVias ?? []).filter((v) => v.diameterMil > 0 && (v.diameterMil - v.holeDiameterMil) / 2 < minAnnularMil);
     if (annularVias.length > 0) {
-      const s = annularVias[0];
-      const ringMm = (((s.diameterMil - s.holeDiameterMil) / 2) / MIL_PER_MM).toFixed(2);
+      const broken = annularVias.find(v => v.holeDiameterMil >= v.diameterMil);
+      const s = broken ?? annularVias[0];
+      const ringMm = (((s.diameterMil - s.holeDiameterMil) / 2) / MIL_PER_MM).toFixed(5);
       findings.push({
+        conclusion: broken ? 'FAIL' : 'RISK',
         ruleId: 'PCB-VIA-ANNULAR-RING-SMALL', severity: 'high', category: 'dfm',
         title: `PCB 存在 ${annularVias.length} 颗过孔焊环（Annular Ring）小于 ${minAnnularMm} mm`,
-        evidence: `部分过孔焊盘外径与钻孔内径余量不足（示例内径 ${(s.holeDiameterMil / MIL_PER_MM).toFixed(2)} mm / 外径 ${(s.diameterMil / MIL_PER_MM).toFixed(2)} mm，单边焊环约 ${ringMm} mm < ${minAnnularMm} mm），钻孔公差偏移易导致破盘断路或被嘉立创 DFM 卡单。`,
+        evidence: `部分过孔焊盘外径与钻孔内径余量不足（示例内径 ${(s.holeDiameterMil / MIL_PER_MM).toFixed(2)} mm / 外径 ${(s.diameterMil / MIL_PER_MM).toFixed(2)} mm，单边焊环约 ${ringMm} mm < ${minAnnularMm} mm）。筛查线为 ${minAnnularMil} mil，${broken ? '存在无正焊环的过孔。' : '请按实际板厂公差复核，尚未确认破盘。'}`,
         suggestion: '建议将过孔外径增大至孔径 + 0.25~0.30 mm 以上（如 0.3 mm 孔配 0.6 mm 焊盘，或 0.2 mm 孔配 0.45 mm 焊盘）。',
         designators: [], nets: annularVias.map((v) => v.net).filter(Boolean).slice(0, 5), autoFixable: false,
       });
@@ -264,6 +267,7 @@ export function runRoutingRules(
       });
     }
     runPcbPhysicalRules(snapshot, findings, options);
+    runPcbPhysicalTraps(snapshot, findings, options);
   }
   if (!includeSch) return;
 

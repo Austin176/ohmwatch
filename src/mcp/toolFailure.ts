@@ -8,6 +8,8 @@ const descriptions: Record<ToolErrorCode, string> = {
   POLICY_VIOLATION: 'Request rejected by access policy.',
   INVALID_ARGUMENTS: 'Invalid tool arguments. Check the tool schema.',
   MIGRATION_REQUIRED: 'Migration required.',
+  INVALID_ARCHIVE: 'Invalid project archive or manifest. Re-export the project and retry.',
+  CURSOR_EXPIRED: 'Continuation evicted. Retry the original query to start a new snapshot.',
   NOT_FOUND: 'Requested resource unavailable.',
   EXECUTION_ERROR: 'Tool execution failed.',
   TOOL_TIMEOUT: 'Tool execution timed out.',

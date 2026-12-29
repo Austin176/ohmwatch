@@ -143,7 +143,7 @@ describe('Stage 08: Real Workbench Server & Three-Stage UI Workflow', () => {
       ['scan', { engine: 'unknown' }], ['scan', { stages: ['invalid'] }],
       ['scan', { policyMode: 'other' }], ['scan', { simPreflight: 'false' }],
       ['report', { format: 'pdf' }], ['report', { verbose: 'true' }],
-      ['updates/check', { channel: 'preview' }], ['updates/download', { kind: 'exe', tag: 'v1.4.0' }],
+      ['updates/check', { channel: 'preview' }], ['updates/download', { kind: 'exe', tag: 'v1.3.1' }],
       ['update/download', { kind: 'msi', tag: 'v1.4.bad' }], ['update/install-msi', { msiPath: 7 }],
     ];
     for (const bad of [7, [], {}, false, null]) {
@@ -152,7 +152,7 @@ describe('Stage 08: Real Workbench Server & Three-Stage UI Workflow', () => {
         ['report', { projectPath: bad }], ['report', { sourceHash: bad }],
         ['locate', { projectPath: CASE1_DIR, designator: bad }],
         ['updates/check', { channel: bad }],
-        ['updates/download', { kind: 'msi', tag: 'v1.4.0', fileName: bad }],
+        ['updates/download', { kind: 'msi', tag: 'v1.3.1', fileName: bad }],
         ['updates/install', { msiPath: bad, installId: 'x' }]);
     }
     for (const [path, fields] of cases) {

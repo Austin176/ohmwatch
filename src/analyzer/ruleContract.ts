@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { engineeringRules } from './engineering/catalog.ts';
+import { pcbTrapContracts } from './wave1_pcb_contracts.ts';
 import { createHash } from 'node:crypto';
 import type { AuditFinding, Severity } from './types.ts';
 
@@ -110,6 +111,33 @@ const JLC_FAB_PROV = 'JLCPCB Standard FR-4 Capabilities (drill limits reviewed 2
 
 const CORE_CONTRACTS: RuleContract[] = [
   ...engineeringRules,
+  rc('ELEC-DOMAIN-OVERVOLTAGE', 'electrical', 'L2', 'high', 'RISK',
+    'Direct rail or specified push-pull output to constrained input', 'Source exceeds pin limit or non-FT I/O domain',
+    ['eda_direct:netlist', 'resolved:ic_io_rails', 'resolved:pin_limit'], 'Translate to the receiving domain', 'Input voltage limits', { onMissingEvidence: 'UNKNOWN' }),
+  rc('ELEC-ADC-OVERRANGE', 'electrical', 'L2', 'medium', 'RISK',
+    'Single-ended MCU ADC divider', 'Unloaded divider voltage exceeds ADC reference or supply',
+    ['eda_direct:netlist', 'resolved:rail_voltages', 'eda_direct:resistance'], 'Scale below full scale', 'Resistive divider equation', { onMissingEvidence: 'UNKNOWN' }),
+  rc('PROTO-I2C-PULLUP-OVERVOLTAGE', 'protocol', 'L2', 'medium', 'RISK',
+    'Open-drain SDA/SCL', 'Single pull-up exceeds a connected input limit',
+    ['eda_direct:netlist', 'resolved:pin_limit', 'resolved:rail_voltages'], 'Use compatible pull-up rail or translator', 'I2C open-drain high state', { onMissingEvidence: 'UNKNOWN' }),
+  rc('PROTO-UART-UNCROSSED', 'protocol', 'L1', 'high', 'FAIL',
+    'Point-to-point TXD/RXD', 'Two IC pins of identical direction and no other endpoint',
+    ['eda_direct:netlist', 'eda_direct:pin_names'], 'Cross TXD and RXD', 'UART signal direction'),
+  rc('CONN-DEBUG-NO-GND', 'protocol', 'L2', 'medium', 'RISK',
+    'Small SWD/UART headers', 'Both signals and no reference ground on a fully identified header',
+    ['eda_direct:netlist', 'eda_direct:pin_names'], 'Provide a return conductor', 'Single-ended interface return path'),
+  rc('CONN-FPC-CONTACT-SIDE', 'electrical', 'L2', 'low', 'RISK',
+    'FPC/FFC sockets', 'Contact side unspecified or equal end ordering on paired sockets',
+    ['eda_direct:netlist', 'eda_direct:connector'], 'Check cable face and pin 1', 'Flexible cable contact orientation'),
+  rc('PWR-INDUCTIVE-NO-FLYBACK', 'electrical', 'L2', 'medium', 'RISK',
+    'Discrete DC coil switch', 'No visible clamp on the switched node',
+    ['eda_direct:netlist', 'eda_direct:pin_names'], 'Provide a rated recirculation path', 'Inductive turn-off transient'),
+  rc('PWR-BATT-REVERSE-UNPROTECTED', 'electrical', 'L2', 'medium', 'RISK',
+    'External battery connector', 'Battery positive feeds multiple IC supplies directly',
+    ['eda_direct:netlist', 'eda_direct:pin_names'], 'Verify reverse polarity protection', 'Battery entry polarity'),
+  rc('PWR-LDO-BACKFEED-CAP', 'electrical', 'L2', 'medium', 'RISK',
+    'Linear regulators', 'Cout >= 47 uF and >= 5 times Cin without visible bypass',
+    ['eda_direct:netlist', 'eda_direct:capacitance'], 'Verify reverse discharge current', 'Stored output charge on input collapse', { onMissingEvidence: 'UNKNOWN' }),
   rc('DS-ADS-ADDR-FLOAT', 'protocol', 'L1', 'medium', 'FAIL',
     'TI ADS101x / ADS111x ADDR pin', 'Fitted IC has a positively identified open ADDR pin',
     ['eda_direct:pin_nets','manufacturer_verified:pinRules'], 'ADDR must have a defined address strap',
@@ -118,6 +146,11 @@ const CORE_CONTRACTS: RuleContract[] = [
     'TI INA219 / INA226 / INA228 A0 and A1', 'Fitted IC has an open address pin',
     ['eda_direct:pin_nets','manufacturer_verified:pinRules'], 'A0 and A1 must have defined levels',
     'TI SBOS448G p.14, SBOS547C p.18, SLYS021A p.19', { exceptions: ['DNP','unresolved netlist'], onMissingEvidence: 'UNKNOWN' }),
+  rc('PWR-GENERIC-RAIL-UNSPECIFIED', 'electrical', 'L2', 'medium', 'RISK',
+    'Populated IC with a specified supply limit on VCC or VDD',
+    'No nominal voltage from rail policy, source topology or explicit supply attribute',
+    ['eda_direct:pin_net', 'eda_direct:pin_name'], 'Report once per unresolved generic supply rail',
+    'Schematic power labeling and device operating limits', { onMissingEvidence: 'UNKNOWN' }),
   rc('ELEC-POWER-VOLTAGE-RANGE', 'electrical', 'L0', 'critical', 'FAIL',
     'All components with known supply rail and verified operating/AbsMax bounds',
     'Positive power pin connects to a resolved voltage rail and component has trusted voltageConstraints or valid supplyVoltage spec',
@@ -566,7 +599,7 @@ const CORE_CONTRACTS: RuleContract[] = [
     ['eda_direct:netlist', 'eda_direct:pin_names'],
     'Each independent SPI slave device must have a dedicated chip-select line to avoid MISO bus contention',
     'SPI Bus Chip-Select Isolation (4-Wire SPI Topology)',
-    { stage: 'SCH', lifecycle: 'SHADOW', exceptions: ['Daisy-chain shift registers / LED drivers (74HC595/MAX7219/WS2812/TMC)', 'MCU master CS outputs'], onMissingEvidence: 'NOT_APPLICABLE' }),
+    { stage: 'SCH', lifecycle: 'ACTIVE', exceptions: ['Daisy-chain shift registers / LED drivers (74HC595/MAX7219/WS2812/TMC)', 'MCU master CS outputs'], onMissingEvidence: 'NOT_APPLICABLE' }),
   rc('GBR-PARSE-INTEGRITY', 'dfm', 'L1', 'critical', 'FAIL',
     'Gerber/Excellon archive security, format syntax, and feature coverage boundary', 'Gerber/CAM package is provided',
     ['eda_direct:gerber_files'],
@@ -652,6 +685,7 @@ const CORE_CONTRACTS: RuleContract[] = [
     ['eda_direct:pcb_pads', 'eda_direct:gerber_copper', 'eda_direct:gerber_soldermask'],
     'PCB pads must align with Gerber copper flashes and soldermask openings within ±0.08mm',
     'Cross-Stage PCB<->Gerber Geometry Alignment Verification', { stage: 'SYNC', ruleVersion: '1.2.0', onMissingEvidence: 'UNKNOWN' }),
+  ...pcbTrapContracts,
 ];
 
 export const RULE_CONTRACTS: ReadonlyMap<string, RuleContract> = new Map(

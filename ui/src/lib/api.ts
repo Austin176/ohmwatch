@@ -69,6 +69,12 @@ export function apiUrl(path: string): string {
   return path;
 }
 
+export async function copyHandoffCredentials(): Promise<void> {
+  const port = Number(new URL(apiUrl('/api/handoff/focus'), window.location.href).port);
+  if (!sessionToken || !port) throw new Error('Desktop session unavailable');
+  await navigator.clipboard.writeText(JSON.stringify({ port, token: sessionToken }));
+}
+
 export function apiMediaUrl(path: string): string {
   const base = apiUrl(path);
   if (!sessionToken) return base;

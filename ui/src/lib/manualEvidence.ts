@@ -6,8 +6,16 @@ export async function readManual(bytes: ArrayBuffer): Promise<Manual> {
   if (bytes.byteLength > 24 * 1024 * 1024 || new TextDecoder().decode(bytes.slice(0, 5)) !== '%PDF-')
     throw Error('PDF ≤ 24 MiB');
   const digest = await crypto.subtle.digest('SHA-256', bytes);
-  const { extractText } = await import('unpdf');
-  const { text } = await extractText(new Uint8Array(bytes), { mergePages: false });
+  const parser = new Worker(new URL('./manual.worker.ts', import.meta.url), { type: 'module' });
+  const text = await new Promise<string[]>((resolve, reject) => {
+    parser.onmessage = ({ data }) => {
+      // PDF.js can post its own worker handshake before extraction completes.
+      if (Array.isArray(data)) resolve(data);
+      else if (data === null) reject(Error('UNKNOWN · PDF'));
+    };
+    parser.onerror = () => reject(Error('UNKNOWN · PDF'));
+    parser.postMessage(bytes);
+  }).finally(() => parser.terminate());
   if (!text.some(p => p.trim())) throw Error('UNKNOWN · PDF text unavailable');
   return { pages: text, sha256: Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2,'0')).join('') };
 }

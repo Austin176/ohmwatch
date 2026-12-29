@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import type { BoardPolicy } from '../policy/boardPolicy.ts';
-import type { CircuitContext } from './circuitContext.ts';
+import { assignedPadNet, type CircuitContext } from './circuitContext.ts';
 import {
   formatCompLabel,
   tvsDirection,
@@ -69,7 +69,9 @@ export function runPassiveAndDfmRules(ctx: PassiveAndDfmContext): void {
           if (seen.has(net) || net === other) continue;
           seen.add(net);
           const peers = (netToComponents.get(net) ?? []).filter(isPopulated);
-          const drivers = peers.filter(isIcOrActive);
+          // An enable input is a load on the indicator node, not a parallel driver.
+          const drivers = peers.filter(d => isIcOrActive(d) &&
+            d.pins.some(p => p.net.trim() === net && !/^(?:EN|ENABLE|SHDN)$/i.test(p.name.trim())));
           const uncertainDriver = drivers.some(d => /constant[- ]current|恒流/i.test([d.partNumber, d.displayName, d.description].join(' ')));
           const kind = GROUND_NET_RE.test(net) ? 'ground'
             : (circuitContext?.isRailCandidate(net) ?? isPositivePowerRailNet(net)) ? 'rail'
@@ -152,15 +154,25 @@ export function runPassiveAndDfmRules(ctx: PassiveAndDfmContext): void {
         if (group.some((c) => isMechanicalOrMountingPart(c) || isSinglePinBomAccessoryPlaceholder(c))) continue;
         const totalPins = group.reduce((sum, c) => sum + c.pins.length, 0);
         if (totalPins > 0) ctx.evaluated?.add('ELEC-ISOLATED-COMPONENT');
-        if (totalPins > 0 && group.every((c) => c.pins.every((p) => !p.net))) isolated.push(group[0]);
+        if (totalPins > 0 && group.every((c) => c.pins.every((p) => !p.net))) isolated.push(group.find(c => c.addIntoBom !== false) ?? group[0]);
       }
 
-      if (isolated.length > 0) {
+      const excluded = isolated.filter(c => c.addIntoBom === false);
+      if (excluded.length) {
+        findings.push({
+          ruleId: 'ELEC-ISOLATED-COMPONENT', category: 'electrical', severity: 'low', conclusion: 'RISK',
+          title: '未纳入 BOM 的孤立器件', designators: excluded.map(formatCompLabel),
+          componentIds: excluded.map(c => c.uniqueId).filter(Boolean), nets: [],
+          evidence: '器件未纳入 BOM 且无已解析的网络连接。', suggestion: '确认是否为预留或草稿器件。', autoFixable: false,
+        });
+      }
+      const populated = isolated.filter(c => c.addIntoBom !== false);
+      if (populated.length > 0) {
         findings.push({
           ruleId: 'ELEC-ISOLATED-COMPONENT', category: 'electrical', severity: 'high',
           title: '存在完全孤立器件（所有引脚均未连线）',
-          designators: isolated.map(formatCompLabel), componentIds: isolated.map((c) => c.uniqueId).filter(Boolean), nets: [],
-          evidence: `共有 ${isolated.length} 个器件的所有引脚均未连接任何导线或网络标签，疑似漏连或冗余放置。`,
+          designators: populated.map(formatCompLabel), componentIds: populated.map((c) => c.uniqueId).filter(Boolean), nets: [],
+          evidence: `共有 ${populated.length} 个器件的所有引脚均未连接任何导线或网络标签，疑似漏连或冗余放置。`,
           suggestion: '核实这些器件是否遗漏连线，或将其从原理图中移除。', autoFixable: false,
         });
       }
@@ -195,6 +207,17 @@ export function runPassiveAndDfmRules(ctx: PassiveAndDfmContext): void {
           const open = c.pins.filter((p) => !p.net);
           if (conn.length === 1 && open.length === 1) {
             const label = formatCompLabel(c);
+            const padNet = assignedPadNet(snapshot, c, open[0].number);
+            if (padNet) {
+              findings.push({
+                ruleId: 'ELEC-PASSIVE-SINGLE-ENDED-OPEN', category: 'electrical', severity: 'medium',
+                conclusion: 'RISK', reviewStatus: 'REVIEW_REQUIRED', autoFixable: false,
+                title: '原理图单端缺网，PCB 焊盘已有网络', designators: [label], componentIds: COMP_IDS(c), nets: [padNet],
+                evidence: `${label}.${open[0].number} 原理图未读到连接，PCB 焊盘标为 ${padNet}。`,
+                suggestion: '核对符号与焊盘编号、隐式连接和版本同步，再检查实际走线。',
+              });
+              continue;
+            }
             const openRef = `${label}.${open[0].name || open[0].number}(#${open[0].number})`;
             findings.push({
               ruleId: 'ELEC-PASSIVE-SINGLE-ENDED-OPEN', category: 'electrical', severity: 'high',

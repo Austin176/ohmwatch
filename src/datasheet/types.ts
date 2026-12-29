@@ -110,6 +110,7 @@ export interface DatasheetConstraintProfile {
   epConnection?: 'GND' | 'VIN' | 'VOUT' | 'FLOAT';
   epSectionRef?: string;
   optionalPowerPinRegex?: string;
+  ratedSupplyPins?: string[];
   voltageConstraints?: DatasheetVoltageConstraints;
   compatibleIoRails?: number[];
   fbVrefV?: number;

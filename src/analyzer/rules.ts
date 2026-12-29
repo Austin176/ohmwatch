@@ -13,7 +13,7 @@ import { auditBoards } from './boardAudit.ts';
 import { bindFindingEvidence, findingKey } from './findingEvidence.ts';
 import { automatic, definitions } from './engineering/catalog.ts';
 import { runEngineering, type EngineeringResult } from './engineering/run.ts';
-import { buildCircuitContext } from './circuitContext.ts';
+import { buildCircuitContext, INCOMPLETE_PIN_WARNING, normalizeComponentPins } from './circuitContext.ts';
 import { formatCompLabel, isIcOrActive, isPopulated } from './componentClassifiers.ts';
 import { isPositivePowerRailNet } from './netParsers.ts';
 import { ALL_SYNC_RULE_IDS, runCrossStageSyncRules, type SyncRuleExecutionResult } from './crossStageSyncRules.ts';
@@ -23,6 +23,7 @@ import { auditLogicMargins, LOGIC_MARGIN } from './logicMargin.ts';
 import { auditHardwareSchematic, auditSignalEdges, HARDWARE_RULES } from './hardwareDesign.ts';
 import { runPassiveAndDfmRules } from './passiveAndDfmRules.ts';
 import { runPowerAndProtocolRules } from './powerAndProtocolRules.ts';
+import { runElectricalTraps } from './wave1_electrical_traps.ts';
 import {
   ALL_REVIEW_STAGES,
   RULE_CONTRACTS,
@@ -74,6 +75,7 @@ export function runDeterministicAuditWithCoverage(
 ): { findings: AuditFinding[]; coverage: AuditCoverage } {
   if (snapshot.boards?.length) return auditBoards(snapshot, options, runDeterministicAuditWithCoverage);
   const findings: AuditFinding[] = [];
+  snapshot = normalizeComponentPins(snapshot);
   const unknownRails = new Map<string, Set<ProjectSnapshot['components'][number]>>();
   const onUnknownRail = (net: string, comp: ProjectSnapshot['components'][number]) => {
     const name = net.trim();
@@ -153,6 +155,7 @@ export function runDeterministicAuditWithCoverage(
           onUnknownRail, unknownSupplySpecsSet,
           unknownCapRatedSet, unknownMinVoltageSet, bumpSkipped, policy: options?.policy, circuitContext, evaluated,
         });
+        if (netlistAvailable) runElectricalTraps({ snapshot, trustedProfiles, circuitContext, findings, uncertain });
         runPassiveAndDfmRules({ snapshot, netlistAvailable, netToComponents, findings, policy: options?.policy, circuitContext, bumpSkipped, evaluated, onUnknownRail, includeSch: true, includePcb: false });
         runRoutingRules(snapshot, findings, { policy: options?.policy, trustedProfiles, circuitContext, evaluated, uncertain, includePcb: false, includeSch: true });
         const ldosWithoutVin = new Map<ProjectSnapshot['components'][number], { net: string; needsCin: boolean }>();
@@ -402,6 +405,10 @@ export function runDeterministicAuditWithCoverage(
     if (!disabledSet.has(rid) && !uncertain.has(rid)) ensureEval(rid).counts.NOT_APPLICABLE += count;
   }
 
+  const pinWarnings = snapshot.offlineCoverageWarnings?.filter(w => w.startsWith(INCOMPLETE_PIN_WARNING));
+  if (pinWarnings?.length) {
+    stageNotes.SCH = [stageNotes.SCH, ...pinWarnings].filter(Boolean).join('\n');
+  }
   const incompleteSch = snapshot.schDocumentState === 'unknown' ||
     !!snapshot.coverage && snapshot.coverage.pagesScanned < snapshot.coverage.pagesTotal;
   const incompletePcb = snapshot.pcbDrcState === 'unknown' ||
@@ -558,7 +565,7 @@ export function runDeterministicAuditWithCoverage(
       conclusion = 'FAIL'; releaseImpact = 'BLOCKING';
     } else if (stage === 'SCH' && !noSchematic && (snapshot.schDrcDegraded || snapshot.schDrcStrictPassed === undefined)) {
       conclusion = 'UNKNOWN'; releaseImpact = 'UNVERIFIED_STAGE';
-    } else if (counts.UNKNOWN > 0) {
+    } else if (counts.UNKNOWN > 0 || (stage === 'SCH' && pinWarnings?.length)) {
       conclusion = 'UNKNOWN'; releaseImpact = 'UNVERIFIED_STAGE';
     } else if (counts.RISK > 0) {
       conclusion = 'RISK';

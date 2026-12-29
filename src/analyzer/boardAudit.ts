@@ -2,6 +2,7 @@
 import type { ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import { ALL_REVIEW_STAGES, type CheckConclusion, type RuleEvaluationRecord } from './ruleContract.ts';
 import { computeProjectStageHashes } from './stageInvalidation.ts';
+import { INCOMPLETE_PIN_WARNING } from './circuitContext.ts';
 import type { AuditCoverage, AuditFinding, DeterministicAuditOptions } from './types.ts';
 
 type Result = { findings: AuditFinding[]; coverage: AuditCoverage };
@@ -71,7 +72,11 @@ export function auditBoards(project: ProjectSnapshot, options: DeterministicAudi
       if (s.errorMessage) dst.errorMessage = [dst.errorMessage,s.errorMessage].filter(Boolean).join(' / ');
     }
     dst.runState = summaries.find(s => s.runState !== 'COMPLETED')?.runState ?? 'COMPLETED';
-    dst.coverageNote = boards.map((b,i) => (b.boardName || b.boardId) + ' ' + summaries[i].conclusion).join(' / ');
+    dst.coverageNote = boards.map((b, i) => {
+      const { conclusion, coverageNote } = summaries[i];
+      const warnings = stage === 'SCH' ? coverageNote?.split('\n').filter(line => line.startsWith(INCOMPLETE_PIN_WARNING)) : [];
+      return [(b.boardName || b.boardId) + ' ' + conclusion, ...(warnings ?? [])].join('\n');
+    }).join(' / ');
     dst.conclusion = priority.find(k => summaries.some(s => s.conclusion === k))!;
     dst.releaseImpact = verdict.blockingStages.includes(stage) ? 'BLOCKING' :
       verdict.unverifiedStages.includes(stage) ? 'UNVERIFIED_STAGE' : 'NONE';

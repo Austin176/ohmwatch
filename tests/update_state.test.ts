@@ -34,7 +34,7 @@ test('stable feed distinguishes invalid, preview, missing package and RC to GA',
   assert.equal(await check({ ...release([]), prerelease: true }), 'not_stable');
   assert.equal(await check({ ...release([]), tag_name: 'v2.0.0-beta.2' }), 'not_stable');
   assert.equal(await check(release([]), '1.3.0'), 'up_to_date');
-  assert.equal(await check(release([]), '1.4.0'), 'up_to_date');
+  assert.equal(await check(release([]), '1.3.1'), 'up_to_date');
   for (const names of [[], [sums], [sums, 'app_arm64.msi', 'app-linux-portable.zip'], ['app_x64.msi']]) {
     assert.equal(await check(release(names)), 'no_matching_asset');
   }

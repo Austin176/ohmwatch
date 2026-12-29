@@ -16,7 +16,7 @@ OhmWatch is designed to be **driven by strong external AI agents** (Antigravity,
 Trigger this skill whenever the user asks to:
 - Audit a 嘉立创EDA (`.eprj3`, `.epro`, `.epro2`) schematic/PCB or Gerber `.zip` for electrical safety, cross-voltage domains, capacitor derating/polarity, protocol pull-ups/ESD, datasheet pin constraints, PCB physical layout, or JLCPCB DFM/CAM issues;
 - Generate a **Pre-Design Hardware Guardrail Brief** (`ohmwatch_design_brief`) before drawing a board;
-- Close uncovered IC datasheet gaps outside the **83 verified built-in chips** by reading an official PDF datasheet and validating a grounded JSON draft;
+- Close uncovered IC datasheet gaps outside the **224 built-in chips** by reading an official PDF datasheet and validating a grounded JSON draft;
 - Interactively diagnose bring-up/hardware symptoms using real netlist, power-tree, and deterministic electrical math tools;
 - Locate flagged components directly in an open EasyEDA Pro editor (`ohmwatch_locate`) or generate a frozen Tier-1 `FixPlan` (`ohmwatch_plan_fix`) for human approval.
 
@@ -35,7 +35,7 @@ Follow this exact workflow when reviewing a board with OhmWatch MCP tools:
    - Optionally call `ohmwatch_policy_tool(action="propose", scanId)` to suggest a board preset (`mcu-mainboard`, `sensor-breakout`, `power-industrial`, `compact-fc`, `hand-solder-proto`) and validate custom policies with `action="validate"`.
 
 3. **Close Uncovered IC Gaps Using Real Official PDFs (`ohmwatch_datasheet_gaps` + `ohmwatch_validate_datasheet_draft`)**
-   - Call `ohmwatch_datasheet_gaps(scanId)` to list active ICs outside the 83 verified built-in profiles.
+   - Call `ohmwatch_datasheet_gaps(scanId)` to list active ICs outside the 224 built-in profiles.
    - **HARD RULE:** NEVER fabricate voltage limits, capacitor minimums, or pin directions from memory. Read the real official manufacturer PDF datasheet first.
    - Compile a `DatasheetConstraintProfile` JSON draft with exact `sectionRef` and verbatim `sourceQuote`, then call `ohmwatch_validate_datasheet_draft(draftJson, scanId, strictQuotes=true)` to dry-run against real board pins.
    - Hand the validated draft to the user for interactive human approval (`node src/index.ts datasheet approve --project <path> --profile <profileId> --document <official.pdf>`).
@@ -64,7 +64,7 @@ Follow this exact workflow when reviewing a board with OhmWatch MCP tools:
 - MCP server is strictly read-only / plan-only and permanently excludes `approve`, `apply`, `fix`, `shell`, and `exec`.
 - Unverified AI findings never enter auto-fix (`autoFixable: false`).
 
-## Verified MCP Tool Catalog (22 Read-Only / Plan-Only Tools)
+## Verified MCP Tool Catalog (25 Read-Only / Plan-Only Tools)
 
 Start stdio MCP server: `node src/index.ts mcp` (or print ready-to-paste config: `node src/index.ts mcp --print-config`).
 
@@ -76,7 +76,7 @@ Start stdio MCP server: `node src/index.ts mcp` (or print ready-to-paste config:
 | `ohmwatch_explain` | Retrieve full evidence and remediation guidance for a `findingId`. |
 | `ohmwatch_query_circuit` | Zero-rescan query over persisted scan: `overview`, `component`, `net`, `power_tree`, `subcircuit`, `pcb_geometry`, `gerber`, `minimal_repro`, `device_identity`, `lcsc_lookup`. |
 | `ohmwatch_compute_math` | Exact deterministic engineering math: `voltage_divider`, `buck_fb_vout`, `ldo_thermal`, `mosfet_conduction`, `i2c_pullup`, `led_resistor`, `cap_derating`. |
-| `ohmwatch_datasheet_gaps` | List active ICs outside the 83 verified built-in / project-approved profiles. |
+| `ohmwatch_datasheet_gaps` | List active ICs outside the 224 built-in / project-approved profiles. |
 | `ohmwatch_validate_datasheet_draft` | Validate an AI-compiled datasheet JSON draft with real-board pin dry-run & `--strict-quotes`. |
 | `ohmwatch_policy_tool` | List presets (`presets`), propose `ohmwatch.policy.json` + `unknownRailNets` (`propose`), or validate policy JSON (`validate`). |
 | `ohmwatch_verify_candidates` | Objective topology / PCB / Gerber / datasheet-spec / duplicate verifier (`VERIFIED` / `SUPPORTED_RISK` / `HYPOTHESIS` / `REJECTED`). |
@@ -92,6 +92,9 @@ Start stdio MCP server: `node src/index.ts mcp` (or print ready-to-paste config:
 | `ohmwatch_bom_costdown` | Read-only BOM cost-down & alternative-part analysis (pluggable Batch 2A adapter; returns structured `NOT_AVAILABLE` when unbound). |
 | `ohmwatch_whatif_preview` | Read-only in-memory what-if simulation preview without mutating project files (pluggable Batch 2A adapter; returns structured `NOT_AVAILABLE` when unbound). |
 | `ohmwatch_bringup_plan` | Read-only staged hardware bring-up checklist & safe power-on plan (pluggable Batch 2B adapter; returns structured `NOT_AVAILABLE` when unbound). |
+| `ohmwatch_fab_readiness_summary` | Summarize fabrication blockers and missing evidence for a scan or project. |
+| `ohmwatch_build_diagnostic_brief` | Collect local evidence for one finding, reference or net. |
+| `ohmwatch_focus_desktop_target` | Send a ref or net to the local desktop. Copy the port and session token in Model settings. Prefer setting `OHMWATCH_DESKTOP_TOKEN` locally. Never include credentials in shared prompts. |
 
 ## Quick CLI Commands
 

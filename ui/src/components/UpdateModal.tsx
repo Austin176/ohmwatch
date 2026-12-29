@@ -1,3 +1,4 @@
+import { showPanel } from './LazyChunkBoundary.tsx';
 import { useI18n } from '../lib/i18n.tsx';
 import { downloadStatus, messageCode, statusMessage, type MessageCode } from '../lib/updateState.ts';
 import { useLayoutEffect, useRef, useState } from 'react';
@@ -75,7 +76,7 @@ export function UpdateModal({
     const node = dialog.current;
     if (!open || !info?.hasUpdate || !node) return;
     const restore = trigger ?? document.activeElement;
-    node.showModal();
+    showPanel(node);
     return () => {
       node.close();
       if (restore instanceof HTMLElement && restore.isConnected) restore.focus({ preventScroll: true });
@@ -195,9 +196,9 @@ export function UpdateModal({
               <Sparkles className="h-4 w-4" />
             </div>
             <div>
-              <div className="text-sm font-semibold text-[var(--text-primary)]">
+              <h2 tabIndex={-1} className="panel-focus-title text-sm font-semibold text-[var(--text-primary)]">
                 {t('发现新版本', 'Update available')} v{info.latestVersion}
-              </div>
+              </h2>
               <div className="font-mono text-[10px] text-[var(--text-tertiary)]">
                 {t('当前版本', 'Current version')} v{info.currentVersion} ·{' '}
                 {isPortable ? t('便携版模式', 'Portable') : info.runtimeMode === 'installed' ? t('安装版模式', 'Installed') : t('开发模式', 'Development')}

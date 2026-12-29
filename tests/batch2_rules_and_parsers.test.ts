@@ -351,7 +351,7 @@ test('ELEC-ISOLATION-GROUND-SHORT catches shorted primary/secondary isolation do
   assert.equal(resMcu.findings.filter((f) => f.ruleId === 'ELEC-ISOLATION-GROUND-SHORT').length, 0);
 });
 
-test('PROTO-SPI-CS-CONFLICT stays in SHADOW lifecycle and exempts MCU masters and daisy-chained 74HC595', () => {
+test('PROTO-SPI-CS-CONFLICT is active and exempts MCU masters and daisy-chained 74HC595', () => {
   const mcu: ProjectComponent = {
     uniqueId: 'u1', designator: 'U1', partNumber: 'STM32F103C8T6', displayName: 'MCU',
     pins: [
@@ -378,10 +378,10 @@ test('PROTO-SPI-CS-CONFLICT stays in SHADOW lifecycle and exempts MCU masters an
     ],
   };
   const conflictRes = runDeterministicAuditWithCoverage(makeSnapshot([mcu, flash, imu]), { stages: ['SCH'] });
-  assert.equal(conflictRes.findings.filter((f) => f.ruleId === 'PROTO-SPI-CS-CONFLICT').length, 0, 'SHADOW findings must not enter active findings');
+  assert.equal(conflictRes.findings.filter((f) => f.ruleId === 'PROTO-SPI-CS-CONFLICT').length, 1);
   const shadowSpi = (conflictRes.coverage.shadowFindings ?? []).filter((f) => f.ruleId === 'PROTO-SPI-CS-CONFLICT');
-  assert.equal(shadowSpi.length, 1);
-  assert.equal(shadowSpi[0]?.lifecycle, 'SHADOW');
+  assert.equal(shadowSpi.length, 0);
+  assert.equal(conflictRes.findings.find(f => f.ruleId === 'PROTO-SPI-CS-CONFLICT')?.lifecycle, 'ACTIVE');
 
   // Single slave + MCU master on SPI_CS_SINGLE -> no conflict
   const singleSlave: ProjectComponent = {
@@ -393,7 +393,7 @@ test('PROTO-SPI-CS-CONFLICT stays in SHADOW lifecycle and exempts MCU masters an
     ],
   };
   const singleRes = runDeterministicAuditWithCoverage(makeSnapshot([mcu, singleSlave]), { stages: ['SCH'] });
-  assert.equal((singleRes.coverage.shadowFindings ?? []).filter((f) => f.ruleId === 'PROTO-SPI-CS-CONFLICT').length, 0);
+  assert.equal(singleRes.findings.filter((f) => f.ruleId === 'PROTO-SPI-CS-CONFLICT').length, 0);
 
   // Daisy-chained 74HC595 -> exempted
   const sr1: ProjectComponent = {
@@ -405,5 +405,5 @@ test('PROTO-SPI-CS-CONFLICT stays in SHADOW lifecycle and exempts MCU masters an
     pins: [{ number: '16', name: 'VCC', net: '+3V3' }, { number: '8', name: 'GND', net: 'GND' }, { number: '12', name: 'CS', net: 'SR_LATCH' }],
   };
   const srRes = runDeterministicAuditWithCoverage(makeSnapshot([sr1, sr2]), { stages: ['SCH'] });
-  assert.equal((srRes.coverage.shadowFindings ?? []).filter((f) => f.ruleId === 'PROTO-SPI-CS-CONFLICT').length, 0);
+  assert.equal(srRes.findings.filter((f) => f.ruleId === 'PROTO-SPI-CS-CONFLICT').length, 0);
 });

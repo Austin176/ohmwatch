@@ -1,28 +1,14 @@
+import { showPanel } from './LazyChunkBoundary.tsx';
 import { getVendorPreset, type VendorProtocol } from '../../../src/llm/vendorRegistry.ts';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Check, Globe, KeyRound, Loader2, RefreshCw, Search, Wrench, X, Zap } from 'lucide-react';
-import { apiUrl } from '../lib/api.ts';
+import { apiUrl, copyHandoffCredentials } from '../lib/api.ts';
 import { useI18n } from '../lib/i18n.tsx';
 
 import type { ModelConfig } from '../types/workbench.ts';
 export type { ModelConfig } from '../types/workbench.ts';
 
-interface CatalogModel {
-  id: string;
-  name: string;
-  toolCall: boolean;
-  reasoning: boolean;
-  contextLimit?: number;
-}
-
-interface CatalogProvider {
-  id: string;
-  name: string;
-  protocol: VendorProtocol;
-  baseUrl: string;
-  envKey: string;
-  models: CatalogModel[];
-}
+import { FALLBACK_CATALOG, type CatalogProvider } from '../../../src/llm/modelCatalog.ts';
 
 export function ModelSettingsModal({
   open,
@@ -37,9 +23,15 @@ export function ModelSettingsModal({
 }) {
   const { t } = useI18n();
   const providerName = (name: string, id: string) => t(name, /[一-龥]/.test(name) ? id : name);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  useEffect(() => {
+    if (copyState === 'idle') return;
+    const timer = window.setTimeout(() => setCopyState('idle'), 3000);
+    return () => window.clearTimeout(timer);
+  }, [copyState]);
   const [draft, setDraft] = useState<ModelConfig>(config);
-  const [providers, setProviders] = useState<CatalogProvider[]>([]);
-  const [source, setSource] = useState<'models.dev' | 'fallback' | 'loading'>('loading');
+  const [providers, setProviders] = useState<CatalogProvider[]>(FALLBACK_CATALOG);
+  const [source, setSource] = useState<'models.dev' | 'fallback'>('fallback');
   const [providerQuery, setProviderQuery] = useState('');
   const [modelQuery, setModelQuery] = useState('');
   const [refreshing, setRefreshing] = useState(false);
@@ -86,14 +78,15 @@ export function ModelSettingsModal({
     }
   };
 
-  const loadCatalog = async (refresh = false) => {
+  const loadCatalog = async () => {
     setRefreshing(true);
     try {
-      const resp = await fetch(apiUrl(`/api/models-catalog${refresh ? '?refresh=1' : ''}`));
+      const resp = await fetch(apiUrl('/api/models-catalog?refresh=1'));
       const data = await resp.json();
-      setProviders(data.providers ?? []);
+      setProviders(data.providers ?? FALLBACK_CATALOG);
       setSource(data.source ?? 'fallback');
     } catch {
+      setProviders(FALLBACK_CATALOG);
       setSource('fallback');
     } finally {
       setRefreshing(false);
@@ -105,7 +98,6 @@ export function ModelSettingsModal({
       setDraft({ ...config, provider: getVendorPreset(config.provider)?.id ?? config.provider,
         crossReviewProvider: getVendorPreset(config.crossReviewProvider)?.id ?? config.crossReviewProvider });
       setTestResult(null);
-      if (providers.length === 0) void loadCatalog(false);
     }
   }, [open, config]);
 
@@ -136,7 +128,7 @@ export function ModelSettingsModal({
     const element = dialog.current;
     if (!open || !element) return;
     const trigger = document.activeElement;
-    element.showModal();
+    showPanel(element);
     return () => {
       element.close();
       if (trigger instanceof HTMLElement) trigger.focus({ preventScroll: true });
@@ -169,21 +161,19 @@ export function ModelSettingsModal({
             <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent)]">
               <KeyRound className="h-4 w-4" />
             </div>
-            <span className="text-sm font-semibold text-[var(--text-primary)]">
+            <h2 tabIndex={-1} className="panel-focus-title text-sm font-semibold text-[var(--text-primary)]">
               {t('模型接入与 models.dev 目录', 'Model Settings & models.dev Catalog')}
-            </span>
+            </h2>
             <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
               <Globe className="h-3 w-3 text-[var(--accent)]" />
               {source === 'models.dev'
                 ? t(`models.dev · ${providers.length} 厂商`, `models.dev · ${providers.length} providers`)
-                : source === 'loading'
-                  ? t('同步中...', 'Syncing...')
                   : t(`离线内置 · ${providers.length} 厂商`, `Offline · ${providers.length} providers`)}
             </span>
           </div>
           <div className="flex items-center gap-2">
             <button
-              onClick={() => void loadCatalog(true)}
+              onClick={() => void loadCatalog()}
               disabled={refreshing}
               className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
             >
@@ -199,6 +189,14 @@ export function ModelSettingsModal({
             </button>
           </div>
         </div>
+
+        <button type="button" aria-live="polite"
+          className="mx-4 my-2 self-start rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-3 py-1.5 text-xs text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+          onClick={() => void copyHandoffCredentials().then(() => setCopyState('copied'), () => setCopyState('failed'))}>
+          {copyState === 'copied' ? t('已复制，请勿分享会话凭证', 'Copied. Keep these credentials private.')
+            : copyState === 'failed' ? t('复制失败，请检查会话和剪贴板权限', 'Check the session and clipboard permissions')
+            : t('复制本地接力凭证（端口 + 会话 Token）', 'Copy local handoff credentials (port + session token)')}
+        </button>
 
         {/* Body */}
         <div className="grid min-h-0 flex-1 grid-cols-12 divide-x divide-[var(--border-subtle)]">

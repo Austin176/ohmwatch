@@ -201,7 +201,7 @@ test('T05/T09/T6 packaged health launches the final registry in isolation and fa
   assert.equal(processResult.status, 0, processResult.stderr);
   const [init,list] = processResult.stdout.trim().split('\n').map(row => JSON.parse(row).result);
   assert.ok(init.capabilities.tools);
-  assert.equal(health.mcpToolCount, 22);
+  assert.equal(health.mcpToolCount, 25);
   assert.equal(health.mcpToolCount, list.tools.length);
   assert.deepEqual(list.tools.map((tool: {name:string}) => tool.name), ALL_MCP_TOOL_DEFINITIONS.map(tool => tool.name));
   const help = spawnSync(process.execPath, ['src/index.ts', 'mcp', '--help'], { windowsHide:true, encoding:'utf8' });

@@ -1,3 +1,4 @@
+import { dismissOnEscape, focusPanelTitle } from './LazyChunkBoundary.tsx';
 import { useState } from 'react';
 import {
   AlertOctagon,
@@ -20,8 +21,8 @@ import {
   summarizeVerifyResult,
   type FixPlanOperation,
 } from '../lib/fixPlanDisplay.ts';
-import { useI18n } from '../lib/i18n.tsx';
-import type { ExampleItem } from '../types/workbench.ts';
+import { localizeFindingDisplay, useI18n } from '../lib/i18n.tsx';
+import type { ExampleItem, Finding } from '../types/workbench.ts';
 
 export type { FixPlanOperation };
 
@@ -38,6 +39,7 @@ export interface FixPlanData {
 
 export function FixPlanModal({
   plan,
+  findings = [],
   pairedFixedExample = null,
   onClose,
   onApplied,
@@ -45,6 +47,7 @@ export function FixPlanModal({
   onDownloadExport,
   onInspectRepairedBoard,
 }: {
+  findings?: Finding[];
   plan: FixPlanData | null;
   pairedFixedExample?: ExampleItem | null;
   onClose: () => void;
@@ -86,6 +89,13 @@ export function FixPlanModal({
 
   if (!plan) return null;
 
+  function displaySuggestion(item: string) {
+    if (locale !== 'en') return item;
+    const match = findings.find(f => f.suggestion && item.includes(`] ${f.ruleId} (`) && item.endsWith(`): ${f.suggestion}`));
+    if (!match?.suggestion) return item;
+    return item.slice(0, -match.suggestion.length) + (localizeFindingDisplay(match, locale).suggestion || match.suggestion);
+  }
+
   const manualSuggestions = Array.isArray(plan.manualSuggestions) ? plan.manualSuggestions : [];
   const handleDecision = async (decision: 'APPROVED' | 'REJECTED') => {
     setStatus('submitting');
@@ -99,12 +109,12 @@ export function FixPlanModal({
       const data = await resp.json();
       if (!resp.ok) {
         setStatus('error');
-        setMessage(data.error || '审批执行失败');
+        setMessage(data.error || t('审批执行失败', 'Approval failed'));
         return;
       }
       if (decision === 'REJECTED') {
         setStatus('rejected');
-        setMessage('已拒绝该修复计划，源工程保持 100% 零改动。');
+        setMessage(t('已拒绝该修复计划，源工程保持 100% 零改动。', 'Plan rejected. Source project unchanged.'));
         return;
       }
       setStatus('approved');
@@ -124,15 +134,15 @@ export function FixPlanModal({
         passed: succeeded,
       });
       if (succeeded) {
-        setMessage('已在隔离副本完成修复并通过复扫验证！原工程 100% 零改动。');
+        setMessage(t('已在隔离副本完成修复并通过复扫验证！原工程 100% 零改动。', 'Fix applied to the isolated copy and verified by rescan. Source project unchanged.'));
       } else if (runState === 'VERIFY_INCOMPLETE') {
-        setMessage('隔离修复已执行，但复扫验证未完整完成；隔离副本已按安全策略回收，源工程 100% 零改动。');
+        setMessage(t('隔离修复已执行，但复扫验证未完整完成；隔离副本已按安全策略回收，源工程 100% 零改动。', 'Rescan incomplete after applying the fix. Isolated copy removed. Source project unchanged.'));
       } else if (runState === 'TIMED_OUT') {
-        setMessage('隔离修复执行超时，临时隔离目录已保留以便排查；源工程 100% 零改动。');
+        setMessage(t('隔离修复执行超时，临时隔离目录已保留以便排查；源工程 100% 零改动。', 'Fix timed out. Isolated folder retained for diagnosis. Source project unchanged.'));
       } else if (runState === 'ROLLED_BACK') {
-        setMessage('隔离修复执行异常并已安全回滚，隔离副本已清理；源工程 100% 零改动。');
+        setMessage(t('隔离修复执行异常并已安全回滚，隔离副本已清理；源工程 100% 零改动。', 'Fix failed and was rolled back. Isolated copy removed. Source project unchanged.'));
       } else {
-        setMessage('复扫未通过（检测到未预期的回归或新增告警），隔离副本已按安全策略回收；源工程 100% 零改动。');
+        setMessage(t('复扫未通过（检测到未预期的回归或新增告警），隔离副本已按安全策略回收；源工程 100% 零改动。', 'Rescan detected regressions or new warnings. Isolated copy removed. Source project unchanged.'));
       }
       onApplied();
     } catch (err) {
@@ -162,7 +172,7 @@ export function FixPlanModal({
         : null);
 
   return (
-    <div className="animate-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 backdrop-blur-md">
+    <div onKeyDownCapture={event => dismissOnEscape(event, onClose)} className="animate-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 backdrop-blur-md">
       <div
         className="liquid-glass-floating animate-modal-enter flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl"
         style={{ boxShadow: 'var(--shadow-modal)' }}
@@ -174,9 +184,9 @@ export function FixPlanModal({
               <ShieldAlert className="h-4 w-4" />
             </div>
             <div>
-              <div className="text-sm font-semibold text-[var(--text-primary)]">
+              <h2 tabIndex={-1} ref={focusPanelTitle} className="panel-focus-title text-sm font-semibold text-[var(--text-primary)]">
                 {t('修复方案与怎么改清单（仅改隔离副本）', 'Fix Plan & Manual Guide (Isolated Copy Only)')}
-              </div>
+              </h2>
               <div className="font-mono text-[10px] text-[var(--text-tertiary)]">
                 {t(`计划编号 ${plan.planId.slice(0, 14)} · 绝不直接修改原工程`, `Plan ${plan.planId.slice(0, 14)} · Source project untouched`)}
               </div>
@@ -222,12 +232,12 @@ export function FixPlanModal({
 
             {plan.operations.length === 0 ? (
               <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-4 text-center text-[var(--text-secondary)]">
-                当前未命中白名单内的 Tier-1 自动补阻容/位号/EP 接地项；其余问题已整理在下方「具体改法清单」中。
+                {t('当前未命中白名单内的 Tier-1 自动补阻容/位号/EP 接地项；其余问题已整理在下方「具体改法清单」中。', 'No eligible Tier-1 resistor, capacitor, designator or exposed-pad grounding fixes. See the manual steps below.')}
               </div>
             ) : (
               <div className="space-y-1.5">
                 {plan.operations.map((op, i) => {
-                  const desc = describeFixOperation(op);
+                  const desc = describeFixOperation(op, locale);
                   return (
                     <div
                       key={op.id ?? i}
@@ -282,7 +292,7 @@ export function FixPlanModal({
                     <span className="mr-1.5 font-mono text-[10px] font-semibold text-[var(--warn)]">
                       #{idx + 1}
                     </span>
-                    {item}
+                    {displaySuggestion(item)}
                   </div>
                 ))}
               </div>
@@ -294,10 +304,10 @@ export function FixPlanModal({
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)]/60 p-3">
               <div className="min-w-0 flex-1 text-[11px] text-[var(--text-primary)]">
                 <div className="font-semibold text-[var(--accent)]">
-                  对照查看完整改好版（Rev2 人工修订成品）
+                  {t('对照查看完整改好版（Rev2 人工修订成品）', 'Compare with the manually revised Rev2 board')}
                 </div>
                 <div className="mt-0.5 text-[var(--text-secondary)]">
-                  即使本机未安装嘉立创 EDA 或存在需要改 PCB/拓扑的问题，也可直接切换查看 Rev2 图纸与四阶段前后复扫对比。
+                  {t('即使本机未安装嘉立创 EDA 或存在需要改 PCB/拓扑的问题，也可直接切换查看 Rev2 图纸与四阶段前后复扫对比。', 'View Rev2 drawings and compare all four review stages, even without EasyEDA or when PCB or topology changes are needed.')}
                 </div>
               </div>
               <button
@@ -305,14 +315,14 @@ export function FixPlanModal({
                 onClick={() => {
                   onInspectRepairedBoard(pairedFixedExample.path, {
                     kind: 'reference',
-                    label: 'Rev2 完整人工修订对照版',
+                    label: t('Rev2 完整人工修订对照版', 'Rev2 manual revision'),
                   });
                   onClose();
                 }}
                 className="fluent-press inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[var(--accent-hover)]"
               >
                 <Eye className="h-3.5 w-3.5" />
-                看改好版 Rev2 对比
+                {t('看改好版 Rev2 对比', 'Compare with Rev2')}
               </button>
             </div>
           )}
@@ -339,11 +349,11 @@ export function FixPlanModal({
               </div>
               {runInfo?.runId && (
                 <div className="font-mono text-[11px]">
-                  记录编号: {runInfo.runId.slice(0, 14)}
+                  {t('记录编号:', 'Run ID')} {runInfo.runId.slice(0, 14)}
                   {typeof runInfo.resolvedCount === 'number'
-                    ? ` · 已消除 ${runInfo.resolvedCount} 项告警 · 新增 ${runInfo.newCount ?? 0} 项 · 回归 ${runInfo.regressionCount ?? 0} 项`
+                    ? t(` · 已消除 ${runInfo.resolvedCount} 项告警 · 新增 ${runInfo.newCount ?? 0} 项 · 回归 ${runInfo.regressionCount ?? 0} 项`, ` · Resolved ${runInfo.resolvedCount} · New ${runInfo.newCount ?? 0} · Regressions ${runInfo.regressionCount ?? 0}`)
                     : typeof runInfo.beforeCount === 'number' && typeof runInfo.afterCount === 'number'
-                      ? ` · 告警变化: ${runInfo.beforeCount} → ${runInfo.afterCount}`
+                      ? t(` · 告警变化: ${runInfo.beforeCount} → ${runInfo.afterCount}`, ` · Warnings: ${runInfo.beforeCount} → ${runInfo.afterCount}`)
                       : ''}
                 </div>
               )}
@@ -358,31 +368,31 @@ export function FixPlanModal({
 
               {!isRunSucceeded && (runInfo?.regressions?.length ?? 0) > 0 && (
                 <div className="space-y-1 rounded-lg bg-black/10 p-2.5 font-mono text-[10.5px]">
-                  <div className="font-sans font-semibold">复扫回归明细：</div>
+                  <div className="font-sans font-semibold">{t('复扫回归明细：', 'Rescan regressions')}</div>
                   {runInfo!.regressions!.slice(0, 8).map((item, idx) => (
                     <div key={idx} className="break-all">• {item}</div>
                   ))}
                   {runInfo!.regressions!.length > 8 && (
-                    <div>... 另有 {runInfo!.regressions!.length - 8} 项</div>
+                    <div>... {runInfo!.regressions!.length - 8} {t('项', 'more')}</div>
                   )}
                 </div>
               )}
 
               {!isRunSucceeded && (runInfo?.newFindings?.length ?? 0) > 0 && (
                 <div className="space-y-1 rounded-lg bg-black/10 p-2.5 font-mono text-[10.5px]">
-                  <div className="font-sans font-semibold">复扫新增告警：</div>
+                  <div className="font-sans font-semibold">{t('复扫新增告警：', 'New findings')}</div>
                   {runInfo!.newFindings!.slice(0, 8).map((item, idx) => (
                     <div key={idx} className="break-all">• {item}</div>
                   ))}
                   {runInfo!.newFindings!.length > 8 && (
-                    <div>... 另有 {runInfo!.newFindings!.length - 8} 项</div>
+                    <div>... {runInfo!.newFindings!.length - 8} {t('项', 'more')}</div>
                   )}
                 </div>
               )}
 
               {(runInfo?.limitations?.length ?? 0) > 0 && (
                 <div className="space-y-1 rounded-lg bg-black/10 p-2.5 text-[10.5px] opacity-90">
-                  <div className="font-semibold">验证说明：</div>
+                  <div className="font-semibold">{t('验证说明：', 'Verification notes')}</div>
                   {runInfo!.limitations!.slice(0, 6).map((item, idx) => (
                     <div key={idx} className="break-all">• {item}</div>
                   ))}
@@ -396,14 +406,14 @@ export function FixPlanModal({
                     onClick={() => {
                       onInspectRepairedBoard(inspectableAutofixPath, {
                         kind: 'autofix',
-                        label: '隔离自动修复产物',
+                        label: t('隔离自动修复产物', 'Isolated fix output'),
                       });
                       onClose();
                     }}
                     className="fluent-press inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs hover:brightness-110"
                   >
                     <Eye className="h-3.5 w-3.5" />
-                    立即在工作台查看修好后的图纸与对比
+                    {t('立即在工作台查看修好后的图纸与对比', 'Inspect repaired drawings and compare in the workbench')}
                   </button>
                 )}
 
@@ -416,7 +426,7 @@ export function FixPlanModal({
                     className="fluent-press inline-flex items-center gap-1.5 rounded-xl bg-[var(--ok)] px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs hover:brightness-110"
                   >
                     <Download className="h-3.5 w-3.5" />
-                    下载修好的 .epro2（导入嘉立创）
+                    {t('下载修好的 .epro2（导入嘉立创）', 'Download repaired .epro2 for EasyEDA')}
                   </button>
                 )}
 
@@ -427,7 +437,7 @@ export function FixPlanModal({
                     className="fluent-press inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--surface-card-solid)] px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:brightness-105"
                   >
                     <FolderOpen className="h-3.5 w-3.5" />
-                    在文件夹中查看
+                    {t('在文件夹中查看', 'Show in folder')}
                   </button>
                 )}
               </div>

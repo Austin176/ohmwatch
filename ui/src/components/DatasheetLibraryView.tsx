@@ -1,3 +1,4 @@
+import { dismissOnEscape, focusPreview } from './LazyChunkBoundary.tsx';
 import { useI18n } from '../lib/i18n.tsx';
 import { useEffect, useState } from 'react';
 import { BookOpen, CheckCircle2, Download, ExternalLink, Eye, FileText, FolderOpen, Globe, Loader2, PackageCheck, Plus, Search, Sparkles, Trash2, X } from 'lucide-react';
@@ -725,7 +726,7 @@ export function DatasheetLibraryView(props: DatasheetLibraryViewProps) {
       )}
 
       {pdfPreview && (
-        <div className="animate-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-md">
+        <div ref={focusPreview} onKeyDownCapture={event => dismissOnEscape(event, () => setPdfPreview(null))} className="animate-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-md">
           <div
             className="animate-modal-enter flex h-[88vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--surface-card-solid)]"
             style={{ boxShadow: 'var(--shadow-modal)' }}

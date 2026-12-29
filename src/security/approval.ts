@@ -98,6 +98,8 @@ export interface VerifyResult {
 }
 
 export interface ScanRecord {
+  projectProof?: string;
+  boardDigest?: string;
   scanId: string;
   projectId: string;
   projectPath: string;

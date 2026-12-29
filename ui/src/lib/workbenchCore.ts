@@ -72,6 +72,10 @@ export function loadRecentProjects(): string[] {
   return [];
 }
 
+export function clearRecentPaths() {
+  localStorage.removeItem(STORAGE_KEYS.recentProjects);
+}
+
 export function saveRecentProject(pathStr: string): string[] {
   const clean = pathStr.trim();
   const prev = loadRecentProjects().filter((p) => p !== clean);
@@ -330,4 +334,4 @@ export function buildMarkdownReport(scan: ScanRecord, presetName: string): strin
   return lines.join('\n');
 }
 
-export const WORKBENCH_APP_VERSION = '1.3.0';
+export const WORKBENCH_APP_VERSION = '1.3.1';

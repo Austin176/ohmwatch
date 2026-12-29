@@ -92,11 +92,20 @@ export function setBoundedLru<K, V>(map: Map<K, V>, key: K, value: V, maxEntries
 }
 
 /** The local server is privileged. Do not expose it to arbitrary websites or DNS rebinding. */
-export function checkLocalRequest(headers: IncomingHttpHeaders, port: number, method?: string): string | null {
+function isFocusOrigin(origin: string): boolean {
+  if (origin === 'null') return true;
+  if (!URL.canParse(origin)) return false;
+  const url = new URL(origin);
+  if (url.origin !== origin || !['http:', 'https:'].includes(url.protocol)) return false;
+  if (['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) return true;
+  return url.protocol === 'https:' && !url.port && /^(?:[a-z0-9-]+\.)+(?:lceda\.cn|easyeda\.com)$/.test(url.hostname);
+}
+
+export function checkLocalRequest(headers: IncomingHttpHeaders, port: number, method?: string, focus = false): string | null {
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   const origins = new Set(getAllowedViewerParentOrigins(port));
   if (!headers.host || !hosts.has(headers.host.toLowerCase())) return 'Untrusted Host';
-  if (headers.origin && !origins.has(headers.origin)) return 'Untrusted Origin';
+  if (headers.origin && !origins.has(headers.origin) && !(focus && isFocusOrigin(headers.origin))) return 'Untrusted Origin';
   if (!headers.origin && headers['sec-fetch-site'] === 'cross-site') return 'Cross-site request blocked';
   if (method === 'POST' && headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') return 'Expected application/json';
   return null;

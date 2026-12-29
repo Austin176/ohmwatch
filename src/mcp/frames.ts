@@ -47,7 +47,14 @@ export async function writeFrame(output: Writable, response: unknown) {
 
 // Connection-local snapshot. Continuations never repeat a tool or its side effects.
 // Split bytes, including large strings, with explicit encoding and exact offsets.
+export class CursorExpired extends Error {
+  readonly code = 'CURSOR_EXPIRED';
+}
+
+// Up to 16 active snapshots per connection, still capped at 64 MiB total.
 export class ToolPages {
+  private readonly expired = new Set<string>();
+  private retained = 0;
   private readonly pages = new Map<string, { name: string; bytes: Buffer; offset: number }>();
   start(name: string, value: unknown) {
     const json = JSON.stringify(value);
@@ -56,16 +63,25 @@ export class ToolPages {
     return this.page(name, Buffer.from(json), 0);
   }
   next(name: string, token: string) {
+    if (this.expired.has(token)) throw new CursorExpired('CURSOR_EXPIRED: retry the original query.');
     const saved = this.pages.get(token);
     if (!saved || saved.name !== name) throw new Error('Invalid or expired continuation.');
     this.pages.delete(token);
+    this.retained -= saved.bytes.length;
     return this.page(name, saved.bytes, saved.offset);
   }
   private page(name: string, bytes: Buffer, offset: number) {
     const end = Math.min(bytes.length, offset + PAGE);
     const next = end < bytes.length ? randomUUID() : null;
     if (next) {
-      while (this.pages.size >= 4) this.pages.delete(this.pages.keys().next().value!);
+      while (this.pages.size >= 16 || this.retained + bytes.length > 64 * MAX_FRAME) {
+        const oldest = this.pages.keys().next().value!;
+        this.retained -= this.pages.get(oldest)!.bytes.length;
+        this.pages.delete(oldest);
+        this.expired.add(oldest);
+        if (this.expired.size > 256) this.expired.delete(this.expired.values().next().value!);
+      }
+      this.retained += bytes.length;
       this.pages.set(next, { name, bytes, offset: end });
     }
     return JSON.stringify({ tool: name, encoding: 'base64-json-utf8', total: bytes.length,

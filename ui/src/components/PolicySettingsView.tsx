@@ -39,11 +39,9 @@ export interface PolicySettingsViewProps {
   onRefreshLcedaStatus: () => void;
   appVersion?: string;
   runtimeMode?: 'installed' | 'portable' | 'dev';
-  autoCheckUpdates?: boolean;
   checkingUpdate?: boolean;
   updateInfo?: UpdateCheckInfo | null;
   updateStatusMsg?: string;
-  onToggleAutoCheckUpdates?: (enabled: boolean) => void;
   onCheckForUpdates?: () => void;
   onOpenUpdateModal?: () => void;
 }
@@ -80,7 +78,7 @@ export function PolicySettingsView(props: PolicySettingsViewProps) {
               {t('软件版本与安全更新', 'Version and security updates')}
             </span>
             <span className="rounded-md bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--text-secondary)]">
-              v{props.appVersion || '1.3.0'} ·{' '}
+              v{props.appVersion || '1.3.1'} ·{' '}
               {props.runtimeMode === 'portable'
                 ? t('便携版', 'Portable')
                 : props.runtimeMode === 'installed'
@@ -94,17 +92,6 @@ export function PolicySettingsView(props: PolicySettingsViewProps) {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {props.onToggleAutoCheckUpdates && (
-            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)]">
-              <input
-                type="checkbox"
-                checked={props.autoCheckUpdates !== false}
-                onChange={(e) => props.onToggleAutoCheckUpdates!(e.target.checked)}
-                className="h-3.5 w-3.5 accent-[var(--accent)]"
-              />
-              {t('启动时静默检查', 'Check silently at startup')}
-            </label>
-          )}
           {props.updateInfo?.hasUpdate && props.onOpenUpdateModal && (
             <button
               type="button"

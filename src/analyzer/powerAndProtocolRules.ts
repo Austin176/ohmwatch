@@ -3,7 +3,7 @@ import { isPrecisionAnalogPin, precisionKind } from '../datasheet/precisionDevic
 import type { ProjectComponent, ProjectSnapshot } from '../collector/lcedaCollector.ts';
 import { hasValidVoltageConstraints, matchDatasheetProfile, type DatasheetConstraintProfile } from '../datasheet/specs.ts';
 import type { BoardPolicy } from '../policy/boardPolicy.ts';
-import type { CircuitContext } from './circuitContext.ts';
+import { assignedPadNet, hasNonGroundReference, type CircuitContext } from './circuitContext.ts';
 import {
   formatCompLabel,
   isBidirectionalTvsOrSuppressor,
@@ -103,6 +103,8 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
   const uidsByDes = new Map<string, Set<string>>();
   const desByUid = new Map<string, Set<string>>();
   const pinsByInstanceKey = new Map<string, ProjectComponent['pins']>();
+  const genericLoads = new Map<string, Set<ProjectComponent>>();
+  const specified = new Set<string>();
   for (let idx = 0; idx < snapshot.components.length; idx++) {
     const c = snapshot.components[idx];
     const uid = c.uniqueId?.trim() || '';
@@ -204,9 +206,11 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
     // VBUS is a measurement input on INA current monitors, never the VS supply.
     const monitor = precisionKind(dsProfile) === 'monitor';
     if (!isPopulated(c)) continue;
+    // Apply profile limits only to the rated supply pins, including on dual-rail parts.
     const supplyPin = supplyPinPattern(dsProfile);
     const inputs = dsProfile?.linearRegulator ? regulatorInputNets(instPins, supplyPin) : [];
-    const corePin = monitor ? /^(?:VS[+]?|VCC|VDD|GND|VSS)$/i : CORE_POWER_PIN_RE;
+    const corePin = dsProfile?.ratedSupplyPins?.length ? /^(?:GND|VSS|AGND|DGND|PGND)$/i :
+      monitor ? /^(?:VS[+]?|VCC|VDD|GND|VSS)$/i : CORE_POWER_PIN_RE;
     const isCorePin = (name: string) => corePin.test(name) || supplyPin.test(name);
     if ('identityConflict' in c && typeof c.identityConflict === 'string') {
       unknownSupplySpecsSet.add(c.identityConflict);
@@ -252,6 +256,17 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
         if (!GROUND_NET_RE.test(p.net.trim())) {
           if (isIcOrActive(c) || absMax || opRange || discRails) unknownSupplies.add(p.net.trim());
           ctx.onUnknownRail?.(p.net, c);
+          const net = p.net.trim();
+          if (/^(?:VCC|VDD)$/i.test(net) && isIcOrActive(c)) {
+            if (/^\+?\d+(?:\.\d+)?\s*V(?:\s*(?:±|\+\/-)\s*\d+(?:\.\d+)?%)?$/i.test(c.supplyVoltage?.trim() ?? '') &&
+                new Set(instPins.filter(pin => pin.net && supplyPin.test(pin.name.trim())).map(pin => pin.net)).size === 1) specified.add(net);
+            const independentIo = IO_SUPPLY_PIN_RE.test(p.name.trim()) && coreNets.size > 0 && !coreNets.has(net);
+            if (!independentIo && (opRange || discRails || absMax)) {
+              const loads = genericLoads.get(net) ?? new Set<ProjectComponent>();
+              loads.add(c);
+              genericLoads.set(net, loads);
+            }
+          }
         }
         continue;
       }
@@ -368,7 +383,21 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
       const floatingEp = c.pins.filter((p) => EXPOSED_PAD_PIN_RE.test(p.name) && !p.net);
       const mandatedEp = dsProfile?.epConnection === 'GND' ? floatingEp : [];
       const unknownEp = dsProfile?.epConnection === undefined ? floatingEp : [];
-      const confirmedFloating = [...floatingCore, ...mandatedEp];
+      const assigned: string[] = [];
+      const confirmedFloating = [...floatingCore, ...mandatedEp].filter(p => {
+        const net = assignedPadNet(snapshot, c, p.number);
+        if (net) assigned.push(`${p.name}(#${p.number}) → ${net}`);
+        return !net;
+      });
+      if (assigned.length) {
+        findings.push({
+          ruleId: 'ELEC-IC-UNCONNECTED-POWER', category: 'electrical', severity: 'medium', conclusion: 'RISK',
+          title: '原理图电源脚缺网，PCB 焊盘已有网络', designators: [label], componentIds: COMP_IDS(c), nets: assigned,
+          evidence: `${label} 原理图未读到连接，PCB 焊盘标为 ${assigned.join('、')}。`,
+          suggestion: '核对隐式电源脚、符号与焊盘编号、网络电位和版本同步，再检查实际走线。',
+          autoFixable: false, reviewStatus: 'REVIEW_REQUIRED',
+        });
+      }
       if (confirmedFloating.length > 0) {
         findings.push({
           ruleId: 'ELEC-IC-UNCONNECTED-POWER', category: 'electrical', severity: 'critical',
@@ -390,6 +419,38 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
         });
       }
     }
+  }
+
+  for (const [net, loads] of genericLoads) {
+    if (specified.has(net) || circuitContext?.railConflicts.some(r => r.net === net)) continue;
+    // Nominal labeling evidence only. Do not promote a filter or a catalog
+    // description to a verified, tolerance-bounded source for voltage checks.
+    const nominal = new Set<number>();
+    for (const source of netToComponents.get(net) ?? []) {
+      if (!isPopulated(source)) continue;
+      if (source.pins.length === 2 && isInductorOrBead(source) &&
+          /^(?:FB\d+)|bead|磁珠/i.test([source.designator, source.displayName, source.description].join(' '))) {
+        const upstream = source.pins.find(pin => pin.net && pin.net.trim() !== net);
+        const voltage = upstream && resolveVoltage(upstream.net);
+        if (voltage && voltage > 0) nominal.add(voltage);
+      }
+      const desc = source.description ?? '';
+      if (/\bOutput Type:\s*Fixed\b/i.test(desc) && source.pins.some(pin => pin.net.trim() === net && /^V?OUT$/i.test(pin.name.trim()))) {
+        for (const match of desc.matchAll(/\bOutput Voltage:\s*(\d+(?:\.\d+)?)\s*V\b/gi)) {
+          if (+match[1] > 0) nominal.add(+match[1]);
+        }
+      }
+    }
+    if (nominal.size === 1) continue;
+    const designators = [...new Set([...loads].map(formatCompLabel))];
+    findings.push({
+      ruleId: 'PWR-GENERIC-RAIL-UNSPECIFIED', category: 'electrical', severity: 'medium', conclusion: 'RISK', authority: 'L2',
+      title: `电源网仅标泛名 ${net}，无法确定供电电压`,
+      designators, componentIds: [...new Set([...loads].map(c => c.uniqueId).filter(Boolean))], nets: [net],
+      evidence: `${designators.join('、')} 有明确的供电限制，但仅凭 ${net} 无法区分是 3.3V 还是 5V。接错电压可能烧毁芯片。`,
+      suggestion: '先核实上游电源和芯片允许的电压，再按实际值将电源网重命名为 +3V3、+5V 等，或填写电源轨标称电压。',
+      autoFixable: false, reviewStatus: 'REVIEW_REQUIRED',
+    });
   }
 
   // Rule 3: ELEC-CROSS-VOLTAGE-DOMAIN
@@ -461,10 +522,16 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
       const ftSpecs = lower.pinNames
         .map((pn) => lower.profile?.digitalPinSpecs?.find((sp) => sp.fiveVoltTolerant && (sp.maxInputV ?? 5.5) >= higherMaxV && new RegExp(sp.pinNameRegex, 'i').test(pn)))
         .filter((x): x is NonNullable<typeof x> => Boolean(x));
+      // A UART bridge supply does not establish TX VOH or receiver limits.
+      const uncertainUart = higherMaxV <= 5.5 && /^(?:UART|USART)\d*[_-]?(?:RX|TX)D?$/i.test(net.name) &&
+        higher.pinNames.some(p => /^(?:RXD|TXD)$/i.test(p)) &&
+        !lower.profile?.digitalPinSpecs?.some(sp => sp.maxInputV != null &&
+          lower.pinNames.some(p => new RegExp(sp.pinNameRegex, 'i').test(p)));
       const allFt = lower.pinNames.length > 0 && ftSpecs.length === lower.pinNames.length;
+      const review = allFt || uncertainUart;
       findings.push({
         ruleId: 'ELEC-CROSS-VOLTAGE-DOMAIN', category: 'electrical',
-        severity: allFt ? 'low' : 'critical', conclusion: allFt ? 'RISK' : 'FAIL', authority: allFt ? 'L2' : 'L1',
+        severity: allFt ? 'low' : uncertainUart ? 'high' : 'critical', conclusion: review ? 'RISK' : 'FAIL', authority: review ? 'L2' : 'L1',
         title: allFt
           ? `跨电压域直连（已识别 ${formatCompLabel(lower.comp)} ${lower.pinNames.join('/')} 为 5V-Tolerant FT 引脚，请核对上电时序）`
           : '不同供电电压域 IC 信号线直接互联（电平冲突/IO 击穿风险）',
@@ -474,10 +541,12 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
         evidence: allFt
           ? `[${ftSpecs[0].sectionRef || lower.profile?.profileId || 'Datasheet'}] 信号网络 ${net.name} 连接 ${formatCompLabel(lower.comp)}(${lower.rails.map((v) => `${v}V`).join('/')}) 的 5V-Tolerant 引脚 ${lower.pinNames.join(', ')} 与 ${formatCompLabel(higher.comp)}(${higher.rails.map((v) => `${v}V`).join('/')})；稳态耐压允许至 ${ftSpecs[0].maxInputV ?? 5.5}V，但仍需确认掉电状态与 VIH 电平。`
           : `信号网络 ${net.name} 同时直连了 ${formatCompLabel(a.comp)}(${a.rails.map((v) => `${v}V`).join('/')}) 与 ${formatCompLabel(b.comp)}(${b.rails.map((v) => `${v}V`).join('/')})，供电域无交集且最小压差达 ${maxMinGap.toFixed(1)}V。`,
-        suggestion: allFt
+        suggestion: uncertainUart
+          ? '核对串口方向、发送端 VOH、接收端 VIH 和绝对最大输入电压，供电压差本身不足以证明损坏。'
+          : allFt
           ? '若确认两路电源同时上电且高电平满足接收端 VIH，可保留直连或通过 policy waiver 豁免；若存在单侧掉电风险请加隔离/电平转换。'
           : '请确认低压侧引脚是否支持 5V-Tolerant，否则必须增加电平转换芯片或电阻分压/钳位保护。',
-        autoFixable: false, reviewStatus: allFt ? 'REVIEW_REQUIRED' : 'CONFIRMED',
+        autoFixable: false, reviewStatus: review ? 'REVIEW_REQUIRED' : 'CONFIRMED',
       });
     }
   }
@@ -589,7 +658,7 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
       if (!/[-_](?:3\.?3|5\.?0|12)\b|AP6320[35]/i.test(c.partNumber)) {
         const dsProfile = matchDatasheetProfile(c, trustedProfiles);
         const fbPin = dsProfile?.fbVrefV && dsProfile.fbVrefV > 0 ? c.pins.find((p) => p.net && /^(fb|vfb|feedback)$/i.test(p.name.trim())) : undefined;
-        if (fbPin?.net && dsProfile?.fbVrefV) {
+        if (!hasNonGroundReference(c) && fbPin?.net && dsProfile?.fbVrefV) {
           const peers = netToComponents.get(fbPin.net) ?? [];
           if (!peers.some((o) => o !== c && isPopulated(o) && isIcOrActive(o))) {
             const topRes: Array<{ comp: ProjectComponent; ohms: number; net: string; vTarget: number }> = [];
@@ -737,7 +806,16 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
           : v1 !== null && v1 > 0 && v0 === null && !GROUND_NET_RE.test(n0) ? [n1, v1, n0]
           : [null, 0, null];
         if (railNet && sigNet && !NON_LOGIC_POWER_OR_REF_NET_RE.test(sigNet)) {
-          for (const ic of netToComponents.get(sigNet) ?? []) {
+          const peers = netToComponents.get(sigNet) ?? [];
+          // Screen the unloaded steady-state voltage only for an unambiguous two-leg divider.
+          const branches = peers.filter(r => r !== c && isPopulatedResistor(r));
+          const low = branches.length === 1 ? branches[0] : undefined;
+          const lowerOhms = low?.pins.length === 2 && low.pins.some(p => GROUND_NET_RE.test(p.net.trim()))
+            ? parseResistanceOhms(low) : null;
+          const lowMax = low && lowerOhms && lowerOhms > 0 ? lowerOhms * (1 + (parseResistorTolerancePct(low) ?? 0)) : 0;
+          const highMin = ohms * (1 - (parseResistorTolerancePct(c) ?? 0));
+          const signalV = lowMax > 0 ? railV * lowMax / (highMin + lowMax) : railV;
+          for (const ic of peers) {
             if (ic === c || !isPopulated(ic) || !isIcOrActive(ic)) continue;
             const domain = lookupDomain(ic.uniqueId, ic.designator).domain;
             if (!domain || domain.rails.length === 0) continue;
@@ -748,21 +826,25 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
             const minima = domain.supplies.filter(s => s.net !== railNet).map(s => s.minimumV);
             if (!minima.length) continue;
             const icMinRail = Math.min(...minima);
-            if (railV <= icMinRail + 0.6) continue;
+            if (signalV <= icMinRail + 0.6) continue;
             const allTol = icPins.every((p) => {
               const pn = p.name.trim();
-              return BACKFEED_EXEMPT_PIN_RE.test(pn) || Boolean(domain.profile?.digitalPinSpecs?.some((sp) => (sp.fiveVoltTolerant || sp.offStateTolerant) && (sp.maxInputV ?? 5.5) >= railV && new RegExp(sp.pinNameRegex, 'i').test(pn)));
+              return BACKFEED_EXEMPT_PIN_RE.test(pn) || Boolean(domain.profile?.digitalPinSpecs?.some((sp) => (sp.fiveVoltTolerant || sp.offStateTolerant) && (sp.maxInputV ?? 5.5) >= signalV && new RegExp(sp.pinNameRegex, 'i').test(pn)));
             });
             if (allTol) continue;
             const icLbl = formatCompLabel(ic), pinList = icPins.map((p) => p.name).join('/');
+            const bias = Number(signalV.toPrecision(5));
+            const divider = low && lowMax > 0 ? formatCompLabel(low) : undefined;
             findings.push({
               ruleId: 'ELEC-BACKFEED-PATH', category: 'electrical', severity: 'high', authority: 'L2', conclusion: 'RISK', factSources: ['eda_direct', 'conditional_inference'],
-              title: `上拉电阻跨压域倒灌风险（${label} 将 ${icLbl}.${pinList} 上拉至 ${railNet}=${railV}V > 供电 ${icMinRail}V）`,
+              title: divider ? `分压节点 ${sigNet} 估算 ${bias}V，高于 ${icLbl} 供电 ${icMinRail}V，需核实倒灌风险`
+                : `上拉电阻跨压域倒灌风险（${label} 将 ${icLbl}.${pinList} 上拉至 ${railNet}=${railV}V > 供电 ${icMinRail}V）`,
               designators: [label, icLbl], componentIds: [c.uniqueId, ic.uniqueId].filter(Boolean), nets: [sigNet, railNet],
-              evidence: `上拉电阻 ${label}(${c.value || `${ohms}Ω`}) 将信号网络 ${sigNet} 上拉至 ${railNet}(${railV}V)，但所连芯片 ${icLbl}（供电域 ${icMinRail}V）的引脚 ${pinList} 未被证实支持 ${railV}V 耐压，若存在对电源的钳位通路，可能倒灌至 ${icMinRail}V 电源轨。`,
+              evidence: divider ? `${railNet}（${railV}V）经 ${label} 与 ${divider} 分压，按高阻输入估算 ${sigNet} 可达 ${bias}V，需核实 ${icLbl}.${pinList} 的输入容限。`
+                : `上拉电阻 ${label}(${c.value || `${ohms}Ω`}) 将信号网络 ${sigNet} 上拉至 ${railNet}(${railV}V)，但所连芯片 ${icLbl}（供电域 ${icMinRail}V）的引脚 ${pinList} 未被证实支持 ${railV}V 耐压，若存在对电源的钳位通路，可能倒灌至 ${icMinRail}V 电源轨。`,
               suggestion: `先核实该引脚的工作及断电容限和注入电流。必要时将上拉电阻 ${label} 改接至 ${icLbl} 同域电源轨（≤${icMinRail}V），或增加电平转换/隔离器件。`,
               structuredEvidence: {
-                target: `${label} -> ${sigNet} -> ${icLbl}.${pinList}`, actualValue: `Pull-up rail ${railNet}=${railV}V > IC supply ${icMinRail}V`,
+                target: `${label} -> ${sigNet} -> ${icLbl}.${pinList}`, actualValue: divider ? `${label}/${divider} divider: ${bias}V > IC supply ${icMinRail}V` : `Pull-up rail ${railNet}=${railV}V > IC supply ${icMinRail}V`,
                 allowedValue: `<= ${icMinRail}V (or verified tolerant pin)`, basis: 'Conditional screen for possible input clamps. A 0.6 V gap is not a device rating.',
                 applicability: 'Pull-up resistor (<=100kΩ) tying signal net to higher rail than connected IC supply',
                 impact: 'Back-feeding through IC ESD diode can latch up or damage the lower-voltage rail',
@@ -851,7 +933,7 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
     let hasConnector = false;
     for (const pinRef of net.pins) {
       const comp = lookupComp(pinRef.uniqueId, pinRef.designator);
-      if (!comp) continue;
+      if (!comp || !isPopulated(comp) || comp.uncertainPinsOnly) continue;
       if (isConnectorOrPassive(comp)) { hasConnector = true; continue; }
       if (!isIcOrActive(comp) || UART_EXCLUDE_PART_RE.test(comp.partNumber)) continue;
       const pName = (pinRef.pinName || '').trim();
@@ -859,6 +941,26 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
       const key = comp.uniqueId || comp.designator, desc = `${formatCompLabel(comp)}.${pName}`;
       if (UART_TX_PIN_RE.test(pName)) txIcs.set(key, desc);
       else if (UART_RX_PIN_RE.test(pName)) rxIcs.set(key, desc);
+    }
+    // Keep the existing multidrop / multiplexed UART rule, with a single
+    // diagnostic for dedicated two-terminal TXD/RXD wiring.
+    if (net.pins.length === 2 && (txIcs.size === 2 || rxIcs.size === 2) &&
+        net.pins.every(p => /^(?:TXD|RXD)$/i.test(p.pinName?.trim()))) {
+      if (!hasNetlist || snapshot.offlineCoverageWarnings?.length || snapshot.uncertainDesignators?.length ||
+          net.pins.some(p => {
+            const c = lookupComp(p.uniqueId, p.designator);
+            return !c || !p.designator || p.designator.includes('?') || !c.partNumber ||
+              /(?:module|模块|transceiver|\bCAN\b|RS[- ]?485)/i.test(`${c.partNumber} ${c.displayName}`);
+          })) continue;
+      const dir = txIcs.size ? 'TXD' : 'RXD';
+      const refs = net.pins.map(p => p.designator);
+      findings.push({
+        ruleId: 'PROTO-UART-UNCROSSED', category: 'protocol', severity: 'high', authority: 'L1', conclusion: 'FAIL',
+        factSources: ['eda_direct'], title: `UART 两端都是 ${dir}（${net.name}）`, designators: refs, nets: [net.name],
+        evidence: `${refs.join(' 与 ')} 的 ${dir} 由 ${net.name} 直连，${txIcs.size ? '两端同时发送可能争用线路' : '没有发送端，收不到数据'}。`,
+        suggestion: '交叉连接 2 根信号线：一端 TXD 接另一端 RXD，另一根反向连接。', autoFixable: false, reviewStatus: 'CONFIRMED',
+      });
+      continue;
     }
     if (txIcs.size + rxIcs.size >= 2) ctx.evaluated?.add('ELEC-UART-TX-RX-CONFLICT');
     if (txIcs.size >= 2 && rxIcs.size === 0) {
@@ -1201,7 +1303,7 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
       }
     }
 
-    // Rule 19: PROTO-SPI-CS-CONFLICT (SHADOW lifecycle until holdout zero-FP verification)
+    // Rule 19: PROTO-SPI-CS-CONFLICT
     const SPI_CS_PIN_RE = /^(?:n?cs|n?ss|spi\d*_?n?(?:cs|ss)|cs_?n|ss_?n|csb)$/i;
     const SPI_MCU_MASTER_RE = /(?:stm32|esp32|esp8266|rp2040|atmega|attiny|ch32|gd32|nrf5\d|mspm0|f280\d|samd|pic\d+|lpc\d+|ra[246])/i;
     const SPI_DAISY_CHAIN_RE = /(?:74hc595|max7219|ws2812|tmc\d+)/i;
@@ -1209,25 +1311,35 @@ export function runPowerAndProtocolRules(ctx: PowerRuleRunContext): void {
     for (const net of snapshot.nets) {
       if (isPositivePowerRailNet(net.name) || resolveVoltage(net.name) !== null || GROUND_NET_RE.test(net.name.trim())) continue;
       const csSlaves = new Map<string, string>();
+      const clocks = new Set<string>(), returns = new Set<string>();
+      let ambiguous = false;
       for (const pinRef of net.pins) {
         const comp = lookupComp(pinRef.uniqueId, pinRef.designator);
-        if (!comp || comp.addIntoBom === false || !isIcOrActive(comp)) continue;
+        if (!comp || !isPopulated(comp) || !isIcOrActive(comp)) continue;
         const pName = (pinRef.pinName || '').trim();
-        if (!pName || !SPI_CS_PIN_RE.test(pName)) continue;
         const idText = `${comp.partNumber} ${comp.displayName}`;
+        if (/(?:74(?:HC|HCT|LVC|LS)?(?:138|139|154)|decoder|demux|译码器)/i.test(idText)) ambiguous = true;
+        if (!pName || !SPI_CS_PIN_RE.test(pName)) continue;
         if (SPI_MCU_MASTER_RE.test(idText) || SPI_DAISY_CHAIN_RE.test(idText)) continue;
+        if (comp.uncertainPinsOnly || !comp.designator || comp.designator.includes('?')) { ambiguous = true; continue; }
+        for (const pin of comp.pins) {
+          if (!pin.net || pin.noConnect) continue;
+          if (/^(?:SPI\d*_?)?S(?:C|CL)K$/i.test(pin.name)) clocks.add(pin.net);
+          if (/^(?:MISO|SDO|SO)$/i.test(pin.name)) returns.add(pin.net);
+        }
         const key = comp.uniqueId || comp.designator;
         csSlaves.set(key, `${formatCompLabel(comp)}.${pName}`);
       }
-      if (csSlaves.size >= 2) {
+      if (!ambiguous && csSlaves.size >= 2 && clocks.size <= 1 && returns.size <= 1 &&
+          (clocks.size || /(?:^|[_-])SPI\d*[_-]?(?:N?CS|N?SS)/i.test(net.name))) {
         const refs = Array.from(csSlaves.values());
         findings.push({
-          ruleId: 'PROTO-SPI-CS-CONFLICT', category: 'protocol', severity: 'medium', authority: 'L2', conclusion: 'RISK', lifecycle: 'SHADOW',
+          ruleId: 'PROTO-SPI-CS-CONFLICT', category: 'protocol', severity: 'medium', authority: 'L2', conclusion: 'RISK',
           factSources: ['eda_direct'],
           title: `多颗 SPI 从器件共用同一片选信号（${net.name}）`,
           designators: Array.from(new Set(refs.map((r) => r.split('.')[0]))), nets: [net.name],
-          evidence: `信号网络 ${net.name} 同时连接了 ${csSlaves.size} 颗非主控芯片的 SPI 片选引脚（${refs.join('、')}），同时片选将在总线上引发 MISO 驱动冲突与命令串扰。`,
-          suggestion: '请为每颗独立 SPI 从器件分配单独的 MCU GPIO 片选线（如 CS_FLASH、CS_IMU），若确为菊花链器件可忽略或豁免。',
+          evidence: `信号网络 ${net.name} 同时连接了 ${csSlaves.size} 颗非主控芯片的 SPI 片选引脚（${refs.join('、')}），同时选中可能导致命令串扰或 MISO 驱动冲突。`,
+          suggestion: '请为每颗独立 SPI 从器件分配 1 根单独的 MCU GPIO 片选线（如 CS_FLASH、CS_IMU），若确为菊花链器件可忽略或豁免。',
           autoFixable: false, reviewStatus: 'REVIEW_REQUIRED',
         });
       }

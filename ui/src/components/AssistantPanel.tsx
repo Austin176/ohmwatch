@@ -24,6 +24,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { ModelConfig } from './ModelSettingsModal.tsx';
+import { Consultation } from './Consultation.tsx';
 import { MarkdownText } from './MarkdownText.tsx';
 import { apiUrl } from '../lib/api.ts';
 
@@ -346,6 +347,7 @@ export function AssistantPanel({
           )}
 
         <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
+          <div className="max-h-44 overflow-auto px-3"><Consultation /></div>
           <ThreadPrimitive.Viewport className="flex-1 overflow-y-auto py-3">
             <ThreadPrimitive.Empty>
               <div className="flex h-full flex-col items-center justify-center px-6 text-center">

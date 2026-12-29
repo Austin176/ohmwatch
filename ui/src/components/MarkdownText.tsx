@@ -1,3 +1,4 @@
+import { LocateText } from './Consultation.tsx';
 import type { ReactNode } from 'react';
 import { openExternalUrl } from '../lib/desktopActions.ts';
 import { safeExternalLink } from '../lib/workbenchCore.ts';
@@ -11,7 +12,7 @@ function renderInline(text: string): ReactNode[] {
 
   while ((match = tokenRe.exec(text)) !== null) {
     if (match.index > lastIndex) {
-      parts.push(text.slice(lastIndex, match.index));
+      parts.push(<LocateText key={key++} text={text.slice(lastIndex, match.index)} />);
     }
     const token = match[0];
     if (token.startsWith('`') && token.endsWith('`')) {
@@ -20,13 +21,13 @@ function renderInline(text: string): ReactNode[] {
           key={key++}
           className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[12px] text-[var(--accent)]"
         >
-          {token.slice(1, -1)}
+          <LocateText text={token.slice(1, -1)} />
         </code>,
       );
     } else if (token.startsWith('**') && token.endsWith('**')) {
       parts.push(
         <strong key={key++} className="font-semibold text-[var(--text-primary)]">
-          {token.slice(2, -2)}
+          <LocateText text={token.slice(2, -2)} />
         </strong>,
       );
     } else if (token.startsWith('[')) {
@@ -56,7 +57,7 @@ function renderInline(text: string): ReactNode[] {
   }
 
   if (lastIndex < text.length) {
-    parts.push(text.slice(lastIndex));
+    parts.push(<LocateText key={key++} text={text.slice(lastIndex)} />);
   }
   return parts;
 }
