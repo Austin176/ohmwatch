@@ -1,4 +1,6 @@
 import { toolFailure } from '../mcp/toolFailure.ts';
+import { focusDesktop } from './focus.ts';
+import { reviewTarget } from './review.ts';
 import { validFields } from './frames.ts';
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { ReviewStage } from '../analyzer/ruleContract.ts';
@@ -132,6 +134,9 @@ const BRINGUP_PLAN_SCHEMA = schemaObj({
   offline: { type: 'boolean', description: 'Generate plan strictly offline from snapshot/project data (default true).' },
 });
 
+const targetFields = { projectPath: { type: 'string' }, scanId: { type: 'string' } } as const;
+const portSchema = { type: 'number', minimum: 1024, maximum: 65535, multipleOf: 1 } as const;
+
 export const MCP_BATCH2_TOOL_DEFINITIONS: readonly McpToolDefinition[] = Object.freeze([
   Object.freeze({
     name: 'ohmwatch_diff_revisions',
@@ -159,6 +164,29 @@ export const MCP_BATCH2_TOOL_DEFINITIONS: readonly McpToolDefinition[] = Object.
   }),
 ]);
 
+const wave3Tools: readonly McpToolDefinition[] = Object.freeze([
+  Object.freeze({
+    name: 'ohmwatch_fab_readiness_summary',
+    description: 'Read-only offline fabrication gate, blockers, basic SMT alternatives and three-stage probes. Supply projectPath or scanId.',
+    inputSchema: schemaObj(targetFields),
+  }),
+  Object.freeze({
+    name: 'ohmwatch_build_diagnostic_brief',
+    description: 'Read-only local evidence, pins and rail derivations. Supply projectPath or scanId and exactly one findingId, ref or net.',
+    inputSchema: schemaObj({ ...targetFields, findingId: { type: 'string' }, ref: { type: 'string' }, net: { type: 'string' } }),
+  }),
+  Object.freeze({
+    name: 'ohmwatch_focus_desktop_target',
+    description: 'Focus the local desktop canvas without editing the board. Supply port and ref or net. Use OHMWATCH_DESKTOP_TOKEN or the session token from desktop Model settings. Plain text only, no paths.',
+    inputSchema: schemaObj({
+      scanId: { type: 'string', description: 'Use the saved desktop session proof. Stale sessions are rejected.' },
+      projectUuid: { type: 'string' }, projectProof: { type: 'string' }, boardDigest: { type: 'string' },
+      port: portSchema, token: { type: 'string' }, project: { type: 'string' }, projectHint: { type: 'string' }, ref: { type: 'string' }, pin: { type: 'string' },
+      net: { type: 'string' }, ruleId: { type: 'string' }, summary: { type: 'string' },
+    }, ['port']),
+  }),
+]);
+
 function assertBatch2ToolsReadonlyAndSafe(tools: readonly McpToolDefinition[]): void {
   const seen = new Set<string>();
   for (const t of tools) {
@@ -179,15 +207,16 @@ function assertBatch2ToolsReadonlyAndSafe(tools: readonly McpToolDefinition[]): 
   }
 }
 
-assertBatch2ToolsReadonlyAndSafe(MCP_BATCH2_TOOL_DEFINITIONS);
+const extensions = [...MCP_BATCH2_TOOL_DEFINITIONS, ...wave3Tools];
+assertBatch2ToolsReadonlyAndSafe(extensions);
 
 export const ALL_MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = Object.freeze([
   ...MCP_TOOL_DEFINITIONS,
-  ...MCP_BATCH2_TOOL_DEFINITIONS,
+  ...extensions,
 ]);
 
 const BATCH2_TOOL_MAP = new Map<string, McpToolDefinition>(
-  MCP_BATCH2_TOOL_DEFINITIONS.map((t) => [t.name, t]),
+  extensions.map((t) => [t.name, t]),
 );
 
 export const isBatch2McpTool = (name: string): name is Batch2McpToolName => BATCH2_TOOL_MAP.has(name);
@@ -270,7 +299,20 @@ export async function dispatchBatch2McpTool(
     let scanId: string | undefined;
     let auditSummary: Record<string, unknown> | undefined;
 
-    if (rawToolName === 'ohmwatch_diff_revisions') {
+    if (rawToolName === 'ohmwatch_focus_desktop_target') {
+      if (args.scanId !== undefined) {
+        scanId = trimString(args.scanId);
+        if (!scanId) throw new Error('Invalid argument: scanId');
+        const saved = trustedScan(scanId, ctx);
+        if (!saved.projectProof || (args.projectProof !== undefined && args.projectProof !== saved.projectProof))
+          throw new Error('Invalid argument: missing or conflicting scan proof');
+        output = await focusDesktop({ ...args, projectProof: saved.projectProof });
+      } else output = await focusDesktop(args);
+    } else if (rawToolName === 'ohmwatch_fab_readiness_summary' || rawToolName === 'ohmwatch_build_diagnostic_brief') {
+      const target = resolveScanOrProjectTarget(args, ctx, rawToolName);
+      scanId = target.scanId;
+      output = await reviewTarget(target, adapterCtx, rawToolName === 'ohmwatch_build_diagnostic_brief' ? args : undefined);
+    } else if (rawToolName === 'ohmwatch_diff_revisions') {
       const req: DiffRevisionsRequest = {
         basePath: trustedProject(String(args.basePath), ctx),
         headPath: trustedProject(String(args.headPath), ctx),
@@ -384,6 +426,8 @@ export async function dispatchBatch2McpTool(
     return { ok: true, rejected: false, output, scanId, durationMs };
   } catch (err) {
     const mapped = defaultToolErrorMapper(err, rawToolName);
-    return failOutcome(mapped.code, mapped.message, mapped.code === 'POLICY_VIOLATION');
+    // Filesystem and parser errors can contain absolute paths or source excerpts.
+    const detail = mapped.code === 'NOT_FOUND' || mapped.code === 'INVALID_ARCHIVE' ? '' : mapped.message;
+    return failOutcome(mapped.code, detail, mapped.code === 'POLICY_VIOLATION');
   }
 }

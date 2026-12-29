@@ -1,3 +1,6 @@
+import { PlainAdvice } from '../PlainAdvice.tsx';
+import { CrossProbe } from './CrossProbe.tsx';
+import type { Target } from '../../lib/companion.ts';
 import { camBounds, camLayers, drawCamLayer } from '../../lib/gerberCanvas.ts';
 import { netKind, overviewLimit, schematicLayout, topologyHit } from '../../lib/fallbackSchematicLayout.ts';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -47,6 +50,8 @@ export type WorkbenchStageMode = 'schematic' | 'pcb' | 'gerber';
 export type RightRailTab = 'issues' | 'objects' | 'layers' | 'ai';
 
 interface Props {
+  compact?: boolean;
+  fixedCount?: number;
   stageMode: WorkbenchStageMode;
   theme: 'light' | 'dark';
   locale?: UiLocale;
@@ -55,7 +60,7 @@ interface Props {
   scanning: boolean;
   planning?: boolean;
   selectedFinding: Finding | null;
-  locateRequest: { designator?: string; net?: string; coord?: { x: number; y: number }; nonce: number } | null;
+  locateRequest: { split?: boolean; boardId?: string; pin?: string; designator?: string; net?: string; coord?: { x: number; y: number }; nonce: number } | null;
   checkedFingerprints: string[];
   hideChecked: boolean;
   activeWaivers: BoardPolicyModel['waivers'];
@@ -108,6 +113,8 @@ const ROW_IGNORE_PRESETS_EN = [
 ] as const;
 
 export function StageWorkbenchView({
+  compact = false,
+  fixedCount = 0,
   stageMode,
   theme,
   locale = 'zh',
@@ -141,9 +148,13 @@ export function StageWorkbenchView({
   aiSlot,
 }: Props) {
   const en = locale === 'en';
+  const dockList = useRef<HTMLDivElement>(null);
+  const [split, setSplit] = useState(false);
+  const [anchor, setAnchor] = useState<Target>({});
+  const [preview, setPreview] = useState(false);
   const [boardId, setBoardId] = useState<string>();
   const boards = stageMode === 'gerber' ? undefined : projectScan?.snapshot?.boards;
-  const board = boards?.find(b => b.boardId === (selectedFinding?.boardId ?? boardId)) ?? boards?.[0];
+  const board = boards?.find(b => b.boardId === (locateRequest?.boardId ?? selectedFinding?.boardId ?? boardId)) ?? boards?.[0];
   const scan = useMemo(() => projectScan && board
     ? { ...projectScan, snapshot: board, findings: projectScan.findings.filter(f => f.boardId === board.boardId) }
     : projectScan, [projectScan, board]);
@@ -287,11 +298,12 @@ export function StageWorkbenchView({
   );
 
   const visibleFindings = useMemo(() => {
+    if (compact) return uncheckedStageFindings.filter(f => !['NA', 'PASS'].includes(canonicalFindingConclusion(f)));
     if (issueFilter === 'ALL') {
       return [...tieredStageFindings.hardFails, ...tieredStageFindings.aiInferred];
     }
     return uncheckedStageFindings.filter((f) => canonicalFindingConclusion(f) === issueFilter);
-  }, [issueFilter, tieredStageFindings, uncheckedStageFindings]);
+  }, [compact, issueFilter, tieredStageFindings, uncheckedStageFindings]);
 
   const advisoryDrawerFindings = useMemo(
     () => (issueFilter === 'ALL' ? tieredStageFindings.advisoriesAndNotices : []),
@@ -370,27 +382,11 @@ export function StageWorkbenchView({
     [stageMode],
   );
 
-  // External locate requests (from Command Palette, Dashboard, Evidence Drawer)
-  useEffect(() => {
-    if (!locateRequest) return;
-    if (locateRequest.designator) {
-      setSelectedDesignator(locateRequest.designator.toUpperCase());
-      setZoom(1.35);
-      setPan({ x: 0, y: 0 });
-    }
-    if (locateRequest.net) {
-      setSelectedNet(locateRequest.net);
-    }
-    if (locateRequest.coord) {
-      centerOnWorldCoord(locateRequest.coord, 2.5);
-    }
-  }, [locateRequest, centerOnWorldCoord]);
-
-  // Reset pan/zoom & transient selections when switching stage mode, scan, or board
   useEffect(() => {
     setZoom(1);
     setPan({ x: 0, y: 0 });
     setMeasurePts([]);
+    setAnchor({});
     setSelectedNet(null);
     setSelectedDesignator(null);
     setCanvasSelected(null);
@@ -398,6 +394,23 @@ export function StageWorkbenchView({
     setRowIgnoreReason('');
     setWaiversOpen(false);
   }, [stageMode, projectScan?.scanId, board?.boardId]);
+
+  useEffect(() => {
+    if (!locateRequest) return;
+    const { designator, net, pin, coord } = locateRequest;
+    if (locateRequest.split) setSplit(true);
+    setAnchor({ designator, net, pin });
+    setPreview(true);
+    setSelectedDesignator(designator?.toUpperCase() ?? null);
+    setSelectedNet(net || null);
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+    const pad = pin && scan?.snapshot?.pcbPads?.find(p => p.designator === designator && p.pinNumber === pin);
+    const point = pad ? { x: pad.xMil, y: pad.yMil } : coord;
+    if (!point) return;
+    const frame = requestAnimationFrame(() => centerOnWorldCoord(point, 3));
+    return () => cancelAnimationFrame(frame);
+  }, [locateRequest, centerOnWorldCoord, scan]);
 
   // Only inspect evidence belonging to this stage and board.
   const scopedSelectedFinding = useMemo(
@@ -409,7 +422,7 @@ export function StageWorkbenchView({
   const useOfficialViewer =
     !board &&
     stageMode !== 'gerber' &&
-    !viewerFallback &&
+    !viewerFallback && !locateRequest?.net && !locateRequest?.pin &&
     Boolean(projectPath.trim()) &&
     Boolean(scan);
 
@@ -433,14 +446,22 @@ export function StageWorkbenchView({
     (f: Finding) => {
       onSelectFinding(f);
       setRowIgnoreFp(null);
-      if (f.designators[0]) setSelectedDesignator(f.designators[0].toUpperCase());
-      if (f.nets[0]) setSelectedNet(f.nets[0]);
+      if (compact) setPreview(true);
+      setAnchor({ designator: f.designators[0], net: f.nets[0] });
+      setSelectedDesignator(f.designators[0]?.toUpperCase() ?? null);
+      setSelectedNet(f.nets[0] ?? null);
       const coord = findingCoord(f);
-      if (coord && stageMode === 'gerber') centerOnWorldCoord(coord, 2.5);
+      if (coord && stageMode === 'gerber') requestAnimationFrame(() => centerOnWorldCoord(coord, 2.5));
       setInternalLocateNonce((n) => n + 1);
     },
-    [onSelectFinding, stageMode, centerOnWorldCoord],
+    [compact, onSelectFinding, stageMode, centerOnWorldCoord],
   );
+
+  useEffect(() => {
+    if (compact && selectedFp) {
+      dockList.current?.querySelector('[aria-expanded=true]')?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [compact, selectedFp]);
 
   // Keyboard triage: J/K/ArrowDown/ArrowUp step findings & auto-zoom, I opens quick-ignore, Esc closes
   useEffect(() => {
@@ -582,6 +603,7 @@ export function StageWorkbenchView({
 
     const render = () => {
       const rect = wrap.getBoundingClientRect();
+      if (rect.width <= 72 || rect.height <= 72) return;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const cw = Math.max(1, Math.floor(rect.width));
       const ch = Math.max(1, Math.floor(rect.height));
@@ -610,7 +632,8 @@ export function StageWorkbenchView({
 
       const bw = Math.max(1, worldBounds.maxX - worldBounds.minX);
       const bh = Math.max(1, worldBounds.maxY - worldBounds.minY);
-      const fitScale = Math.min((cw - 72) / bw, (ch - 72) / bh);
+      const margin = topology && compact ? 12 : 72;
+      const fitScale = Math.min((cw - margin) / bw, (ch - margin) / bh);
       if (stageMode === 'gerber' && fitScale > 0) {
         const previous = camFit.current;
         camFit.current = fitScale;
@@ -645,6 +668,11 @@ export function StageWorkbenchView({
             ctx.beginPath();
             ctx.arc(toX(port.x), toY(port.y - 2), Math.min(highlight ? 4 : 3, 4 * scale), 0, 2 * Math.PI);
             ctx.fill();
+            if (locateRequest?.pin && port.pin.designator === locateRequest.designator && port.pin.pinNumber === locateRequest.pin) {
+              ctx.beginPath();
+              ctx.arc(toX(port.x), toY(port.y), 6, 0, 2 * Math.PI);
+              ctx.stroke();
+            }
           }
         }
         let lastSection = -1;
@@ -654,7 +682,7 @@ export function StageWorkbenchView({
           const sw = b.w * scale;
           const sh = b.h * scale;
           ctx.globalAlpha = 1;
-          if (lastSection !== b.category && sw > 38) {
+          if (lastSection !== b.category && sw > 38 && scale > 0.75) {
             ctx.fillStyle = isDark ? '#96A2B2' : '#687487';
             ctx.font = `${Math.min(14, 13 * scale)}px sans-serif`;
             ctx.fillText(sectionNames[b.category], sx, toY(b.y - 62));
@@ -677,10 +705,11 @@ export function StageWorkbenchView({
           ctx.roundRect(sx, sy, sw, sh, Math.max(4, 6 * scale));
           ctx.fill();
           ctx.stroke();
-          if (sw > 36) {
+          if (sw > 36 && sh >= 13) {
             ctx.fillStyle = isDark ? '#E8EDF5' : '#1C2430';
             ctx.font = `600 ${Math.max(9, Math.min(13, 11 * scale))}px "SF Mono", Consolas, monospace`;
-            ctx.fillText(b.comp.designator, sx + 8 * scale, sy + 18 * scale, sw - 16 * scale);
+            ctx.fillText(b.comp.designator, sx + 8 * scale, sy + Math.max(11, 18 * scale), sw - 16 * scale);
+            if (sh < 30) continue;
             ctx.fillStyle = isDark ? '#96A2B2' : '#687487';
             ctx.font = `${Math.max(8, Math.min(11, 9.5 * scale))}px -apple-system, Segoe UI, sans-serif`;
             ctx.fillText(b.comp.partNumber || b.comp.value || b.comp.displayName || '', sx + 8 * scale, sy + 38 * scale, sw - 16 * scale);
@@ -718,7 +747,8 @@ export function StageWorkbenchView({
           ctx.stroke();
         }
         for (const pad of (snap?.pcbPads ?? []).slice(0, 8000)) {
-          const isHl = selectedDesignator === pad.designator.toUpperCase() || selectedNet === pad.net;
+          const samePart = selectedDesignator === pad.designator.toUpperCase();
+          const isHl = locateRequest?.pin ? samePart && locateRequest.pin === pad.pinNumber : samePart || selectedNet === pad.net;
           ctx.fillStyle = isHl ? '#23B8A5' : pad.layer === 2 ? '#60A5FA' : '#F87171';
           const pw = Math.max(2.5, (pad.padWidthMil || 24) * scale);
           const ph = Math.max(2.5, (pad.padHeightMil || 24) * scale);
@@ -810,6 +840,8 @@ export function StageWorkbenchView({
     return () => ro.disconnect();
   }, [
     scanning,
+    compact,
+    locateRequest,
     useOfficialViewer,
     theme,
     stageMode,
@@ -990,9 +1022,27 @@ export function StageWorkbenchView({
   }
 
   return (
-    <div className="review-stage flex h-full min-h-0 w-full overflow-hidden bg-[var(--bg-main)]">
+    <div data-compact={compact} data-preview={preview} className="review-stage flex h-full min-h-0 w-full overflow-hidden bg-[var(--bg-main)]">
+      {compact && <div className="dock-meter">
+        <strong>{en ? 'Blockers' : '阻断'} {statusCounts.FAIL}</strong>
+        <span>{en ? 'Risk' : '风险'} {statusCounts.RISK}</span>
+        <span>{en ? 'Unknown' : '未知'} {statusCounts.UNKNOWN}</span>
+        {fixedCount > 0 && <span>{en ? 'Fixed' : '已修复'} {fixedCount}</span>}
+        <span>{en ? 'Checked' : '已核对'} {checkedInStage}/{stageFindings.length}</span>
+        <button aria-pressed={hideChecked} onClick={onToggleHideChecked}>{en ? 'Open only' : '仅看未修'}</button>
+        <button onClick={() => onRightRailTabChange('ai')}>AI</button>
+        <button aria-pressed={preview} onClick={() => setPreview(v => !v)}>{en ? 'Preview' : '预览'}</button>
+      </div>}
+      {split && scan?.snapshot && <CrossProbe
+        board={scan.snapshot.boards?.length === 1 ? scan.snapshot.boards[0] : scan.snapshot}
+        cam={projectScan?.snapshot?.gerberData ?? scan.snapshot.gerberData} en={en} startCam={stageMode === 'gerber'}
+        target={anchor} choose={target => {
+          setAnchor(target);
+          setSelectedDesignator(target.designator?.toUpperCase() ?? null);
+          setSelectedNet(target.net ?? null);
+        }} close={() => setSplit(false)} />}
       {/* Board preview */}
-      <div className="board-pane flex min-w-0 flex-1 flex-col overflow-hidden" data-cam={stageMode === 'gerber' && hasRenderableData}>
+      <div hidden={split && Boolean(scan?.snapshot)} className="board-pane flex min-w-0 flex-1 flex-col overflow-hidden" data-cam={stageMode === 'gerber' && hasRenderableData}>
         {topology && hasRenderableData && (
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--border-subtle)] px-3 py-2 text-[11px] text-[var(--text-secondary)]">
             <strong>{en ? 'Simplified topology (not the original schematic)' : '简化拓扑视图（非原版图纸）'}</strong>
@@ -1107,6 +1157,13 @@ export function StageWorkbenchView({
         {/* Preview controls */}
         <div className="preview-tools order-first flex flex-wrap shrink-0 items-center justify-between gap-2 text-[11px] select-none">
           <div className="glass-chrome tool-pill flex min-w-0 items-center gap-1">
+            {scan?.snapshot && <button className="split-trigger" onClick={() => {
+              setAnchor(current => current.designator || current.net ? current : {
+                designator: selectedDesignator ?? scopedSelectedFinding?.designators[0],
+                net: selectedNet ?? scopedSelectedFinding?.nets[0],
+              });
+              setSplit(true);
+            }}>{en ? 'Split Cross-Probe' : '同屏对照探针'}</button>}
             {boards && board && (
               <select
                 aria-label={en ? 'Board' : '选择板卡'}
@@ -1299,8 +1356,30 @@ export function StageWorkbenchView({
         </div>
       </div>
 
+      {compact && <div className="dock-issues" ref={dockList}>
+        {!visibleFindings.length && <p>{en ? 'No visible issues in this stage. Check coverage before proceeding.' : '本阶段无可见问题，请确认检查覆盖范围。'}</p>}
+        {visibleFindings.map((f, i) => {
+          const fp = findingFingerprint(f);
+          const expanded = scopedSelectedFinding === f;
+          const loc = localizeFindingDisplay(f, locale);
+          const ref = [f.designators[0], f.nets[0]].filter(Boolean).join(' · ') || f.stage || stageCode;
+          return <article key={fp + i}>
+            <div className="dock-row" data-state={canonicalFindingConclusion(f)}>
+              <button aria-expanded={expanded} onClick={() => expanded ? closeEvidence() : focusFinding(f)}>
+                <b title={ref}>{ref}</b><span>{loc.title}</span>
+              </button>
+              <button aria-label={(en ? 'Locate ' : '定位 ') + ref} onClick={() => focusFinding(f)}><Crosshair size={16} /></button>
+            </div>
+            {expanded && <div className="dock-detail">
+              <PlainAdvice finding={f} locale={locale} compact />
+              <button onClick={() => onToggleChecked(fp)}>{checkedSet.has(fp)
+                ? (en ? 'Reopen' : '重新核对') : (en ? 'Mark checked' : '标为已核对')}</button>
+            </div>}
+          </article>;
+        })}
+      </div>}
       {/* Draggable Vertical Splitter + Unified Right Workbench Rail */}
-      {rightRailOpen && (
+      {!compact && rightRailOpen && (
         <>
           <div
             className="dock-splitter-x"

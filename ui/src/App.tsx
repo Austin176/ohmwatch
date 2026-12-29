@@ -1,13 +1,21 @@
+import { RecentBoards } from './components/RecentBoards.tsx';
+import { clearRecentProjects, rememberStats, type Revision, captureRevision, isGerber } from './lib/revisions.ts';
 import { scanRequest, scanConflict } from './lib/scanRequest.ts';
 import type { ScanRequest } from './types/scanRequest.ts';
 import { getVendorPreset } from '../../src/llm/vendorRegistry.ts';
 import { DeferredView } from './components/DeferredView.tsx';
 import { requestHtmlReport, requestReport } from './lib/reportRequest.ts';
 import { preservePreviousReview } from './aiReviewState';
+import { Handoff } from './components/Handoff.tsx';
+import type { Probe } from './lib/fabGate.ts';
+import { Companion } from './components/Consultation.tsx';
+import { LiveWatch, useDock } from './components/CompanionControls.tsx';
+import { canonicalFindingConclusion } from './lib/findingTiers.ts';
 import { exampleCategory, exampleTitle } from './lib/exampleDisplay.ts';
 import { plainTerm, readPlainMode, savePlainMode } from './lib/plainLanguage.ts';
 import { PlainMode } from './components/PlainAdvice.tsx';
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { retryableLazy } from './components/LazyChunkBoundary.tsx';
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertOctagon,
   CheckCircle2,
@@ -43,8 +51,7 @@ import {
 import { CommandPalette } from './components/workspace/CommandPalette.tsx';
 import { DashboardView } from './components/workspace/DashboardView.tsx';
 import { FullFlowAuditView } from './components/workspace/FullFlowAuditView.tsx';
-import { CircuitLab } from './components/workspace/CircuitLab.tsx';
-import { StageWorkbenchView, type RightRailTab } from './components/workspace/StageWorkbenchView.tsx';
+import type { RightRailTab } from './components/workspace/StageWorkbenchView.tsx';
 import { StageStatePill } from './components/workspace/StatusBadge.tsx';
 import { TutorialFlowBanner, type TutorialComparisonState } from './components/workspace/TutorialFlowBanner.tsx';
 import type { FeedbackPrefill } from './components/ContributionFeedbackModal.tsx';
@@ -53,42 +60,46 @@ import type { FixPlanData } from './components/FixPlanModal.tsx';
 import type { ModelConfig } from './components/ModelSettingsModal.tsx';
 
 // Lazy-load secondary views, AI Copilot (880 kB agent-sdk), and modals for instant cold startup
-const BringupPlanView = lazy(() =>
+const FabGate = retryableLazy(() => import('./components/FabGate.tsx').then(m => ({ default: m.FabGate })));
+const CircuitLab = retryableLazy(() => import('./components/workspace/CircuitLab.tsx').then(m => ({ default: m.CircuitLab })));
+const StageWorkbenchView = retryableLazy(() => import('./components/workspace/StageWorkbenchView.tsx').then(m => ({ default: m.StageWorkbenchView })));
+const RevisionPanel = retryableLazy(() => import('./components/RevisionPanel.tsx').then(m => ({ default: m.RevisionPanel })));
+const BringupPlanView = retryableLazy(() =>
   import('./components/workspace/BringupPlanView.tsx').then((m) => ({ default: m.BringupPlanView })),
 );
-const PowerOnLabView = lazy(() =>
+const PowerOnLabView = retryableLazy(() =>
   import('./components/workspace/PowerOnLabView.tsx').then((m) => ({ default: m.PowerOnLabView })),
 );
-const FindingsView = lazy(() =>
+const FindingsView = retryableLazy(() =>
   import('./components/FindingsView.tsx').then((m) => ({ default: m.FindingsView })),
 );
-const AssistantPanel = lazy(() =>
+const AssistantPanel = retryableLazy(() =>
   import('./components/AssistantPanel.tsx').then((m) => ({ default: m.AssistantPanel })),
 );
-const DatasheetLibraryView = lazy(() =>
+const DatasheetLibraryView = retryableLazy(() =>
   import('./components/DatasheetLibraryView.tsx').then((m) => ({ default: m.DatasheetLibraryView })),
 );
-const PolicySettingsView = lazy(() =>
+const PolicySettingsView = retryableLazy(() =>
   import('./components/PolicySettingsView.tsx').then((m) => ({ default: m.PolicySettingsView })),
 );
-const RepairHistoryView = lazy(() =>
+const RepairHistoryView = retryableLazy(() =>
   import('./components/RepairHistoryView.tsx').then((m) => ({ default: m.RepairHistoryView })),
 );
-const FixPlanModal = lazy(() =>
+const FixPlanModal = retryableLazy(() =>
   import('./components/FixPlanModal.tsx').then((m) => ({ default: m.FixPlanModal })),
 );
-const ModelSettingsModal = lazy(() =>
+const ModelSettingsModal = retryableLazy(() =>
   import('./components/ModelSettingsModal.tsx').then((m) => ({ default: m.ModelSettingsModal })),
 );
-const DatasheetCompilerModal = lazy(() =>
+const DatasheetCompilerModal = retryableLazy(() =>
   import('./components/DatasheetCompilerModal.tsx').then((m) => ({ default: m.DatasheetCompilerModal })),
 );
-const ContributionFeedbackModal = lazy(() =>
+const ContributionFeedbackModal = retryableLazy(() =>
   import('./components/ContributionFeedbackModal.tsx').then((m) => ({
     default: m.ContributionFeedbackModal,
   })),
 );
-const UpdateModal = lazy(() =>
+const UpdateModal = retryableLazy(() =>
   import('./components/UpdateModal.tsx').then((m) => ({ default: m.UpdateModal })),
 );
 import type { UpdateCheckInfo } from './components/UpdateModal.tsx';
@@ -165,8 +176,14 @@ export function App() {
   const [rightRailOpen, setRightRailOpen] = useState(true);
   const [rightRailTab, setRightRailTab] = useState<RightRailTab>('issues');
   const [lastWorkbenchStage, setLastWorkbenchStage] = useState<'schematic' | 'pcb' | 'gerber' | 'fullflow' | 'poweron' | 'bringup'>('schematic');
+  const dock = useDock();
+  const [watchable, setWatchable] = useState(false);
+  const [automatic, setAutomatic] = useState(false);
   const [locateRequest, setLocateRequest] = useState<{
     designator?: string;
+    pin?: string;
+    split?: boolean;
+    boardId?: string;
     net?: string;
     coord?: { x: number; y: number };
     nonce: number;
@@ -180,6 +197,13 @@ export function App() {
   const [lcedaSaving, setLcedaSaving] = useState(false);
   const [lcedaError, setLcedaError] = useState('');
 
+  const [revisions, setRevisions] = useState<Revision[]>([]);
+  const [comparing, setComparing] = useState(false);
+  const [circuitMounted, setCircuitMounted] = useState(false);
+  const clearRecent = () => {
+    clearRecentProjects();
+    setRecentProjects([]);
+  };
   const [recentProjects, setRecentProjects] = useState<string[]>(loadRecentProjects);
   const [openMenu, setOpenMenu] = useState(false);
   const projectMenuTrigger = useRef<HTMLButtonElement>(null);
@@ -202,6 +226,7 @@ export function App() {
     if (tab === activeTab) return;
     setSelectedFinding(null);
     setLocateRequest(null);
+    if (tab === 'circuit') setCircuitMounted(true);
     commitActiveTab(tab);
   }, [activeTab]);
   useEffect(() => {
@@ -225,6 +250,7 @@ export function App() {
   const [scanning, setScanning] = useState(false);
   const [scanCancelled, setScanCancelled] = useState(false);
   const [simPreflightEnabled, setSimPreflightEnabled] = useState(false);
+  const planTrigger = useRef<HTMLElement | null>(null);
   const [planning, setPlanning] = useState(false);
   const [scannedPath,setScannedPath]=useState('');
   const [scanFailure, setScanFailure] = useState<{ code: MessageCode; status?: number } | null>(null);
@@ -279,13 +305,6 @@ export function App() {
   const [toastTone, setToastTone] = useState<'ok' | 'error'>('ok');
   const [appVersion, setAppVersion] = useState<string>(WORKBENCH_APP_VERSION);
   const [runtimeMode, setRuntimeMode] = useState<'installed' | 'portable' | 'dev'>('dev');
-  const [autoCheckUpdates, setAutoCheckUpdates] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('ohmwatch_auto_check_updates') !== '0';
-    } catch {
-      return true;
-    }
-  });
   const [dismissedUpdateVer, setDismissedUpdateVer] = useState<string>(() => {
     try {
       return localStorage.getItem('ohmwatch_dismissed_update_version') || '';
@@ -490,6 +509,7 @@ export function App() {
         fabProfileOverride?: string;
         engine?: 'offline' | 'lceda';
         simPreflight?: boolean;
+        previous?: ScanRecord;
       },
     ): Promise<void> => {
       const cleanPath = targetPath.trim();
@@ -519,6 +539,7 @@ export function App() {
       aiReviewEpoch.current++;
       reviewController.current?.abort();
       setAiReviewing(false);
+      setComparing(false);
       setProjectPath(cleanPath);
       if (cleanPath !== scannedPath) {
         setScannedPath('');
@@ -538,7 +559,8 @@ export function App() {
         setAiReviewStats(null);
         setLastScanReusedSnapshot(false);
       }
-      clearBoardTransientSelection();
+      setAutomatic(Boolean(opts?.previous));
+      if (!opts?.previous) clearBoardTransientSelection();
       setScanning(true);
       setScanCancelled(false);
       setScanFailure(null);
@@ -577,13 +599,14 @@ export function App() {
         const nextScan: ScanRecord = data.scan;
         const boardKey = normalizeBoardKey(nextScan.projectId, cleanPath);
         const prevSnapshot = loadPreviousScanSnapshot(boardKey);
-        const diff = computeScanDiff(prevSnapshot, nextScan);
+        const diff = computeScanDiff(opts?.previous ?? prevSnapshot, nextScan);
+        setWatchable(data.watchable === true);
         saveScanSnapshotForDiff(boardKey, nextScan);
 
         clearBoardTransientSelection();
         setScannedPath(cleanPath);
         setScan(nextScan);
-        if (data.standaloneGerber) commitActiveTab('gerber');
+        if (data.standaloneGerber && !opts?.previous) commitActiveTab('gerber');
         setPowerOnModel(data.powerOnModel ?? null);
         setInvestigationPacket(data.investigationPacket ?? null);
         setAiFindings([]);
@@ -591,7 +614,7 @@ export function App() {
         setAiToolCalls([]);
         setAiReviewStats(null);
         setScanDiff(diff);
-        setStageFilter('all');
+        if (!opts?.previous) setStageFilter('all');
         setCheckedFingerprints(loadCheckedFindings(boardKey));
         setImages(data.images ?? []);
         setCoverage(data.datasheetCoverage ?? null);
@@ -615,7 +638,11 @@ export function App() {
         }
 
         setEngineStatus('online');
-        setRecentProjects(saveRecentProject(cleanPath));
+        const paths = saveRecentProject(cleanPath);
+        rememberStats(paths, nextScan);
+        setRecentProjects(paths);
+        const revision = captureRevision(nextScan);
+        setRevisions(prev => [revision, ...prev.filter(r => r.scanId !== revision.scanId)].slice(0, 6));
       } catch (err) {
         if (myEpoch !== scanEpochRef.current) return;
         if (err instanceof DOMException && err.name === 'AbortError') {
@@ -633,6 +660,12 @@ export function App() {
     },
     [clearBoardTransientSelection, policyMode, customPolicy, selectedStage, fabProfileId, simPreflightEnabled, scannedPath, projectPath],
   );
+
+  const refreshSaved = useCallback(() => {
+    if (scan && !scanAbortRef.current && scannedPath === projectPath) {
+      void runScan(scannedPath, undefined, undefined, { previous: scan, engine: 'offline' });
+    }
+  }, [scan, scannedPath, projectPath, runScan]);
 
   const primaryAuditStage = activeTab === 'schematic' ? 'SCH'
     : activeTab === 'pcb' ? 'PCB'
@@ -691,10 +724,10 @@ export function App() {
     }
   }, [handleSaveLcedaPath]);
 
-  const checkForUpdates = useCallback(async (silent = false) => {
-    const request = beginUpdateCheck(silent, autoCheckUpdates);
+  const checkForUpdates = useCallback(async () => {
+    const request = beginUpdateCheck(false, false);
     if (!request) return;
-    if (!silent && document.activeElement instanceof HTMLElement) updateTrigger.current = document.activeElement;
+    if (document.activeElement instanceof HTMLElement) updateTrigger.current = document.activeElement;
     setCheckingUpdate(true);
     let data: UpdateCheckInfo;
     try {
@@ -711,25 +744,8 @@ export function App() {
     setCheckingUpdate(false);
     setUpdateInfo(data);
     if (!data.hasUpdate || accepted.openModal) setUpdateModalOpen(accepted.openModal);
-    if (!silent && data.status === 'up_to_date') showToast(statusMessage(locale, 'up_to_date') + ' v' + data.currentVersion);
-  }, [appVersion, autoCheckUpdates, beginUpdateCheck, locale, showToast]);
-
-  useEffect(() => {
-    if (engineStatus !== 'online' || !autoCheckUpdates) return;
-    const timer = window.setTimeout(() => {
-      void checkForUpdates(true);
-    }, 2500);
-    return () => window.clearTimeout(timer);
-  }, [engineStatus, autoCheckUpdates, checkForUpdates]);
-
-  const handleToggleAutoCheckUpdates = useCallback((enabled: boolean) => {
-    setAutoCheckUpdates(enabled);
-    try {
-      localStorage.setItem('ohmwatch_auto_check_updates', enabled ? '1' : '0');
-    } catch {
-      // ignore
-    }
-  }, []);
+    if (data.status === 'up_to_date') showToast(statusMessage(locale, 'up_to_date') + ' v' + data.currentVersion);
+  }, [appVersion, beginUpdateCheck, locale, showToast]);
 
   const handleDismissUpdateVersion = useCallback((ver: string) => {
     setDismissedUpdateVer(ver);
@@ -878,6 +894,8 @@ export function App() {
   const handleCreatePlan = async () => {
     if (!projectPath.trim()) return;
     const scanEpoch = scanEpochRef.current;
+    // Planning disables the opener before the lazy modal mounts.
+    planTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setPlanning(true);
     try {
       const resp = await fetch(apiUrl('/api/plan'), {
@@ -1120,14 +1138,24 @@ export function App() {
     }
   }, [activeTab, loadUserLibrary]);
 
+  const openRecent = useCallback((path: string) => {
+    setTutorialComparison(null);
+    setOpenMenu(false);
+    const gerber = isGerber(path);
+    setActiveTab(gerber ? 'gerber' : 'schematic');
+    void runScan(path, undefined, undefined, { engine: 'offline', stageOverride: gerber ? 'GBR' : 'ALL' });
+  }, [runScan, setActiveTab]);
+
   // Native Tauri drag-and-drop listener
   useEffect(() => {
     if (!isTauriEnv()) return;
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     void (async () => {
       try {
         const { getCurrentWebview } = await import('@tauri-apps/api/webview');
         unlisten = await getCurrentWebview().onDragDropEvent((event) => {
+          if (disposed) return;
           if (event.payload.type === 'enter' || event.payload.type === 'over') {
             setDragging(true);
           } else if (event.payload.type === 'leave') {
@@ -1136,20 +1164,20 @@ export function App() {
             setDragging(false);
             const dropped = event.payload.paths?.[0];
             if (dropped) {
-              setTutorialComparison(null);
-              setActiveTab('schematic');
-              void runScan(dropped);
+              openRecent(dropped);
             }
           }
         });
+        if (disposed) unlisten();
       } catch {
         // ignore outside Tauri
       }
     })();
     return () => {
-      if (unlisten) unlisten();
+      disposed = true;
+      unlisten?.();
     };
-  }, [runScan, setActiveTab]);
+  }, [openRecent]);
 
   const handleNativeBrowse = async (pickDirectory = false, forSimulation = false, gerber = false) => {
     if (!isTauriEnv()) return;
@@ -1499,19 +1527,29 @@ export function App() {
     setLocateRequest({ ...target, nonce: Date.now() });
   };
 
+  const probe = (target: Probe) => {
+    setCopilotOpen(false);
+    setRightRailTab('issues');
+    setActiveTab('schematic');
+    setLocateRequest({ ...target, split: true, nonce: Date.now() });
+  };
+  const currentScan = !scanning && !scanCancelled && !scanError && scannedPath === projectPath ? scan : null;
+
   return (
+    <Companion.Provider value={{ scan, selected: selectedFinding, locate: target =>
+      probe({ ...target, boardId: selectedFinding?.boardId }) }}>
     <PlainMode.Provider value={plain}>
     <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-main)] text-[var(--text-primary)]">
       {/* Drag-Drop Overlay */}
       {dragging && (
-        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-[var(--accent)]/12 backdrop-blur-xs">
+        <div className="drop-guide pointer-events-none fixed inset-0 flex items-center justify-center">
           <div className="flex flex-col items-center rounded-xl border-2 border-dashed border-[var(--accent)] bg-[var(--bg-panel)] px-10 py-8 shadow-xl">
             <Upload className="mb-3 h-9 w-9 text-[var(--accent)]" />
             <p className="text-sm font-semibold text-[var(--text-primary)]">
               {t('松开鼠标立即只读体检', 'Drop to start read-only audit')}
             </p>
             <p className="mt-1 text-xs text-[var(--text-secondary)]">
-              {t('支持 .epro2 / .epro 归档或 .eprj3 工程目录', 'Supports .epro2 / .epro archives or .eprj3 project folders')}
+              {t('工程 .eprj3 · .epro2 · .epro 或 Gerber .zip', 'Board .eprj3 · .epro2 · .epro or Gerber .zip')}
             </p>
           </div>
         </div>
@@ -1555,7 +1593,7 @@ export function App() {
                   setManualPathInput(false);
                 }}
               />
-              <div ref={projectMenuContent} className="absolute top-9 left-0 z-40 w-80 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-panel)] p-1.5 text-xs shadow-xl">
+              <div ref={projectMenuContent} className="absolute top-9 left-0 z-40 max-h-[75vh] overflow-y-auto w-80 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-panel)] p-1.5 text-xs shadow-xl">
                 {isTauriEnv() && (
                   <div className="space-y-0.5 border-b border-[var(--border-subtle)] pb-1.5">
                     <button
@@ -1623,28 +1661,7 @@ export function App() {
                   )}
                 </div>
 
-                {recentProjects.length > 0 && (
-                  <div className="border-t border-[var(--border-subtle)] pt-1">
-                    <div className="px-2.5 py-1 text-[10px] font-medium text-[var(--text-tertiary)]">
-                      {t('最近工程', 'Recent')}
-                    </div>
-                    {recentProjects.slice(0, 4).map((rp) => (
-                      <button
-                        key={rp}
-                        type="button"
-                        onClick={() => {
-                          setTutorialComparison(null);
-                          setOpenMenu(false);
-                          setActiveTab('schematic');
-                          void runScan(rp);
-                        }}
-                        className="flex w-full items-center justify-between rounded px-2.5 py-1 text-left text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
-                      >
-                        <span className="truncate">{rp.split(/[/\\]/).filter(Boolean).pop()}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
+                <RecentBoards paths={recentProjects} open={openRecent} clear={clearRecent} />
 
                 {examples.length > 0 && (
                   <div className="border-t border-[var(--border-subtle)] pt-1">
@@ -1758,6 +1775,24 @@ export function App() {
           )}
         </div>
 
+        <div className="flex gap-1">
+          <button className="dock-action" aria-pressed={dock.compact} onClick={() => {
+            if (!dock.compact) {
+              setRightRailOpen(true);
+              setRightRailTab('issues');
+            }
+            dock.toggle();
+          }}>
+            {t('陪跑紧凑态', 'Compact Dock')}
+          </button>
+          {currentScan && <button className="dock-action revision-trigger" onClick={() => setComparing(true)}
+            title={t('改板前后对比', 'Compare Revisions')}>{t('改板对比', 'Compare')}</button>}
+          {currentScan && <Suspense fallback={null}><FabGate key={currentScan.scanId} scan={currentScan} checked={checkedFingerprints}
+            locate={probe} model={powerOnModel} policy={activePolicy} /></Suspense>}
+          {watchable && scan && scannedPath === projectPath &&
+            <LiveWatch key={scannedPath} scanId={scan.scanId} refresh={refreshSaved}
+              busy={scanning || scanCancelled || dragging || comparing || Boolean(scanError)} />}
+        </div>
         {/* Right: Primary Scan Action + Compact Utility Controls */}
         <div className="relative flex shrink-0 items-center gap-1">
           {projectPath.trim() && (
@@ -1870,8 +1905,8 @@ export function App() {
               type="button"
               data-testid="locale-toggle"
               onClick={toggleLocale}
-              aria-label={t('Switch UI to English', '切换界面为简体中文')}
-              title={t('Switch UI to English', '切换界面为简体中文')}
+              aria-label={t('Switch UI to English', 'Switch language to Simplified Chinese')}
+              title={t('Switch UI to English', 'Switch language to Simplified Chinese')}
               className="flex h-7 items-center justify-center rounded px-1.5 font-mono text-[10.5px] font-semibold text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--accent)]"
             >
               {locale === 'zh' ? 'EN' : 'ZH'}
@@ -1994,6 +2029,10 @@ export function App() {
           )}
         </div>
       </header>
+      {comparing && currentScan && <Suspense fallback={null}>
+        <RevisionPanel onChunkClose={() => setComparing(false)} scan={currentScan} previous={revisions.slice(1)} close={() => setComparing(false)} locate={probe} />
+      </Suspense>}
+      <Handoff recent={recentProjects} scan={currentScan} locate={probe} />
 
       {/* EDGE-TO-EDGE DOCKED BODY: 44px Left Activity Rail + Main Content */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -2159,7 +2198,16 @@ export function App() {
               </button>
             </div>
           )}
-          {(isWorkbenchTab || activeTab === 'findings' || activeTab === 'fullflow' || activeTab === 'poweron') && (
+          {automatic && scan && !scanning && !scanError && !scanCancelled &&
+            <div role="status" className="dock-sync">
+              {t('✓ 已同步保存', '✓ Save synced')} · {t('已修', 'Fixed')} {scanDiff?.fixed.length ?? 0}
+              {' · '}{t('新增', 'New')} {scanDiff?.added.length ?? 0}
+              {' · '}{t('阻断', 'Blockers')} {scan.findings.filter(f => canonicalFindingConclusion(f) === 'FAIL').length}
+              {scan.overallReleaseVerdict?.status === 'MEETS_CURRENT_REVIEW_CRITERIA' &&
+                !scanDiff?.unverified.length && !scan.findings.some(f => ['FAIL', 'UNKNOWN'].includes(canonicalFindingConclusion(f))) &&
+                <strong> · {t('投板阻断已清零（本轮检查范围内）', 'Ready for Fab · reviewed scope only')}</strong>}
+            </div>}
+          {!(dock.compact && isWorkbenchTab) && (isWorkbenchTab || activeTab === 'findings' || activeTab === 'fullflow' || activeTab === 'poweron') && (
             <TutorialFlowBanner
               activeExample={activeExample}
               pairedFixedExample={pairedFixedExample}
@@ -2199,14 +2247,11 @@ export function App() {
               simPreflightEnabled={simPreflightEnabled}
               onToggleSimPreflight={setSimPreflightEnabled}
               recentProjects={recentProjects}
+              onClearRecent={clearRecent}
               examples={examples}
               runs={runs}
               onNavigate={setActiveTab}
-              onSelectProject={(rp) => {
-                setTutorialComparison(null);
-                setActiveTab('schematic');
-                void runScan(rp);
-              }}
+              onSelectProject={openRecent}
               onImportProject={handleImportProject}
               onImportGerber={handleImportGerber}
               onStartScan={() => {
@@ -2235,9 +2280,13 @@ export function App() {
           )}
 
           <div className={activeTab === 'circuit' ? 'flex min-h-0 flex-1' : 'hidden'}>
-            <CircuitLab modelConfig={modelConfig} scan={scan && scannedPath===projectPath&&!scanError?{...scan,projectPath:scannedPath}:null} theme={theme} scanning={scanning} scanError={scanError} browse={isTauriEnv()?()=>void handleNativeBrowse(false,true):undefined} onImport={path=>{
+            {circuitMounted && <DeferredView zh={locale === 'zh'} name={t('电路实验室', 'Circuit Lab')}><CircuitLab onChunkClose={() => {
+              // A hidden failed boundary would keep its stale card on the next visit.
+              setCircuitMounted(false);
+              setActiveTab(lastWorkbenchStage);
+            }} modelConfig={modelConfig} scan={scan && scannedPath===projectPath&&!scanError?{...scan,projectPath:scannedPath}:null} theme={theme} scanning={scanning} scanError={scanError} browse={isTauriEnv()?()=>void handleNativeBrowse(false,true):undefined} onImport={path=>{
               void runScan(path,undefined,undefined,{engine:'offline',forceFullRescan:true,stageOverride:'ALL'});
-            }}/>
+            }}/></DeferredView>}
           </div>
 
           {activeTab === 'bringup' && (
@@ -2249,7 +2298,7 @@ export function App() {
                 </div>
               }
             >
-              <BringupPlanView
+              <BringupPlanView onChunkClose={() => setActiveTab('schematic')}
                 locale={locale}
                 projectPath={projectPath}
                 scan={scan}
@@ -2272,7 +2321,7 @@ export function App() {
 
           {activeTab === 'poweron' && (
             <DeferredView key="PowerOnLabView" zh={locale === 'zh'} name={locale === 'zh' ? '上电实验室' : 'Power-on Lab'}>
-              <PowerOnLabView
+              <PowerOnLabView onChunkClose={() => setActiveTab('schematic')}
                 locale={locale}
                 projectPath={projectPath}
                 scan={scan}
@@ -2294,13 +2343,16 @@ export function App() {
           )}
 
           {isWorkbenchTab && (
-            <StageWorkbenchView
+            <DeferredView zh={locale === 'zh'} name={t('工作台', 'Workbench')}>
+            <StageWorkbenchView onChunkClose={() => setActiveTab('dashboard')}
+              fixedCount={scanDiff?.fixed.filter(f => tabForFinding(f) === activeTab).length}
+              compact={dock.compact && Boolean(scan) && rightRailOpen && rightRailTab === 'issues'}
               stageMode={activeTab}
               theme={theme}
               locale={locale}
               projectPath={projectPath}
               scan={scan}
-              scanning={scanning}
+              scanning={scanning && !automatic}
               planning={planning}
               selectedFinding={selectedFinding}
               locateRequest={locateRequest}
@@ -2311,7 +2363,10 @@ export function App() {
               rightRailTab={rightRailTab}
               onRightRailTabChange={setRightRailTab}
               onToggleRightRail={() => setRightRailOpen((v) => !v)}
-              onSelectFinding={setSelectedFinding}
+              onSelectFinding={finding => {
+                setLocateRequest(null);
+                setSelectedFinding(finding);
+              }}
               onToggleChecked={handleToggleChecked}
               onToggleHideChecked={() => setHideChecked((v) => !v)}
               onLocateTarget={handleLocateTarget}
@@ -2351,11 +2406,12 @@ export function App() {
               onImportGerber={handleImportGerber}
               aiSlot={<div className="h-full" ref={setAssistantHost} />}
             />
+            </DeferredView>
           )}
 
           {activeTab === 'findings' && (
             <DeferredView key="FindingsView" zh={locale === 'zh'} name={locale === 'zh' ? '问题列表' : 'Findings'}>
-              <FindingsView
+              <FindingsView onChunkClose={() => setActiveTab(lastWorkbenchStage)}
                 scan={scan}
                 scanning={scanning}
                 scanCancelled={scanCancelled}
@@ -2426,10 +2482,7 @@ export function App() {
                 onNativeBrowse={(dir) => void handleNativeBrowse(dir)}
                 onOpenManualPath={openManualPath}
                 onTryDemo={handleTryDemo}
-                onSelectRecentProject={(rp) => {
-                  setTutorialComparison(null);
-                  void runScan(rp);
-                }}
+                onSelectRecentProject={openRecent}
                 onAskAi={askAi}
                 onWaiveFinding={applyPolicyWaivers}
                 onForceRescan={() => void runScan(projectPath, undefined, undefined, { forceFullRescan: true })}
@@ -2479,7 +2532,7 @@ export function App() {
 
           {activeTab === 'gaps' && (
             <Suspense fallback={null}>
-              <DatasheetLibraryView
+              <DatasheetLibraryView onChunkClose={() => setActiveTab(lastWorkbenchStage)}
                 builtinCount={builtinCount}
                 coverage={coverage}
                 gapsSubTab={gapsSubTab}
@@ -2538,7 +2591,7 @@ export function App() {
 
           {activeTab === 'policy' && (
             <Suspense fallback={null}>
-              <PolicySettingsView
+              <PolicySettingsView onChunkClose={() => setActiveTab(lastWorkbenchStage)}
                 projectPath={projectPath}
                 findings={scan?.findings ?? []}
                 scanning={scanning}
@@ -2565,12 +2618,10 @@ export function App() {
                 onRefreshLcedaStatus={() => void refreshHealth()}
                 appVersion={appVersion}
                 runtimeMode={runtimeMode}
-                autoCheckUpdates={autoCheckUpdates}
                 checkingUpdate={checkingUpdate}
                 updateInfo={updateInfo}
                 updateStatusMsg={updateStatusMsg}
-                onToggleAutoCheckUpdates={handleToggleAutoCheckUpdates}
-                onCheckForUpdates={() => void checkForUpdates(false)}
+                onCheckForUpdates={() => void checkForUpdates()}
                 onOpenUpdateModal={() => {
                     updateTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
                     setUpdateModalOpen(true);
@@ -2581,7 +2632,7 @@ export function App() {
 
           {activeTab === 'history' && (
             <Suspense fallback={null}>
-              <RepairHistoryView
+              <RepairHistoryView onChunkClose={() => setActiveTab(lastWorkbenchStage)}
                 runs={runs}
                 onOpenPath={(p) => void handleOpenPath(p)}
                 onDownloadExport={(p) => void handleDownloadExport(p)}
@@ -2602,6 +2653,7 @@ export function App() {
       {copilotEverOpened && (
         <Suspense fallback={null}>
           <AssistantPanel
+            onChunkClose={() => { setCopilotOpen(false); setRightRailTab('issues'); setCopilotEverOpened(false); }}
             key={projectPath}
             host={assistantHost}
             embedded
@@ -2653,7 +2705,11 @@ export function App() {
       {activePlan && (
         <Suspense fallback={null}>
           <FixPlanModal
+            customOverlay
+            chunkTrigger={planTrigger.current}
+            onChunkClose={() => setActivePlan(null)}
             plan={activePlan}
+            findings={scan?.findings}
             pairedFixedExample={pairedFixedExample}
             onClose={() => setActivePlan(null)}
             onOpenPath={(p) => void handleOpenPath(p)}
@@ -2674,6 +2730,7 @@ export function App() {
       {settingsOpen && (
         <Suspense fallback={null}>
           <ModelSettingsModal
+            onChunkClose={() => setSettingsOpen(false)}
             open={settingsOpen}
             config={modelConfig}
             onClose={() => setSettingsOpen(false)}
@@ -2685,6 +2742,8 @@ export function App() {
       {compilerOpen && (
         <Suspense fallback={null}>
           <DatasheetCompilerModal
+            customOverlay
+            onChunkClose={() => setCompilerOpen(false)}
             open={compilerOpen}
             target={compilerTarget}
             scan={scan}
@@ -2703,6 +2762,8 @@ export function App() {
       {feedbackModalOpen && (
         <Suspense fallback={null}>
           <ContributionFeedbackModal
+            customOverlay
+            onChunkClose={() => setFeedbackModalOpen(false)}
             open={feedbackModalOpen}
             initialTab={feedbackInitialTab}
             prefill={feedbackPrefill}
@@ -2732,6 +2793,7 @@ export function App() {
       {updateModalOpen && (
         <Suspense fallback={null}>
           <UpdateModal
+            onChunkClose={() => setUpdateModalOpen(false)}
             open={updateModalOpen}
             trigger={updateTrigger.current}
             info={updateInfo}
@@ -2762,10 +2824,7 @@ export function App() {
         onStopScan={cancelScan}
         onImportProject={handleImportProject}
         onImportGerber={handleImportGerber}
-        onSelectProject={(rp) => {
-          setActiveTab('schematic');
-          void runScan(rp);
-        }}
+        onSelectProject={openRecent}
         onLocateComponent={(designator) => {
           setActiveTab('schematic');
           setLocateRequest({ designator, nonce: Date.now() });
@@ -2807,5 +2866,6 @@ export function App() {
       )}
     </div>
     </PlainMode.Provider>
+    </Companion.Provider>
   );
 }

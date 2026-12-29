@@ -22,7 +22,7 @@ const REV1_PATH = resolve('showcase/stm32f103-minidev/STM32F103_MiniDev_Rev1.epr
 const REV2_PATH = resolve('showcase/stm32f103-minidev/STM32F103_MiniDev_Rev2.epro2');
 const SHOWCASE_ROOT = resolve('showcase');
 
-test('Batch 2 E2E MCP: all 22 read-only tools work out of the box on real STM32F103 Rev1/Rev2 without mutating source files', async () => {
+test('Batch 2 E2E MCP: all 25 read-only tools work out of the box on real STM32F103 Rev1/Rev2 without mutating source files', async () => {
   const rev1HashBefore = computeFileHash(REV1_PATH);
   const rev2HashBefore = computeFileHash(REV2_PATH);
   const stateDir = mkdtempSync(join(tmpdir(), 'ohmwatch-mcp-b2-e2e-'));
@@ -31,11 +31,11 @@ test('Batch 2 E2E MCP: all 22 read-only tools work out of the box on real STM32F
     // Ensure default adapters are active (also verified out-of-the-box at module import)
     const store = new WorkflowStore(stateDir);
 
-    // 1. Verify 22 read-only tools & permanent security redline
+    // 1. Verify 25 read-only tools & permanent security redline
     const listResp = await handleMcpRequest({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, '1.3.0', store);
     const tools = (listResp?.result as { tools: Array<{ name: string }> }).tools;
-    assert.equal(ALL_MCP_TOOL_DEFINITIONS.length, 22);
-    assert.equal(tools.length, 22);
+    assert.equal(ALL_MCP_TOOL_DEFINITIONS.length, 25);
+    assert.equal(tools.length, 25);
     for (const tool of tools) {
       const lower = tool.name.toLowerCase();
       for (const token of PERMANENTLY_EXCLUDED_MCP_TOKENS) {

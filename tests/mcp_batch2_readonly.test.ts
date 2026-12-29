@@ -25,16 +25,16 @@ function parseMcpJsonText(resp: Record<string, unknown> | null): Record<string, 
   return JSON.parse(text) as Record<string, unknown>;
 }
 
-test('Batch 2C MCP: tools/list exposes exactly 22 read-only tools and permanently excludes approve/apply/fix/shell/exec', async () => {
+test('Batch 2C MCP: tools/list exposes exactly 25 read-only tools and permanently excludes approve/apply/fix/shell/exec', async () => {
   const listResp = await handleMcpRequest({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, '1.3.0');
   const tools = (listResp?.result as { tools: Array<{ name: string; inputSchema: { additionalProperties?: boolean } }> }).tools;
 
-  assert.equal(ALL_MCP_TOOL_DEFINITIONS.length, 22);
+  assert.equal(ALL_MCP_TOOL_DEFINITIONS.length, 25);
   assert.equal(MCP_BATCH2_TOOL_DEFINITIONS.length, 4);
-  assert.equal(tools.length, 22);
+  assert.equal(tools.length, 25);
 
   const names = tools.map((t) => t.name);
-  assert.equal(new Set(names).size, 22, 'All 22 MCP tool names must be unique');
+  assert.equal(new Set(names).size, 25, 'All 25 MCP tool names must be unique');
 
   // Verify the 4 new Batch 2 read-only tools are present
   for (const expected of [
@@ -366,9 +366,11 @@ test('Batch 2C MCP: 2A/2B adapters bind cleanly via context override or global r
     assert.equal(overrideBringupOut.status, 'OK');
     assert.equal((overrideBringupOut.result as { source: string }).source, 'override');
 
-    // SKILL.md stays synchronized with 22-tool catalog
+    // SKILL.md stays synchronized with 25-tool catalog
     const skillMd = readFileSync(resolve('SKILL.md'), 'utf-8');
-    assert.match(skillMd, /22 Read-Only \/ Plan-Only Tools/);
+    assert.match(skillMd, /25 Read-Only \/ Plan-Only Tools/);
+    for (const tool of ALL_MCP_TOOL_DEFINITIONS) assert.ok(skillMd.includes('| `' + tool.name + '` |'), tool.name);
+    assert.match(skillMd, /224 built-in profiles/);
     assert.match(skillMd, /ohmwatch_diff_revisions/);
     assert.match(skillMd, /ohmwatch_bom_costdown/);
     assert.match(skillMd, /ohmwatch_whatif_preview/);

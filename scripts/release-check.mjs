@@ -8,6 +8,15 @@ const read = f => readFileSync(resolve(root, f), 'utf8');
 const json = f => JSON.parse(read(f));
 const pkg = json('package.json');
 const version = pkg.version;
+const ref = process.env.GITHUB_REF;
+const tags = ref?.startsWith('refs/tags/v') ? [ref.slice('refs/tags/'.length)] : [];
+for (const [i, arg] of process.argv.entries()) {
+  if (arg === '--tag') tags.push(process.argv[i + 1] ?? '');
+  if (arg.startsWith('--tag=')) tags.push(arg.slice(6));
+}
+for (const tag of tags) {
+  if (tag !== 'v' + version) throw new Error('Expected release tag v' + version + ', got ' + tag);
+}
 const checks = [
   ['core lock', json('package-lock.json').version],
   ['core lock root', json('package-lock.json').packages[''].version],

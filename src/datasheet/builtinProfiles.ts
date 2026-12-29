@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { precisionProfiles } from './precisionDevices.ts';
+import { mcuProfiles } from './wave1_hot_profiles_mcu.ts';
+import { usbProfiles } from './wave1_hot_profiles_usb.ts';
+import { powerProfiles } from './wave1_hot_profiles_power.ts';
+import { motorProfiles } from './wave1_hot_profiles_motor.ts';
+import { analogProfiles } from './wave1_hot_profiles_analog.ts';
+import { busProfiles } from './wave1_hot_profiles_bus.ts';
+import { sensorProfiles } from './wave1_hot_profiles_sensor.ts';
+import { peripheralProfiles } from './wave1_hot_profiles_peripheral.ts';
 import type { DatasheetConstraintProfile, DatasheetVoltageConstraints, DigitalPinSpec, LinearRegulatorThermalRule, MosfetDeviceModel, PinDatasheetRule } from './types.ts';
 
 const DS = '规格书约束违规：';
@@ -11,6 +19,7 @@ type PinOpts = Partial<Omit<PinDatasheetRule, 'pinNameRegex' | 'severity' | 'rul
 interface Opts {
   packages?: string[]; lcsc?: string[]; verified?: [string, NonNullable<DatasheetConstraintProfile['deviceModel']>];
   xtalCaps?: boolean; fbVrefV?: number; ep?: string; optPwr?: string; vc?: DatasheetVoltageConstraints;
+  ratedSupplyPins?: string[];
   ioRails?: number[]; digitalPinSpecs?: DigitalPinSpec[]; mosfet?: MosfetDeviceModel;
   pins?: PinDatasheetRule[]; ldo?: LinearRegulatorThermalRule;
 }
@@ -44,6 +53,7 @@ function mp(profileId: string, partNumberRegex: string, summary: string, o: Opts
   if (o.fbVrefV !== undefined) p.fbVrefV = o.fbVrefV;
   if (o.ep) Object.assign(p, { epConnection: 'GND', epSectionRef: o.ep });
   if (o.optPwr) p.optionalPowerPinRegex = o.optPwr;
+  if (o.ratedSupplyPins) p.ratedSupplyPins = o.ratedSupplyPins;
   if (o.vc) p.voltageConstraints = o.vc;
   if (o.ioRails) p.compatibleIoRails = o.ioRails;
   if (o.digitalPinSpecs) p.digitalPinSpecs = o.digitalPinSpecs;
@@ -56,6 +66,14 @@ function mp(profileId: string, partNumberRegex: string, summary: string, o: Opts
 
 /** Built-in verified datasheet constraint profiles (BUILTIN_VERIFIED). */
 export const BUILTIN_DATASHEET_PROFILES: DatasheetConstraintProfile[] = [
+  ...mcuProfiles,
+  ...usbProfiles,
+  ...powerProfiles,
+  ...motorProfiles,
+  ...analogProfiles,
+  ...busProfiles,
+  ...sensorProfiles,
+  ...peripheralProfiles,
   {
     ...mp('K230-SOC', '^K230$', 'K230 USB VBUS 检测端需经 30 kΩ (1%) 接到 5 V，禁止直接连接。', {
       pins: [pr('^USB[01]_VBUS$', 'high', 'DS-K230-VBUS', 'K230 Hardware Design Guide §USB, USB_VBUS',
@@ -173,7 +191,7 @@ export const BUILTIN_DATASHEET_PROFILES: DatasheetConstraintProfile[] = [
       '上电复位第 4 个 SYSCLK 上升沿锁存 BOOT0 电平，引脚高阻悬空会导致随机进入内置 Bootloader 无法运行用户固件。',
       '将 BOOT0 串联 10kΩ 下拉电阻至 GND（若需 ISP 升级可预留跳线至 3V3）。', { mustNotFloat: true })],
   }),
-  mp('CH340-USB-UART', '^CH340[CGNTEB]?', 'CH340 USB 转串口：离散支持 5V 或 3.3V 模式；5V 供电时 V3 引脚必须外接 100nF 退耦电容至 GND；3.3V 供电时 V3 直连 3.3V。', {
+  mp('CH340-USB-UART', '^CH340[CGNTEBK]?$', 'CH340 USB 转串口：离散支持 5V 或 3.3V 模式；5V 供电时 V3 引脚必须外接 100nF 退耦电容至 GND；3.3V 供电时 V3 直连 3.3V。', {
     lcsc: ['C84681', 'C14267', 'C2977777'],
     vc: dvc([3.3, 5.0], { 3.3: 0.3, 5.0: 0.5 }, 'WCH CH340 Datasheet §6 Electrical Parameters (3.3V mode: 3.0~3.6V; 5V mode: 4.5~5.5V)', -0.5, 6.5, 'WCH CH340 Datasheet §5 Absolute Maximum Ratings (VCC 6.5V)'),
     pins: [pr('^V3$', 'high', 'DS-CH340-V3-DECOUPLE', 'WCH CH340 Datasheet §5 Power Supply (V3 Pin)', 'CH340 在 5V 供电下 V3 内部稳压输出脚悬空',
@@ -236,13 +254,13 @@ export const BUILTIN_DATASHEET_PROFILES: DatasheetConstraintProfile[] = [
     pins: [pr('^(CE|EN)$', 'high', 'DS-ME6211-CE-FLOAT', 'Microne ME6211 Datasheet §Pin Description (CE)', 'ME6211 使能引脚 CE/EN 悬空', 'ME6211 使能引脚悬空会导致 LDO 输出不确定或无法开启。', '常开应用请将 CE/EN 直接连接至 VIN。', { mustNotFloat: true })],
     ldo: ldo(3.3, 0.12, 2.5, 250, 0.15, 'Microne ME6211 Datasheet §Package Thermal Information (SOT-23-5 RθJA≈250°C/W)'),
   }),
-  mp('ESP32-S3-MCU', '^ESP32-S3', 'Espressif ESP32-S3 Wi-Fi/BLE MCU：推荐供电 3.0V~3.6V（极限 3.6V）；CHIP_PU/EN 严禁悬空或常接 GND，须配 RC 上拉延时复位网络；EP 须接 GND。', {
-    lcsc: ['C2913202', 'C2913199'], ep: 'Espressif ESP32-S3 Datasheet §2.2 Pin Description (QFN Exposed Pad -> GND)',
+  mp('ESP32-S3-MCU', '^ESP32-S3(?!-WROOM)', 'Espressif ESP32-S3 Wi-Fi/BLE MCU：推荐供电 3.0V~3.6V（极限 3.6V）；CHIP_PU/EN 严禁悬空或常接 GND，须配 RC 上拉延时复位网络；EP 须接 GND。', {
+    ep: 'Espressif ESP32-S3 Datasheet §2.2 Pin Description (QFN Exposed Pad -> GND)',
     vc: vc(3.0, 3.6, 'Espressif ESP32-S3 Datasheet §4.2 Recommended Operating Conditions (VDD 3.0V~3.6V)', 3.6, 'Espressif ESP32-S3 Datasheet §4.1 Absolute Maximum Ratings (VDD 3.6V)'),
     pins: [pr('^(EN|CHIP_PU)$', 'high', 'DS-ESP32S3-EN-FLOAT', 'Espressif ESP32-S3 Hardware Design Guidelines §Power-up Timing (CHIP_PU)', 'ESP32-S3 CHIP_PU/EN 使能复位脚悬空', 'CHIP_PU/EN 为高电平使能输入脚，严禁悬空或直连 GND，否则芯片无法完成上电复位启动。', '请在 CHIP_PU/EN 上接入 10kΩ 上拉至 3V3 并联 1µF 电容至 GND 的 RC 延时复位电路。', { mustNotFloat: true, mustNotConnectToNetRegex: GND_LC, wrongNetRuleCode: 'DS-ESP32S3-EN-TIED-GND', wrongNetTitle: `${DS}ESP32-S3 CHIP_PU/EN 误接 GND（芯片永久关断）` })],
   }),
-  mp('ESP32-C3-MCU', '^ESP32-C3', 'Espressif ESP32-C3 RISC-V Wi-Fi/BLE MCU：推荐供电 3.0V~3.6V；CHIP_EN/EN 严禁悬空或直连 GND；QFN EP 须接 GND。', {
-    lcsc: ['C2838502', 'C2934560'], ep: 'Espressif ESP32-C3 Datasheet §2.2 Pin Description (QFN Exposed Pad -> GND)',
+  mp('ESP32-C3-MCU', '^ESP32-C3(?!-WROOM)', 'Espressif ESP32-C3 RISC-V Wi-Fi/BLE MCU：推荐供电 3.0V~3.6V；CHIP_EN/EN 严禁悬空或直连 GND；QFN EP 须接 GND。', {
+    lcsc: ['C2838502'], ep: 'Espressif ESP32-C3 Datasheet §2.2 Pin Description (QFN Exposed Pad -> GND)',
     vc: vc(3.0, 3.6, 'Espressif ESP32-C3 Datasheet §4.2 Recommended Operating Conditions (VDD 3.0V~3.6V)', 3.6, 'Espressif ESP32-C3 Datasheet §4.1 Absolute Maximum Ratings (VDD 3.6V)'),
     pins: [pr('^(EN|CHIP_EN|CHIP_PU)$', 'high', 'DS-ESP32C3-EN-FLOAT', 'Espressif ESP32-C3 Hardware Design Guidelines §Power-up Timing (CHIP_EN)', 'ESP32-C3 CHIP_EN/EN 使能复位脚悬空', 'CHIP_EN/EN 悬空或接 GND 将导致芯片无法正常复位启动。', '请在 CHIP_EN/EN 上接入 10kΩ 上拉至 3V3 并联 1µF 电容至 GND 的 RC 复位网络。', { mustNotFloat: true, mustNotConnectToNetRegex: GND_LC, wrongNetRuleCode: 'DS-ESP32C3-EN-TIED-GND', wrongNetTitle: `${DS}ESP32-C3 CHIP_EN/EN 误接 GND（芯片永久关断）` })],
   }),
@@ -268,15 +286,15 @@ export const BUILTIN_DATASHEET_PROFILES: DatasheetConstraintProfile[] = [
       pr('(?:^|[-_/])DAC_?OUT[12]$', 'medium', 'DS-STM32F4-DAC-CAP-LOAD', 'ST STM32F405xx/407xx Datasheet §5.3.23 DAC Electrical Characteristics (CL <= 50pF)', 'STM32F4 DAC 输出容性负载超过 50pF 上限', 'STM32F4 内部 DAC 输出缓冲器最大容性负载为 50pF，超限会导致建立时间恶化或输出振荡。', '请将 DAC 输出端对地电容控制在 ≤50pF，或外加隔离电阻与运放缓冲。', { maxCapacitiveLoadPf: 50, maxCapRuleCode: 'DS-PIN-CAP-LOAD-EXCEEDED' }),
     ],
   }),
-  mp('TPS5450-BUCK', '^TPS54(30|31|50|51|331|360)', 'TI TPS5450/5430 宽压非同步降压转换器：VIN 5.5V~36V（极限 40V）；底部 PowerPAD EP 须接 GND；外置续流肖特基二极管须阳极接地、阴极接 PH。', { lcsc: ['C114425'], fbVrefV: 1.221, ep: 'TI TPS5450 Datasheet (SLVS757) §5 Pin Configuration (PowerPAD EP -> GND)', vc: vc(5.5, 36.0, 'TI TPS5450 Datasheet (SLVS757) §6.3 Recommended Operating Conditions (VIN 5.5V~36V)', 40.0, 'TI TPS5450 Datasheet (SLVS757) §6.1 Absolute Maximum Ratings (VIN 40V)') }),
+  mp('TPS5450-BUCK', '^TPS54(?:30(?!2)|31|50|51|360)', 'TI TPS5450/5430 宽压非同步降压转换器：VIN 5.5V~36V（极限 40V）；底部 PowerPAD EP 须接 GND；外置续流肖特基二极管须阳极接地、阴极接 PH。', { lcsc: ['C114425'], fbVrefV: 1.221, ep: 'TI TPS5450 Datasheet (SLVS757) §5 Pin Configuration (PowerPAD EP -> GND)', vc: vc(5.5, 36.0, 'TI TPS5450 Datasheet (SLVS757) §6.3 Recommended Operating Conditions (VIN 5.5V~36V)', 40.0, 'TI TPS5450 Datasheet (SLVS757) §6.1 Absolute Maximum Ratings (VIN 40V)') }),
   mp('SC662K-3V3-LDO', '^SC662K[-_]?3\\.?3', 'SC662K-3.3V 250mA SOT-23 LDO：推荐输入 3.5V~6.0V（绝对最大 6.5V），输入输出各需 ≥1µF 陶瓷电容。', { lcsc: ['C83932'], vc: vc(3.5, 6.0, 'SC662K Datasheet §Electrical Characteristics (VDD 3.5V~6.0V for 3.3V out)', 6.5, 'SC662K Datasheet §Absolute Maximum Ratings (VDD 6.5V)'), ldo: ldo(3.3, 0.2, 2.5, 250, 0.1, 'SC662K Datasheet §Typical Application & Thermal (C_IN≥1µF, SOT-23 RθJA≈250°C/W)', '^(VIN|IN|VDD)$') }),
-  mp('W25Q-SPI-FLASH', '^W25Q(16|32|64|128|256)', 'Winbond W25Qxx 3V SPI NOR Flash：推荐供电 VCC 2.7V~3.6V（极限 4.0V）。', { lcsc: ['C97521'], ep: 'Winbond W25QxxJV Datasheet §3.3 Package Types (WSON-8 Exposed Pad -> GND)', vc: vc(2.7, 3.6, 'Winbond W25Q128JV Datasheet §9.2 DC Characteristics (VCC 2.7V~3.6V)', 4.0, 'Winbond W25Q128JV Datasheet §9.1 Absolute Maximum Ratings (VCC 4.0V)', -0.6) }),
-  mp('MPU6500-IMU', '^MPU[-_]?(6050|6500|9250)', 'InvenSense MPU-6050/6500/9250 六轴 IMU：推荐供电 1.71V~3.45V（严禁接 5V）；REGOUT 必须接 0.1µF 滤波电容至地；QFN EP 须接 GND。', {
+  mp('W25Q-SPI-FLASH', '^W25Q(?:16|32|64|128|256)(?:[FJ]V[A-Z0-9]{0,6})?$', 'Winbond W25Qxx 3V SPI NOR Flash：推荐供电 VCC 2.7V~3.6V（极限 4.0V）。', { lcsc: ['C97521'], ep: 'Winbond W25QxxJV Datasheet §3.3 Package Types (WSON-8 Exposed Pad -> GND)', vc: vc(2.7, 3.6, 'Winbond W25Q128JV Datasheet §9.2 DC Characteristics (VCC 2.7V~3.6V)', 4.0, 'Winbond W25Q128JV Datasheet §9.1 Absolute Maximum Ratings (VCC 4.0V)', -0.6) }),
+  mp('MPU6500-IMU', '^MPU[-_]?(6500|9250)', 'InvenSense MPU-6500/9250 IMU：推荐供电 1.71V~3.45V（严禁接 5V）；REGOUT 必须接 0.1µF 滤波电容至地；QFN EP 须接 GND。', {
     lcsc: ['C50278'], ep: 'InvenSense MPU-6500 Datasheet §5 Pinout (QFN-24 Exposed Pad -> GND)',
     vc: vc(1.71, 3.45, 'InvenSense MPU-6500 Datasheet §3.4 Electrical Specifications (VDD/VDDIO 1.71V~3.45V)', 4.0, 'InvenSense MPU-6500 Datasheet §3.5 Absolute Maximum Ratings (VDD 4.0V)', -0.5),
     pins: [pr('^REGOUT$', 'high', 'DS-MPU6500-REGOUT-OPEN', 'InvenSense MPU-6500 Datasheet §5 Pinout (Pin 10 REGOUT)', 'MPU IMU 内部稳压滤波脚 REGOUT 悬空', 'REGOUT 为芯片内部 LDO 滤波电容端，悬空将导致传感器内部电源不稳定或无法工作。', '请在 REGOUT 与 GND 之间就近连接一颗 0.1µF (100nF) 陶瓷电容。', { mustNotFloat: true, forbidExternalIcSupply: true, externalSupplyRuleCode: 'DS-INTERNAL-LDO-EXTERNAL-LOAD', externalSupplyTitle: `${DS}MPU IMU 内部稳压脚 REGOUT 不得为外部 IC 供电` })],
   }),
-  mp('BMP280-BARO', '^(BMP|BME)280', 'Bosch BMP280/BME280 气压温度传感器：推荐 VDD 1.71V~3.6V（绝对最大 4.25V，严禁接 5V）。', { lcsc: ['C83291'], vc: vc(1.71, 3.6, 'Bosch BMP280 Datasheet §1 Specification (VDD 1.71V~3.6V, VDDIO 1.2V~3.6V)', 4.25, 'Bosch BMP280 Datasheet §1.1 Absolute Maximum Ratings (VDD 4.25V)') }),
+  mp('BMP280-BARO', '^BMP280$', 'Bosch BMP280 气压温度传感器：推荐 VDD 1.71V~3.6V（绝对最大 4.25V，严禁接 5V）。', { lcsc: ['C83291'], vc: vc(1.71, 3.6, 'Bosch BMP280 Datasheet §1 Specification (VDD 1.71V~3.6V, VDDIO 1.2V~3.6V)', 4.25, 'Bosch BMP280 Datasheet §1.1 Absolute Maximum Ratings (VDD 4.25V)') }),
   mp('FT232R-USB-UART', '^FT232R[LQ]?', 'FTDI FT232RL/RQ USB 转串口：VCC 推荐 3.3V~5.25V，VCCIO 支持 1.8V~5.25V（绝对最大 6.0V）。', { lcsc: ['C8690'], vc: vc(1.8, 5.25, 'FTDI FT232R Datasheet §5.2 DC Characteristics (VCC 3.3V~5.25V, VCCIO 1.8V~5.25V)', 6.0, 'FTDI FT232R Datasheet §5.1 Absolute Maximum Ratings (VCC 6.0V)', -0.5) }),
   mp('MAX3232-RS232', '^MAX3232', 'MAX3232 RS-232 电荷泵收发器：推荐供电 VCC 3.0V~5.5V（绝对最大 6.0V），需外配 4 颗 0.1µF 电荷泵电容。', { lcsc: ['C7258'], vc: vc(3.0, 5.5, 'TI/Maxim MAX3232 Datasheet §Recommended Operating Conditions (VCC 3.0V~5.5V)', 6.0, 'TI/Maxim MAX3232 Datasheet §Absolute Maximum Ratings (VCC 6.0V)') }),
   mp('MT3608-BOOST', '^MT3608', 'AeroSemi MT3608 2A 升压 DC-DC：推荐输入 2.0V~24V（极限 26V）；EN 使能脚严禁悬空。', {
@@ -287,7 +305,7 @@ export const BUILTIN_DATASHEET_PROFILES: DatasheetConstraintProfile[] = [
     lcsc: ['C2937678', 'C2879480'], vc: dvc([3.3, 5.0], { 3.3: 0.35, 5.0: 0.5 }, 'WCH CH343 Datasheet §5.2 Electrical Characteristics (VCC 3.3V or 5V)', -0.5, 6.0, 'WCH CH343 Datasheet §5.1 Absolute Maximum Ratings (VCC 6.0V)'),
     pins: [pr('^V3$', 'high', 'DS-CH343-V3-OPEN', 'WCH CH343 Datasheet §4 Pinout (V3)', 'CH343 的 V3 引脚悬空', '5V 供电时 V3 必须外接 0.1µF 退耦电容到地；3.3V 供电时 V3 必须与 VCC 短接。', '请在 V3 与 GND 之间就近接 100nF 陶瓷电容（3.3V 供电时并接至 3V3 电源轨）。', { mustNotFloat: true, forbidExternalIcSupply: true })],
   }),
-  mp('CH224K-USB-PD', '^CH224[KDQ]?', 'WCH CH224K/D USB PD 快充诱骗芯片：芯片核心 VDD 为 3.3V 钳位供电（从 VBUS 经 1kΩ 限流电阻供电，严禁直接将 9V~20V VBUS 接到 VDD）。', { lcsc: ['C970725', 'C2935723'], vc: vc(3.0, 3.6, 'WCH CH224K Datasheet §5 Electrical Characteristics (VDD 3.0V~3.6V, internal clamp via 1kΩ from VBUS)', 4.5, 'WCH CH224K Datasheet §5 Absolute Maximum Ratings (VDD max 4.5V)') }),
+  mp('CH224K-USB-PD', '^CH224[KDQ]?', 'WCH CH224K/D USB PD 快充诱骗芯片：芯片核心 VDD 为 3.3V 钳位供电（从 VBUS 经 1kΩ 限流电阻供电，严禁直接将 9V~20V VBUS 接到 VDD）。', { ratedSupplyPins: ['VDD'], lcsc: ['C970725', 'C2935723'], vc: vc(3.0, 3.6, 'WCH CH224K Datasheet §5 Electrical Characteristics (VDD 3.0V~3.6V, internal clamp via 1kΩ from VBUS)', 4.5, 'WCH CH224K Datasheet §5 Absolute Maximum Ratings (VDD max 4.5V)') }),
   mp('SY8089-BUCK', '^SY808[89]', 'Silergy SY8089/SY8088 1.5MHz 同步降压 DC-DC：输入 2.7V~5.5V（极限 6.0V，严禁接 12V）；EN 使能脚不可悬空。', {
     lcsc: ['C78989', 'C20710'], fbVrefV: 0.6, vc: vc(2.7, 5.5, 'Silergy SY8089 Datasheet §Recommended Operating Conditions (VIN 2.7V~5.5V)', 6.0, 'Silergy SY8089 Datasheet §Absolute Maximum Ratings (VIN 6.0V)'),
     pins: [pr('^EN$', 'high', 'DS-SY8089-EN-FLOAT', 'Silergy SY8089 Datasheet §Pin Description (Pin 1 EN)', 'SY8089 降压芯片使能脚 EN 悬空', 'EN 悬空会导致芯片无法可靠开启或误关断。', '请将 EN 通过 10kΩ 上拉电阻或直接接至 VIN 输入电源。', { mustNotFloat: true })],

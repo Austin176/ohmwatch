@@ -1,3 +1,4 @@
+import { dismissOnEscape, focusPreview } from './LazyChunkBoundary.tsx';
 import { PlainAdvice } from './PlainAdvice.tsx';
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import {
@@ -185,17 +186,24 @@ export function FindingsView(props: FindingsViewProps) {
   const [showFixedList, setShowFixedList] = useState(false);
   const [showWaiversList, setShowWaiversList] = useState(false);
   const scrollArea = useRef<HTMLDivElement>(null);
+  const toolsToggle = useRef<HTMLButtonElement>(null);
   const [toolsOpen, setToolsOpen] = useState<boolean | null>(null);
   const [compact, setCompact] = useState(true);
   useEffect(() => {
     const node = scrollArea.current;
     if (!node) return;
     const observer = new ResizeObserver(([entry]) => {
-      setCompact(entry.contentRect.width < 1024 || entry.contentRect.height < 600);
+      const nextCompact = entry.contentRect.width < 1024 || entry.contentRect.height < 600;
+      // Move focus before display:none clears the active element in either tools group.
+      if (nextCompact && toolsOpen === null && node.contains(document.activeElement)
+        && document.activeElement?.closest('[data-review-tools]')) {
+        toolsToggle.current?.focus();
+      }
+      setCompact(nextCompact);
     });
     observer.observe(node);
     return () => observer.disconnect();
-  }, []);
+  }, [toolsOpen]);
   const showTools = toolsOpen ?? !compact;
   const [showLowDrawer, setShowLowDrawer] = useState(false);
   const [visibleRiskLimit, setVisibleRiskLimit] = useState(80);
@@ -542,12 +550,12 @@ export function FindingsView(props: FindingsViewProps) {
         <div className="animate-view-enter space-y-2.5 px-4 pt-4 pb-3 @lg:px-5">
           <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
             <strong className={verdict.titleClass}>{showTools ? t('审查结果', 'Review results') : verdict.title}</strong>
-            <button type="button" className="rounded-lg border border-[var(--border-subtle)] px-2 py-1 text-[var(--text-primary)]"
-              aria-expanded={showTools} onClick={() => setToolsOpen(!showTools)}>
+            <button type="button" className="rounded-lg border border-[var(--border-subtle)] px-2 py-1 text-[var(--text-primary)] focus:outline-2 focus:-outline-offset-2 focus:outline-[var(--accent)]"
+              ref={toolsToggle} aria-expanded={showTools} onClick={() => setToolsOpen(!showTools)}>
               {t('审查详情与工具', 'Review details and tools')}
             </button>
           </div>
-          <div className={showTools ? 'space-y-2' : 'hidden'}>
+          <div data-review-tools className={showTools ? 'space-y-2' : 'hidden'}>
           {/* Tapeout Red/Yellow/Green Verdict HUD */}
           <LiquidGlass
             radius={22}
@@ -1052,7 +1060,7 @@ export function FindingsView(props: FindingsViewProps) {
             </div>
             </div>
 
-            <div className={showTools ? 'flex flex-wrap items-center justify-between gap-2' : 'hidden'}>
+            <div data-review-tools className={showTools ? 'flex flex-wrap items-center justify-between gap-2' : 'hidden'}>
               <div className="flex flex-wrap items-center gap-1.5">
 
               <button
@@ -1923,7 +1931,7 @@ export function FindingsView(props: FindingsViewProps) {
         )}
 
         {pdfPreview && (
-          <div className="animate-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-md">
+          <div ref={focusPreview} onKeyDownCapture={event => dismissOnEscape(event, () => setPdfPreview(null))} className="animate-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-md">
             <div
               className="animate-modal-enter flex h-[88vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--surface-card-solid)]"
               style={{ boxShadow: 'var(--shadow-modal)' }}

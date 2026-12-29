@@ -4,6 +4,10 @@
 
 ---
 
+## v1.4 candidate
+
+The current catalog contains **25 read-only/plan MCP tools** and **224 built-in IC datasheet profiles**. The offline audit reports 133 with verified provenance and 91 with citations pending hash verification.
+
 ## Released milestones
 
 - [x] [`v1.3.0`](https://github.com/Austin176/ohmwatch/releases/tag/v1.3.0) added offline ngspice 46 WASM preflight, missing-via and unresolved supply checks, three-stage bring-up checklists, Plain Mode and bilingual offline HTML reports. It also improved scan cancellation, report-to-input matching and Windows packaging.
@@ -43,5 +47,5 @@
 
 ## Long-Term: `v2.0+` — Multi-EDA Exploration
 
-- [ ] **KiCad Schematic/Netlist Adapter**: Explore a read-only KiCad adapter sharing the same deterministic rule core, board policy engine, and 83+ IC datasheet library — shipping only after matching real-board external precision standards.
+- [ ] **KiCad Schematic/Netlist Adapter**: Explore a read-only KiCad adapter sharing the same deterministic rule core, board policy engine, and 224-profile IC datasheet library — shipping only after matching real-board external precision standards.
 - [ ] **Explicitly Out of Scope (Unless Real Geometry/Physics Data Exists)**: Full SI/PI electromagnetic simulation, 3D thermal FEA, EMC compliance prediction, FPGA timing closure, and automated high-speed PCB rerouting.

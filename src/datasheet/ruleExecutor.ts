@@ -6,6 +6,7 @@ import { GROUND_NET_RE, isPositivePowerRailNet, regulatorInputNets, parseResista
 import type { AuditFinding } from '../analyzer/types.ts';
 import type { BoardPolicy } from '../policy/boardPolicy.ts';
 import { BUILTIN_DATASHEET_PROFILES } from './builtinProfiles.ts';
+import { checkNamedSuppliesAndConnections } from './wave1_hot_connections.ts';
 import { evaluateDeclarativeConstraints } from './declarativeConstraints.ts';
 import { matchDatasheetProfile } from './profileLoader.ts';
 import type { DatasheetConstraintProfile, LinearRegulatorThermalRule, MosfetDeviceModel, PinDatasheetRule } from './types.ts';
@@ -427,6 +428,10 @@ export function runCrossDatasheetChecks(
     const profile = matchDatasheetProfile(comp, profiles);
     if (!profile) continue;
     const label = compLabel(comp);
+    if (BUILTIN_DATASHEET_PROFILES.includes(profile)) {
+      checkNamedSuppliesAndConnections(snapshot, comp, profile, options?.circuitContext,
+        fields => pushFinding(findings, comp, label, fields));
+    }
     if (profile.pinRules?.length) checkPinDatasheetRules(snapshot, comp, label, options?.circuitContext, profiles, supplyPinPattern(profile), profile.pinRules, findings, options?.circuitContext?.netToComponents, options?.evaluated);
     if (options?.circuitContext && snapshot.netlistSource !== 'canvas_fallback') {
       const expected = fixedFeedback(comp, profile, options.circuitContext);

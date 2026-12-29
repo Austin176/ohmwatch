@@ -284,7 +284,7 @@ export function runCrossStageSyncRules(
         ? (snapshot.uncertainDesignators ?? []).map((d) => canonicalDesignator(d))
         : [],
     );
-    const schByDes = new Map<string, { designator: string; dnp: boolean; netTie: boolean; symmetricTwoPin: boolean; footprint?: string; wiredPins: Map<string, string> }>();
+    const schByDes = new Map<string, { designator: string; dnp: boolean; netTie: boolean; symmetricTwoPin: boolean; footprint?: string; pinNumbers: Set<string>; wiredPins: Map<string, string> }>();
     for (const comp of snapshot.components) {
       const des = canonicalDesignator(comp.designator);
       if (!des) continue;
@@ -296,6 +296,7 @@ export function runCrossStageSyncRules(
           netTie: isNetTieComponent(comp),
           symmetricTwoPin: isSymmetricNonPolarTwoPinPassive(comp),
           footprint: comp.libraryFootprint || comp.footprint,
+          pinNumbers: new Set(),
           wiredPins: new Map(),
         };
         schByDes.set(des, rec);
@@ -306,6 +307,7 @@ export function runCrossStageSyncRules(
         rec.footprint ||= comp.libraryFootprint || comp.footprint;
       }
       for (const pin of comp.pins) {
+        rec.pinNumbers.add(normalizePin(pin.number));
         const net = pin.net?.trim();
         if (net) rec.wiredPins.set(normalizePin(pin.number), net);
       }
@@ -330,6 +332,14 @@ export function runCrossStageSyncRules(
       const missingBom: string[] = [];
       const missingDnpWired: string[] = [];
       const footprintMismatches: string[] = [];
+      const footprintReviews: string[] = [];
+      const padNumbers = new Map<string, Set<string>>();
+      for (const pad of snapshot.pcbPads ?? []) {
+        const des = canonicalDesignator(pad.designator);
+        let numbers = padNumbers.get(des);
+        if (!numbers) padNumbers.set(des, numbers = new Set());
+        numbers.add(normalizePin(pad.pinNumber));
+      }
 
       for (const [des, schRec] of schByDes.entries()) {
         if (isMechanicalOrExemptDesignator(des)) continue;
@@ -341,26 +351,33 @@ export function runCrossStageSyncRules(
           continue;
         }
         if (schRec.footprint && pc.footprint && !areFootprintsCompatible(schRec.footprint, pc.footprint)) {
-          footprintMismatches.push(`${des}(SCH:${schRec.footprint} ≠ PCB:${pc.footprint})`);
+          const numbers = padNumbers.get(des);
+          const namedFamilyConflict = extractFootprintFamily(schRec.footprint) && extractFootprintFamily(pc.footprint);
+          const review = snapshot.netlistSource === 'epro2_schema' && !namedFamilyConflict &&
+            numbers && numbers.size > 1 && schRec.pinNumbers.size === numbers.size &&
+            [...schRec.pinNumbers].every(pin => pin && numbers.has(pin));
+          (review ? footprintReviews : footprintMismatches).push(`${des}(SCH:${schRec.footprint} ≠ PCB:${pc.footprint})`);
         }
       }
 
-      const pcbPadCountByDes = new Map<string, number>();
-      for (const pad of snapshot.pcbPads ?? []) {
-        const k = pad.designator.trim().toUpperCase();
-        if (k) pcbPadCountByDes.set(k, (pcbPadCountByDes.get(k) ?? 0) + 1);
-      }
-      const hasPcbPadData = pcbPadCountByDes.size > 0;
+      const hasPcbPadData = padNumbers.size > 0;
       const unexpectedExtra: string[] = [];
       for (const [des, pc] of pcbByDes.entries()) {
         if (isMechanicalOrExemptDesignator(des)) continue;
-        if (!pc.footprint?.trim() && ((hasPcbPadData && (pcbPadCountByDes.get(des) ?? 0) === 0) || !/^[A-Z]{1,8}(\d+|\?)/i.test(des))) {
+        if (!pc.footprint?.trim() && ((hasPcbPadData && !padNumbers.has(des)) || !/^[A-Z]{1,8}(\d+|\?)/i.test(des))) {
           continue;
         }
         if (!badSch && !schByDes.has(des)) unexpectedExtra.push(des);
       }
 
-      if (missingBom.length > 0) {
+      const unnamed = Number(snapshot.offlineCoverageWarnings?.find(w => /^PCB_UNNAMED_PLACEMENTS:\d+$/.test(w))?.split(':')[1] ?? 0);
+      const sparse = pcbByDes.size === 1 && missingBom.length >= 10;
+      if (missingBom.length && (unnamed >= missingBom.length || sparse)) {
+        pushFinding('SYNC-SCH-PCB-COMPONENT', 'RISK', 'high',
+          `SCH→PCB 位号覆盖不足（${missingBom.length} 个待核对）`,
+          `PCB 可识别位号 ${pcbByDes.size} 个，无位号实例 ${unnamed} 个。无法确认 [${missingBom.join(', ')}] 是否漏放。`,
+          '检查布局导入进度及位号属性，再从完整工程复核。', missingBom);
+      } else if (missingBom.length > 0) {
         pushFinding('SYNC-SCH-PCB-COMPONENT', 'FAIL', 'critical',
           `SCH→PCB 器件遗漏：${missingBom.length} 个原理图器件未出现在 PCB`,
           `原理图 BOM 器件 [${missingBom.join(', ')}] 在 PCB 布局中缺失（已合并多单元符号）。`,
@@ -377,6 +394,12 @@ export function runCrossStageSyncRules(
           `PCB 存在原理图未声明的意外器件：${unexpectedExtra.join(', ')}`,
           `PCB 中包含 [${unexpectedExtra.join(', ')}]（已豁免定位孔/测试点/Mark点/NetTie），但原理图中不存在对应位号，疑似旧版 PCB 残留或未同步删件。`,
           '核对原理图与 PCB 同步状态，删除残留器件或反向同步至原理图。', unexpectedExtra);
+      }
+      if (footprintReviews.length) {
+        pushFinding('SYNC-SCH-PCB-COMPONENT', 'RISK', 'medium',
+          '封装名称不同，需核实尺寸与方向',
+          `引脚编号集合一致，名称不足以判定封装冲突：${footprintReviews.join('；')}。`,
+          '逐脚核对焊盘位置、间距与器件方向。', footprintReviews.map(s => s.split('(')[0]));
       }
       if (footprintMismatches.length > 0) {
         pushFinding('SYNC-SCH-PCB-COMPONENT', 'FAIL', 'high',
@@ -476,15 +499,38 @@ export function runCrossStageSyncRules(
         }
       }
 
+      // Only undo BoardNets scope qualification inside a matching PCB group.
+      // Literal user labels containing @P and split-net checks keep their identity.
+      const scoped = new Map<string, string>();
+      for (const net of snapshot.nets) {
+        if ('sourceLabel' in net && typeof net.sourceLabel === 'string' &&
+            net.name.startsWith(net.sourceLabel + '@') && /@P\d+_*$/.test(net.name)) scoped.set(net.name, net.sourceLabel);
+      }
+      const mergePeers = new Map<string, Set<string>>();
+      for (const net of snapshot.nets) {
+        if ('mergePeers' in net && Array.isArray(net.mergePeers)) mergePeers.set(net.name, new Set(net.mergePeers));
+      }
+      const reviewMerges: string[] = [];
       const shortNetDetails: string[] = [];
       for (const [pcbNet, eps] of pcbNetToEps.entries()) {
         const schGroups = new Map<string, string[]>();
         for (const ep of eps) {
-          const sNet = epToSchNet.get(ep);
+          const original = epToSchNet.get(ep);
+          const sNet = original && scoped.get(original) === pcbNet ? pcbNet : original;
           if (!sNet) continue;
           let arr = schGroups.get(sNet);
           if (!arr) schGroups.set(sNet, (arr = []));
           arr.push(ep);
+        }
+        // Only qualify endpoints relative to a present anchor. A third, unrelated
+        // net in the same PCB group must still fail, as must every actual split.
+        if (schGroups.has(pcbNet)) {
+          for (const [name, ends] of schGroups) {
+            const peers = mergePeers.get(name);
+            if (name === pcbNet || !(peers?.has(pcbNet) || peers?.has(''))) continue;
+            reviewMerges.push(`${name}[${ends.join(',')}] → PCB:${pcbNet}`);
+            schGroups.delete(name);
+          }
         }
         const distinct = Array.from(schGroups.keys());
         if (distinct.length > 1) {
@@ -505,6 +551,12 @@ export function runCrossStageSyncRules(
           `SCH↔PCB 端点拓扑断裂（${splitNetDetails.length} 组同网端点在 PCB 分裂）`,
           `按端点集合拓扑比对（与网络改名无关），以下原理图同网引脚在 PCB 中落入不同网络：${splitNetDetails.slice(0, 5).join('；')}。`,
           '重新从原理图同步网表到 PCB 并检查断线/改名冲突，消除未连接分裂网络。');
+      }
+      if (reviewMerges.length) {
+        pushFinding('SYNC-SCH-PCB-NETLIST', 'RISK', 'medium',
+          '原理图网络合并需复核',
+          `离线解析遇到短接符号、同线异名或无名网络标记：${reviewMerges.join('；')}。`,
+          '核对短接意图与原生网表，再执行 DRC。');
       }
       if (shortNetDetails.length > 0) {
         pushFinding('SYNC-SCH-PCB-NETLIST', 'FAIL', 'critical',

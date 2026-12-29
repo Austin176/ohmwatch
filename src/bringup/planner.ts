@@ -3,6 +3,7 @@
 // Zero `node:*` dependencies.
 
 import {
+  hasOscillatorIdentity,
   isCapacitor,
   isConnectorPlacement,
   isCrystalOrOscillator,
@@ -957,18 +958,27 @@ function buildBoardPlan(
   }
 
   // 2.1 Clocks / Crystals
+  // Frequency in a part description can be the MCU rating. Require a clock endpoint.
+  const clockSignal = /(?:^|[^a-z0-9])(?:OSC(?:IN|OUT)?|XTAL|HSE|LSE|MCO|(?:B|M|F|S|H|P|R|TX|RX|SYS)?CLK|CLOCK|SCK|SCL|XIN|XOUT)[0-9]*(?:$|[^a-z0-9])/i;
   const crystals = components
     .filter((c) => isPopulated(toClassifierComp(c)) && isCrystalOrOscillator(toClassifierComp(c)))
     .sort((a, b) => a.designator.localeCompare(b.designator, 'en', { numeric: true }));
 
+  const sourceNets = new Set(crystals.filter(c => hasOscillatorIdentity(toClassifierComp(c)))
+    .flatMap(c => (c.pins ?? []).map(p => p.net?.trim())));
   for (const xtal of crystals) {
+    const isSource = hasOscillatorIdentity(toClassifierComp(xtal));
     const sigNets = Array.from(
       new Set(
         (xtal.pins ?? [])
+          .filter((p) => clockSignal.test(p.net ?? '') ||
+            (clockSignal.test(p.name ?? '') && !/(?:^|[_-])(?:LED|KEY|BUTTON|BTN|GPIO)[0-9]*(?:$|[_-])/i.test(p.net ?? '')))
           .map((p) => (p.net ?? '').trim())
           .filter((n) => n && !isGroundNet(n) && !railNetSet.has(n)),
       ),
     );
+    // A dedicated source already covers this controller. Bus checks follow below.
+    if (!sigNets.length || (!isSource && sigNets.some(n => sourceNets.has(n)))) continue;
     const primaryNet = sigNets[0];
     const padResult = primaryNet
       ? rankProbePadsForNet(primaryNet, boardSnap, { index: padIndex, maxCandidates: 3 })
@@ -983,7 +993,9 @@ function buildBoardPlan(
       }
     }
     const uniqueCaps = Array.from(new Set(loadCaps));
-    const freq = extractFrequencyMhz(xtal);
+    // A controller's rated speed is not a nominal crystal or bus frequency.
+    const freq = isSource
+      ? extractFrequencyMhz(xtal) : { nominalMhz: null, rawLabel: null };
     const rel = findRelated(primaryNet, [xtal.designator, ...uniqueCaps]);
 
     const hasFreqTarget = freq.nominalMhz !== null;

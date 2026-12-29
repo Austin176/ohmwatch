@@ -17,6 +17,8 @@ function injectDevSessionTokenPlugin(): Plugin {
 
 export default defineConfig({
   plugins: [react(), tailwindcss(), injectDevSessionTokenPlugin()],
+  base: './',
+  worker: { format: 'es' },
   build: {
     chunkSizeWarningLimit: 1000,
     rollupOptions: {

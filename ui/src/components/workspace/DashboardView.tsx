@@ -1,3 +1,4 @@
+import { RecentBoards } from '../RecentBoards.tsx';
 import { useContext } from 'react';
 import { PlainMode } from '../PlainAdvice.tsx';
 import { plainTerm, plainStatus } from '../../lib/plainLanguage.ts';
@@ -31,6 +32,7 @@ interface Props {
   simPreflightEnabled?: boolean;
   onToggleSimPreflight?: (enabled: boolean) => void;
   recentProjects: string[];
+  onClearRecent?: () => void;
   examples: ExampleItem[];
   runs: RunRecordSummary[];
   onNavigate: (tab: NavTab) => void;
@@ -49,6 +51,7 @@ export function DashboardView({
   simPreflightEnabled = false,
   onToggleSimPreflight,
   recentProjects,
+  onClearRecent,
   examples,
   runs,
   onNavigate,
@@ -281,33 +284,7 @@ export function DashboardView({
                   </div>
                 </div>
 
-                {recentProjects.length > 0 && (
-                  <div className="mt-4 border-t border-[var(--border-subtle)] pt-3">
-                    <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-secondary)]">
-                      <Clock className="h-3 w-3" />
-                      <span>{t('继续最近打开的工程', 'Resume Recent Projects')}</span>
-                    </div>
-                    <div className="divide-y divide-[var(--border-subtle)]">
-                      {recentProjects.slice(0, 4).map((p) => {
-                        const name = p.split(/[/\\]/).filter(Boolean).pop() || p;
-                        return (
-                          <button
-                            key={p}
-                            type="button"
-                            onClick={() => onSelectProject(p)}
-                            className="flex w-full items-center justify-between gap-2 py-1.5 text-left hover:bg-[var(--surface-hover)]"
-                          >
-                            <div className="min-w-0">
-                              <div className="truncate text-[11.5px] font-medium text-[var(--text-primary)]">{name}</div>
-                              <div className="truncate font-mono text-[9.5px] text-[var(--text-tertiary)]">{p}</div>
-                            </div>
-                            <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-tertiary)]" />
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
+                <RecentBoards paths={recentProjects} open={onSelectProject} clear={onClearRecent} />
               </div>
             </section>
           </div>
@@ -631,42 +608,7 @@ export function DashboardView({
 
           <div className="space-y-4 lg:col-span-5">
             <section className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-4">
-              <h2 className="text-[13px] font-semibold text-[var(--text-primary)]">
-                {t('最近打开的工程', 'Recent Projects')}
-              </h2>
-              {recentProjects.length === 0 ? (
-                <p className="mt-2.5 text-[11.5px] text-[var(--text-secondary)]">
-                  {t('暂无最近工程记录。', 'No recent projects.')}
-                </p>
-              ) : (
-                <div className="mt-2.5 divide-y divide-[var(--border-subtle)]">
-                  {recentProjects.slice(0, 6).map((p) => {
-                    const name = p.split(/[/\\]/).filter(Boolean).pop() || p;
-                    const isCurrent = p === projectPath;
-                    return (
-                      <button
-                        key={p}
-                        type="button"
-                        onClick={() => onSelectProject(p)}
-                        className="flex w-full items-center justify-between gap-2 py-2 text-left hover:bg-[var(--surface-hover)]"
-                      >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <span className="truncate text-[12px] font-medium text-[var(--text-primary)]">{name}</span>
-                            {isCurrent && (
-                              <span className="rounded bg-[var(--accent-soft)] px-1 py-[0.5px] text-[9.5px] font-medium text-[var(--accent)]">
-                                {t('当前', 'Active')}
-                              </span>
-                            )}
-                          </div>
-                          <div className="truncate font-mono text-[10px] text-[var(--text-tertiary)]">{p}</div>
-                        </div>
-                        <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-tertiary)]" />
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+              <RecentBoards paths={recentProjects} open={onSelectProject} clear={onClearRecent} showEmpty />
             </section>
 
             <section className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-4">

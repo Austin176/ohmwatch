@@ -267,14 +267,18 @@ export function evaluateToolCallPolicy(params: {
 
 const ERROR_CODE_RULES: ReadonlyArray<readonly [RegExp, ToolErrorCode]> = [
   [/POLICY_VIOLATION|AUTHORIZATION_REQUIRED|CROSS_PROJECT_DENIED|Security error/i, 'POLICY_VIOLATION'],
-  [/not found/i, 'NOT_FOUND'],
+  [/^(?:EPRO2_(?:ZIP|ARCHIVE|ENTRY|EPRU)|ZIP_|EPRJ3_INVALID_MANIFEST|Archive file is empty)/i, 'INVALID_ARCHIVE'],
+  [/\b(?:not found|does not exist|ENOENT)\b/i, 'NOT_FOUND'],
   [/MIGRATION_REQUIRED/i, 'MIGRATION_REQUIRED'],
   [/Invalid argument|must be a/i, 'INVALID_ARGUMENTS'],
 ];
 
 export function defaultToolErrorMapper(err: unknown, toolName: string): ToolError {
   const message = err instanceof Error ? err.message : String(err);
-  const code = ERROR_CODE_RULES.find(([re]) => re.test(message))?.[1] ?? 'EXECUTION_ERROR';
+  const cause = err instanceof Error && 'code' in err ? err.code : undefined;
+  const code = cause === 'ENOENT' ? 'NOT_FOUND' :
+    cause === 'Z_BUF_ERROR' || cause === 'Z_DATA_ERROR' ? 'INVALID_ARCHIVE' :
+    ERROR_CODE_RULES.find(([re]) => re.test(message))?.[1] ?? 'EXECUTION_ERROR';
   return { code, message, toolName };
 }
 

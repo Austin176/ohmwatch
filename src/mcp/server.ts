@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join, parse, relative, resolve } from 'node:path';
 import { buildPdfPageIndex, type PdfPageIndex } from '../datasheet/datasheetExtractor.ts';
-import { MAX_FRAME, readFrames, ToolPages, validFields, writeFrame } from './frames.ts';
+import { CursorExpired, MAX_FRAME, readFrames, ToolPages, validFields, writeFrame } from './frames.ts';
 import { dispatchMcpTool } from '../agent/toolRegistry.ts';
 import type { ToolExecutionContext } from '../agent/types.ts';
 import { WorkflowStore } from '../security/approval.ts';
@@ -157,7 +157,11 @@ export async function handleMcpRequest(
       const name = String(req.params?.name || '');
       const continuation = (req.params?._meta as Record<string, unknown> | undefined)?.continuation;
       if (typeof continuation === 'string') {
-        return ok(req.id, { content: [{ type: 'text', text: pages.next(name, continuation) }] });
+        try {
+          return ok(req.id, { content: [{ type: 'text', text: pages.next(name, continuation) }] });
+        } catch (error) {
+          return toolErr(req.id, toolFailure(error instanceof CursorExpired ? 'CURSOR_EXPIRED' : 'INVALID_ARGUMENTS'));
+        }
       }
       const allowedRoots = getTrustedProjectRoots(ctxOverrides?.allowedRoots);
     const outcome = isBatch2McpTool(name)

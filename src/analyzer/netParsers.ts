@@ -15,6 +15,10 @@ export const EXPOSED_PAD_PIN_RE = /^(ep|pad|thermal_pad|exposed_pad|epd)$/i;
 export const POSITIVE_POWER_PIN_RE = /^(vcc|vdd|vin|vbus|vbat|avdd|dvdd|avcc|dvcc|vdda|vddd|vdd_?io|vcc_?io|iovdd|iovcc|vio|vdd5)$/i;
 // IN can be a signal, and VBUS is a measurement input on INA monitors.
 export function supplyPinPattern(profile?: DatasheetConstraintProfile): RegExp {
+  if (profile?.ratedSupplyPins?.length) {
+    const names = profile.ratedSupplyPins.filter(name => /^[A-Z0-9_]+$/i.test(name));
+    if (names.length) return new RegExp('^(?:' + names.join('|') + ')$', 'i');
+  }
   if (profile?.linearRegulator) return new RegExp(profile.linearRegulator.vinPinRegex, 'i');
   return precisionKind(profile) === 'monitor' ? /^(?:VS[+]?|VCC|VDD)$/i : POSITIVE_POWER_PIN_RE;
 }
@@ -185,7 +189,10 @@ export function parsePotentialFromNetName(netName: string): number | null {
   if (GROUND_NET_RE.test(upper)) return 0;
   if (/(SENSE|ADC|EN|PG|PGOOD|FAULT|FB|CTRL|PWM|DET)$/.test(upper)) return null;
   const neg = upper.match(/^(?:(?:VEE_|VSS_)?-|NEG[_-])(\d+)(?:V(\d+)|\.(\d+)V|V)$/);
-  if (neg) return -parseMatchedDecimal(neg);
+  if (neg) {
+    const volts = parseMatchedDecimal(neg);
+    return Number.isFinite(volts) ? -volts : null;
+  }
   return parseVoltageFromNetName(netName);
 }
 

@@ -1,3 +1,4 @@
+import { dismissOnEscape, focusPanelTitle } from './LazyChunkBoundary.tsx';
 import { useEffect, useState } from 'react';
 import {
   Check,
@@ -12,7 +13,7 @@ import {
 } from 'lucide-react';
 import { apiUrl } from '../lib/api.ts';
 import { openExternalUrl, saveTextDocument } from '../lib/desktopActions.ts';
-import { useI18n } from '../lib/i18n.tsx';
+import { localizeFindingDisplay, useI18n } from '../lib/i18n.tsx';
 import type {
   ExemptPartEntry,
   Finding,
@@ -61,7 +62,7 @@ export function ContributionFeedbackModal({
   onNotify: (msg: string, action?: { label: string; onClick: () => void }, tone?: 'ok' | 'error') => void;
   onOpenPath?: (path: string) => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [tab, setTab] = useState<'feedback' | 'export'>(initialTab);
 
   // Feedback form state
@@ -120,7 +121,7 @@ export function ContributionFeedbackModal({
     const f = scanFindings[Number(idxStr)];
     if (!f) return;
     setRuleId(f.ruleId);
-    setToolClaimed(`[${f.severity}] ${f.title}`);
+    setToolClaimed(`[${f.severity}] ${localizeFindingDisplay(f, locale).title}`);
     const pns = Array.from(
       new Set(
         f.designators
@@ -135,7 +136,7 @@ export function ContributionFeedbackModal({
 
   const handleSaveFeedback = async (andGoExport: boolean) => {
     if (!actualIssue.trim()) {
-      onNotify('请先填写板子实际情况或偏差说明');
+      onNotify(t('请先填写板子实际情况或偏差说明', 'Describe the actual board behavior or discrepancy first'));
       return;
     }
     setSubmitting(true);
@@ -159,18 +160,18 @@ export function ContributionFeedbackModal({
       });
       const data = await resp.json();
       if (!resp.ok) {
-        onNotify(data.error || '保存反馈失败');
+        onNotify(data.error || t('保存反馈失败', 'Failed to save feedback'));
         return;
       }
       await onSavedFeedback();
       setActualIssue('');
       setResolution('');
-      onNotify('已记录脱敏纠偏反馈');
+      onNotify(t('已记录脱敏纠偏反馈', 'Redacted feedback recorded'));
       if (andGoExport) {
         setTab('export');
       }
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : '保存反馈失败');
+      onNotify(err instanceof Error ? err.message : t('保存反馈失败', 'Failed to save feedback'));
     } finally {
       setSubmitting(false);
     }
@@ -190,12 +191,12 @@ export function ContributionFeedbackModal({
       });
       const data = await resp.json();
       if (!resp.ok) {
-        onNotify(data.error || '生成贡献包失败');
+        onNotify(data.error || t('生成贡献包失败', 'Failed to generate contribution'));
         return;
       }
       setBundlePreview(data);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : '生成贡献包失败');
+      onNotify(err instanceof Error ? err.message : t('生成贡献包失败', 'Failed to generate contribution'));
     } finally {
       setGenerating(false);
     }
@@ -211,13 +212,13 @@ export function ContributionFeedbackModal({
     );
     if (res.cancelled) return;
     if (!res.ok) {
-      onNotify(res.error || '保存贡献包失败', undefined, 'error');
+      onNotify(res.error || t('保存贡献包失败', 'Failed to save contribution'), undefined, 'error');
       return;
     }
     const saved = res.savedPath;
     onNotify(
-      `已保存脱敏贡献包：${bundlePreview.filename}`,
-      saved && onOpenPath ? { label: '在文件夹中查看', onClick: () => onOpenPath(saved) } : undefined,
+      t(`已保存脱敏贡献包：${bundlePreview.filename}`, `Redacted contribution saved: ${bundlePreview.filename}`),
+      saved && onOpenPath ? { label: t('在文件夹中查看', 'Show in folder'), onClick: () => onOpenPath(saved) } : undefined,
       'ok',
     );
   };
@@ -236,7 +237,7 @@ export function ContributionFeedbackModal({
     }
     setCopiedMd(true);
     setTimeout(() => setCopiedMd(false), 2000);
-    onNotify('已复制脱敏 Markdown 贡献内容');
+    onNotify(t('已复制脱敏 Markdown 贡献内容', 'Redacted Markdown copied'));
   };
 
   const handleOpenGithubIssue = async () => {
@@ -247,14 +248,14 @@ export function ContributionFeedbackModal({
     );
     const shortBody =
       bundlePreview.markdown.length > 1800
-        ? `${bundlePreview.markdown.slice(0, 1600)}\n\n...(完整脱敏贡献包已自动复制到剪贴板，请在此处 Ctrl+V 粘贴完整内容或上传导出的 JSON 文件)...`
+        ? t(`${bundlePreview.markdown.slice(0, 1600)}\n\n...(完整脱敏贡献包已自动复制到剪贴板，请在此处 Ctrl+V 粘贴完整内容或上传导出的 JSON 文件)...`, `${bundlePreview.markdown.slice(0, 1600)}\n\nPaste the full redacted contribution with Ctrl+V or attach the exported JSON.`)
         : bundlePreview.markdown;
     const url = `https://github.com/Austin176/ohmwatch/issues/new?title=${title}&body=${encodeURIComponent(shortBody)}`;
     const res = await openExternalUrl(url);
     if (res.ok) {
-      onNotify('已在系统浏览器打开 GitHub 提交页，完整内容已复制到剪贴板');
+      onNotify(t('已在系统浏览器打开 GitHub 提交页，完整内容已复制到剪贴板', 'GitHub opened in your browser. Full content copied to clipboard.'));
     } else {
-      onNotify(res.error || '打开系统浏览器失败', undefined, 'error');
+      onNotify(res.error || t('打开系统浏览器失败', 'Could not open the system browser'), undefined, 'error');
     }
   };
 
@@ -266,7 +267,7 @@ export function ContributionFeedbackModal({
   };
 
   return (
-    <div className="animate-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-md">
+    <div onKeyDownCapture={event => dismissOnEscape(event, onClose)} className="animate-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-md">
       <div
         className="liquid-glass-floating animate-modal-enter flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl"
         style={{ boxShadow: 'var(--shadow-modal)' }}
@@ -278,9 +279,9 @@ export function ContributionFeedbackModal({
               <MessageSquarePlus className="h-4 w-4" />
             </div>
             <div>
-              <h3 className="text-sm font-bold text-[var(--text-primary)]">
+              <h2 tabIndex={-1} ref={focusPanelTitle} className="panel-focus-title text-sm font-bold text-[var(--text-primary)]">
                 {t('纠偏反馈与社区脱敏贡献包', 'Feedback & Sanitized Contribution Bundle')}
-              </h3>
+              </h2>
               <p className="text-[11px] text-[var(--text-tertiary)]">
                 {t('板子真实问题与工具不符、漏报、误报或新学芯片均可脱敏打包提交改进', 'Report false positives, missed defects, or share learned profiles with paths/keys stripped')}
               </p>
@@ -338,18 +339,18 @@ export function ContributionFeedbackModal({
           {tab === 'feedback' && (
             <div className="space-y-3">
               <div>
-                <div className="mb-1.5 font-semibold text-[var(--text-primary)]">1. 选择反馈类型</div>
+                <div className="mb-1.5 font-semibold text-[var(--text-primary)]">{t('1. 选择反馈类型', '1. Choose feedback type')}</div>
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                   {(
                     [
-                      ['false_positive', '误报反馈', '实际电路正常，不该报这条'],
-                      ['false_negative', '漏报 / 没查出来', '实际板子有缺陷但未检出'],
-                      ['unsupported_component', '未知/不支持器件', '缺少原厂手册或器件识别'],
-                      ['unsupported_topology', '不支持电路拓扑', '特殊合法拓扑未被识别'],
-                      ['incorrect_evidence', '证据/依据错误', '规则结论或引用参数有误'],
-                      ['incorrect_autofix', '自动修复错误', '修复方案不符合电路意图'],
-                      ['crash', '运行异常', '扫描或 CLI 执行报错崩溃'],
-                      ['feature_request', '新规则 / 功能需求', '补充新检查规则或体验建议'],
+                      ['false_positive', t('误报反馈', 'False positive'), t('实际电路正常，不该报这条', 'The circuit works as intended')],
+                      ['false_negative', t('漏报 / 没查出来', 'Missed issue'), t('实际板子有缺陷但未检出', 'A real defect went undetected')],
+                      ['unsupported_component', t('未知/不支持器件', 'Unsupported part'), t('缺少原厂手册或器件识别', 'Missing datasheet or unrecognized part')],
+                      ['unsupported_topology', t('不支持电路拓扑', 'Unsupported topology'), t('特殊合法拓扑未被识别', 'Valid circuit topology not recognized')],
+                      ['incorrect_evidence', t('证据/依据错误', 'Incorrect evidence'), t('规则结论或引用参数有误', 'Incorrect conclusion or reference value')],
+                      ['incorrect_autofix', t('自动修复错误', 'Incorrect automatic fix'), t('修复方案不符合电路意图', 'Fix conflicts with design intent')],
+                      ['crash', t('运行异常', 'Runtime error'), t('扫描或 CLI 执行报错崩溃', 'Scan or CLI failed')],
+                      ['feature_request', t('新规则 / 功能需求', 'Feature request'), t('补充新检查规则或体验建议', 'Suggest a check or improvement')],
                     ] as const
                   ).map(([val, label, hint]) => (
                     <button
@@ -372,17 +373,17 @@ export function ContributionFeedbackModal({
               {scanFindings.length > 0 && (
                 <div>
                   <label className="mb-1 block font-medium text-[var(--text-secondary)]">
-                    关联本板已有告警（可选，选完自动带出规则与器件型号）
+                    {t('关联本板已有告警（可选，选完自动带出规则与器件型号）', 'Link a finding to fill in the rule and part numbers (optional)')}
                   </label>
                   <select
                     value={linkedFindingIdx}
                     onChange={(e) => handleLinkFinding(e.target.value)}
                     className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-2 text-xs text-[var(--text-primary)] outline-none"
                   >
-                    <option value="">-- 不关联（直接手填漏报或新问题） --</option>
+                    <option value="">{t('-- 不关联（直接手填漏报或新问题） --', '-- No link (enter a missed or new issue) --')}</option>
                     {scanFindings.map((f, i) => (
                       <option key={`${f.ruleId}-${i}`} value={String(i)}>
-                        [{f.severity}] {f.ruleId} — {f.title} ({f.designators.slice(0, 3).join(',') || '无位号'})
+                        [{f.severity}] {f.ruleId} — {localizeFindingDisplay(f, locale).title} ({f.designators.slice(0, 3).join(',') || t('无位号', 'No designator')})
                       </option>
                     ))}
                   </select>
@@ -392,25 +393,25 @@ export function ContributionFeedbackModal({
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block font-medium text-[var(--text-secondary)]">
-                    涉及器件型号 MPN（可选，逗号分隔）
+                    {t('涉及器件型号 MPN（可选，逗号分隔）', 'Part numbers (optional, comma-separated)')}
                   </label>
                   <input
                     type="text"
                     value={partNumbersText}
                     onChange={(e) => setPartNumbersText(e.target.value)}
-                    placeholder="如：SY8089AAAC, STM32G431"
+                    placeholder={t('如：SY8089AAAC, STM32G431', 'e.g. SY8089AAAC, STM32G431')}
                     className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-2 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                   />
                 </div>
                 <div>
                   <label className="mb-1 block font-medium text-[var(--text-secondary)]">
-                    相关规则 ID（可选）
+                    {t('相关规则 ID（可选）', 'Rule ID (optional)')}
                   </label>
                   <input
                     type="text"
                     value={ruleId}
                     onChange={(e) => setRuleId(e.target.value)}
-                    placeholder="如：ELEC-CROSS-VOLTAGE-DOMAIN"
+                    placeholder={t('如：ELEC-CROSS-VOLTAGE-DOMAIN', 'e.g. ELEC-CROSS-VOLTAGE-DOMAIN')}
                     className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-2 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                   />
                 </div>
@@ -419,7 +420,7 @@ export function ContributionFeedbackModal({
               {toolClaimed && (
                 <div>
                   <label className="mb-1 block font-medium text-[var(--text-secondary)]">
-                    工具原提示内容
+                    {t('工具原提示内容', 'Original tool message')}
                   </label>
                   <input
                     type="text"
@@ -432,26 +433,26 @@ export function ContributionFeedbackModal({
 
               <div>
                 <label className="mb-1 block font-semibold text-[var(--text-primary)]">
-                  板子真实出错的地方 / 为什么误报（必填）
+                  {t('板子真实出错的地方 / 为什么误报（必填）', 'Actual defect or reason for false positive (required)')}
                 </label>
                 <textarea
                   rows={3}
                   value={actualIssue}
                   onChange={(e) => setActualIssue(e.target.value)}
-                  placeholder="例如：1）工具报跨压域，但该芯片引脚实测 5V 容忍；或 2）实际问题出在 FB 下拉电阻虚焊/LDO 压差不够，工具没提示出来。"
+                  placeholder={t('例如：1）工具报跨压域，但该芯片引脚实测 5V 容忍；或 2）实际问题出在 FB 下拉电阻虚焊/LDO 压差不够，工具没提示出来。', 'For example, the flagged pin tolerates 5 V, or a bad FB resistor joint or insufficient LDO headroom went undetected.')}
                   className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-2 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                 />
               </div>
 
               <div>
                 <label className="mb-1 block font-medium text-[var(--text-secondary)]">
-                  已验证的改法或手册依据（可选）
+                  {t('已验证的改法或手册依据（可选）', 'Verified fix or datasheet reference (optional)')}
                 </label>
                 <input
                   type="text"
                   value={resolution}
                   onChange={(e) => setResolution(e.target.value)}
-                  placeholder="如：实测把上拉换回 3.3V 后正常 / 手册 §5.3 说明允许悬空"
+                  placeholder={t('如：实测把上拉换回 3.3V 后正常 / 手册 §5.3 说明允许悬空', 'e.g. Restoring the 3.3 V pull-up worked, or section 5.3 allows a floating pin')}
                   className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-2 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                 />
               </div>
@@ -463,7 +464,7 @@ export function ContributionFeedbackModal({
                   onClick={() => void handleSaveFeedback(false)}
                   className="fluent-press rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-3.5 py-2 font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] disabled:opacity-50"
                 >
-                  仅记录到本地待打包
+                  {t('仅记录到本地待打包', 'Save locally for later')}
                 </button>
                 <button
                   type="button"
@@ -471,7 +472,7 @@ export function ContributionFeedbackModal({
                   onClick={() => void handleSaveFeedback(true)}
                   className="fluent-press rounded-xl bg-[var(--accent)] px-4 py-2 font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
                 >
-                  保存并去导出贡献包
+                  {t('保存并去导出贡献包', 'Save and export contribution')}
                 </button>
               </div>
             </div>
@@ -483,11 +484,11 @@ export function ContributionFeedbackModal({
               <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
                 <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
                   <div className="mb-2 font-semibold text-[var(--text-primary)]">
-                    新增芯片档案 ({selectedProfileIds.size}/{userLibrary.length})
+                    {t('新增芯片档案', 'New chip profiles')} ({selectedProfileIds.size}/{userLibrary.length})
                   </div>
                   <div className="max-h-36 space-y-1.5 overflow-y-auto">
                     {userLibrary.length === 0 ? (
-                      <div className="text-[11px] text-[var(--text-tertiary)]">暂无新增芯片</div>
+                      <div className="text-[11px] text-[var(--text-tertiary)]">{t('暂无新增芯片', 'No new chips')}</div>
                     ) : (
                       userLibrary.map((u) => (
                         <label key={u.profile.profileId} className="flex items-center gap-2 text-[11px]">
@@ -507,11 +508,11 @@ export function ContributionFeedbackModal({
 
                 <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
                   <div className="mb-2 font-semibold text-[var(--text-primary)]">
-                    非 IC 免手册型号 ({selectedExempts.size}/{exemptParts.length})
+                    {t('非 IC 免手册型号', 'Non-IC datasheet exemptions')} ({selectedExempts.size}/{exemptParts.length})
                   </div>
                   <div className="max-h-36 space-y-1.5 overflow-y-auto">
                     {exemptParts.length === 0 ? (
-                      <div className="text-[11px] text-[var(--text-tertiary)]">暂无非 IC 记录</div>
+                      <div className="text-[11px] text-[var(--text-tertiary)]">{t('暂无非 IC 记录', 'No non-IC records')}</div>
                     ) : (
                       exemptParts.map((e) => (
                         <label key={e.partNumber} className="flex items-center gap-2 text-[11px]">
@@ -531,11 +532,11 @@ export function ContributionFeedbackModal({
 
                 <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
                   <div className="mb-2 font-semibold text-[var(--text-primary)]">
-                    错漏/误报反馈 ({selectedFeedbackIds.size}/{feedbackEntries.length})
+                    {t('错漏/误报反馈', 'Reported errors and omissions')} ({selectedFeedbackIds.size}/{feedbackEntries.length})
                   </div>
                   <div className="max-h-36 space-y-1.5 overflow-y-auto">
                     {feedbackEntries.length === 0 ? (
-                      <div className="text-[11px] text-[var(--text-tertiary)]">暂无反馈条目</div>
+                      <div className="text-[11px] text-[var(--text-tertiary)]">{t('暂无反馈条目', 'No feedback yet')}</div>
                     ) : (
                       feedbackEntries.map((fb) => (
                         <div key={fb.id} className="flex items-center justify-between gap-1 text-[11px]">
@@ -552,7 +553,7 @@ export function ContributionFeedbackModal({
                           <button
                             type="button"
                             onClick={() => void onDeleteFeedback(fb.id)}
-                            title="删除此反馈"
+                            title={t('删除此反馈', 'Delete this feedback')}
                             className="shrink-0 text-[var(--text-tertiary)] hover:text-[var(--danger)]"
                           >
                             <Trash2 className="h-3 w-3" />
@@ -574,7 +575,7 @@ export function ContributionFeedbackModal({
                   onClick={() => void handleGenerateBundle()}
                   className="fluent-press rounded-xl bg-[var(--accent)] px-4 py-2 font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-45"
                 >
-                  {generating ? '打包脱敏数据中...' : '生成脱敏贡献包预览'}
+                  {generating ? t('打包脱敏数据中...', 'Redacting and packaging…') : t('生成脱敏贡献包预览', 'Preview redacted contribution')}
                 </button>
                 {bundlePreview && (
                   <>
@@ -584,7 +585,7 @@ export function ContributionFeedbackModal({
                       className="fluent-press inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-3 py-2 font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)]"
                     >
                       <Download className="h-3.5 w-3.5" />
-                      下载 JSON ({bundlePreview.filename})
+                      {t('下载 JSON', 'Download JSON')} ({bundlePreview.filename})
                     </button>
                     <button
                       type="button"
@@ -592,7 +593,7 @@ export function ContributionFeedbackModal({
                       className="fluent-press inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card-solid)] px-3 py-2 font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)]"
                     >
                       {copiedMd ? <Check className="h-3.5 w-3.5 text-[var(--ok)]" /> : <Copy className="h-3.5 w-3.5" />}
-                      复制 Markdown
+                      {t('复制 Markdown', 'Copy Markdown')}
                     </button>
                     <button
                       type="button"
@@ -600,7 +601,7 @@ export function ContributionFeedbackModal({
                       className="fluent-press inline-flex items-center gap-1.5 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-2 font-semibold text-[var(--accent)] hover:brightness-105"
                     >
                       <ExternalLink className="h-3.5 w-3.5" />
-                      打开 GitHub 提交反馈
+                      {t('打开 GitHub 提交反馈', 'Submit feedback on GitHub')}
                     </button>
                   </>
                 )}

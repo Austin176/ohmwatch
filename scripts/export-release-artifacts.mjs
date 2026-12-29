@@ -308,7 +308,7 @@ export function refreshReleaseMetadata(winDir, inspect = inspectArtifact) {
     `- **Signed**: \`${allSigned}\``,
     '',
     '## Highlights',
-    `- Three-stage hardware engineering review (**SCH -> PCB -> Gerber/CAM**) plus cross-stage **SYNC** (\`SCH<->PCB\`, \`PCB<->GBR\`) with **${builtinChipCount} built-in verified IC family profiles** and **${mcpToolCount} read-only/plan MCP tools** (including \`ohmwatch_investigation_brief\`).`,
+    `- Three-stage hardware engineering review (**SCH -> PCB -> Gerber/CAM**) plus cross-stage **SYNC** (\`SCH<->PCB\`, \`PCB<->GBR\`) with **${builtinChipCount} built-in IC family profiles** and **${mcpToolCount} read-only/plan MCP tools** (including \`ohmwatch_investigation_brief\`).`,
     '- Simulate circuits offline with `ngspice 46` WASM and run schematic DC checks with `--sim-preflight`.',
     '- Review PCB and Gerber evidence for open circuits at layer changes with missing vias. Unresolved `VCC` voltages stay `UNKNOWN`.',
     '- Follow a three-stage bring-up checklist with probe pad coordinates, read findings in beginner Plain Mode and share bilingual single-file HTML reports offline.',

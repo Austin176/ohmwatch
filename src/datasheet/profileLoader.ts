@@ -13,6 +13,8 @@ import type {
   RejectedProjectDatasheetProfile,
 } from './types.ts';
 
+// Legacy project JSON permits family-wide pin selectors, without numeric ratings.
+const projectPinSelectors = new WeakSet<DatasheetConstraintProfile>();
 let cachedBuiltinEvaluated: EvaluatedDatasheetProfile[] | null = null;
 function getBuiltinEvaluatedProfiles(): EvaluatedDatasheetProfile[] {
   return (cachedBuiltinEvaluated ??= BUILTIN_DATASHEET_PROFILES.map((profile) => ({
@@ -65,6 +67,11 @@ export function loadProjectDatasheetProfilesWithTrust(options?: {
                 now: options.now,
               })
             : null;
+          const profile = checked.profile;
+          if (profile.pinRules?.length && !profile.voltageConstraints && !profile.fbVrefV && !profile.linearRegulator &&
+              !profile.digitalPinSpecs && !profile.mosfetModel && !profile.epConnection && !profile.capacitorRatedVoltage) {
+            projectPinSelectors.add(profile);
+          }
           if (verification?.approved && verification.approval) {
             approvedProject.push({
               profile: checked.profile, source: 'project_datasheet_json', trustLevel: 'PROJECT_APPROVED',
@@ -131,7 +138,17 @@ export function matchDatasheetProfile(
   const isModule = /[-_ ]module\b|模块/i.test(mpn + ' ' + comp.displayName);
   const exact = id ? profiles.filter(p => p.lcscIds?.includes(id)) : [];
   const hasMpn = mpn && !/^(unknown|n\/a|-)$/i.test(mpn);
-  const named = hasMpn ? profiles.filter(p => getProfilePartNumberRegex(p).exec(mpn)?.index === 0) : [];
+  const named = hasMpn ? profiles.filter(p => {
+    const match = getProfilePartNumberRegex(p).exec(mpn);
+    if (!match || match.index !== 0) return false;
+    if (!/\d$/.test(match[0]) || !/^\d/.test(mpn.slice(match[0].length))) return true;
+    if (projectPinSelectors.has(p)) return true;
+    // These built-ins intentionally specify a family or a voltage code, not a full model.
+    return (p.partNumberRegex === '^STM32H7' && /^STM32H7\d{2}[A-Z-]/i.test(mpn)) ||
+      (p.partNumberRegex === '^STM32G0[345678BC]' && /^STM32G0[345678]\d[A-Z-]/i.test(mpn)) ||
+      (p.partNumberRegex === '^XC6206P33' && /^XC6206P332(?:[A-Z-]|$)/i.test(mpn)) ||
+      (p.partNumberRegex === '^TLV755' && /^TLV755\d{2}P/i.test(mpn));
+  }) : [];
   if (!exact.length && !named.length) return;
   const packages = [comp.footprint, comp.libraryFootprint].flatMap(fp => {
     if (!fp) return [];

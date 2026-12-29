@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assetChecksum, publishVerifiedUpdate, readOfficialUpdate, readUpdateBytes, checkOfficialUpdate } from './releaseUpdate.ts';
 import { trustedMsiSigner } from './updateSignature.ts';
+import { createHandoff, isLoopback } from './handoff.ts';
+import { createWatch } from './liveWatch.ts';
 import type { ScanRequest } from '../src/types/scanRequest.ts';
 import { scanDiagnostics } from './diagnostics.ts';
 import { clientSignal, configureTimeouts, scanPublication } from './httpLifecycle.ts';
@@ -140,7 +142,9 @@ const reviews = new WeakMap<CachedScanResult, Awaited<ReturnType<typeof runDualE
 
 const MAX_PROJECT_CACHE_ENTRIES = 6;
 const store = new WorkflowStore();
+const watches = new WeakMap<CachedScanResult, NonNullable<ReturnType<typeof createWatch>>>();
 const latestScansByProject = new Map<string, CachedScanResult>();
+const handoff = createHandoff(() => latestScansByProject.values());
 const latestPoliciesByProject = new Map<string, BoardPolicy>();
 const inFlightScanTails = new Map<string, Promise<void>>();
 const recentPdfBuffers = new Map<string, { buf: Buffer; fileName: string }>();
@@ -149,7 +153,7 @@ const registeredImages = new Map<string, string>();
 const allowedOpenPaths = new Set<string>();
 const allowedExportFiles = new Set<string>();
 
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.3.1';
 const downloadedInstallers = new Map<string, {
   id: string; hash: string; size: number; signer: string;
 }>();
@@ -1119,18 +1123,33 @@ const server = createServer(async (req, res) => {
       return res.end(readFileSync(viewerFile));
     }
 
-    const rejection = checkLocalRequest(req.headers, PORT, req.method);
+    const focus = (url.pathname === '/api/handoff/focus' || url.pathname === '/api/focus') && (req.method === 'POST' || req.method === 'OPTIONS');
+    if (focus && !isLoopback(req.socket.remoteAddress)) return sendJson(res, 403, { error: 'Loopback only' });
+    const tokenRejection = checkSessionToken(req.headers, url, req.method, SESSION_TOKEN);
+    const rejection = checkLocalRequest(req.headers, PORT, req.method, focus);
+    if (focus && tokenRejection && rejection) return sendJson(res, 401, { error: tokenRejection });
     if (rejection) return sendJson(res, 403, { error: rejection });
     const origin = req.headers.origin;
     if (origin) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-OhmWatch-Token');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Methods', focus ? 'POST, OPTIONS' : 'GET, POST, DELETE, OPTIONS');
+      if (focus && req.method === 'OPTIONS') {
+        res.setHeader('Vary', 'Origin, Access-Control-Request-Private-Network');
+        if (req.headers['access-control-request-private-network'] === 'true') {
+          res.setHeader('Access-Control-Allow-Private-Network', 'true');
+        }
+      }
     }
     if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
-    const tokenRejection = checkSessionToken(req.headers, url, req.method, SESSION_TOKEN);
     if (tokenRejection) return sendJson(res, 401, { error: tokenRejection });
+
+    if (focus || url.pathname.startsWith('/api/handoff/')) {
+      if (url.search) throw new HttpInputError(400, 'Unexpected query');
+      res.setHeader('Cache-Control', 'no-store');
+      return sendJson(res, 200, await handoff(req, focus ? 'focus' : url.pathname.slice('/api/handoff/'.length)));
+    }
 
     if (req.method === 'GET' && url.pathname === '/api/health') {
       const lcedaInfo = detectLcedaBinaryInfo();
@@ -1970,6 +1989,13 @@ const server = createServer(async (req, res) => {
       return sendJson(res, 200, result);
     }
 
+    if (req.method === 'POST' && url.pathname === '/api/live-watch') {
+      const { scanId } = validateRequest(z.object({ scanId: textField }).strict(), await readJsonBody(req));
+      const scan = [...latestScansByProject.values()].find(s => s.scanId === scanId);
+      const poll = scan && watches.get(scan);
+      return poll ? sendJson(res, 200, { state: poll() }) : sendJson(res, 404, { errorCode: 'stale_scan' });
+    }
+
     if (req.method === 'POST' && url.pathname === '/api/scan') {
       const trace = scanTrace = startScan();
       res.setHeader('X-Request-Id', trace.requestId);
@@ -2070,6 +2096,10 @@ const server = createServer(async (req, res) => {
             },
           });
 
+          // Keep the collector's partial topology for analysis callers, but never
+          // publish a new desktop revision from an incomplete project manifest.
+          if (scan.snapshot.offlineCoverageWarnings?.includes('EPRJ3_INVALID_MANIFEST'))
+            throw new Error('EPRJ3_INVALID_MANIFEST');
           const boardProfile = profileBoardFromSnapshot(scan.snapshot);
           const appliedPolicySource: 'custom' | 'project-file' | 'auto-profiled' | 'preset' =
             resolvedCustomPolicy
@@ -2141,7 +2171,9 @@ const server = createServer(async (req, res) => {
           });
           trace.enter('commit');
           await publication.commit(() => {
+            const watch = createWatch(finalScan.projectPath);
             assertCurrentScan(finalScan, {});
+            if (watch) watches.set(finalScan, watch);
             persistScan(store, finalScan);
             setBoundedLru(latestScansByProject, projectCacheKey, finalScan, MAX_PROJECT_CACHE_ENTRIES);
             setBoundedLru(latestPoliciesByProject, projectCacheKey, activePolicy, MAX_PROJECT_CACHE_ENTRIES);
@@ -2151,6 +2183,7 @@ const server = createServer(async (req, res) => {
           trace.finish('committed');
           return {
             scan: finalScan,
+            watchable: watches.has(finalScan),
             images,
             datasheetCoverage,
             boardProfile,
@@ -2184,6 +2217,8 @@ const server = createServer(async (req, res) => {
           throw new HttpInputError(400, '不支持的工程文件，请选择工程清单、归档或 Gerber。', 'unsupported_project');
         if (/^OFFLINE_NO_EVIDENCE/.test(msg))
           throw new HttpInputError(422, '无法解析有效的原理图或 PCB 证据，请检查工程内容。', 'offline_no_evidence');
+        if (msg === 'EPRJ3_INVALID_MANIFEST')
+          throw new HttpInputError(422, '工程清单 .eprj3 不是有效的 JSON 对象，请检查保存是否完整。', 'invalid_archive');
         if (/^(EPRO2_|ZIP_|Archive file is empty|Security error \[ARCHIVE_TOO_LARGE\])/.test(msg) ||
             (err instanceof Error && 'code' in err && ['Z_BUF_ERROR', 'Z_DATA_ERROR'].includes(String(err.code))))
           throw new HttpInputError(422, '工程归档无效、损坏或超出限制，请重新导出。', 'invalid_archive');

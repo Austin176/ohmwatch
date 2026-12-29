@@ -167,6 +167,8 @@ export interface Finding {
 }
 
 export interface ScanRecord {
+  projectProof?: string;
+  boardDigest?: string;
   scanId: string;
   projectId: string;
   projectPath: string;
@@ -208,6 +210,7 @@ export interface ScanRecord {
   snapshot?: {
     boards?: Array<NonNullable<ScanRecord['snapshot']> & { boardId: string }>;
     projectName?: string;
+    projectUuid?: string;
     boardName?: string;
     components?: Array<{
       uniqueId?: string;

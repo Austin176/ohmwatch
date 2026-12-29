@@ -60,7 +60,7 @@ export interface DescribedFixOperation {
   summary: string;
 }
 
-export function describeFixOperation(op: FixPlanOperation): DescribedFixOperation {
+export function describeFixOperation(op: FixPlanOperation, locale: 'zh' | 'en' = 'zh'): DescribedFixOperation {
   const meta = OP_KIND_LABELS[op.kind];
   const kindLabelZh = meta?.zh ?? op.kind;
   const kindLabelEn = meta?.en ?? op.kind;
@@ -78,7 +78,7 @@ export function describeFixOperation(op: FixPlanOperation): DescribedFixOperatio
         kindLabelEn,
         targetBadge: op.after || op.componentId,
         netBadge: undefined,
-        summary: `将未编号器件 ${op.componentId ?? '?'} 从 "${op.expectedBefore ?? '?'}" 规范编号为 "${op.after ?? '?'}"`,
+        summary: (locale === 'en' ? `Assign ${op.componentId ?? "?"} the designator "${op.after ?? "?"}" (previously "${op.expectedBefore ?? "?"}").` : `将未编号器件 ${op.componentId ?? '?'} 从 "${op.expectedBefore ?? '?'}" 规范编号为 "${op.after ?? '?'}"`),
       };
     case 'ground_exposed_pad':
       return {
@@ -86,14 +86,14 @@ export function describeFixOperation(op: FixPlanOperation): DescribedFixOperatio
         kindLabelEn,
         targetBadge: op.designator || op.componentId,
         netBadge: op.targetNet || 'GND',
-        summary: `将 ${op.designator ?? op.componentId ?? 'IC'}.${op.pinName || 'EP'}(#${op.pinNumber ?? '?'}) 顺引脚方向外挂接地至 ${op.targetNet || 'GND'}`,
+        summary: (locale === 'en' ? `Connect ${op.designator ?? op.componentId ?? 'IC'}.${op.pinName || 'EP'} (#${op.pinNumber ?? '?'}) to ${op.targetNet || 'GND'} along the pin direction.` : `将 ${op.designator ?? op.componentId ?? 'IC'}.${op.pinName || 'EP'}(#${op.pinNumber ?? '?'}) 顺引脚方向外挂接地至 ${op.targetNet || 'GND'}`),
       };
     case 'attach_pin_passive': {
       const partText = op.part
-        ? `${op.part.value ?? ''} (${[op.part.package, op.part.lcscId, op.part.ratedVoltage ? `耐压 ${op.part.ratedVoltage}` : ''].filter(Boolean).join(' / ')})`
+        ? `${op.part.value ?? ''} (${[op.part.package, op.part.lcscId, op.part.ratedVoltage ? `${locale === 'en' ? 'Rated' : '耐压'} ${op.part.ratedVoltage}` : ''].filter(Boolean).join(' / ')})`
         : '';
-      const base = `在 ${op.designator ?? op.componentId ?? 'IC'}.${op.pinName || 'PIN'}(#${op.pinNumber ?? '?'}) 新增 ${op.newDesignator ?? '阻容'} ${partText}`.trim();
-      const tail = op.targetRailNet ? ` 接至 ${op.targetRailNet}` : '';
+      const base = (locale === 'en' ? `Add ${op.newDesignator ?? 'passive'} ${partText} at ${op.designator ?? op.componentId ?? 'IC'}.${op.pinName || 'PIN'} (#${op.pinNumber ?? '?'})` : `在 ${op.designator ?? op.componentId ?? 'IC'}.${op.pinName || 'PIN'}(#${op.pinNumber ?? '?'}) 新增 ${op.newDesignator ?? '阻容'} ${partText}`).trim();
+      const tail = op.targetRailNet ? (locale === 'en' ? ` to ${op.targetRailNet}` : ` 接至 ${op.targetRailNet}`) : '';
       return {
         kindLabelZh,
         kindLabelEn,
@@ -111,7 +111,7 @@ export function describeFixOperation(op: FixPlanOperation): DescribedFixOperatio
         kindLabelEn,
         targetBadge: op.newDesignator || op.targetNet,
         netBadge: op.pullupRailNet || op.targetNet,
-        summary: `在 I2C 总线 ${op.targetNet ?? ''} 新增上拉电阻 ${op.newDesignator ?? 'R?'} ${partText} 上拉至 ${op.pullupRailNet ?? ''}${op.rationale ? ` — ${op.rationale}` : ''}`.trim(),
+        summary: (locale === 'en' ? `Add pull-up ${op.newDesignator ?? 'R?'} ${partText} on I2C bus ${op.targetNet ?? ''} to ${op.pullupRailNet ?? ''}${op.rationale ? ` — ${op.rationale}` : ''}` : `在 I2C 总线 ${op.targetNet ?? ''} 新增上拉电阻 ${op.newDesignator ?? 'R?'} ${partText} 上拉至 ${op.pullupRailNet ?? ''}${op.rationale ? ` — ${op.rationale}` : ''}`).trim(),
       };
     }
     default:
@@ -120,7 +120,7 @@ export function describeFixOperation(op: FixPlanOperation): DescribedFixOperatio
         kindLabelEn,
         targetBadge,
         netBadge,
-        summary: op.rationale || `执行 ${op.kind} 操作`,
+        summary: op.rationale || (locale === 'en' ? `Apply ${op.kind}` : `执行 ${op.kind} 操作`),
       };
   }
 }

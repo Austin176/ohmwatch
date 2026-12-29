@@ -238,6 +238,9 @@ test('MCP server handles initialize, tools/list, notifications, and unknown meth
       'ohmwatch_bom_costdown',
       'ohmwatch_whatif_preview',
       'ohmwatch_bringup_plan',
+      'ohmwatch_fab_readiness_summary',
+      'ohmwatch_build_diagnostic_brief',
+      'ohmwatch_focus_desktop_target',
     ],
   );
 

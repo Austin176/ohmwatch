@@ -3,6 +3,7 @@ import { trustedProject, trustedScan } from './access.ts';
 import { existsSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { runDeterministicAuditWithCoverage } from '../analyzer/rules.ts';
+import { normalizeComponentPins } from '../analyzer/circuitContext.ts';
 import type { CheckConclusion } from '../analyzer/ruleContract.ts';
 import { auditBomSmtCostdown } from '../bom/smtCostAudit.ts';
 import { buildBringupPlan, renderBringupMarkdown } from '../bringup/index.ts';
@@ -57,7 +58,16 @@ function withSourceHash(snapshot: ProjectSnapshot, sourceHash: string | null): P
   };
 }
 
-async function resolveReadonlyTarget(
+// Stored JSON has no runtime pin contract. Consumers use both the flattened BOM and individual boards.
+function normalizeStoredSnapshot(snapshot: ProjectSnapshot): ProjectSnapshot {
+  const normalized = normalizeComponentPins(snapshot);
+  const original = snapshot.boards;
+  if (!original?.length) return normalized;
+  const boards = original.map(normalizeStoredSnapshot);
+  return boards.some((board, i) => board !== original[i]) ? { ...normalized, boards } : normalized;
+}
+
+export async function resolveReadonlyTarget(
   req: { scanId?: string; projectPath?: string; offline?: boolean },
   ctx: McpReadonlyAdapterContext,
 ): Promise<ResolvedReadonlyTarget> {
@@ -68,7 +78,7 @@ async function resolveReadonlyTarget(
     const policy = loadEffectiveBoardPolicy({ projectPath }).policy;
     const sourceHash = scan.sourceHash || scan.snapshot.sourceProvenance?.sourceHash || null;
     return {
-      snapshot: withSourceHash(scan.snapshot, sourceHash),
+      snapshot: withSourceHash(normalizeStoredSnapshot(scan.snapshot), sourceHash),
       sourceHash,
       projectPath,
       projectRootDir,

@@ -5,10 +5,19 @@ const CRYSTAL_KW_RE = /\b(crystal|xtal|oscillator|resonator|tcxo|vcxo|mems\s*osc
 const IC_FOOTPRINT_RE = /\b(sop|soic|tssop|msop|qfn|qfp|lqfp|bga|lga|to-252|to-263|sot-23-5|sot-223|esop|dip-\d+)\b/i;
 const CONNECTOR_FOOTPRINT_RE = /\b(hdr|header|conn|jst|xh|ph\d|kf\d|terminal|testpoint)\b/i;
 
-export function isCrystalOrOscillator(c: ProjectComponent): boolean {
+function componentDescription(c: ProjectComponent) {
+  return `${c.partNumber} ${c.displayName} ${c.value ?? ''} ${c.description ?? ''}`;
+}
+
+export function hasOscillatorIdentity(c: ProjectComponent): boolean {
   if (/^(x|y|xtal|osc)(\d+|\?|_[a-z0-9_]+)$/i.test(c.designator)) return true;
-  const text = `${c.partNumber} ${c.displayName} ${c.value ?? ''} ${c.description ?? ''}`;
-  if (CRYSTAL_KW_RE.test(text)) return true;
+  const text = componentDescription(c);
+  return CRYSTAL_KW_RE.test(text);
+}
+
+export function isCrystalOrOscillator(c: ProjectComponent): boolean {
+  if (hasOscillatorIdentity(c)) return true;
+  const text = componentDescription(c);
   if (/^(c|r|rn|rp|ra|l|fb)(\d+|\?|_[a-z0-9_]+)$/i.test(c.designator)) return false;
   if (/(?:esr|等效串联电阻|容值|电容|电感|磁珠|ferrite|bead|capacitor|inductor)/i.test(text)) return false;
   return /\b\d+(?:\.\d+)?\s*(?:mhz|khz)\b/i.test(text.replace(/@\s*\d+(?:\.\d+)?\s*(?:mhz|khz)\b/gi, ''));

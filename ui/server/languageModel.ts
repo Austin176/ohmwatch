@@ -1,7 +1,9 @@
 import { chatBaseUrl } from '../../src/llm/providers/openaiCompatibleProvider.ts';
 import type { VendorProtocol } from '../../src/llm/vendorRegistry.ts';
 import { checkedFetch } from '../../src/llm/providers/transport.ts';
-import { LLM_VENDOR_PRESETS, getVendorPreset } from '../../src/llm/vendorRegistry.ts';
+import { FALLBACK_CATALOG } from '../../src/llm/modelCatalog.ts';
+export { FALLBACK_CATALOG, type CatalogModel, type CatalogProvider } from '../../src/llm/modelCatalog.ts';
+import { getVendorPreset } from '../../src/llm/vendorRegistry.ts';
 import { nativeTransport } from '../../src/llm/providers/native.ts';
 import { validateStrictLlmEndpoint, localModelEndpoint, nativeProtocol, resolveLlmConfigFromEnv } from '../../src/llm/providerConfig.ts';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
@@ -26,28 +28,6 @@ export interface ModelConfigInput {
   crossReviewBaseUrl?: string;
   crossReviewApiKey?: string;
 }
-
-export interface CatalogModel {
-  id: string;
-  name: string;
-  toolCall: boolean;
-  reasoning: boolean;
-  contextLimit?: number;
-}
-
-export interface CatalogProvider {
-  id: string;
-  name: string;
-  protocol: VendorProtocol;
-  baseUrl: string;
-  envKey: string;
-  models: CatalogModel[];
-}
-
-export const FALLBACK_CATALOG: CatalogProvider[] = LLM_VENDOR_PRESETS.map(preset => ({
-  id: preset.id, name: preset.label, protocol: preset.protocol, baseUrl: preset.baseUrl, envKey: preset.apiKeyEnv,
-  models: preset.defaultModel ? [{ id: preset.defaultModel, name: preset.defaultModel, toolCall: false, reasoning: false }] : [],
-}));
 
 export function inferProtocol(providerId: string, npmPkg?: string): VendorProtocol {
   const id = providerId.toLowerCase();
